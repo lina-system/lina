@@ -1,26 +1,8 @@
-"""Tests that callable api_key (Entra ID bearer provider) flows through
+"""Tests that a callable api_key (a ``key_cmd`` bearer provider) flows through
 the agent stack without coercion.
 
-The OpenAI Python SDK accepts ``api_key: str | None | Callable[[], str]``,
-and ``azure-identity``'s ``get_bearer_token_provider`` returns a callable.
-Hermes preserves the callable end-to-end so the SDK refreshes tokens
-transparently. This file pins the contract at the high-risk seams the
-rubber-duck audit identified.
-
-Covered:
-  * ``_create_openai_client`` passes a callable ``api_key`` straight
-    through to ``openai.OpenAI(...)``.
-  * ``_normalize_main_runtime`` preserves the callable so auxiliary
-    clients inherit Entra auth.
-  * ``_truncate_token`` (dashboard preview) renders ``"<entra-id-bearer>"``
-    instead of ``"<function ...>"`` and never invokes the callable.
-  * ``run_agent.py`` masked-banner path renders the Entra placeholder
-    and never tries to slice/len the callable.
-  * Serialization scrub: dumping a runtime dict via ``json.dumps`` with
-    a callable api_key raises (default behaviour) — guards against
-    silently leaking ``"<function ...>"`` strings into event logs.
-  * ``batch_runner`` strips the callable from the worker config dict
-    so multiprocessing.Pool can pickle the rest.
+The OpenAI Python SDK accepts ``api_key: str | None | Callable[[], str]``;
+Hermes preserves the callable end-to-end so the SDK mints a token per request.
 """
 
 from __future__ import annotations
@@ -77,31 +59,10 @@ class TestCreateOpenAIClientCallable:
         assert client is not None
 
 # ---------------------------------------------------------------------------
-# Auxiliary runtime preserves the callable
+# Auxiliary runtime normalization
 # ---------------------------------------------------------------------------
 
-class TestNormalizeMainRuntimePreservesCallable:
-    """The aux client orchestrator must keep the callable on the
-    runtime dict so compression / vision / embedding / title-gen clients
-    inherit Entra ID auth from the main agent."""
-
-    def test_callable_api_key_survives_normalization(self):
-        from agent.auxiliary_client import _normalize_main_runtime
-
-        def provider():
-            return "jwt"
-
-        normalized = _normalize_main_runtime({
-            "provider": "azure-foundry",
-            "model": "gpt-4o",
-            "base_url": "https://r.openai.azure.com/openai/v1",
-            "api_key": provider,
-            "api_mode": "chat_completions",
-            "auth_mode": "entra_id",
-        })
-        assert normalized["api_key"] is provider
-        assert normalized["auth_mode"] == "entra_id"
-
+class TestNormalizeMainRuntime:
     def test_string_api_key_still_works(self):
         from agent.auxiliary_client import _normalize_main_runtime
         normalized = _normalize_main_runtime({

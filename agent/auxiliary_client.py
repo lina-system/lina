@@ -127,7 +127,6 @@ logger = logging.getLogger(__name__)
 # retry, so only the first per process surfaces. Separate sets let tests clear each branch.
 _LOGGED_UNKNOWN_PROVIDER_KEYS: set = set()
 _LOGGED_UNHANDLED_AUTHTYPE_KEYS: set = set()
-_LOGGED_UNSUPPORTED_OAUTH_KEYS: set = set()
 
 
 def _resolve_aux_verify(base_url: Optional[str]) -> Any:
@@ -3015,7 +3014,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
 
 
 def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
-    """PROVIDER_REGISTRY providers, dispatched on ``auth_type``; unknown providers log once."""
+    """PROVIDER_REGISTRY ``api_key`` providers; unknown providers and other auth types log once."""
     provider = req.provider
     try:
         from hermes_cli.auth import (
@@ -3032,10 +3031,6 @@ def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
     auth_type = pconfig.auth_type
     if auth_type == "api_key":
         return _resolve_api_key_branch(req, pconfig, resolve_api_key_provider_credentials)
-    from agent.auxiliary_client_registry import REGISTRY_AUTHTYPE_ARMS
-    arm = REGISTRY_AUTHTYPE_ARMS.get(auth_type)
-    if arm is not None:
-        return arm(req)
     # The first occurrence surfaces a real schema-drift bug; per-call retries stay silent.
     _log_once_debug(_LOGGED_UNHANDLED_AUTHTYPE_KEYS, (auth_type, provider),
                     "resolve_provider_client: unhandled auth_type %s for %s",
