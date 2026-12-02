@@ -7,7 +7,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
 
-use super::{alpha, client, data, events, frames, history, owner, post, said, talk};
+use super::{alpha, client, data, events, frames, history, owner, post, said, talk, whole};
 
 /// The base64 of a 1x1 PNG.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -42,7 +42,7 @@ async fn a_message_with_an_image_is_sent_as_text_and_image_parts_and_kept() {
         json!({"message": "What is this?", "images": [url()]}),
     )
     .await;
-    let frames = frames(&response.text().await.unwrap());
+    let frames = frames(&whole(response).await);
 
     assert_eq!(
         events(&frames),
@@ -106,7 +106,7 @@ async fn the_next_turn_sends_the_earlier_image_again_in_place() {
         json!({"message": "What is this?", "images": [url()]}),
     )
     .await;
-    response.text().await.unwrap();
+    whole(response).await;
 
     post(&core, "alpha", "And now?").await;
 

@@ -11,6 +11,7 @@ mod goal_set;
 mod goal_tell;
 pub mod guard;
 mod judge;
+mod open;
 mod patch;
 mod plan;
 #[cfg(feature = "test-tools")]
@@ -18,6 +19,7 @@ mod probe;
 mod read_file;
 mod report;
 mod schedule_set;
+mod search;
 mod search_files;
 mod terminal;
 mod v4a;
@@ -145,12 +147,14 @@ impl Tools {
                 clarify::register(&mut tools);
                 goal_open::register(&mut tools, needs);
                 goal_tell::register(&mut tools, needs);
+                open::register(&mut tools, needs);
                 patch::register(&mut tools, needs, &checkpoint);
                 #[cfg(feature = "test-tools")]
                 probe::register(&mut tools);
                 read_file::register(&mut tools, needs);
                 report::register(&mut tools, needs);
                 schedule_set::register(&mut tools, needs);
+                search::register(&mut tools, needs);
                 search_files::register(&mut tools, needs);
                 terminal::register(&mut tools, needs);
                 wait_close::register(&mut tools, needs);
