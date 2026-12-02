@@ -7,6 +7,15 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use crate::server::Core;
 
@@ -109,13 +118,83 @@ pub fn stand_in(scratch: &Path) -> PathBuf {
     bin
 }
 
+/// The address the core listens on, without a path.
+pub fn base(core: &Core) -> &str {
+    core.agents.strip_suffix("/api/lina/agents").unwrap()
+}
+
+/// A network between a runner and the core that is slow for end reports only: a poll passes at once, and an end report
+/// waits until the gate is opened.
+pub struct Gate {
+    pub base: String,
+    passage: Arc<Passage>,
+}
+
+struct Passage {
+    core: String,
+    client: reqwest::Client,
+    open: watch::Sender<bool>,
+    waiting: watch::Sender<bool>,
+}
+
+impl Gate {
+    pub async fn start(core: &Core) -> Self {
+        let passage = Arc::new(Passage {
+            core: base(core).to_owned(),
+            client: reqwest::Client::new(),
+            open: watch::Sender::new(false),
+            waiting: watch::Sender::new(false),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .fallback(pass)
+            .with_state(Arc::clone(&passage));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Self { base, passage }
+    }
+
+    /// Returns once an end report waits at the gate.
+    pub async fn waiting(&self) {
+        let mut waiting = self.passage.waiting.subscribe();
+        waiting.wait_for(|waiting| *waiting).await.unwrap();
+    }
+
+    pub fn open(&self) {
+        self.passage.open.send_replace(true);
+    }
+}
+
+async fn pass(
+    State(passage): State<Arc<Passage>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Bytes) {
+    if uri.path().ends_with("/end") {
+        passage.waiting.send_replace(true);
+        let mut open = passage.open.subscribe();
+        open.wait_for(|open| *open).await.unwrap();
+    }
+    let response = passage
+        .client
+        .post(format!("{}{}", passage.core, uri.path()))
+        .header(AUTHORIZATION, &headers[AUTHORIZATION])
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    (response.status(), response.bytes().await.unwrap())
+}
+
 /// `lina-runner run` on one machine's folder, killed when dropped.
 pub struct Runner {
     child: Child,
 }
 
 impl Runner {
-    /// Writes the folder's state.json and starts the runner with `bin` first on its PATH and these flags.
+    /// A runner that reaches the core directly.
     pub fn start(
         folder: &Path,
         core: &Core,
@@ -124,8 +203,20 @@ impl Runner {
         bin: &Path,
         flags: &[&str],
     ) -> Self {
+        Self::start_at(folder, base(core), token, room, bin, flags)
+    }
+
+    /// Writes the folder's state.json and starts the runner against the core at `base`, with `bin` first on its PATH
+    /// and these flags.
+    pub fn start_at(
+        folder: &Path,
+        base: &str,
+        token: &str,
+        room: u32,
+        bin: &Path,
+        flags: &[&str],
+    ) -> Self {
         fs::create_dir_all(folder).unwrap();
-        let base = core.agents.strip_suffix("/api/lina/agents").unwrap();
         let state = serde_json::json!({"core": base, "token": token, "room": room});
         fs::write(folder.join("state.json"), state.to_string()).unwrap();
         let path = env::join_paths(
