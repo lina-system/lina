@@ -310,7 +310,7 @@ async fn restore(
     device: Device,
     body: Bytes,
 ) -> Result<Json<Value>, Refusal> {
-    let restore: Restore = serde_json::from_slice(&body).map_err(|_| invalid_body())?;
+    let Json(restore) = Json::<Restore>::from_bytes(&body).map_err(|_| invalid_body())?;
     let path = file_path(Some(restore.path))?;
     let commit = hex_commit(Some(restore.commit))?;
     let forge = forge(&app)?;
