@@ -100,7 +100,6 @@ class _Request:
     normalized: str
     api_key: Optional[str]
     base_url: Optional[str]
-    api_mode: Optional[str]
     headers: Optional[dict[str, str]]
 
 
@@ -300,17 +299,13 @@ def _validate_custom(req: _Request) -> dict[str, Any]:
 
     # Many OpenAI-compatible proxies (DashScope coding plan, Cline, MiniMax) never implement
     # GET /models; /chat/completions works fine. Rejecting the switch here bricked `/model` for
-    # them (#12220), so chat mode persists the name unverified.
-    accepted = req.api_mode == "chat_completions"
-    message = f"Note: could not reach this custom endpoint's model listing at `{probe.get('probed_url')}`. "
-    if accepted:
-        message += (f"`{req.requested}` was accepted without verification — if this endpoint does not "
-                    "serve it, inference will fail; check the provider's model catalog or the model name.")
-    else:
-        message += f"`{req.requested}` was not saved; the endpoint should expose `/models` for verification."
+    # them (#12220), so the name persists unverified.
+    message = (f"Note: could not reach this custom endpoint's model listing at `{probe.get('probed_url')}`. "
+               f"`{req.requested}` was accepted without verification — if this endpoint does not "
+               "serve it, inference will fail; check the provider's model catalog or the model name.")
     if probe.get("suggested_base_url"):
         message += f"\n  If this server expects `/v1`, try base URL: `{probe.get('suggested_base_url')}`"
-    return _verdict(accepted, True, False, message)
+    return _verdict(True, True, False, message)
 
 
 def _static_catalog(normalized: str) -> list[str]:
@@ -529,7 +524,6 @@ def validate_requested_model(
     *,
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
-    api_mode: Optional[str] = None,
     headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Validate a ``/model`` value for the active provider → dict with ``accepted`` (switch now),
@@ -548,7 +542,7 @@ def validate_requested_model(
 
     if not requested:
         return _reject("Model name cannot be empty.")
-    req = _Request(requested, lookup, provider, normalized, api_key, base_url, api_mode, headers)
+    req = _Request(requested, lookup, provider, normalized, api_key, base_url, headers)
     for gate, branch in _LADDER:
         if gate(req):
             verdict = branch(req)

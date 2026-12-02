@@ -998,7 +998,6 @@ platform:
 
   api_server:
     provider_auth_failed: "Provider authentication failed"
-    provider_rate_limited: "Provider rate-limited"
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[Response transformed after streaming]\n"
 

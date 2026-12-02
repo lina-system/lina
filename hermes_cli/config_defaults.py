@@ -1293,9 +1293,6 @@ DEFAULT_CONFIG = {
         "fallback_providers": None,
         "base_url": "",  # direct OpenAI-compatible endpoint for subagents
         "api_key": "",  # key for delegation.base_url (falls back to OPENAI_API_KEY)
-        # Wire protocol for delegation.base_url: "chat_completions". Empty = auto-detect from URL;
-        # set explicitly for non-standard endpoints.
-        "api_mode": "",
         # Per-child request settings on every delegation call (all resolution branches). Top-level
         # keys = API kwargs (e.g. service_tier); "extra_body" sub-dict merges into extra_body, e.g.
         # {"extra_body": {"provider": {"sort": "throughput"}}}. Explicit values win OVER

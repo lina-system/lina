@@ -28,7 +28,6 @@ class TestSwitchModelReasoningOverride:
         agent._fallback_chain = []
         agent._fallback_model = None
         agent._config_context_length = None
-        agent._transport_cache = {}
         agent.context_compressor = None
         agent._cached_system_prompt = None
         agent._anthropic_prompt_cache_policy = MagicMock(
@@ -70,7 +69,6 @@ class TestSwitchModelReasoningOverride:
         agent._fallback_index = 0
         agent._fallback_chain = []
         agent._fallback_model = None
-        agent._transport_cache = {}
         agent._config_context_length = None
         agent._rate_limited_until = 0
         agent.model = "fallback-model"

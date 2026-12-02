@@ -631,7 +631,7 @@ class TestFollowProfileConfigRuntimeOverrides:
         live = {"agent": _FakeAgent(), "session_key": stored, "model_override": None,
                 "follow_profile_config": True, "profile_home": str(secondary)}
         result = types.SimpleNamespace(success=True, error_message="", new_model="zai/glm-5.1", target_provider="zai", api_key="k", base_url="",
-                                       api_mode="", warning_message="", runtime_capabilities=None)
+                                       api_mode="", warning_message="")
         known = set(server._sessions)
         try:
             with (

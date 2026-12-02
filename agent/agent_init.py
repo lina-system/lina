@@ -248,27 +248,9 @@ class CompressionSettings(SimpleNamespace):
     """Parsed ``compression`` config section (see ``_parse_compression_config``)."""
 
 
-_EXPLICIT_API_MODES = {"chat_completions"}
-
-
 def _resolve_api_mode(agent, api_mode, base_url):
-    """Set ``agent.api_mode`` (and provider rewrites) — ordered ladder, first match wins."""
-    from hermes_cli.providers import is_actual_route
-    from agent.transports import registered_api_modes
-    if is_actual_route(agent.provider, base_url):
-        agent.api_mode = "chat_completions"
-    elif api_mode in _EXPLICIT_API_MODES or (api_mode and api_mode in registered_api_modes()):
-        # A provider plugin's own dialect (``register_transport(api_mode, cls)``) is as explicit
-        # as the in-tree modes; rewriting it to chat_completions silently dropped its transport.
-        agent.api_mode = api_mode
-    else:
-        # Host-mandated wire check — LAST, so the provider-slug rewrites above always win.
-        try:
-            from hermes_cli.providers import host_mandated_api_mode as _host_mandated_api_mode
-            _mandated = _host_mandated_api_mode(base_url or "")
-        except Exception:
-            _mandated = None
-        agent.api_mode = _mandated if _mandated is not None else "chat_completions"
+    """Set ``agent.api_mode``: chat completions is the only transport."""
+    agent.api_mode = "chat_completions"
 
 
 def _finalize_routing(agent, api_mode, credential_pool):
@@ -283,10 +265,6 @@ def _finalize_routing(agent, api_mode, credential_pool):
                 agent._credential_pool = None
         except Exception:
             agent._credential_pool = None
-
-    # Warm the transport cache so import errors surface at init (non-fatal: some modes lack one).
-    with suppress(Exception):
-        agent._get_transport()
 
     # The Nous agent key lives ~1 h. Without the proactive refresher every agent in the process
     # discovers expiry reactively, on its own next request, all in the same minute: with 200
@@ -739,8 +717,6 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
     from hermes_cli.providers import is_actual_route
     if is_actual_route(agent.provider, client_kwargs.get("base_url", "")):
         agent.api_mode = "chat_completions"
-        if hasattr(agent, "_transport_cache"):
-            agent._transport_cache.clear()
     agent._client_kwargs = client_kwargs  # stored for rebuilding after interrupt
     _apply_openai_header_policy(agent, client_kwargs)
     agent.api_key = client_kwargs.get("api_key", "")
@@ -1597,7 +1573,6 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _config_cont
     agent.compression_checkpoint_required = cs.checkpoint_required
     from agent.conversation_compression_checkpoint import _warn_checkpoint_required_without_capable_provider
     _warn_checkpoint_required_without_capable_provider(agent)
-    agent.runtime_capabilities = {}
     agent.max_compression_attempts = cs.max_attempts
     agent.compression_idle_compact_after_seconds = cs.idle_compact_after_seconds
 

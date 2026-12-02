@@ -54,12 +54,10 @@ def unset_reasoning_default(agent) -> dict | None:
     OpenAI-compatible profile answers medium) so a route's own default never silently applies —
     kimi-k3 behind a relay defaults to ``max``, 3x the reasoning tokens of medium. Resolved at
     request time, so ``/model`` and fallback activation re-evaluate it. None keeps the field off
-    the wire: a non chat-completions transport, a profile without a default (those decide inside
+    the wire: a profile without a default (those decide inside
     ``build_api_kwargs_extras``), a model the catalog / ``model_overrides`` mark
     ``supports_reasoning: false``.
     """
-    if getattr(agent, "api_mode", None) != "chat_completions":
-        return None
     provider = str(getattr(agent, "provider", "") or "")
     model = str(getattr(agent, "model", "") or "")
     try:
@@ -154,20 +152,18 @@ class ReasoningParamsMixin:
     def _reasoning_replay_route(self):
         """Reasoning replay decision for the active route (``message_sanitization.reasoning_replay_route``).
 
-        Cached per (api_mode, provider, model, base_url, opt-in, rejected keys) — called many times
+        Cached per (provider, model, base_url, opt-in, rejected keys) — called many times
         per turn — and recomputed after ``switch_model()`` / fallback activation or a recorded
         field rejection, the only events allowed to change the replayed bytes mid-session.
         """
         from agent.message_sanitization import reasoning_replay_route, rejected_reasoning_carriers
 
         rejected = rejected_reasoning_carriers(self)
-        key = (getattr(self, "api_mode", None), self.provider, self.model, getattr(self, "_base_url_lower", self.base_url),
-               self._reasoning_echo_opt_in(), rejected)
+        key = (self.provider, self.model, getattr(self, "_base_url_lower", self.base_url), self._reasoning_echo_opt_in(), rejected)
         cached = getattr(self, "_reasoning_route_cache", None)
         if cached is not None and cached[0] == key:
             return cached[1]
-        route = reasoning_replay_route(key[0], self.provider, self.model, self.base_url,
-                                       echo_opt_in=key[4], rejected=rejected)
+        route = reasoning_replay_route(self.provider, self.model, self.base_url, echo_opt_in=key[3], rejected=rejected)
         self._reasoning_route_cache = (key, route)
         return route
 

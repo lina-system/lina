@@ -124,13 +124,6 @@ _LABEL_OVERRIDES: dict[str, str] = {
 }
 
 
-# -- Transport → API mode mapping ---------------------------------------------
-
-TRANSPORT_TO_API_MODE: dict[str, str] = {
-    "openai_chat": "chat_completions",
-}
-
-
 # -- Helper functions ---------------------------------------------------------
 
 def _overlay_profiles() -> list:
@@ -301,12 +294,9 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
     env_vars = tuple(prof.env_vars or ())
     url_vars = tuple(v for v in env_vars if v.endswith(("_BASE_URL", "_URL")))
     key_vars = tuple(v for v in env_vars if v not in url_vars)
-    api_mode_to_transport = {v: k for k, v in TRANSPORT_TO_API_MODE.items()}
-    # A mode outside the reverse table is a plugin-registered dialect: keep its name so
-    # ``determine_api_mode`` can check the transport registry instead of degrading it.
     mode = (prof.api_mode or "").strip()
     return ProviderDef(id=prof.name, name=prof.display_name or prof.name or name,
-                       transport=api_mode_to_transport.get(mode, mode or "openai_chat"),
+                       transport="openai_chat" if mode in ("", "chat_completions") else mode,
                        api_key_env_vars=key_vars, base_url=(prof.base_url or "").strip(),
                        base_url_env_var=next(iter(url_vars), ""),
                        auth_type=prof.auth_type or "api_key", source="plugin-profile")
@@ -361,39 +351,6 @@ def is_official_openai_host(base_url: str) -> bool:
     implementation, not two.
     """
     return base_url_host_matches(base_url, "api.openai.com")
-
-
-def host_mandated_api_mode(base_url: str = "") -> Optional[str]:
-    """Return the wire protocol a specific endpoint *requires*, or None. Some hosts accept exactly
-    one API mode; these are *mandatory*: a session carrying a stale api_mode (a /model switch that kept the previous
-    provider's ``chat_completions``) must be overridden, not merely filled in when empty.
-    Exact-hostname matching only — never substring — so lookalike hosts and path-segment spoofs are
-    not treated as the real endpoint."""
-    if not base_url:
-        return None
-    # Exact-hostname matching only — never bare substring — so lookalike hosts and path-segment
-    # spoofs are NOT treated as the real endpoint. (#32243)
-    if base_url_hostname(base_url) == "api.actual.inc":
-        return "chat_completions"
-    return None
-
-
-def determine_api_mode(provider: str, base_url: str = "", model: str = "") -> str:
-    """API mode (wire protocol) for a provider/endpoint: host-mandated mode, then the known
-    provider's transport, else ``chat_completions``."""
-    if is_actual_route(provider, base_url):
-        return "chat_completions"
-    mandated = host_mandated_api_mode(base_url)
-    if mandated is not None:
-        return mandated
-    pdef = get_provider(provider)
-    if pdef is not None:
-        if pdef.transport in TRANSPORT_TO_API_MODE:
-            return TRANSPORT_TO_API_MODE[pdef.transport]
-        # A plugin profile's transport IS its api_mode when a plugin registered that dialect.
-        from agent.transports import registered_api_modes
-        return pdef.transport if pdef.transport in registered_api_modes() else "chat_completions"
-    return "chat_completions"
 
 
 # -- Provider from user config ------------------------------------------------

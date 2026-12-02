@@ -425,20 +425,11 @@ class ProviderProfile:
         """
         return None
 
-    # ── L1 wire seams (per-model wire, endpoint-keyed headers, max-tokens param) ──
+    # ── L1 wire seams (endpoint-keyed headers, max-tokens param) ──
     # Endpoint-keyed hooks take the request's ``base_url``: core asks the named provider's profile first,
     # then any registered profile overriding the hook (``agent.provider_route_hooks``), so a ``custom``
     # route pointed at this provider's host is served too. Return None / ``{}`` for an endpoint that is
-    # not yours. All four are pure: no I/O unless the docstring says so.
-
-    def api_mode_for_model(self, model: str, *, api_key: str | None = None) -> str | None:
-        """Wire (``api_mode``) this provider serves *model* on, or None to keep the static ``api_mode``.
-
-        ``api_key=None`` is the pure hot path (agent init, fallback, aux client builds): answer from the
-        id alone. A string ``api_key`` comes from resolution-time callers (``/model``, runtime resolve),
-        which may consult a cached live catalog with that credential to normalize the id first.
-        """
-        return None
+    # not yours. All three are pure: no I/O unless the docstring says so.
 
     def client_headers(
         self, *, base_url: str, api_key: str = "", has_images: bool = False,

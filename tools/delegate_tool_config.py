@@ -359,8 +359,6 @@ def _merge_request_overrides(runtime_overrides, explicit_overrides):
         merged["extra_body"] = explicit_extra
     return merged or None
 
-_EXPLICIT_API_MODES = frozenset({"chat_completions"})
-
 def _credential_bundle(model, provider, base_url, api_key, api_mode, request_overrides, **extra) -> dict:
     """The child credential dict every branch of ``_resolve_delegation_credentials`` returns."""
     return {
@@ -369,15 +367,8 @@ def _credential_bundle(model, provider, base_url, api_key, api_mode, request_ove
     }
 
 def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
-    """``delegation.base_url`` branch: provider/api_mode from URL heuristics."""
-    from hermes_cli.runtime_provider import _detect_api_mode_for_url
+    """``delegation.base_url`` branch: a ``custom`` chat-completions endpoint."""
     provider = "custom"
-    api_mode = _detect_api_mode_for_url(v["base_url"]) or "chat_completions"
-    # Explicit delegation.api_mode always wins over the URL heuristic; a provider plugin's
-    # registered dialect counts as explicit.
-    from agent.transports import registered_api_modes
-    if v["api_mode"] in _EXPLICIT_API_MODES or (v["api_mode"] and v["api_mode"] in registered_api_modes()):
-        api_mode = v["api_mode"]
 
     # Preserve the configured provider's request personality on an explicit endpoint.
     request_overrides = None
@@ -394,7 +385,7 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
             )
     # api_key None → inherited from parent in _build_child_agent
     return _credential_bundle(
-        v["model"], provider, v["base_url"], v["api_key"], api_mode,
+        v["model"], provider, v["base_url"], v["api_key"], "chat_completions",
         _merge_request_overrides(request_overrides, explicit_request_overrides),
     )
 
@@ -440,7 +431,6 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
     None values, child inherits everything. ``request_overrides`` is honored on every branch. Raises ValueError
     with a user-facing message."""
     values = {k: str(cfg.get(k) or "").strip() or None for k in ("model", "provider", "base_url", "api_key")}
-    values["api_mode"] = str(cfg.get("api_mode") or "").strip().lower() or None
     explicit_request_overrides = cfg.get("request_overrides") if isinstance(cfg.get("request_overrides"), dict) else None
 
     if values["base_url"]:

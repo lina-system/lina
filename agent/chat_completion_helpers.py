@@ -32,7 +32,7 @@ from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
-from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
+from agent.transports.chat_completions import ChatCompletionsTransport, is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.turn_context import substitute_api_content
 # Remote endpoints must never be fingerprinted: the probe waterfall is only valid for local boxes.
@@ -679,12 +679,10 @@ def should_use_direct_api_call(agent) -> bool:
     thread pools that wedge before the socket opens when the request is pushed onto
     yet another daemon worker. Running inline drops the deepest layer; interrupts
     still work because the inline path registers ``agent._active_request_abort``,
-    which ``interrupt()`` invokes cross-thread (#72227). Native/MoA keep
-    their workers: cancellation and client ownership differ.
+    which ``interrupt()`` invokes cross-thread (#72227). MoA keeps its
+    worker: cancellation and client ownership differ.
     """
     if getattr(agent, "provider", None) == "moa":
-        return False
-    if getattr(agent, "api_mode", None) != "chat_completions":
         return False
     if getattr(agent, "platform", None) == "cron":
         return True
@@ -1097,7 +1095,7 @@ def _consume_ephemeral_max_output(agent):
 
 
 def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
-    transport = agent._get_transport()
+    transport = ChatCompletionsTransport()
     tools_for_api = _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api)
 
     _is_qwen = agent._is_qwen_portal()
@@ -1786,7 +1784,7 @@ def _summary_text(agent, response) -> str:
         # Router failure in a 200 envelope (#68396): an empty summary takes the retry slot.
         logger.warning("Iteration summary returned a router timeout shim; retrying")
         return ""
-    normalized = agent._get_transport().normalize_response(response)
+    normalized = ChatCompletionsTransport().normalize_response(response)
     if normalized.tool_calls:
         # No summary path executes tool calls; log so a tool-only response that falls into the
         # empty-summary retry is diagnosable.
@@ -2799,8 +2797,6 @@ class _StreamingCall(StreamingWaitMonitor):
         status = _extract_status_code(e)
         if status is None or status < 500 or self.deltas_were_sent["yes"]:
             return False
-        if getattr(self.agent, "api_mode", "") not in ("", "chat_completions"):
-            return False  # replay handles chat-completions shapes only
         now = time.monotonic()
         last_probe = self.agent._stream_5xx_probe_ts
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:

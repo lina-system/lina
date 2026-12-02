@@ -139,7 +139,7 @@ def _settle_api_runtime_lock(agent, result, captured):
 def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
-    from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    from hermes_cli.auth import AuthError
     from hermes_state_runtime import RuntimeStoreError
     auth_permanent = FailoverReason.auth_permanent.value
     if isinstance(exc, RuntimeStoreError) and exc.reason == 'launch_credentials_unavailable':
@@ -153,10 +153,6 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # /login — the profile's own credentials were never in play.
         return (f"⚠️ This session's launch credentials are no longer available ({exc.reason}), so this "
                 "message wasn't processed. Start a new session from the CLI to bind them again.", auth_permanent, False)
-    if is_rate_limited_auth_error(exc.__cause__):
-        # Quota cap with valid credentials: /login cannot help; name the reset window (#89401).
-        from gateway.run import _gateway_provider_error_reply
-        return _gateway_provider_error_reply(str(exc)), auth_permanent, False
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
         # resolved without credentials ...") is the diagnosis; /login is not.

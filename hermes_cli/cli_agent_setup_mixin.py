@@ -262,7 +262,6 @@ class CLIAgentSetupMixin:
         _primary_exc = None
         runtime = None
         _model_at_entry = self.model
-        self._credentials_rate_limited = False
         self._credentials_terminal = False
         try:
             # target_model: the ladder's model-keyed rungs (Zen/Go api_mode, per-model
@@ -279,8 +278,7 @@ class CLIAgentSetupMixin:
             if runtime is not None:
                 _primary_exc = None
         if runtime is None:
-            from hermes_cli.auth import AuthError, is_rate_limited_auth_error
-            self._credentials_rate_limited = bool(_primary_exc) and is_rate_limited_auth_error(_primary_exc)
+            from hermes_cli.auth import AuthError
             # Only an explicit re-authentication requirement is terminal. Unknown
             # resolver/network failures must not acquire the sticky Kanban block.
             self._credentials_terminal = isinstance(_primary_exc, AuthError) and _primary_exc.relogin_required

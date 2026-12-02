@@ -20,16 +20,13 @@ from pm.package import (
     StatePackage,
     _entry_listing,
     _probe_reason,
-    unpack_deb,
 )
 from pm.registry import register
-from pm.store import ALL_TARGETS, MUSL_TARGETS, Store, current_target, flatten_single_dir, merge_tree
+from pm.store import ALL_TARGETS, MUSL_TARGETS, Store, current_target, flatten_single_dir
 from pm.update import (
     btbn_index,
     btbn_versions,
     github_release_tags,
-    llama_app_bucket_versions,
-    llama_app_latest,
     martin_riedl_index,
     martin_riedl_versions,
     node_latest_versions,
@@ -71,9 +68,6 @@ class BinaryPackage(Package):
     # argv after the binary for the smoke probe. A package whose binary
     # rejects the GNU double-dash form (ffmpeg's BtbN autobuild) overrides.
     probe_args: list[str] = ["--version"]
-    # Run the probe with cwd=binary.parent: dlopen'd backends (llama.cpp's
-    # cudart) resolve their shared libraries from the working directory.
-    probe_cwd = False
 
     def _rel(self, target: str) -> Optional[str]:
         win = target.startswith("win32")
@@ -105,7 +99,6 @@ class BinaryPackage(Package):
                 [native(binary), *self.probe_args],
                 capture_output=True,
                 timeout=60,
-                cwd=native(binary.parent) if self.probe_cwd else None,
                 env=self._probe_env(),
                 check=False,
             )
@@ -1072,218 +1065,6 @@ class Chromium(Package):
         # find this build through the root; Hermes's own launcher asks
         # hermes_cli.browser_runtime.chromium_executable() instead.
         return {"PLAYWRIGHT_BROWSERS_PATH": str(entry.parent)}
-
-
-class LlamaCpp(BinaryPackage):
-    """One llama.cpp backend build. Backends are dlopen'd plugins, so a
-    usable engine is one archive per (target, backend) — plus, for CUDA, the
-    cudart archive (end users have no CUDA toolkit), and on Linux the libgomp
-    .deb. Every library lands beside llama-server: Windows resolves DLLs from
-    the executable's directory, and the Linux builds' RUNPATH is $ORIGIN.
-
-    Backend is a HARDWARE choice, not a target, so each backend is its own
-    optional package and the runtime asks for the one this machine can
-    use. Version is llama.cpp's rolling release tag without the `b`.
-    """
-
-    optional = True
-    on_path = False
-    binary_rel = {"win32": "llama-server.exe", "posix": "llama-server"}
-    flatten = False
-    # --version is llama-server's liveness proof AND the check that the
-    # backend's shared libraries resolve: a CUDA build with no cudart
-    # beside it fails here rather than at first chat.
-    probe_cwd = True
-
-    backend: str = ""
-    # Release-asset infix per target, or absent where upstream ships none.
-    assets: dict[str, str] = {}
-    # Upstream's Linux builds (CPU included) link the system OpenMP runtime,
-    # which minimal hosts (WSL, containers) lack, and a normal install never
-    # touches the system package manager. The $ORIGIN RUNPATH loads this copy
-    # ahead of the host's, so its glibc floor must stay at or below every
-    # engine's. Ubuntu 22.04's needs glibc 2.34, the floor of the x64 CPU and
-    # Vulkan builds, and provides every GOMP version the builds reference. The
-    # release-pocket file stays in the pool until 22.04's EOL; the artifact
-    # mirror serves the pinned bytes after that.
-    _LIBGOMP = {
-        "linux-x64": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-12/libgomp1_12-20220319-1ubuntu1_amd64.deb",
-        "linux-arm64": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/gcc-12/libgomp1_12-20220319-1ubuntu1_arm64.deb",
-    }
-
-    @property
-    def gaps(self) -> dict[str, str]:  # type: ignore[override]
-        return {
-            target: f"llama.cpp publishes no {self.backend} build for {target}"
-            for target in ALL_TARGETS
-            if target not in self.assets
-        }
-
-    def _asset_names(self, version: str, target: str) -> list[str]:
-        ext = "zip" if target.startswith("win32") else "tar.gz"
-        return [f"llama-b{version}-bin-{self.assets[target]}.{ext}"]
-
-    def fetch_urls(self, version: str, target: str) -> list[str]:
-        return [
-            f"https://github.com/ggml-org/llama.cpp/releases/download/b{version}/{asset}"
-            for asset in self._asset_names(version, target)
-        ] + ([self._LIBGOMP[target]] if target in self._LIBGOMP else [])
-
-    def fetch_url(self, version: str, target: str) -> str:
-        return self.fetch_urls(version, target)[0]
-
-    def latest_versions(self, target: str, locked=None) -> list[str]:
-        # Resolve from the llama.app installer bucket (the installer's own
-        # updater pointer + version index — no API token, no rate limit):
-        # the `latest` pointer is the authoritative "next version"; the
-        # bucket tree supplies the full candidate list. Artifacts still
-        # come from the llama.cpp GitHub releases (1:1 tag correspondence).
-        latest = llama_app_latest()
-        if latest is not None:
-            return [latest, *llama_app_bucket_versions()]
-        return llama_app_bucket_versions() or github_release_tags(
-            "ggml-org/llama.cpp", strip_prefix="b"
-        )
-
-    def known_sha256(self, version: str, url: str) -> Optional[str]:
-        """GitHub's release API serves every asset's digest, so pinning a
-        280 MB engine costs one API call instead of the download."""
-        return _github_release_digests("ggml-org/llama.cpp", f"b{version}").get(
-            url.rsplit("/", 1)[-1]
-        )
-
-    def unpack(self, archive: Path, staged: Path, target: str) -> None:
-        if archive.name.endswith(".deb"):
-            unpack_deb(self.name, archive, staged)
-        else:
-            super().unpack(archive, staged, target)
-
-    def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
-        """Some archives nest the binaries under build/bin; hoist them so
-        binary_rel is one path for every target. The libgomp .deb unpacks
-        in its filesystem layout (usr/lib/<triplet>/); only the library
-        itself moves beside llama-server."""
-        server = self.binary(staged, target).name
-        if not (staged / server).is_file():
-            found = sorted(staged.rglob(server))
-            if not found:
-                raise InstallError(self.name, "archive contains no llama-server")
-            merge_tree(found[0].parent, staged)
-        # The pin decides whether the .deb arrives (test_llamacpp_pins); verify()'s --version
-        # probe is what proves the libraries resolve.
-        libs = sorted((staged / "usr" / "lib").glob("*/libgomp.so.1"))
-        if libs:
-            shutil.copyfile(libs[0], staged / "libgomp.so.1")
-            shutil.rmtree(staged / "usr")
-
-
-def _github_release_digests(repo: str, tag: str) -> dict[str, str]:
-    from pm.update import _get_json
-
-    cached = _release_digest_cache.get((repo, tag))
-    if cached is not None:
-        return cached
-    url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
-    try:
-        release = _get_json(url)
-    except Exception:
-        return {}
-    digests = {}
-    for asset in release.get("assets", []):
-        digest = (asset.get("digest") or "").partition("sha256:")[2]
-        if digest:
-            digests[asset["name"]] = digest
-    _release_digest_cache[(repo, tag)] = digests
-    return digests
-
-
-_release_digest_cache: dict[tuple, dict] = {}
-
-
-@register
-class LlamaCppCuda(LlamaCpp):
-    """CUDA 13.4 everywhere upstream builds it: 13.x drivers run any 13.x
-    runtime (minor-version compatibility), and 13.4 is the only line upstream
-    ships for win-arm64. Linux archives first appeared after b10964, and
-    upstream dropped win-cuda-13.3 at the same time.
-
-    The engine archive carries no CUDA libraries (end users have no toolkit),
-    so each target pins a second cudart archive too."""
-
-    name = "llamacpp-cuda"
-    backend = "cuda"
-    assets = {
-        "win32-x64": "win-cuda-13.4-x64",
-        "win32-arm64": "win-cuda-13.4-arm64",
-        "linux-x64": "ubuntu-cuda-13.4-x64",
-        "linux-arm64": "ubuntu-cuda-13.4-arm64",
-    }
-
-    def _asset_names(self, version: str, target: str) -> list[str]:
-        # Upstream names the Windows cudart zip without the build tag and the
-        # Linux one with it.
-        infix = self.assets[target]
-        cudart = (
-            f"cudart-llama-bin-{infix}.zip"
-            if target.startswith("win32")
-            else f"cudart-llama-b{version}-bin-{infix}.tar.gz"
-        )
-        return super()._asset_names(version, target) + [cudart]
-
-    def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
-        """The Linux cudart tarball unpacks into its own top-level dir, but the
-        engine's RUNPATH is $ORIGIN, so its libraries must sit beside
-        llama-server. The Windows zip is flat and needs no hoist."""
-        super().stage(store, staged, version, target)
-        for extra in sorted(staged.glob("cudart-*")):
-            if extra.is_dir():
-                merge_tree(extra, staged)
-                shutil.rmtree(extra)
-
-
-@register
-class LlamaCppVulkan(LlamaCpp):
-    name = "llamacpp-vulkan"
-    backend = "vulkan"
-    assets = {
-        "win32-x64": "win-vulkan-x64",
-        "linux-x64": "ubuntu-vulkan-x64",
-        "linux-arm64": "ubuntu-vulkan-arm64",
-    }
-
-
-@register
-class LlamaCppHip(LlamaCpp):
-    name = "llamacpp-hip"
-    backend = "hip"
-    # Upstream renamed the ROCm archives to 10.0 at b10767 (cff184438e).
-    assets = {
-        "win32-x64": "win-rocm-10.0-x64",
-        "linux-x64": "ubuntu-rocm-10.0-x64",
-    }
-
-
-@register
-class LlamaCppMetal(LlamaCpp):
-    """macOS archives are unified builds with Metal compiled in."""
-
-    name = "llamacpp-metal"
-    backend = "metal"
-    assets = {"darwin-x64": "macos-x64", "darwin-arm64": "macos-arm64"}
-
-
-@register
-class LlamaCppCpu(LlamaCpp):
-    name = "llamacpp-cpu"
-    backend = "cpu"
-    assets = {
-        "win32-x64": "win-cpu-x64",
-        "win32-arm64": "win-cpu-arm64",
-        "linux-x64": "ubuntu-x64",
-        "linux-arm64": "ubuntu-arm64",
-        "darwin-x64": "macos-x64",
-        "darwin-arm64": "macos-arm64",
-    }
 
 
 @register

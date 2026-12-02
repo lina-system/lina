@@ -47,7 +47,7 @@ def upstream(dl_server, monkeypatch):
     return calls, failures
 
 
-@pytest.mark.parametrize("name", ["npm", "node", "uv", "python", "llamacpp-cpu", "ffmpeg"])
+@pytest.mark.parametrize("name", ["npm", "node", "uv", "python", "ffmpeg"])
 def test_resolution_reuses_successful_responses_but_refreshes_next_operation(upstream, monkeypatch, tmp_path, name):
     calls, failures = upstream
     package = get_package(name)
@@ -56,7 +56,6 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / f"profile-{generation}"))
         monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / f"store-{generation}"))
         monkeypatch.setenv("GH_TOKEN", f"github-{generation}")
-        monkeypatch.setenv("HF_TOKEN", f"huggingface-{generation}")
         calls.clear()
         payloads = {}
         expected_targets = targets
@@ -84,11 +83,6 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
                     {"name": "cpython-3.15.0+20990102-aarch64-apple-darwin-install_only.tar.gz"},
                 ],
             }]
-        elif name == "llamacpp-cpu":
-            version = str(100 + generation)
-            locked = "100"
-            payloads["/buckets/ggml-org/install.sh/resolve/latest"] = f"b{version}\n"
-            payloads["/api/buckets/ggml-org/install.sh/tree?limit=1000&offset=0"] = []
         else:
             locked = version = "9.1.2"
             artifacts = {}
@@ -127,12 +121,10 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
         expected[retry_path] += 1
         assert Counter(path for path, _ in calls) == expected
         for path, auth in calls:
-            token = (f"github-{generation}" if path.startswith("/repos/") else
-                     f"huggingface-{generation}" if "ggml-org/install.sh" in path else None)
+            token = f"github-{generation}" if path.startswith("/repos/") else None
             assert auth == (f"Bearer {token}" if token else None)
 
-    # Recovery semantics differ: npm propagates, while llama's optional pointer
-    # falls back and must try again on the next target, not memoize its failure.
+    # A failed request is never memoized: npm propagates it and retries on the next resolution.
     calls.clear()
     failures[retry_path] = [404]
     if name == "npm":
@@ -141,11 +133,6 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
         assert len(calls) == 1
         assert update.resolve_package(package, targets, locked).version == version
         assert Counter(path for path, _ in calls) == {retry_path: 2}
-    elif name == "llamacpp-cpu":
-        fallback = "/repos/ggml-org/llama.cpp/releases?per_page=30&page=1"
-        RangeHandler.payloads[fallback] = json.dumps([{"tag_name": f"b{version}"}]).encode()
-        assert update.resolve_package(package, targets, locked).version == version
-        assert Counter(path for path, _ in calls) == {**expected, fallback: 1}
     elif name == "uv":
         failures.clear()
         endpoint = "https://api.github.com" + retry_path
@@ -171,27 +158,6 @@ def test_resolution_reuses_successful_responses_but_refreshes_next_operation(ups
         for target, urls in decision.artifact_updates.items():
             assert pinned.artifacts(name, target) == [{"url": urls[0], "sha256": hashlib.sha256(body).hexdigest()}]
         assert Counter(path for path, _ in calls) == dict.fromkeys(RangeHandler.payloads, 1)
-
-
-@pytest.mark.parametrize("pointer, tree, expected", [
-    ("b10679\n", [{"path": "b10326/linux"}, {"path": "b10098/win"}, {"path": "b10326/mac"}, {"path": "b9733/mac"}, {"path": "latest/other"}], ["10679", "10326", "10098", "9733"]),
-    (None, [], ["10362", "10217"]),
-    ("malformed", [{"path": "not-a-build"}, {}], ["10362", "10217"]),
-])
-def test_llama_real_index_fallback(upstream, monkeypatch, pointer, tree, expected):
-    calls, _ = upstream
-    monkeypatch.delenv("HF_TOKEN", raising=False)
-    monkeypatch.delenv("GH_TOKEN", raising=False)
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    latest = "/buckets/ggml-org/install.sh/resolve/latest"
-    if pointer is not None:
-        RangeHandler.payloads[latest] = pointer.encode()
-    RangeHandler.payloads["/api/buckets/ggml-org/install.sh/tree?limit=1000&offset=0"] = json.dumps(tree).encode()
-    github = "/repos/ggml-org/llama.cpp/releases?per_page=30&page=1"
-    RangeHandler.payloads[github] = b'[{"tag_name":"b10362"},{"tag_name":"b10217"}]'
-    assert packages.LlamaCppCpu().latest_versions("linux-x64") == expected
-    assert all(auth is None for _, auth in calls)
-    assert any(path == github for path, _ in calls) is (pointer != "b10679\n")
 
 
 def test_pinning_hashes_new_npm_url_once_and_keeps_existing_rows(upstream, tmp_path, monkeypatch):

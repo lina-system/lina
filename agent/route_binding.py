@@ -66,8 +66,6 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent.base_url, agent.api_mode = base_url, api_mode
     # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
     agent._reasoning_echo_flag = bool(entry.get("reasoning_echo", False))
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()
     agent._fallback_activated = True
 
     _rebind_fallback_credential_pool(agent, provider, model)
@@ -94,10 +92,9 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     identity, client, caching flags, compressor, reasoning and prompt identity. Credential pool
     and fallback bookkeeping are the caller's. Raises on failure."""
     from agent.agent_runtime_helpers import (
-        _apply_primary_runtime_fields, _rebuild_primary_client, _restore_runtime_capabilities,
+        _apply_primary_runtime_fields, _rebuild_primary_client,
     )
     _apply_primary_runtime_fields(agent, rt)
-    _restore_runtime_capabilities(agent, rt)
     agent._use_prompt_caching = rt["use_prompt_caching"]
     # An operator cache disable (_cache_disabled) must survive snapshot restoration.
     if getattr(agent, "_cache_disabled", False):

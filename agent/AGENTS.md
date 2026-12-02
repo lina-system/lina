@@ -11,7 +11,7 @@ Construction runs `agent/agent_init.py::init_agent`; a turn is
 taking the session turn lease (`turn_facade_lease.py`). `AIAgent.__init__` takes ~60 parameters
 (credentials, routing, callbacks, session context, budget, credential pool, ...) — read
 `run_agent.py` for the list; the subset you usually touch: `base_url`, `api_key`, `provider`,
-`api_mode` (`"chat_completions" | ...`), `model` (empty → resolved from
+`api_mode` (always `"chat_completions"`), `model` (empty → resolved from
 config/provider later), `max_iterations` (default 500, shared with subagents),
 `enabled_toolsets`/`disabled_toolsets`, `quiet_mode`, `save_trajectories`, `platform`
 (`"cli"`, `"telegram"`, ...), `session_id`, `skip_context_files`, `skip_memory`, `credential_pool`.

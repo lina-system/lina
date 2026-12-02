@@ -343,11 +343,7 @@ def _refresh_credentials_after_401(
 
     if status_code != 401:
         return False
-    if (
-        agent.api_mode == "chat_completions"
-        and agent.provider == "nous"
-        and not _retry.nous_auth_retry_attempted
-    ):
+    if agent.provider == "nous" and not _retry.nous_auth_retry_attempted:
         _retry.nous_auth_retry_attempted = True
         if agent._try_refresh_nous_client_credentials(force=True):
             agent._buffer_vprint("🔐 Nous agent key refreshed after 401. Retrying request...")
@@ -1355,7 +1351,8 @@ def _response_error_fields(response: Any) -> dict[str, Any]:
 def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]:
     """Validate the raw provider response via the transport; ``(response_invalid,
     error_details)``."""
-    if agent._get_transport().validate_response(response):
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    if ChatCompletionsTransport().validate_response(response):
         return False, []
     if response is None:
         return True, ["response is None"]

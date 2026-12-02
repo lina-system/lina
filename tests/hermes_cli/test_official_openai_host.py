@@ -1,8 +1,7 @@
 """Security + parity contract for ``is_official_openai_host``.
 
 One predicate decides "is this endpoint OpenAI's official API surface?"
-for every lane that branches on it: transport mandates
-(``host_mandated_api_mode``), URL auto-detection in the runtime resolver,
+for every lane that branches on it: URL auto-detection in the runtime resolver,
 model-catalog filtering, and live-listing authority. OpenAI's documented
 data-residency hosts (``us.api.openai.com``, ``eu.api.openai.com``, and any
 future ``<region>.api.openai.com``) are the same API surface as the

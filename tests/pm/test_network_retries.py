@@ -89,10 +89,10 @@ def test_install_recovers_from_transient_http_failure(tmp_path, dl_server, monke
     assert not list((tmp_path / "partials").glob("*.ranges"))
 
 
-@pytest.mark.parametrize("reader_name", ["hash", "json", "text", "digests"])
+@pytest.mark.parametrize("reader_name", ["hash", "json", "text"])
 @pytest.mark.parametrize("short_body", [False, True])
 def test_pm_metadata_reads_retry_transient_http_failure(dl_server, monkeypatch, reader_name, short_body):
-    from pm import packages, store, update
+    from pm import store, update
 
     body = b'{"assets": [{"name": "tool.zip", "digest": "sha256:abc123"}]}'
     RangeHandler.payloads["/metadata"] = body
@@ -121,19 +121,6 @@ def test_pm_metadata_reads_retry_transient_http_failure(dl_server, monkeypatch, 
         "json": (lambda: update._get_json(endpoint), {"assets": [{"name": "tool.zip", "digest": "sha256:abc123"}]}),
         "text": (lambda: update._get_text(endpoint), body.decode()),
     }
-    if reader_name == "digests":
-        import urllib.request
-
-        class LocalRelease(urllib.request.HTTPSHandler):
-            def https_open(self, request):
-                assert request.host == "api.github.com"
-                return urllib.request.urlopen(
-                    urllib.request.Request(endpoint, headers=request.headers), timeout=request.timeout,
-                )
-
-        monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(LocalRelease()))
-        monkeypatch.setattr(packages, "_release_digest_cache", {})
-        readers["digests"] = (lambda: packages._github_release_digests("test/repo", "test"), {"tool.zip": "abc123"})
     read, expected = readers[reader_name]
     assert read() == expected
     assert len(requests) == 2

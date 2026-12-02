@@ -29,7 +29,6 @@ class RustPlanState(RustPlanPrompt, RustPlanAccounting):
     _resolved_api_call_timeout = AIAgent._resolved_api_call_timeout
     _apply_user_default_headers = ClientLifecycleMixin._apply_user_default_headers
     _has_stream_consumers = StreamDeliveryMixin._has_stream_consumers
-    _get_transport = VisionMessagePrepMixin._get_transport
     _is_qwen_portal = VisionMessagePrepMixin._is_qwen_portal
     _supports_reasoning_extra_body = ReasoningParamsMixin._supports_reasoning_extra_body
     _reasoning_endpoint_profile = ReasoningParamsMixin._reasoning_endpoint_profile
@@ -109,8 +108,7 @@ def _project_route(state, model, runtime, cfg) -> bool:
     from tui_gateway.rust_turn_plan import _model_environment
 
     provider = runtime.get("provider") or ""
-    if (not model or not runtime.get("base_url") or not _plain_chat_provider(provider)
-            or runtime.get("api_mode") != "chat_completions" or not _fixed_credential(runtime)
+    if (not model or not runtime.get("base_url") or not _plain_chat_provider(provider) or not _fixed_credential(runtime)
             or any(runtime.get(k) for k in ("_fallback_notice", "extra_headers"))):
         return False
     state.provider = provider

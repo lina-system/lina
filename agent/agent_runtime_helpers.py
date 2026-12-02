@@ -1110,8 +1110,6 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     agent.base_url = rt["base_url"]           # setter updates _base_url_lower
     from hermes_cli.providers import is_actual_route
     agent.api_mode = "chat_completions" if is_actual_route(agent.provider, agent.base_url) else rt["api_mode"]
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()
     agent.api_key = rt["api_key"]
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
@@ -1254,15 +1252,6 @@ def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base
     except Exception:
         logger.debug("Reset-aware restore gate failed; falling back to per-turn retry", exc_info=True)
     return False, prefetched_pool, prefetched
-
-
-def _restore_runtime_capabilities(agent, rt: dict[str, Any]) -> None:
-    # ``capabilities`` is the legacy key from the initial capability propagation patch.
-    raw = rt["runtime_capabilities"] if "runtime_capabilities" in rt else rt.get("capabilities")
-    if isinstance(raw, dict):
-        agent.runtime_capabilities = dict(raw)
-    elif "runtime_capabilities" in rt:
-        logger.warning("Ignoring malformed runtime capabilities snapshot")
 
 
 def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched) -> None:
@@ -1949,7 +1938,7 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
 # Pool reload is part of the switch and must be reversible on rollback, hence the pool fields.
 _SWITCH_SNAPSHOT_FIELDS = (
     "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
-    "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
+    "_config_context_length", "_reasoning_echo_flag",
     "_credential_pool", "_credential_pool_entry_id",
 )
 _MISSING = object()
@@ -1973,26 +1962,21 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
             setattr(agent, name, value)
 
 
-def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
-    """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
-    from hermes_cli.providers import determine_api_mode, is_actual_route
-    if not api_mode:
-        api_mode = determine_api_mode(new_provider, base_url, model=new_model)
+def _resolve_switch_destination(agent, new_provider, base_url, old_norm, new_norm):
+    """Resolve ``(api_mode, base_url)`` for the switch target; chat completions is the only transport."""
+    from hermes_cli.providers import is_actual_route
     if not base_url and new_norm == "openai":
         # An omitted URL means the provider's canonical direct endpoint.
         base_url = "https://api.openai.com/v1"
-    # Same-provider switches may omit base_url (e.g. credential refresh); resolve capabilities from
+    # Same-provider switches may omit base_url (e.g. credential refresh); resolve the route from
     # the endpoint the normalization below retains.
     effective_base_url = base_url
     if not effective_base_url and old_norm == new_norm:
         effective_base_url = getattr(agent, "base_url", "")
-    if is_actual_route(new_provider, effective_base_url):
-        api_mode = "chat_completions"
-        if effective_base_url:
-            from hermes_cli.auth import normalize_actual_base_url
-            base_url = normalize_actual_base_url(effective_base_url)
-    destination_capabilities = dict(capabilities) if isinstance(capabilities, dict) else {}
-    return api_mode, base_url, destination_capabilities
+    if is_actual_route(new_provider, effective_base_url) and effective_base_url:
+        from hermes_cli.auth import normalize_actual_base_url
+        base_url = normalize_actual_base_url(effective_base_url)
+    return "chat_completions", base_url
 
 
 def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new_norm) -> None:
@@ -2051,9 +2035,6 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
             "refusing to keep the previous provider's endpoint"
         )
     agent.api_mode = api_mode
-    # New api_mode may need a different transport.
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()
     if api_key:
         agent.api_key = api_key
     # Reload the credential pool on provider change: a pool with a mismatched provider makes
@@ -2175,7 +2156,7 @@ def _persist_switch_billing_route(agent) -> None:
 
 
 def switch_model(
-    agent, new_model, new_provider, api_key='', base_url='', api_mode='', capabilities=None
+    agent, new_model, new_provider, api_key='', base_url='', api_mode=''
 ):
     """Switch the model/provider in-place for a live agent (rebuild clients, caching flags,
     compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
@@ -2191,9 +2172,7 @@ def switch_model(
     # swallowed: the switch itself must still complete.
     old_norm = (old_provider or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
-    api_mode, base_url, destination_capabilities = _resolve_switch_destination(
-        agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
-    )
+    api_mode, base_url = _resolve_switch_destination(agent, new_provider, base_url, old_norm, new_norm)
     snapshot = _snapshot_switch_state(agent)
     try:
         _swap_switch_runtime(
@@ -2225,9 +2204,6 @@ def switch_model(
         logger.debug("switch_model: could not re-resolve reasoning_config: %s", _reasoning_err)
     # Invalidate the cached system prompt so it rebuilds next turn.
     agent._cached_system_prompt = None
-    # Publish the destination capability map only after every runtime setup above has succeeded.
-    # Failed switches must leave the old map intact.
-    agent.runtime_capabilities = destination_capabilities
     # Reset the cross-turn stale-call circuit breaker; otherwise the latched streak keeps
     # short-circuiting the freshly selected healthy provider.
     from agent.chat_completion_helpers import _reset_stale_streak

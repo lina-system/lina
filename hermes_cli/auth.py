@@ -76,7 +76,7 @@ from hermes_cli.auth_constants import (
     DEFAULT_OLLAMA_CLOUD_BASE_URL, DEFAULT_ACTUAL_BASE_URL, DEFAULT_ACTUAL_LOCAL_BASE_URL, STEPFUN_STEP_PLAN_INTL_BASE_URL,
     STEPFUN_STEP_PLAN_CN_BASE_URL, QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     LMSTUDIO_NOAUTH_PLACEHOLDER,
-    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, CODEX_RATE_LIMITED_CODE, AuthError, _nous_err, httpx)
+    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, _nous_err, httpx)
 
 logger = logging.getLogger(__name__)
 
@@ -359,19 +359,8 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
 
 # ── Error formatting (AuthError itself lives in auth_constants) ─────────────────────────────────────
 
-def is_rate_limited_auth_error(error: Exception) -> bool:
-    """True when an :class:`AuthError` is upstream rate-limiting / quota: transient, and
-    re-authenticating cannot fix it, so callers should say "retry later", not ``hermes auth``."""
-    return (isinstance(error, AuthError) and not error.relogin_required
-            and error.code == CODEX_RATE_LIMITED_CODE)
-
-
 def primary_failure_wording(error: Exception) -> tuple[str, str]:
-    """``(log_phrase, user_phrase)`` for a primary-provider failure that triggers the fallback
-    chain. A 429/quota AuthError leaves the credentials valid; labelling it "auth failed" sends
-    operators hunting for an expired token (#117482), so it reads as quota at every surface."""
-    if is_rate_limited_auth_error(error):
-        return "rate-limited (429)", "Primary provider quota exhausted"
+    """``(log_phrase, user_phrase)`` for a primary-provider failure that triggers the fallback chain."""
     return "auth failed", "Primary auth failed"
 
 
@@ -386,8 +375,7 @@ _ENTITLEMENT_ERROR_CODES = frozenset(_GENERIC_ENTITLEMENT_MESSAGES) | {
 
 def format_auth_error(error: Exception) -> str:
     """Map auth failures to concise user-facing guidance."""
-    if not isinstance(error, AuthError) or is_rate_limited_auth_error(error):
-        # Rate-limit / quota errors are not credential problems: never append "re-authenticate".
+    if not isinstance(error, AuthError):
         return str(error)
     if error.relogin_required:
         # Profile-aware: a bare `hermes model` from a named profile re-signs the ROOT store (#114012).

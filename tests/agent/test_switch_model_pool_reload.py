@@ -46,7 +46,6 @@ def _make_agent(current_provider, current_model, current_pool):
         "base_url": f"https://{current_provider}.example/v1",
     }
     agent._config_context_length = None
-    agent._transport_cache = {}
     agent._cached_system_prompt = "cached-system-prompt"
     agent.context_compressor = None
     agent._use_prompt_caching = False

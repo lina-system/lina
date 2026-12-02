@@ -401,13 +401,13 @@ def _reasoning_fields(agent, policy, model, authority=None, override=None):
             else parse_service_tier((effective.get('agent') or {}).get('service_tier'))) or ''
     provider = getattr(view, 'provider', None) if view is not None else route.get('provider')
     base_url = getattr(view, 'base_url', None) if view is not None else route.get('base_url')
-    return effort_fields(config, tier, model, provider, base_url, getattr(view, 'api_mode', None))
+    return effort_fields(config, tier, model, provider, base_url)
 
 
-def effort_fields(config, tier, model, provider, base_url, api_mode=None):
+def effort_fields(config, tier, model, provider, base_url):
     """Session-info ``reasoning_effort`` / ``_wire`` / ``service_tier`` / ``fast`` for one resolved route."""
     from agent.fast_mode import STATIC_TIERS
-    from agent.reasoning_effort import clamp_effort, route_supported_efforts
+    from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort
     from hermes_cli.models import resolve_fast_mode_overrides
     tier = tier or ''
     effort = ''
@@ -415,7 +415,7 @@ def effort_fields(config, tier, model, provider, base_url, api_mode=None):
         effort = 'none' if config.get('enabled') is False else str(config.get('effort') or '')
     wire = ''
     if effort and effort != 'none':
-        wire = str(clamp_effort(effort, route_supported_efforts(provider, model, api_mode)) or '')
+        wire = str(clamp_effort(effort, OPENAI_COMPAT_WIRE_EFFORTS) or '')
     try:
         fast = tier in STATIC_TIERS and resolve_fast_mode_overrides(
             model, provider=provider or None, base_url=base_url or None, tier=tier) is not None

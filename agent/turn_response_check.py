@@ -45,7 +45,8 @@ class ResponseCheckVerdict:
 
 
 def _derive_finish_reason(agent: Any, response: Any) -> str:
-    return agent._get_transport().normalize_response(response).finish_reason
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    return ChatCompletionsTransport().normalize_response(response).finish_reason
 
 
 def check_api_response(

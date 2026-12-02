@@ -31,7 +31,7 @@ from hermes_cli.auth import (
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL
-from hermes_cli.providers import determine_api_mode, is_actual_route
+from hermes_cli.providers import is_actual_route
 from hermes_cli.removed_routes import raise_if_removed
 from utils import base_url_host_matches, base_url_hostname, env_int
 
@@ -105,8 +105,7 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
 
 # ── api_mode detection ─────────────────────────────────────────────────────────────────────
 
-# Hosts that only speak one wire protocol. Mirrors host_mandated_api_mode in hermes_cli/providers.py
-# so the runtime resolver stays in lockstep.
+# Hosts that only speak one wire protocol.
 _HOST_MANDATED_API_MODES = {"api.actual.inc": "chat_completions"}
 
 _VALID_API_MODES = {"chat_completions"}
@@ -121,26 +120,17 @@ def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
 def _parse_api_mode(raw: Any) -> Optional[str]:
     """Validate an api_mode from config (None if invalid). Legacy/alias spellings (``openai``,
     …) are canonicalized first so old configs keep their transport
-    instead of silently falling through to hostname-based detection. A mode with a registered
-    transport (a provider plugin's own dialect) is valid too."""
+    instead of silently falling through to hostname-based detection."""
     normalized = _config_mod._canonical_api_mode(raw).lower() if isinstance(raw, str) else ""
     if not normalized:
         return None
     raise_if_removed(api_mode=normalized)
-    from agent.transports import registered_api_modes
-    return normalized if normalized in _VALID_API_MODES or normalized in registered_api_modes() else None
+    return normalized if normalized in _VALID_API_MODES else None
 
 
 def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:
-    """api_mode when no explicit/persisted mode applies: URL detection (host-mandated wire shapes)
-    first, then the transport the provider overlay declares via ``providers.determine_api_mode``,
-    then ``chat_completions``."""
-    if is_actual_route(provider, base_url):
-        return "chat_completions"
-    detected = _detect_api_mode_for_url(base_url)
-    if detected:
-        return detected
-    return determine_api_mode(provider, base_url, model)
+    """api_mode when no explicit/persisted mode applies: chat completions is the only transport."""
+    return "chat_completions"
 
 
 def _resolve_plain_custom_api_mode(model_cfg: dict[str, Any], base_url: str) -> str:
@@ -179,34 +169,6 @@ def _effective_model(model_cfg: dict[str, Any], target_model: Optional[str]) -> 
     return target_model or model_cfg.get("default") or ""
 
 
-def _per_model_profile(provider: str) -> Any:
-    """The provider's profile when it routes ``api_mode`` per model (``ProviderProfile.api_mode_for_model``)."""
-    from providers import get_provider_profile
-    from providers.base import ProviderProfile
-
-    profile = get_provider_profile(provider) if provider else None
-    if profile is None or type(profile).api_mode_for_model is ProviderProfile.api_mode_for_model:
-        return None
-    return profile
-
-
-def _profile_runtime_api_mode(provider: str, model_cfg: dict[str, Any], api_key: str, *,
-                              target_model: Optional[str] = None) -> str:
-    """api_mode for a provider that routes per model: a persisted mode wins; otherwise the profile
-    decides with the live key."""
-    from agent.provider_route_hooks import model_api_mode
-    profile = _per_model_profile(provider)
-    configured_mode = _configured_api_mode(provider, model_cfg)
-    # Use the model being resolved, not the persisted default (a MoA slot resolves its own model).
-    model_name = str(_effective_model(model_cfg, target_model)).strip()
-    if configured_mode:
-        return configured_mode
-    if profile is None:
-        return "chat_completions"
-    declared = profile.api_mode or "chat_completions"  # the hook's None means "keep the static api_mode"
-    return (model_api_mode(profile, model_name, api_key=api_key) or declared) if model_name else declared
-
-
 def _configured_or_fallback_api_mode(provider: str, model_cfg: dict[str, Any], base_url: str, effective_model: Any, *,
                                      opencode_by_model: bool) -> str:
     """Persisted ``model.api_mode`` when it belongs to this provider, else URL/transport fallback.
@@ -225,8 +187,6 @@ def _configured_or_fallback_api_mode(provider: str, model_cfg: dict[str, Any], b
 def _api_key_provider_api_mode(provider: str, model_cfg: dict[str, Any], api_key: str, base_url: str, effective_model: Any, *,
                                opencode_by_model: bool) -> str:
     """api_mode for a registry ``api_key`` provider (explicit and env/config paths)."""
-    if _per_model_profile(provider) is not None:
-        return _profile_runtime_api_mode(provider, model_cfg, api_key, target_model=effective_model)
     return _configured_or_fallback_api_mode(provider, model_cfg, base_url, effective_model, opencode_by_model=opencode_by_model)
 
 
@@ -434,10 +394,6 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
         return api_mode, base_url or default_url
     if provider == "nous":
         return "chat_completions", (_nous_inference_env_override() or "") or base_url
-    if _per_model_profile(provider) is not None:
-        api_mode = _profile_runtime_api_mode(provider, model_cfg, getattr(entry, "runtime_api_key", ""),
-                                             target_model=effective_model)
-        return api_mode, base_url or PROVIDER_REGISTRY[provider].inference_base_url
     # Missing and registry-default endpoints may use this provider's configured URL.
     # An explicit per-credential endpoint remains authoritative.
     pconfig = PROVIDER_REGISTRY.get(provider)
