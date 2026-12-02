@@ -64,7 +64,8 @@ These rules hold for every skill of the set. A skill text that depends on one of
 - **Writing rules by scope.** `unslop` and `technical-writing` govern the prose that an agent writes. `re0`,
   `debloat`, `dedash` and `dedot` edit a text that exists and keep its voice.
 - **Scripts.** The scripts of a paperthin skill need Node. The scripts of a pstack skill need Node or bun, as each
-  script says. A skill's tests sit beside its scripts and are run by hand.
+  script says. A skill's tests sit beside its scripts and are run by hand. A script is the source's file, except
+  where [TABLE.md](TABLE.md#scripts-that-differ-from-the-source) records a change.
 - **The target is not the set.** A skill that works on a repository's release, install text or list of skills
   means the files of that repository. The set itself has no installer, no update job and no release.
 

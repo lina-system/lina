@@ -363,14 +363,19 @@ const decoded = (s: string) =>
 const MARKER_END = /marker-end="url\([\d+./:=?A-Za-z-]*?#/g;
 const rewritten = (s: string) =>
   /ﬂ°|¶ß/.test(s) || s.replace(MARKER_END, 'marker-end="url(#') !== s;
-const fromSvg = (s: string) =>
-  s
-    .replace(/<\/tspan>\s*<tspan[^>]*>/g, " ")
-    .replace(/<[^>]*>/g, "")
+const fromSvg = (s: string) => {
+  let text = s.replace(/<\/tspan>\s*<tspan[^>]*>/g, " ");
+  let previous: string;
+  do {
+    previous = text;
+    text = text.replace(/<[^>]*>/g, "");
+  } while (text !== previous);
+  return text
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => fromRef(parseInt(h, 16)))
     .replace(/&#(\d+);/g, (_, d) => fromRef(Number(d)))
     .replace(/&(quot|lt|gt|apos|nbsp);/g, (_, n) => NAMED[n])
     .replace(/&amp;/g, "&");
+};
 
 type Node = { text: string; parent: string | null; group: boolean };
 
