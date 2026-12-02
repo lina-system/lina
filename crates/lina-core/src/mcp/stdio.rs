@@ -118,18 +118,22 @@ impl Stdio {
     }
 }
 
-async fn send(stdin: &Mutex<ChildStdin>, message: &Value) -> Result<(), String> {
+/// Writes one line on its own task, so a call dropped by a stop or a timeout never leaves half a frame in the pipe for
+/// the next call to append to.
+async fn send(stdin: &Arc<Mutex<ChildStdin>>, message: &Value) -> Result<(), String> {
     let mut line = message.to_string();
     line.push('\n');
-    let mut stdin = stdin.lock().await;
-    stdin
-        .write_all(line.as_bytes())
-        .await
-        .map_err(|error| format!("could not write to the server: {error}"))?;
-    stdin
-        .flush()
-        .await
-        .map_err(|error| format!("could not write to the server: {error}"))
+    let stdin = Arc::clone(stdin);
+    let written = tokio::spawn(async move {
+        let mut stdin = stdin.lock().await;
+        stdin.write_all(line.as_bytes()).await?;
+        stdin.flush().await
+    });
+    match written.await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(format!("could not write to the server: {error}")),
+        Err(_) => Err("could not write to the server".to_owned()),
+    }
 }
 
 /// A line without its newline; None at the end of the stream. Bytes that are not UTF-8 are replaced, so a stray byte

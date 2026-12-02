@@ -6,7 +6,7 @@
 mod http;
 mod stdio;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,10 +87,13 @@ struct Server {
     transport: Transport,
 }
 
+/// A tool with the name the model calls it by.
+type Named = (String, Listed);
+
 /// The servers that started, shared by every turn.
 #[derive(Default)]
 pub struct Servers {
-    live: Vec<(Arc<Server>, Vec<Listed>)>,
+    live: Vec<(Arc<Server>, Vec<Named>)>,
 }
 
 impl Servers {
@@ -119,16 +122,27 @@ impl Servers {
             }
         }))
         .await;
-        Self {
-            live: started.into_iter().flatten().collect(),
-        }
+        // Named once, in the file's order, so every turn offers the same names.
+        let mut taken = HashSet::new();
+        let live = started
+            .into_iter()
+            .flatten()
+            .map(|(server, listed)| {
+                let named = listed
+                    .into_iter()
+                    .map(|tool| (unique(&mut taken, &server.name, &tool.name), tool))
+                    .collect();
+                (server, named)
+            })
+            .collect();
+        Self { live }
     }
 
     /// Adds the tools of every live server to a turn's table.
     pub fn register(&self, tools: &mut Tools) {
         for (server, listed) in &self.live {
-            for tool in listed {
-                tools.register(tool_name(&server.name, &tool.name), entry(server, tool));
+            for (name, tool) in listed {
+                tools.register(name.clone(), entry(server, tool));
             }
         }
     }
@@ -287,15 +301,31 @@ fn tool_name(server: &str, tool: &str) -> String {
     if name.len() <= MAX_NAME {
         return name;
     }
-    let hash: String = Sha256::digest(name.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hash = hex(&Sha256::digest(name.as_bytes()));
     format!(
         "{}_{}",
         &name[..MAX_NAME - HASH_CHARS - 1],
         &hash[..HASH_CHARS]
     )
+}
+
+/// The tool's name, or, when an earlier tool took it (`get-item` beside `get_item`), a name hashed from the server and
+/// tool as they were listed, so neither replaces the other.
+fn unique(taken: &mut HashSet<String>, server: &str, tool: &str) -> String {
+    let name = tool_name(server, tool);
+    let name = if taken.contains(&name) {
+        let hash = hex(&Sha256::digest(format!("{server}\0{tool}").as_bytes()));
+        let keep = name.len().min(MAX_NAME - HASH_CHARS - 1);
+        format!("{}_{}", &name[..keep], &hash[..HASH_CHARS])
+    } else {
+        name
+    };
+    taken.insert(name.clone());
+    name
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn entry(server: &Arc<Server>, tool: &Listed) -> Entry {
@@ -403,6 +433,18 @@ mod tests {
         assert_eq!(name, tool_name("my-server", &tool));
         assert_ne!(name, tool_name("my-server", &format!("{tool}x")));
         assert_eq!(tool_name("a.b", "c d"), "mcp__a_b__c_d");
+    }
+
+    #[test]
+    fn tools_whose_names_clean_to_the_same_name_keep_distinct_names() {
+        let mut taken = HashSet::new();
+
+        let first = unique(&mut taken, "s", "get-item");
+        let second = unique(&mut taken, "s", "get_item");
+
+        assert_eq!(first, "mcp__s__get_item");
+        assert_ne!(second, first);
+        assert!(second.starts_with("mcp__s__get_item_") && second.len() <= MAX_NAME);
     }
 
     #[test]
