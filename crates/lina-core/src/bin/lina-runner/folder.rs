@@ -76,11 +76,13 @@ impl Drop for Group {
     }
 }
 
-/// git in `dir`, in a process group of its own.
+/// git in `dir`, in a process group of its own. It never asks on the terminal: a credential it lacks fails the
+/// command at once, where a prompt nobody answers would hold the run until its wall time.
 fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .process_group(0)
         .stdin(Stdio::null());
     command
@@ -142,7 +144,7 @@ impl Folder {
     /// Makes work/ ready for the run and writes its brief. A RESULT.md an earlier run left is removed, so a stale memo
     /// is never reported.
     pub async fn prepare(&self, given: &Given) -> Result<Prepared, SetUp> {
-        let continued = self.work.exists();
+        let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
                 fs::create_dir_all(&self.work)?;
@@ -153,6 +155,14 @@ impl Folder {
                     work: self.work.clone(),
                     branch: format!("lina/{}", given.task),
                 };
+                if continued && !checkout.follows(&self.log).await? {
+                    note(
+                        &self.log,
+                        "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
+                    );
+                    fs::remove_dir_all(&self.work)?;
+                    continued = false;
+                }
                 if !continued {
                     // Made beside work/ and renamed into place, so a clone that failed or was cut off is never the
                     // work/ a later run continues in.
@@ -195,7 +205,7 @@ impl Checkout {
         log: &File,
     ) -> Result<(), SetUp> {
         fs::create_dir(into)?;
-        git(into, log, "clone", &["--", repo, "."]).await?;
+        git(into, log, "clone", &["--origin", "origin", "--", repo, "."]).await?;
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         let start = if read(into, &["rev-parse", "--verify", "--quiet", &pushed])
             .await
@@ -214,6 +224,19 @@ impl Checkout {
             .open(info.join("exclude"))?
             .write_all(b"RESULT.md\nout/\n")?;
         Ok(())
+    }
+
+    /// Brings the clone an earlier run left up to origin's branch of the task, which a run on another machine may
+    /// have pushed to since. False when the clone cannot be fast-forwarded there: it holds commits or changes that
+    /// origin's line does not, and every push from it would be refused.
+    async fn follows(&self, log: &File) -> Result<bool, SetUp> {
+        git(&self.work, log, "fetch", &["origin"]).await?;
+        if self.pushed().await.is_none() {
+            return Ok(true);
+        }
+        let pushed = format!("refs/remotes/origin/{}", self.branch);
+        let merged = git(&self.work, log, "merge", &["--ff-only", &pushed]).await;
+        Ok(merged.is_ok())
     }
 
     /// Pushes the branch when it has commits origin does not have. A refused push is logged, and the run goes on.

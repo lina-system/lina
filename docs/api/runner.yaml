@@ -11,8 +11,9 @@ info:
     is removed or never joined is refused. A claim token holds one run while the machine's lease lasts. Each poll
     renews the lease of every claim the runner sends; the core's tick rejects a running run whose lease ran out with
     cause `lost` and queues its task's next attempt for any machine. A report under a claim that does not hold the run
-    changes nothing. `lina-core serve --lease <seconds>` sets the lease, 90 seconds by default. Join, artifacts and
-    inputs are not served yet.
+    changes nothing. `lina-core serve --lease <seconds>` sets the lease, 90 seconds by default. A body that is not the
+    declared JSON, or a run that is not a uuid, is answered 400, 415 or 422 with a plain-text body before the token is
+    read. Join, artifacts and inputs are not served yet.
 servers:
   - url: /api/lina/runner
 paths:
@@ -170,6 +171,7 @@ components:
         memo:
           type: string
           nullable: true
+          description: The text of the run's RESULT.md. `lina-runner` sends its first 64 KiB.
         head:
           type: string
           nullable: true
