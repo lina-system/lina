@@ -48,15 +48,13 @@ def check_runtime_readiness(requested=None, *, resolve=None):
     """ok/error verdict for the runtime a session would be built with.
 
     Without ``requested`` the probe runs the SAME resolver as session creation (the configured
-    model + provider pin, then the configured fallback chain) — a probe that ignores the chain
-    shows onboarding for a backend whose sessions build fine (#111775). ``resolve`` replaces that
-    resolver with the caller's own ``() -> (model, runtime)``. An explicit ``requested`` provider
-    stays a strict single-provider check so onboarding can verify the provider just connected
-    without another provider's fallback masking a failed connection. Both branches report the model.
+    model + provider pin). ``resolve`` replaces that resolver with the caller's own
+    ``() -> (model, runtime)``. An explicit ``requested`` provider checks that provider. Both
+    branches report the model.
     """
     from hermes_cli.auth import has_usable_secret
     from hermes_cli.config import load_config
-    from hermes_cli.runtime_provider import resolve_runtime_provider, resolve_runtime_with_fallback
+    from hermes_cli.runtime_provider import resolve_runtime_provider
 
     config = load_config()
     cfg_model = config.get('model')
@@ -70,11 +68,10 @@ def check_runtime_readiness(requested=None, *, resolve=None):
         model = configured_model
         runtime = resolve_runtime_provider(requested=requested, target_model=configured_model)
     else:
-        runtime, entry = resolve_runtime_with_fallback(config, target_model=configured_model)
-        model = (entry or {}).get('model') or configured_model or runtime.get('model')
+        runtime = resolve_runtime_provider(target_model=configured_model)
+        model = configured_model or runtime.get('model')
     provider = runtime.get('provider') or 'provider'
-    # When the chain only resolves at its tail the runtime stops there; a failure must name the
-    # provider the user pinned, not a tail they never chose (#124939). Auto mode names the route.
+    # A failure names the provider the user pinned (#124939); auto mode names the route.
     pinned = requested or (str(cfg_model.get('provider') or '').strip() if isinstance(cfg_model, dict) else '')
     blamed = pinned or provider
 

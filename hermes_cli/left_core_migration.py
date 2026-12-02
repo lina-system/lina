@@ -240,15 +240,13 @@ def camofox_in_use(home: Path, *, process_env: bool = False) -> bool:
 
 def _route_slots(home: Path) -> list[dict]:
     """Every inference route *home* configures, read with core's own loaders: config.yaml with the managed
-    overlay (``read_yaml_layers``): ``model``, the fallback chain (``get_fallback_chain``: legacy
-    ``fallback_model`` merged), each ``auxiliary.<task>``, ``delegation`` and its fallback chain, every
-    delegation backend route (:func:`_delegation_backend_routes`) and its chain, every MoA preset's reference
+    overlay (``read_yaml_layers``): ``model``, each ``auxiliary.<task>``, ``delegation``, every
+    delegation backend route (:func:`_delegation_backend_routes`), every MoA preset's reference
     models and aggregator (``normalize_moa_config``), the cron-wide ``cron.model_provider``, each cron job's pin
     and the user's own ``providers:`` / ``custom_providers:`` endpoints (``get_compatible_custom_providers``)."""
     from cron.scheduler_preflight import cron_default_provider
     from gateway import config_loader
     from hermes_cli.config_providers import get_compatible_custom_providers
-    from hermes_cli.fallback_config import get_fallback_chain
     from hermes_cli.moa_config import normalize_moa_config
     try:
         cfg = config_loader.read_yaml_layers(home)
@@ -260,15 +258,12 @@ def _route_slots(home: Path) -> list[dict]:
     def block(value) -> dict:
         return value if isinstance(value, dict) else {}
 
-    def with_chain(slot: dict) -> list[dict]:
-        return [slot, *get_fallback_chain({"fallback_providers": slot.get("fallback_providers")})]
     delegation = block(cfg.get("delegation"))
-    slots = [block(cfg.get("model")), *get_fallback_chain(cfg), *map(block, block(cfg.get("auxiliary")).values()),
-             *with_chain(delegation), {"provider": cron_default_provider(cfg)}]
+    slots = [block(cfg.get("model")), *map(block, block(cfg.get("auxiliary")).values()),
+             delegation, {"provider": cron_default_provider(cfg)}]
     for preset in normalize_moa_config(cfg.get("moa"))["presets"].values():
         slots += [*map(block, preset.get("reference_models") or []), block(preset.get("aggregator"))]
-    for route in _delegation_backend_routes(delegation):
-        slots += with_chain(route)
+    slots += _delegation_backend_routes(delegation)
     slots += [{"base_url": entry.get("base_url")} for entry in get_compatible_custom_providers(cfg)]
     import json
     try:

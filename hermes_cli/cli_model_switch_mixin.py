@@ -668,15 +668,11 @@ class CLIModelSwitchMixin:
         self._invalidate(min_interval=0.0)
 
     def _snapshot_model_runtime(self) -> dict:
-        """Capture current CLI and agent model runtime for one-turn restore."""
-        agent = getattr(self, "agent", None)
+        """Capture current CLI model runtime for one-turn restore."""
         # ``reasoning_config`` is a mutable dict: deepcopy it so a later in-place edit cannot alias the snapshot.
         return {
             **_runtime_fields(self),
-            "reasoning_config": copy.deepcopy(getattr(self, "reasoning_config", None)),
-            "agent_primary_runtime": copy.deepcopy(
-                getattr(agent, "_primary_runtime", None)
-            ) if agent is not None else None}
+            "reasoning_config": copy.deepcopy(getattr(self, "reasoning_config", None))}
 
     def _restore_model_runtime_snapshot(self, snapshot: dict | None) -> None:
         """Restore a model runtime captured before a one-turn override."""
@@ -697,16 +693,6 @@ class CLIModelSwitchMixin:
                              else lambda config: setattr(agent, "reasoning_config", config))
         if "reasoning_config" in snapshot:
             restore_reasoning(snapshot["reasoning_config"])
-        primary = snapshot.get("agent_primary_runtime")
-        if primary and hasattr(agent, "_restore_primary_runtime"):
-            try:
-                agent._primary_runtime = copy.deepcopy(primary)
-                agent._fallback_activated = True
-                agent._rate_limited_until = 0
-                if agent._restore_primary_runtime():
-                    return
-            except Exception:
-                logger.debug("CLI one-turn model restore via primary runtime failed", exc_info=True)
         if hasattr(agent, "switch_model"):
             try:
                 # The classic CLI only builds a GatewayAgent (``_init_agent``): its ``once`` / ``restore`` are

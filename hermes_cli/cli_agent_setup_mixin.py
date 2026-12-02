@@ -235,10 +235,6 @@ class CLIAgentSetupMixin:
                 explicit_base_url=self._explicit_base_url, target_model=self.model or None)
         except Exception as exc:
             _primary_exc = exc
-        if _primary_exc is not None:
-            runtime = self._resolve_fallback_runtime(_primary_exc)
-            if runtime is not None:
-                _primary_exc = None
         if runtime is None:
             from hermes_cli.auth import AuthError, is_rate_limited_auth_error
             self._credentials_rate_limited = bool(_primary_exc) and is_rate_limited_auth_error(_primary_exc)
@@ -324,48 +320,6 @@ class CLIAgentSetupMixin:
             _retire_agent(self)
             self._active_agent_route_signature = None
         return True
-
-    def _resolve_fallback_runtime(self, primary_exc):
-        """Primary provider resolution failed: on an AuthError try each fallback entry in
-        order and switch the CLI's requested_provider/model to the first that resolves.
-        None when the error is not auth-related or no fallback resolves."""
-        from cli import _cprint, logger
-        from hermes_cli.auth import AuthError, primary_failure_wording
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        if not isinstance(primary_exc, AuthError):
-            return None
-        _fb_chain = self._fallback_model if isinstance(self._fallback_model, list) else []
-        for _fb in _fb_chain:
-            _fb_provider = (_fb.get("provider") or "").strip().lower()
-            _fb_model = (_fb.get("model") or "").strip()
-            if not _fb_provider or not _fb_model:
-                continue
-            try:
-                from hermes_cli.fallback_config import resolve_entry_api_key
-                # target_model: the fallback entry names the model that will be sent; without it the
-                # ladder keys off config `default` (see _ensure_runtime_credentials, #112600).
-                _fb_kwargs = {"requested": _fb_provider, "target_model": _fb_model}
-                if _fb.get("base_url"):
-                    _fb_kwargs["explicit_base_url"] = _fb["base_url"]
-                _fb_api_key = resolve_entry_api_key(_fb)
-                if _fb_api_key:
-                    _fb_kwargs["explicit_api_key"] = _fb_api_key
-                runtime = resolve_runtime_provider(**_fb_kwargs)
-                _why_log, _why = primary_failure_wording(primary_exc)  # #117482: quota is not auth
-                logger.warning(
-                    "Primary provider %s (%s). Falling through to fallback: %s/%s",
-                    _why_log, primary_exc, _fb_provider, _fb_model)
-                from gateway.warning_notifications import render_notification
-                render_notification(
-                    lambda: _cprint(t("cli.startup.switching_to_fallback", reason=_why, provider=_fb_provider, model=_fb_model)),
-                    platform="cli")
-                self.requested_provider = _fb_provider
-                self.model = _fb_model
-                # reasoning_config follows the swap in _ensure_runtime_credentials (the only caller).
-                return runtime
-            except Exception:
-                continue
-        return None
 
     def _runtime_credentials_ready(self) -> bool:
         """Silently probe whether any inference provider can be resolved.
@@ -667,7 +621,7 @@ class CLIAgentSetupMixin:
                 one_turn_reasoning=(pending_one_turn or {}).get("one_turn_reasoning") if one_turn else None,
                 one_turn_alias=(pending_one_turn or {}).get("one_turn_alias", "") if one_turn else "",
                 reasoning_callback=self._current_reasoning_callback(),
-                fallback_model=self._fallback_model, thinking_callback=self._on_thinking,
+                thinking_callback=self._on_thinking,
                 checkpoints_enabled=self.checkpoints_enabled,
                 checkpoint_max_snapshots=self.checkpoint_max_snapshots,
                 checkpoint_max_total_size_mb=self.checkpoint_max_total_size_mb,

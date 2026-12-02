@@ -11,7 +11,6 @@ import os
 import queue
 import threading
 from datetime import datetime
-from hermes_cli.fallback_config import get_fallback_chain
 from hermes_state_ids import new_session_id
 from pathlib import Path
 from rich.console import Console
@@ -338,7 +337,7 @@ class CLIInitMixin:
         self._explicit_ignore_rules = bool(ignore_rules)
 
     def _init_prompt_and_reasoning(self, reasoning):
-        """Ephemeral system prompt/prefill, reasoning + service tier, OpenRouter routing knobs, fallback chain."""
+        """Ephemeral system prompt/prefill, reasoning + service tier, OpenRouter routing knobs."""
         from cli import CLI_CONFIG, _load_prefill_messages, _parse_reasoning_config, _parse_service_tier_config, _resolve_prefill_messages_file
         # Env var wins, then hermes_cli.personality (single owner of overlay resolution).
         from hermes_cli.personality import available_personalities, resolve_ephemeral_system_prompt
@@ -384,8 +383,6 @@ class CLIInitMixin:
                     self._openrouter_min_coding_score = _f
             except (TypeError, ValueError):
                 pass
-
-        self._fallback_model = get_fallback_chain(CLI_CONFIG)
 
     def _init_runtime_state(self, resume):
         """Session store + all per-run mutable state (queues, overlays, pet/voice/status-bar fields)."""

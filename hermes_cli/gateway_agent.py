@@ -153,9 +153,6 @@ class GatewayAgent:
         self._auto_load_skills_result = None
         self._auto_load_skills_resolved = False
         self._session_db_created = True
-        self._fallback_activated = False
-        self._rate_limited_until = None
-        self._primary_runtime = None
         self._interrupt_requested = False
         self._active_children: list = []
         self._turn_ask_index = None
@@ -575,9 +572,6 @@ class GatewayAgent:
         return None
 
     def close(self, *a, **k):
-        return None
-
-    def _restore_primary_runtime(self, *a, **k):
         return None
 
     def _summarize_api_error(self, exc):
