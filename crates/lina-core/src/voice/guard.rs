@@ -1,24 +1,31 @@
 //! A set and its scores stay outside every repository: a persona, its situations and the answers are private, and a
 //! file inside a checkout can be committed.
 
-use std::path::{self, Path};
+use std::path::{self, Component, Path, PathBuf};
 
 use super::VoiceError;
 
 /// Refuses `folder` when it or one of its ancestors holds an entry named `.git`: a folder, or a file as in a worktree.
-/// The folder is judged made absolute and canonical; one that does not exist yet by its nearest existing ancestor.
+/// The folder is judged where the system would make it: each part that exists is made canonical, so a link is
+/// followed, and a `..` after a part that does not exist yet steps back out of that part.
 pub fn outside_repository(folder: &Path) -> Result<(), VoiceError> {
-    let unreadable = |source| VoiceError::Read {
+    let absolute = path::absolute(folder).map_err(|source| VoiceError::Read {
         path: folder.to_owned(),
         source,
-    };
-    let absolute = path::absolute(folder).map_err(unreadable)?;
-    let existing = absolute
-        .ancestors()
-        .find(|ancestor| ancestor.exists())
-        .unwrap_or(&absolute);
-    let canonical = existing.canonicalize().map_err(unreadable)?;
-    match canonical
+    })?;
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            part => resolved.push(part),
+        }
+        if let Ok(canonical) = resolved.canonicalize() {
+            resolved = canonical;
+        }
+    }
+    match resolved
         .ancestors()
         .find(|ancestor| ancestor.join(".git").symlink_metadata().is_ok())
     {

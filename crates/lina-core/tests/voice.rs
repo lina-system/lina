@@ -435,19 +435,24 @@ fn a_set_folder_or_an_output_folder_inside_a_repository_is_refused() {
     );
     assert!(!scores.exists());
 
-    let scores = repository.join("scores");
-    let refused = voice_check(&outside, &scores, &vars);
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains(&format!(
-            "{} is inside the repository at {}",
-            scores.display(),
-            canonical.display()
-        )),
-        "{stderr}"
-    );
-    assert!(!scores.exists());
+    // The second names the same folder through a part that does not exist yet and `..`.
+    for scores in [
+        repository.join("scores"),
+        root.join("missing/../repository/scores"),
+    ] {
+        let refused = voice_check(&outside, &scores, &vars);
+        assert!(!refused.status.success());
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "{} is inside the repository at {}",
+                scores.display(),
+                canonical.display()
+            )),
+            "{stderr}"
+        );
+        assert!(!repository.join("scores").exists());
+    }
 
     fs::remove_dir_all(root).unwrap();
 }
