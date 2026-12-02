@@ -320,6 +320,8 @@ jobs:
       - name: Run the core's Rust tests
         # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
         # the protected folders search_files leaves out (#1088); its rg is the one setup-pm put on PATH above.
+        # A test stuck on a turn shows within 15 minutes, not at the job's 60 (#1449).
+        timeout-minutes: 15
         run: cargo +1.100.0 test --locked --package lina-core
 
       - name: Run macOS tests
