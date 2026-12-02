@@ -30,7 +30,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
         Reply::Said(
             Vec::new(),
             vec![
-                call("call_write", "write_file", r#"{"path": "Cargo.toml"}"#),
+                call("call_write", "delete_file", r#"{"path": "Cargo.toml"}"#),
                 call("call_read", "read_file", r#"{"path": "Cargo.toml"}"#),
                 call("call_again", "read_file", r#"{ "path":"Cargo.toml" }"#),
             ],
@@ -92,7 +92,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
         })
         .collect();
     let (write, read) = (
-        (&json!("call_write"), &json!("write_file"), &json!("")),
+        (&json!("call_write"), &json!("delete_file"), &json!("")),
         (
             &json!("call_read"),
             &json!("read_file"),
@@ -106,9 +106,14 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
     let offered = sent[0].body["tools"].as_array().unwrap();
-    assert_eq!(offered.len(), 1);
-    assert_eq!(offered[0]["type"], "function");
-    assert_eq!(offered[0]["function"]["name"], "read_file");
+    let names: Vec<&Value> = offered
+        .iter()
+        .map(|tool| {
+            assert_eq!(tool["type"], "function");
+            &tool["function"]["name"]
+        })
+        .collect();
+    assert_eq!(names, ["patch", "read_file", "write_file"]);
     let messages = sent[1].body["messages"].as_array().unwrap();
     let [.., call, _, _] = &messages[..] else {
         panic!("{messages:?}");
@@ -117,7 +122,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
         *call,
         json!({"role": "assistant", "content": "", "tool_calls": [
             {"id": "call_write", "type": "function",
-                "function": {"name": "write_file", "arguments": r#"{"path": "Cargo.toml"}"#}},
+                "function": {"name": "delete_file", "arguments": r#"{"path": "Cargo.toml"}"#}},
             {"id": "call_read", "type": "function",
                 "function": {"name": "read_file", "arguments": r#"{"path": "Cargo.toml"}"#}}]})
     );
@@ -127,7 +132,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
     let refused: Value = serde_json::from_str(&results[0].1).unwrap();
     assert_eq!(
         refused["error"],
-        "Tool 'write_file' does not exist. Available tools: read_file"
+        "Tool 'delete_file' does not exist. Available tools: patch, read_file, write_file"
     );
     let read = &results[1].1;
     assert!(read.contains("second text, after the call row"), "{read}");

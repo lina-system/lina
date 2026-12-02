@@ -8,6 +8,8 @@ mod server;
 mod support;
 
 // The parts load by #[path]: a bare `mod x;` would load tests/x.rs, also a test binary of its own.
+#[path = "talk/patch.rs"]
+mod patch;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]
@@ -18,6 +20,8 @@ mod round;
 mod stop;
 #[path = "talk/turn.rs"]
 mod turn;
+#[path = "talk/write_file.rs"]
+mod write_file;
 
 use std::fs;
 use std::path::{Path, PathBuf};
