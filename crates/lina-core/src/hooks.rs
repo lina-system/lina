@@ -2,9 +2,11 @@
 //! The core never asks the person: a hook is kept only when `hooks_auto_accept` is on or the allowlist approves its
 //! event and command, and safe mode keeps none. A hook is sent one JSON object on stdin and may answer one on stdout,
 //! read by the reply rules of the Python tree's shell hooks. It is held by its own timeout and by nothing else, and one
-//! that fails is logged and passed over, unless it is a pre_tool_call guard that fails closed.
+//! that fails is logged and passed over, unless it is a pre_tool_call guard that fails closed. The webhook targets of
+//! the same file are sent each event they name, without the turn waiting for them.
 
 mod run;
+mod webhook;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -18,6 +20,7 @@ use uuid::Uuid;
 use crate::model::Call;
 use crate::store::AgentId;
 use run::Ran;
+use webhook::Webhooks;
 
 /// The allowlist the Python tree writes when the person approves a hook: `{"approvals": [{"event", "command"}]}`.
 const ALLOWLIST: &str = "shell-hooks-allowlist.json";
@@ -193,26 +196,37 @@ pub struct At<'a> {
     pub workdir: Option<&'a Path>,
 }
 
-/// The hooks of the home, read once when the core starts.
+/// The hooks and webhook targets of the home, read once when the core starts.
 pub struct Hooks {
     /// The LINA home, which a hook is told as LINA_HOME.
     home: PathBuf,
     /// In the file's order.
     hooks: Vec<Hook>,
+    /// None when no target is configured.
+    webhooks: Option<Webhooks>,
 }
 
 impl Hooks {
-    /// The hooks of `home` the person consented to; none in safe mode, which reads no file.
+    /// The hooks of `home` the person consented to and its webhook targets, whose worker starts here; none in safe
+    /// mode, which reads no file.
     pub fn read(home: &Path, safe_mode: bool) -> Self {
-        let hooks = if safe_mode {
+        let file = if safe_mode {
             eprintln!("lina-core: safe mode is on: no hook runs and no webhook is sent");
-            Vec::new()
+            None
         } else {
-            consented(home)
+            object(&home.join("hooks.json"), "no hooks")
         };
+        let outbound = file
+            .as_ref()
+            .and_then(|file| file.get("hooks"))
+            .and_then(|hooks| hooks.get("outbound"));
         Self {
             home: home.to_owned(),
-            hooks,
+            hooks: file
+                .as_ref()
+                .map(|file| consented(home, file))
+                .unwrap_or_default(),
+            webhooks: outbound.and_then(Webhooks::start),
         }
     }
 
@@ -322,14 +336,22 @@ impl Hooks {
         fired.told.into_iter().next()
     }
 
-    /// Whether a hook runs at `event` for a call of `tool`, so firing an event nobody listens for builds nothing.
+    /// Whether a hook runs or a webhook is sent at `event` for a call of `tool`, so firing an event nobody listens for
+    /// builds nothing.
     fn fires(&self, event: Event, tool: Option<&str>) -> bool {
-        self.hooks.iter().any(|hook| hook.runs(event, tool))
+        self.hooks.iter().any(|hook| hook.runs(event, tool)) || self.wanted(event, tool).is_some()
     }
 
-    /// Runs each hook of `event` for `tool` in the file's order, each sent the payload of the tool input at hand: a hook
-    /// that modifies it changes what the next is sent. The first that blocks ends the event's hooks with its message;
-    /// else what the hooks left.
+    /// The webhooks when a target is sent `event` for a call of `tool`.
+    fn wanted(&self, event: Event, tool: Option<&str>) -> Option<&Webhooks> {
+        self.webhooks
+            .as_ref()
+            .filter(|webhooks| webhooks.wants(event, tool))
+    }
+
+    /// Queues the event's webhook deliveries with the payload it was fired with, then runs each hook of `event` for
+    /// `tool` in the file's order, each sent the payload of the tool input at hand: a hook that modifies it changes what
+    /// the next is sent. The first that blocks ends the event's hooks with its message; else what the hooks left.
     async fn fire(
         &self,
         event: Event,
@@ -344,16 +366,22 @@ impl Hooks {
             .map(Path::to_path_buf)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
-        for hook in self.hooks.iter().filter(|hook| hook.runs(event, tool)) {
-            let payload = json!({
+        let payload = |input: &Value| {
+            json!({
                 "hook_event_name": event.name(),
                 "tool_name": tool,
-                "tool_input": input.is_object().then_some(&input),
+                "tool_input": input.is_object().then_some(input),
                 "session_id": at.conversation.to_string(),
                 "cwd": cwd.to_string_lossy(),
                 "agent": at.agent.as_str(),
                 "extra": &extra,
-            });
+            })
+        };
+        if let Some(webhooks) = self.wanted(event, tool) {
+            webhooks.send(event, tool, &payload(&input));
+        }
+        for hook in self.hooks.iter().filter(|hook| hook.runs(event, tool)) {
+            let payload = payload(&input);
             let ran = run::run(
                 &hook.command,
                 hook.timeout,
@@ -386,10 +414,7 @@ struct Fired {
 }
 
 /// The hooks of the home's hooks.json that `hooks_auto_accept` or the allowlist consents to; each other one is logged.
-fn consented(home: &Path) -> Vec<Hook> {
-    let Some(file) = object(&home.join("hooks.json"), "no hooks") else {
-        return Vec::new();
-    };
+fn consented(home: &Path, file: &Map<String, Value>) -> Vec<Hook> {
     let hooks = configured(file.get("hooks"));
     let accept = file.get("hooks_auto_accept") == Some(&Value::Bool(true));
     if hooks.is_empty() || accept {

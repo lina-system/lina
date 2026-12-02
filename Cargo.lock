@@ -1136,6 +1136,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hkdf",
+ "hmac",
  "jsonschema",
  "libc",
  "lina-core",
