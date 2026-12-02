@@ -1,0 +1,109 @@
+//! Steers: the messages the person sends while a turn of their conversation runs. One waits here, in memory and not
+//! stored, until the running turn takes it at its next step boundary, right before a model call, as one user row of
+//! that turn; so every call before it has its result and each request only appends. When no step is left, the first
+//! that waits opens the conversation's next turn (crate::serve::talk).
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::broadcast;
+use tokio::sync::mpsc::UnboundedSender;
+use uuid::Uuid;
+
+use crate::frames::Frame;
+use crate::store::AgentId;
+use crate::turn::{FIRST_MESSAGE, Opener, Services, Turn, opening, send, stored};
+
+/// A message that waits for a step of its conversation's turn.
+pub struct Steer {
+    pub agent: AgentId,
+    /// The run id of its stream, and the id of the turn it opens when no turn takes it. Its row is stored under the
+    /// uid of that turn's opening message (crate::turn::opening), the one its `talk.started` names.
+    pub id: Uuid,
+    pub words: String,
+    pub frames: UnboundedSender<Frame>,
+    /// Subscribed when it arrived, so a turn it opens hears a stop sent since.
+    pub stops: broadcast::Receiver<AgentId>,
+}
+
+/// The steers of each conversation, in arrival order. The lock is never held across an await.
+#[derive(Default)]
+pub struct Steers {
+    waiting: Mutex<HashMap<Uuid, VecDeque<Steer>>>,
+}
+
+impl Steers {
+    pub fn push(&self, conversation: Uuid, steer: Steer) {
+        self.waiting()
+            .entry(conversation)
+            .or_default()
+            .push_back(steer);
+    }
+
+    pub fn waits(&self, conversation: Uuid) -> bool {
+        self.waiting().contains_key(&conversation)
+    }
+
+    /// The first steer of the conversation, for its task when no turn is left to take it.
+    pub fn pop(&self, conversation: Uuid) -> Option<Steer> {
+        let mut waiting = self.waiting();
+        let queue = waiting.get_mut(&conversation)?;
+        let steer = queue.pop_front();
+        if queue.is_empty() {
+            waiting.remove(&conversation);
+        }
+        steer
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, HashMap<Uuid, VecDeque<Steer>>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Stores the steers that wait for the turn's conversation as user rows of the turn, in one transaction, each with the
+/// first line of an owner's message. A steer leaves the inbox only once its row is committed, so a store error fails the
+/// turn and the steers still wait, for the next turn. Each taken steer's stream then ends with a lone `done`.
+pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<(), String> {
+    // Only the conversation's own task takes or pops its steers, so the ones read here are still first after the commit.
+    let taken: Vec<(String, String)> = match services.steers.waiting().get(&turn.conversation) {
+        Some(queue) => queue
+            .iter()
+            .map(|steer| (opening(&steer.agent, steer.id), steer.words.clone()))
+            .collect(),
+        None => return Ok(()),
+    };
+    let conversation = turn.conversation.to_string();
+    let opener = Opener::Owner;
+    services
+        .store
+        .scoped(&turn.agent, async |transaction| {
+            for (message, words) in &taken {
+                transaction
+                    .execute(
+                        FIRST_MESSAGE,
+                        &[
+                            message,
+                            &turn.agent.as_str(),
+                            &conversation,
+                            &turn.id,
+                            &timezone,
+                            &opener.label(),
+                            &opener.speaker(),
+                            words,
+                        ],
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(stored)?;
+    for _ in &taken {
+        let steer = services
+            .steers
+            .pop(turn.conversation)
+            .expect("only the conversation's task takes its steers");
+        send(&steer.frames, Frame::Done);
+    }
+    Ok(())
+}
