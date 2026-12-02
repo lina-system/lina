@@ -314,7 +314,7 @@ async fn answer_todo(
     if let (Kind::Approval, Answer::Option(APPROVE)) = (key.kind, answer) {
         app.services
             .questions
-            .grant(key.conversation, key.content_version);
+            .grant(key.conversation, key.content_version, raised.what);
     }
     if let Some(turn) = turn {
         // An answer has no client to read the turn's frames.

@@ -5,7 +5,7 @@
 
 pub mod todo;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -82,9 +82,9 @@ pub struct Questions {
     pending: Mutex<Vec<(String, Waiting)>>,
     /// The longest a question waits for its answer.
     limit: Duration,
-    /// Each approval the person gave on its to-do, by conversation and content version, until the call it was asked
-    /// for starts.
-    granted: Mutex<HashSet<(Uuid, String)>>,
+    /// Each approval the person gave on its to-do, by conversation and content version, with the summary they approved,
+    /// until the call it was asked for starts.
+    granted: Mutex<HashMap<(Uuid, String), String>>,
 }
 
 /// Withdraws its question when its wait ends or is dropped, so a stopped turn leaves nothing listed and a late answer
@@ -112,7 +112,8 @@ impl Questions {
     }
 
     /// Asks the person whether the call may run and waits for their answer; None when the limit ran out first. A call
-    /// the person approved on its to-do is approved without asking again.
+    /// the person approved on its to-do is approved without asking again while its summary is the one they saw: a
+    /// summary may say what the call finds, as a write says create or overwrite.
     pub async fn approval(
         &self,
         turn: &Turn,
@@ -123,10 +124,12 @@ impl Questions {
         frames: &UnboundedSender<Frame>,
     ) -> Option<Verdict> {
         let content_version = todo::content_version(name, arguments);
+        let action_summary = redact::file_content(summary, true);
         // Not used up here: the round may still skip the call.
         if self
             .granted()
-            .contains(&(turn.conversation, content_version.clone()))
+            .get(&(turn.conversation, content_version.clone()))
+            == Some(&action_summary)
         {
             return Some(Verdict::Approved);
         }
@@ -134,7 +137,7 @@ impl Questions {
             agent: turn.agent.as_str().to_owned(),
             request_id: Uuid::new_v4().simple().to_string(),
             target: redact::file_content(target, true),
-            action_summary: redact::file_content(summary, true),
+            action_summary,
             content_version,
             expires_at: self.expiry(),
             state: "pending",
@@ -184,9 +187,10 @@ impl Questions {
     }
 
     /// Lets the call of the conversation with this content version run once without asking: the person approved it on
-    /// its to-do. This process's memory, as the questions; after a restart the call asks again.
-    pub fn grant(&self, conversation: Uuid, content_version: String) {
-        self.granted().insert((conversation, content_version));
+    /// its to-do, which showed `summary`. This process's memory, as the questions; after a restart the call asks again.
+    pub fn grant(&self, conversation: Uuid, content_version: String, summary: String) {
+        self.granted()
+            .insert((conversation, content_version), summary);
     }
 
     /// Uses up the approval given on the to-do of this call, as the call starts. A call its round skipped keeps it,
@@ -314,7 +318,7 @@ impl Questions {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn granted(&self) -> MutexGuard<'_, HashSet<(Uuid, String)>> {
+    fn granted(&self) -> MutexGuard<'_, HashMap<(Uuid, String), String>> {
         self.granted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
