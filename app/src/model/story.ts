@@ -47,7 +47,7 @@ export function story(item: Item, items: readonly Item[]): Story {
     if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [todo.title, todo.todo.answer].join(SEP) });
     else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: todo.title });
   }
-  if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? STATE_WORD.done : W.notDone });
+  if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? [STATE_WORD.done, item.line].filter(Boolean).join(SEP) : W.notDone });
   history.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
 
   return { why: whyOf(item), follows: followed(item, items), check, history };

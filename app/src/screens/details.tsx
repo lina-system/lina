@@ -386,6 +386,8 @@ function TodoBody({ detail }: { detail: ItemDetail }) {
       </Header>
       <StoryBoxes id={detail.id} />
       <ItemDecision key={detail.id} detail={detail} />
+      {/* A task's reports, as its card page shows them (lina-app#50): a task opened from the chat keeps them. */}
+      {WORK_ONLY ? null : <CardReports id={detail.id} />}
       {!WORK_ONLY && cards.length ? (
         <Box title={W.runs}>
           <ul class="rows" aria-label={W.cards}>

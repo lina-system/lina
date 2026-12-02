@@ -598,7 +598,7 @@ export class Store {
     for (const [key, entry] of this.entries) {
       if (entry.status !== "failed") continue;
       // A route with an id is a detail, except the settings' history and the final rows, whose ids are what they were read for.
-      failed.push(key.startsWith("settingsHistory:") ? "settingsHistory" : key.startsWith("items:") ? "items" : key.includes(":") ? "detail" : key);
+      failed.push(key.startsWith("settingsHistory:") ? "settingsHistory" : key.startsWith("items:final") ? "items" : key.includes(":") ? "detail" : key);
     }
     return {
       record,

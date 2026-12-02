@@ -109,7 +109,8 @@ type Json<T> = T extends { responses: { 200: { content: { "application/json": in
 export type Routes = {
   /**
    * The work record's rows. The route's id selects the filter: no id is every open row, `final` (or `final:<limit>`, see
-   * finalItems) the done and dropped rows, newest first.
+   * finalItems) the done and dropped rows, newest first, `conversation:<id>` every row of one conversation (see
+   * conversationItems).
    */
   items: Json<WorkPaths["/work/items"]["get"]>;
   item: Json<WorkPaths["/work/items/{id}"]["get"]>;
@@ -138,6 +139,11 @@ export const FINAL_LIMIT = 50;
 /** The `items` route id for the final rows, `limit` at most. */
 export function finalItems(limit: number = FINAL_LIMIT): string {
   return `final:${limit}`;
+}
+
+/** The `items` route id for every row of one conversation, in any state: an item's own goal, tasks and to-dos. */
+export function conversationItems(id: string): string {
+  return `conversation:${id}`;
 }
 
 /** The items' own address: GET lists them, POST adds one (NewItem, answers 201 Item). */
@@ -221,8 +227,9 @@ export function routePath(name: RouteName, id?: string): string {
   switch (name) {
     case "items": {
       if (id === undefined) return ITEMS_PATH;
-      const [filter, limit] = id.split(":");
-      return filter === "final" ? `${ITEMS_PATH}?final=true&limit=${encodeURIComponent(limit ?? String(FINAL_LIMIT))}` : ITEMS_PATH;
+      const [filter, value] = id.split(":");
+      if (filter === "conversation") return `${ITEMS_PATH}?conversation=${encodeURIComponent(value)}`;
+      return filter === "final" ? `${ITEMS_PATH}?final=true&limit=${encodeURIComponent(value ?? String(FINAL_LIMIT))}` : ITEMS_PATH;
     }
     case "item":
       return `${ITEMS_PATH}/${enc}`;
