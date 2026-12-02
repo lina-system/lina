@@ -197,8 +197,8 @@ def _cfg_section(config: dict, key: str) -> dict:
 
 
 def _is_configurable(ts_key: str) -> bool:
-    """True when the toolset has provider options or simple env-var requirements to prompt for."""
-    return bool(TOOL_CATEGORIES.get(ts_key) or TOOLSET_ENV_REQUIREMENTS.get(ts_key))
+    """True when the toolset has provider options, or is vision with its own backend picker."""
+    return bool(TOOL_CATEGORIES.get(ts_key)) or ts_key == "vision"
 
 
 def _toolset_label(ts_key: str) -> str:
@@ -207,7 +207,7 @@ def _toolset_label(ts_key: str) -> str:
 
 
 # --- Tool Categories: toolset key -> provider options shown when newly enabled. Toolsets not in this map
-# either need no config or use the TOOLSET_ENV_REQUIREMENTS fallback.
+# need no config, except vision (`_configure_vision_backend`).
 def _key(key: str, prompt: str, url: str = "", **extra) -> dict:
     """One ``env_vars`` entry for a provider row (key order matters for the GUI JSON)."""
     return {"key": key, "prompt": prompt, **extra, **({"url": url} if url else {})}
@@ -333,11 +333,6 @@ TOOL_CATEGORIES = {
         ],
     },
 }
-
-# Env-var fallback for toolsets NOT in TOOL_CATEGORIES. `vision` is only a presence marker (reconfigure menu +
-# "[no API key]" suffix): setup runs `_configure_vision_backend()` and `_toolset_has_keys("vision")` uses
-# `resolve_vision_provider_client()` — never forcing OpenRouter.
-TOOLSET_ENV_REQUIREMENTS = {"vision": [("OPENROUTER_API_KEY", "https://openrouter.ai/keys")]}
 
 # --- Platform / Toolset Helpers ---
 _PLATFORM_ENABLE_ENV_VARS = (
@@ -818,7 +813,7 @@ def _toolset_has_keys(
     cat = TOOL_CATEGORIES.get(ts_key)
     if cat:
         return any(_provider_env_ready(p) for p in _visible_providers(cat, config, force_fresh=force_fresh, features=features))
-    return all(get_env_value(var) for var, _ in TOOLSET_ENV_REQUIREMENTS.get(ts_key, []))
+    return True
 
 
 def _prompt_choice(question: str, choices: list, default: int = 0) -> int:

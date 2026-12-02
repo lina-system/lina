@@ -361,7 +361,7 @@ def opencode_provider_family(provider_id: Optional[str]) -> Optional[str]:
     Returns ``"opencode-zen"`` or ``"opencode-go"`` for the built-in providers AND for custom providers
     whose name extends a family slug (e.g. ``opencode-go-bridge`` pointing at
     ``https://opencode.ai/zen/go/v1``, issue #85589). Matching is case-insensitive. Custom family providers
-    need the same per-model api_mode routing and /v1 base-url normalization as the built-ins — this
+    need the same /v1 base-url normalization as the built-ins — this
     predicate is the single owner of that family-membership question; do not re-implement it inline.
     """
     raw = str(provider_id or "").strip().lower()
@@ -383,12 +383,6 @@ def normalize_opencode_model_id(provider_id: Optional[str], model_id: Optional[s
         if current.lower().startswith(prefix.lower()):
             return current[len(prefix):]
     return current
-
-
-def opencode_model_api_mode(provider_id: Optional[str], model_id: Optional[str]) -> str:
-    """API mode for an OpenCode Zen / Go model: every model Hermes still routes there is served
-    on /v1/chat/completions."""
-    return "chat_completions"
 
 
 # Relay path per OpenCode family on opencode.ai hosts.

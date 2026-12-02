@@ -64,7 +64,6 @@ def test_openai_client_rebuild_failure_rolls_back_to_original_state():
                 new_provider="openai",
                 api_key="openai-key-new",
                 base_url="https://api.openai.com/v1",
-                api_mode="chat_completions",
             )
 
     # Core invariant: agent state is unchanged from before the call

@@ -277,11 +277,10 @@ def test_a_changed_fallback_secret_removes_that_fallback(tmp_path, monkeypatch, 
     config). A changed fallback secret now removes that fallback; no credential is substituted."""
     from hermes_cli.auth import AuthError
     from tests.fakes.fake_llm_provider import FakeLLMServer
-    for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv('MAGPIE_API_KEY', raising=False)
     monkeypatch.setenv('BACKUP_PROBE_KEY', 'sk-original-fallback')
     with FakeLLMServer() as primary, FakeLLMServer() as backup:
-        cfg = {'model': {'provider': 'anthropic', 'default': 'primary-model', 'base_url': primary.base_url},
+        cfg = {'model': {'provider': 'magpie', 'default': 'primary-model', 'base_url': primary.base_url},
                'providers': {'box': {'base_url': backup.base_url, 'api_key': 'sk-different-account'}},
                'fallback_providers': [{'provider': 'custom:box', 'model': 'backup-model'}]}
         if form == 'literal':

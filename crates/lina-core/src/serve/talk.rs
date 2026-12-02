@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use super::{App, Refusal};
 use crate::frames::{Delivery, Envelope, Frame};
+use crate::references::{self, Scope, TooLarge};
 use crate::steer::Steer;
 use crate::store::AgentId;
 use crate::tick;
@@ -30,6 +31,8 @@ use crate::turn::{self, Admission, History, Turn};
 const MAX_CHARS: usize = 4000;
 /// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
+/// The images of one message, as data URLs, together; the Python tree capped one data URL at 20 MB of base64.
+const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// The stops a turn may fall behind while it waits; one owner sends them by hand.
 pub(super) const STOPS: usize = 16;
@@ -43,6 +46,9 @@ struct TalkRequest {
     /// Queue the message behind the running turn instead of steering it.
     #[serde(default)]
     after_this: bool,
+    /// The images sent with the message, as data URLs.
+    #[serde(default)]
+    images: Vec<String>,
 }
 
 /// A turn that waits, with the channel of its response's frames and the stops it hears.
@@ -52,7 +58,12 @@ pub(super) type Queues = HashMap<Uuid, VecDeque<Waiting>>;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/agents/{agent}/talk", post(talk).get(history))
+        .route(
+            "/agents/{agent}/talk",
+            post(talk)
+                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES + MAX_IMAGE_BYTES))
+                .get(history),
+        )
         .route("/agents/{agent}/talk/stop", post(stop))
 }
 
@@ -68,13 +79,34 @@ fn too_long() -> Refusal {
     )
 }
 
+fn too_large() -> Refusal {
+    Refusal::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "image_too_large",
+        format!(
+            "the images are larger than {} MiB together",
+            MAX_IMAGE_BYTES / 1024 / 1024
+        ),
+    )
+}
+
+fn references_too_large(TooLarge { limit }: TooLarge) -> Refusal {
+    Refusal::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "references_too_large",
+        format!(
+            "the references in the message hold more than half of the model's context window, {limit} tokens"
+        ),
+    )
+}
+
 async fn talk(
     State(app): State<Arc<App>>,
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    // The limit admits every message the contract allows, so a body over it is refused as too long.
-    let body = body.map_err(|_| too_long())?;
+    // The limit admits every message the contract allows with the largest images, so only images make a body over it.
+    let body = body.map_err(|_| too_large())?;
     let Json(request) = Json::<TalkRequest>::from_bytes(&body).unwrap_or_default();
     let message = request.message.unwrap_or_default();
     let words = message.trim();
@@ -84,8 +116,13 @@ async fn talk(
     if message.chars().count() > MAX_CHARS {
         return Err(too_long());
     }
+    if request.images.iter().map(String::len).sum::<usize>() > MAX_IMAGE_BYTES {
+        return Err(too_large());
+    }
+    let agent = AgentId::new(agent);
+    let words = expand(&app, &agent, words).await?;
     let (receiver, envelope) =
-        enqueue(&app, AgentId::new(agent), words, request.after_this).await?;
+        enqueue(&app, agent, &words, request.images, request.after_this).await?;
     let events = stream::unfold(
         (receiver, envelope),
         |(mut receiver, mut envelope)| async move {
@@ -104,6 +141,26 @@ async fn talk(
         .into_response())
 }
 
+/// The words with their references expanded (crate::references), before any lock is taken, since a fetch may be slow.
+/// Words without a reference make no store call.
+async fn expand(app: &App, agent: &AgentId, words: &str) -> Result<String, Refusal> {
+    if references::parse(words).is_empty() {
+        return Ok(words.to_owned());
+    }
+    let (workdir, window) = turn::workspace(&app.services.store, agent)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(|| Refusal::unknown_agent(agent))?;
+    let scope = Scope {
+        home: &app.services.home,
+        workdir,
+        window,
+    };
+    references::expand(words, &scope)
+        .await
+        .map_err(references_too_large)
+}
+
 /// Tells every turn of the agent, running or waiting, to stop, and answers at once: it takes no lock and makes no store
 /// call, so a stalled round, store or stream reader cannot delay it. Each turn ends itself when it hears the stop; with
 /// none, nothing changes.
@@ -114,12 +171,14 @@ async fn stop(State(app): State<Arc<App>>, Path(agent): Path<String>) -> StatusC
 
 /// Settles a message: it answers the question open in its conversation, steers the turn that runs there, or is
 /// admitted as a turn and queued behind the earlier turns of its conversation, starting the conversation's task when it
-/// has none; 'after this' only queues. The lock is held from before the admission to the push, so a queue's order is
-/// `seq` order and a steer is pushed only while the task lives that takes it.
+/// has none; 'after this' only queues. An answer is words alone, so a message with images never answers. The lock is
+/// held from before the admission to the push, so a queue's order is `seq` order and a steer is pushed only while the
+/// task lives that takes it.
 async fn enqueue(
     app: &Arc<App>,
     agent: AgentId,
     words: &str,
+    images: Vec<String>,
     after_this: bool,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
     // First, so the turn hears a stop sent once its request began.
@@ -137,7 +196,7 @@ async fn enqueue(
         delivery,
     };
     let (frames, receiver) = mpsc::unbounded_channel();
-    if !after_this && app.services.questions.say(conversation, words) {
+    if !after_this && images.is_empty() && app.services.questions.say(conversation, words) {
         // The answer is the call's result, not a message, so the stream names no message and no turn.
         turn::send(&frames, started(None, Some(Delivery::Answered)));
         turn::send(&frames, Frame::Done);
@@ -150,6 +209,7 @@ async fn enqueue(
             agent: agent.clone(),
             id: Uuid::new_v4(),
             words: words.to_owned(),
+            images,
             frames,
             stops,
         };
@@ -163,7 +223,7 @@ async fn enqueue(
         return Ok((receiver, envelope));
     }
     let id = Uuid::new_v4();
-    let turn = match turn::admit(&app.services.store, &agent, id, words)
+    let turn = match turn::admit(&app.services.store, &agent, id, words, &images)
         .await
         .map_err(Refusal::store)?
     {
@@ -234,7 +294,14 @@ async fn work(app: Arc<App>, conversation: Uuid) {
 /// Admits the turn a steer opens, under the id its stream named. One that cannot open a turn ends its stream with
 /// the error.
 async fn open(app: &App, steer: Steer) -> Option<Waiting> {
-    let admitted = turn::admit(&app.services.store, &steer.agent, steer.id, &steer.words).await;
+    let admitted = turn::admit(
+        &app.services.store,
+        &steer.agent,
+        steer.id,
+        &steer.words,
+        &steer.images,
+    )
+    .await;
     let message = match admitted {
         Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
         Ok(Admission::UnknownAgent) => format!("no agent {}", steer.agent.as_str()),

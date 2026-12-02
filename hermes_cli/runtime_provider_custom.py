@@ -12,6 +12,7 @@ import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug
+from hermes_cli.removed_routes import raise_if_removed
 from agent.secret_scope import get_secret_str
 from utils import base_url_hostname
 
@@ -168,8 +169,7 @@ def _lift_extra_headers(entry: dict[str, Any], result: dict[str, Any]) -> None:
         result["extra_headers"] = extra_headers
 
 
-def _lift_common_custom_fields(entry: dict[str, Any], result: dict[str, Any], *, provider_key: str, key_env: str,
-                               api_mode: Optional[str]) -> None:
+def _lift_common_custom_fields(entry: dict[str, Any], result: dict[str, Any], *, provider_key: str, key_env: str) -> None:
     """Copy the optional fields shared by ``providers:`` and legacy ``custom_providers:`` entries."""
     if key_env:
         result["key_env"] = key_env
@@ -179,9 +179,6 @@ def _lift_common_custom_fields(entry: dict[str, Any], result: dict[str, Any], *,
     if isinstance(extra_body, dict):
         result["extra_body"] = dict(extra_body)
     _lift_extra_headers(entry, result)
-    if api_mode:
-        result["api_mode"] = api_mode
-
     _lift_model_capabilities(entry, None, result)
 
 
@@ -210,7 +207,6 @@ def _match_new_style_provider(
 ) -> Optional[tuple[dict[str, Any], Any]]:
     """Scan ``providers:`` (new-style, keyed) for ``requested_norm``; ``(entry, config key)``."""
     from hermes_cli.config import is_provider_enabled
-    rp = _rp()
     for ep_name, entry in providers.items():
         # ``providers.<name>.enabled: false`` entries stay in config but are invisible here.
         if not isinstance(entry, dict) or not is_provider_enabled(entry):
@@ -231,11 +227,8 @@ def _match_new_style_provider(
         if key_cmd:
             result["key_cmd"] = key_cmd
         # v12 migration writes ``transport``; hand-edited configs may still use ``api_mode``.
-        # Accept both or migrated configs silently downgrade to chat_completions.
-        _lift_common_custom_fields(
-            entry, result, provider_key=_clean(ep_name), key_env=key_env,
-            api_mode=rp._parse_api_mode(entry.get("api_mode") or entry.get("transport")),
-        )
+        raise_if_removed(api_mode=entry.get("api_mode") or entry.get("transport"))
+        _lift_common_custom_fields(entry, result, provider_key=_clean(ep_name), key_env=key_env)
         return result, ep_name
     return None
 
@@ -253,8 +246,8 @@ def _match_legacy_custom_provider(requested_norm: str, custom_providers) -> Opti
         model_name = _clean(entry.get("model", ""))
         if model_name:
             result["model"] = model_name
-        _lift_common_custom_fields(entry, result, provider_key=provider_key, key_env=_clean(entry.get("key_env", "")),
-                                   api_mode=_rp()._parse_api_mode(entry.get("api_mode")))
+        raise_if_removed(api_mode=entry.get("api_mode"))
+        _lift_common_custom_fields(entry, result, provider_key=provider_key, key_env=_clean(entry.get("key_env", "")))
         return result, entry
     return None
 
@@ -571,10 +564,9 @@ def _apply_custom_provider_extras(custom_provider: dict[str, Any], target_model:
         result["request_overrides"] = {**(result.get("request_overrides") or {}), **request_overrides}
 
 
-def _custom_runtime(rp, base_url: str, api_key: Any, api_mode: Optional[str], **extra: Any) -> dict[str, Any]:
-    """``custom`` runtime dict with URL-detected api_mode fallback and the no-auth placeholder."""
-    return rp._runtime("custom", api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
-                       api_key or "no-key-required", **extra)
+def _custom_runtime(rp, base_url: str, api_key: Any, **extra: Any) -> dict[str, Any]:
+    """``custom`` runtime dict with the no-auth placeholder."""
+    return rp._runtime("custom", base_url, api_key or "no-key-required", **extra)
 
 
 # Aliases for direct REST APIs not modeled in PROVIDER_REGISTRY, so ``provider: openai`` (aux slots,
@@ -614,15 +606,11 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     candidates = [(explicit_api_key or "").strip(), _model_cfg_key_env_for(rp._get_model_config(), base_url),
                   *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
     api_key = next((c for c in candidates if rp.has_usable_secret(c)), "") or entry_key
-    return _custom_runtime(rp, base_url, api_key, None, source="direct-alias", requested_provider=requested_provider)
+    return _custom_runtime(rp, base_url, api_key, source="direct-alias", requested_provider=requested_provider)
 
 
 def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optional[str]:
     """OpenCode family by provider name, else by opencode.ai host (``/zen/go`` => opencode-go)."""
-    # Custom providers in the OpenCode family (name extends opencode-go/zen, or base_url hosted on
-    # opencode.ai) serve models behind different API surfaces per model — a static api_mode fails for
-    # /v1/messages-only models like Claude (#85589). Re-derive api_mode from the effective model and
-    # normalize the /v1 suffix, exactly like the built-in opencode-zen/go paths do.
     from hermes_cli.models import opencode_provider_family
     family = opencode_provider_family(requested_provider)
     if family is not None:
@@ -667,18 +655,13 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
         _entry_credential(rp, custom_provider, str(custom_provider.get("name", requested_provider) or "custom"))
         or next((c for c in ([] if entry_declares_credential(custom_provider)
                              else rp._host_gated_env_key_candidates(base_url, ollama=False)) if rp.has_usable_secret(c)), ""))
-    result = _custom_runtime(rp, base_url, api_key, custom_provider.get("api_mode"),
-                             source=f"custom_provider:{custom_provider.get('name', requested_provider)}",
+    result = _custom_runtime(rp, base_url, api_key, source=f"custom_provider:{custom_provider.get('name', requested_provider)}",
                              requested_provider=requested_provider)
     _apply_custom_provider_extras(custom_provider, target_model, result)
-    # OpenCode-family custom providers (opencode-go/zen names, or opencode.ai hosts) serve models
-    # on different API surfaces — a static api_mode fails for /v1/messages-only models. Re-derive
-    # api_mode from the model and normalize /v1 like the built-in paths.
+    # OpenCode-family custom providers (opencode-go/zen names, or opencode.ai hosts) get the /v1
+    # normalization of the built-in paths.
     family = _opencode_family_for_custom(requested_provider, base_url)
-    if family is not None and not custom_provider.get("api_mode"):
-        from hermes_cli.models import normalize_opencode_base_url, opencode_model_api_mode
-        effective_model = str(target_model or custom_provider.get("model") or rp._get_model_config().get("default") or "").strip()
-        if effective_model:
-            result["api_mode"] = opencode_model_api_mode(family, effective_model)
-        result["base_url"] = normalize_opencode_base_url(family, result["api_mode"], result["base_url"])
+    if family is not None:
+        from hermes_cli.models import normalize_opencode_base_url
+        result["base_url"] = normalize_opencode_base_url(family, "chat_completions", result["base_url"])
     return result

@@ -3,7 +3,7 @@
 same name. ``providers.anthropic: {stale_timeout_seconds: 600}`` is the documented way to tune a
 built-in's per-call timeout (agent/turn_recovery.py, agent/thinking_timeout_guidance.py); it is not
 a custom-endpoint definition and must fall through to the built-in instead of resolving to an empty
-``openai_chat``/``api_key`` stub that routes it through the generic custom-endpoint ``/models`` probe.
+``api_key`` stub that routes it through the generic custom-endpoint ``/models`` probe.
 """
 
 from hermes_cli.providers import resolve_user_provider
