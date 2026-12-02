@@ -45,7 +45,7 @@ fn entry(agent: AgentId, store: Store) -> Entry {
         }),
         budget: Some(100_000),
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _, _| {
+        body: Box::new(move |args, _, _, _| {
             let (agent, store) = (agent.clone(), store.clone());
             Box::pin(async move { search(&store, &agent, &args).await })
         }),

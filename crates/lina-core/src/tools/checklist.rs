@@ -83,7 +83,7 @@ fn entry(list: Checklist) -> Entry {
         }),
         budget: None,
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _, _| {
+        body: Box::new(move |args, _, _, _| {
             let list = list.clone();
             Box::pin(async move { list.call(&args).await })
         }),
