@@ -34,6 +34,8 @@ mod telegram;
 mod terminal;
 #[path = "talk/turn.rs"]
 mod turn;
+#[path = "talk/web.rs"]
+mod web;
 
 use std::fs;
 use std::path::{Path, PathBuf};
