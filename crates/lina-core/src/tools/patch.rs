@@ -301,6 +301,9 @@ fn v4a_plan(
                         move_to.as_deref().unwrap_or_default()
                     )),
                     Some(to) => {
+                        // The destination is written as a new file, so it is told the mode it moves with. A source
+                        // made by this patch has none, and the destination keeps its own.
+                        files[to].0.mode = files[at].0.mode.or(files[to].0.mode);
                         files[at].1 = None;
                         files[to].1 = Some(updated);
                     }
@@ -320,4 +323,55 @@ fn v4a_plan(
         files,
         note: json!({}),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_moved_file_keeps_its_mode() {
+        let root =
+            std::env::temp_dir().join(format!("lina-core-patch-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("a.sh");
+        fs::write(&source, "echo one\n").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).unwrap();
+        let text = "*** Begin Patch\n*** Update File: a.sh\n*** Move to: b.sh\n@@\n-echo one\n+echo two\n*** End Patch";
+        let result = v4a_plan(text, Some(&root), &root.join("home"))
+            .unwrap()
+            .apply();
+        assert_eq!(result["success"], true, "{result}");
+        let moved = root.join("b.sh");
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "echo two\n");
+        assert_eq!(
+            fs::metadata(&moved).unwrap().permissions().mode() & 0o7777,
+            0o750
+        );
+        assert!(!source.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_moved_onto_a_deleted_one_keeps_the_deleted_ones_mode() {
+        let root =
+            std::env::temp_dir().join(format!("lina-core-patch-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let kept = root.join("s");
+        fs::write(&kept, "k\n").unwrap();
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+        let text = "*** Begin Patch\n*** Delete File: s\n*** Add File: n\n+k2\n*** Move File: n -> s\n*** End Patch";
+        let result = v4a_plan(text, Some(&root), &root.join("home"))
+            .unwrap()
+            .apply();
+        assert_eq!(result["success"], true, "{result}");
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "k2\n");
+        assert_eq!(
+            fs::metadata(&kept).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 }
