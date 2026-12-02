@@ -47,8 +47,8 @@ the count. The count is the core's memory: a restart sets it to zero. A rejected
 
 ## What a server asks during a call
 
-A request the server sends while one of its tools runs is answered by that call. The call's `timeout` starts again
-after each answer, so the time the person takes does not count.
+A request the server sends while one of its tools runs is answered by that call. The call's `timeout` is extended
+by the time each answer took, so the time the person takes does not count; the time the server takes always does.
 
 - `elicitation/create` with a form puts one clarify question to the person for each property of `requestedSchema`,
   in the schema's order: the server's `message`, then the property's `title` or name and its `description`. An `enum`

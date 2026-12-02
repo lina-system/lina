@@ -29,8 +29,8 @@ pub struct Http {
     next: AtomicU64,
     /// Set when the server says its tool list changed.
     changed: Arc<AtomicBool>,
-    /// The stored sign-in, for a server with `auth: "oauth"`; boxed, as most servers have none.
-    oauth: Option<Box<OAuth>>,
+    /// The stored sign-in, for a server with `auth: "oauth"`; shared with a refresh that outlives its request.
+    oauth: Option<Arc<OAuth>>,
 }
 
 fn show(error: reqwest::Error) -> String {
@@ -60,7 +60,7 @@ impl Http {
             version: Mutex::new(None),
             next: AtomicU64::new(1),
             changed,
-            oauth: oauth.map(Box::new),
+            oauth: oauth.map(Arc::new),
         })
     }
 
