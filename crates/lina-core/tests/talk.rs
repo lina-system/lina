@@ -20,6 +20,8 @@ mod round;
 mod search_files;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/telegram.rs"]
+mod telegram;
 #[path = "talk/turn.rs"]
 mod turn;
 
