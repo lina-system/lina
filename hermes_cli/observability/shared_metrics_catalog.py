@@ -93,25 +93,6 @@ def provider_names() -> frozenset[str]:
 
 
 @functools.cache
-def user_named_model_providers() -> frozenset[str]:
-    """Providers whose model ids the user names: custom endpoints and loopback servers."""
-    from urllib.parse import urlparse
-
-    from hermes_cli import auth, models, providers
-    from hermes_cli.auth import PROVIDER_REGISTRY
-
-    hosts = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
-    loopback = {
-        name for name, config in PROVIDER_REGISTRY.items()
-        if urlparse(str(getattr(config, "inference_base_url", "") or "")).hostname in hosts
-    }
-    # Alias spellings (``lm-studio``) pass provider_metric_name as shipped names, so they must collapse too.
-    tables = (providers.ALIASES, getattr(auth, "_PROVIDER_ALIASES", {}), getattr(models, "_PROVIDER_ALIASES", {}))
-    aliases = {alias for table in tables for alias, canon in table.items() if canon in loopback}
-    return frozenset(loopback | aliases | {CUSTOM})
-
-
-@functools.cache
 def custom_provider_aliases() -> frozenset[str]:
     """Provider ids Hermes routes through the generic ``custom`` provider (``vllm``, ``local``):
     shipped names, but the server and its model ids are the user's own."""
@@ -217,12 +198,12 @@ def provider_metric_name(raw: object) -> str:
 
 
 def model_metric_name(raw: object, provider: str, *, max_length: int) -> str:
-    """The model id for a shipped remote provider; ``custom`` when the user names it (custom
-    endpoint, loopback server, Azure deployment), the provider is unknown (nothing proves the id is
-    public), or it looks like a filesystem path or URL."""
+    """The model id for a shipped provider; ``custom`` when the user names it (custom endpoint,
+    Azure deployment), the provider is unknown (nothing proves the id is public), or it looks like a
+    filesystem path or URL."""
     from .shared_metrics_contract import _metric_identifier
 
-    if provider in _safe(user_named_model_providers):
+    if provider == CUSTOM:
         return CUSTOM
     model = _metric_identifier(raw, max_length=max_length)
     if model == "unknown":

@@ -163,10 +163,6 @@ def _slot_is_local(slot: Any) -> bool:
         return True
     if _is_local_endpoint(_sub(slot, "base_url")):
         return True
-    from .shared_metrics_catalog import CUSTOM, _safe as catalog_safe, user_named_model_providers
-
-    if provider in catalog_safe(user_named_model_providers) - {CUSTOM}:
-        return True
     return provider not in _INHERITS_MAIN and _is_local_endpoint(_custom_base_url(provider))
 
 
