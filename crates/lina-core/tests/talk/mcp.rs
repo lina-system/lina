@@ -79,7 +79,7 @@ async fn gone(pid: &str) {
 }
 
 /// Posts to the stop path.
-async fn stop(core: &Core, agent: &str) -> reqwest::Response {
+pub(super) async fn stop(core: &Core, agent: &str) -> reqwest::Response {
     client()
         .post(format!("{}/{agent}/talk/stop", core.agents))
         .header("x-hermes-session-token", TOKEN)
