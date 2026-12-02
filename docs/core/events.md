@@ -15,6 +15,8 @@ last `seq`, and the stream goes on from there. After that a socket gets a batch 
 most every 300 ms, and an empty batch at its cursor after 3 s with nothing to send.
 
 The core appends one event to `memory.events` (migration `0037_core_events.sql`) in the transaction that ends a turn
-as `complete` or `failed`, or as `interrupted` by a stop: `{source: "talk", kind: "message", id: <agent>}`. It serves talk changes only. The table
+as `complete` or `failed`, or as `interrupted` by a stop: `{source: "talk", kind: "message", id: <agent>}`. A
+settings write appends `{source: "settings", kind: "revised" | "rolled_back", id: "r<rev>"}` in the transaction of
+the new revision, and none when it changes nothing ([settings.md](settings.md)). The table
 has no `agent_id`, because the owner's app reads every agent's changes; `lina_app` can read and add rows but not
 change or remove them.
