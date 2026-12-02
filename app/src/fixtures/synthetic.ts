@@ -59,6 +59,11 @@ export interface SceneOptions {
    * more than one page of the final rows (lina-app#295).
    */
   readonly manyFinished?: boolean;
+  /**
+   * The to-do list's rows for browser QA (`&todos=list`, lina-app#295): a to-do of the person's own due today and one with
+   * no date, and a goal before its plan. The source adds each open goal's and to-do's card to its agent's chat.
+   */
+  readonly todoList?: boolean;
 }
 
 export const MANY_FINISHED = 60;
@@ -244,6 +249,14 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   if (options.manyTodos) {
     const topics = ["연말 행사 촬영 장소와 소품 목록을 정리하고 담당자 확인", "계약서 검토", "사진 고르기", "월간 정산 자료 모으기", "회의 일정 잡기"];
     waits.push(...Array.from({ length: 50 }, (_, index) => waitRow({ id: `T${100 + index}`, owner: agentId(index % 3), title: `${topics[index % topics.length]} ${index + 1}`, since: now - DAY })));
+  }
+
+  if (options.todoList) {
+    goals.push(goalRow({ id: "G6", owner: agentId(2), title: "팀 회고 준비", state: "not_started", since: now - 3 * HOUR, direction: "회고 날짜와 안건이 정해짐" }));
+    waits.push(
+      waitRow({ id: "T14", owner: agentId(0), title: "회의실 예약하기", since: now - DAY - 2 * HOUR, due: day(now, 0) }),
+      waitRow({ id: "T15", owner: agentId(1), title: "명함 새로 주문하기", since: now - 2 * DAY }),
+    );
   }
 
   const rows: Item[] = [...goals, ...tasks.filter((task) => !(options.noRunning && task.state === "running")), ...waits];

@@ -55,21 +55,22 @@ test("the finished rows are read page by page, and a change keeps every page rea
 test("the to-do entry opens one list: a quick-add row, the person's to-dos under today, this week and later, and the agents' goals under each agent", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 11, 2, 12));
-  const view = await open("#/todos", new SyntheticSource());
+  const view = await open("#/todos", new SyntheticSource({ todoList: true }));
   const list = view.getByTestId("screen-todos");
   expect(within(list).getByTestId("todo-quick-add").querySelector("input[type=text]")).not.toBeNull();
   expect([...list.querySelectorAll("[data-testid^=todo-group-]")].map((group) => group.getAttribute("data-testid"))).toEqual(["todo-group-today", "todo-group-week", "todo-group-later"]);
   const ids = (group: string) => [...within(list).getByTestId(group).querySelectorAll("[data-testid=todo-row]")].map((row) => row.getAttribute("data-id"));
-  // With no date, the to-dos an agent waits on (a goal's, a task's, a question) stand under today.
-  expect(ids("todo-group-today").sort()).toEqual(["G3-ask", "T12", "T2", "k-102-ask"]);
+  // With no date, the to-dos an agent waits on (a goal's, a task's, a question) stand under today; the person's own
+  // stand under later, after the dated ones.
+  expect(ids("todo-group-today")).toEqual(["T14", "T2", "G3-ask", "T12", "k-102-ask"]);
   expect(ids("todo-group-week")).toEqual(["T3"]);
-  expect(ids("todo-group-later")).toEqual(["T9"]);
+  expect(ids("todo-group-later")).toEqual(["T9", "T15"]);
   const agents = within(list)
     .getAllByTestId("todo-agent")
     .map((section) => [section.getAttribute("data-agent"), [...section.querySelectorAll("[data-testid=goal-row]")].map((row) => row.getAttribute("data-id"))]);
   expect(agents).toEqual([
     ["ag-1", ["G1"]],
     ["ag-2", ["G2", "G5"]],
-    ["ag-3", ["G3"]],
+    ["ag-3", ["G3", "G6"]],
   ]);
 });
