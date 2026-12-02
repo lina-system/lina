@@ -177,7 +177,7 @@ def _complete_login(request: Request, provider: str, session: Session, *, broker
     if broker_state:
         return _finish_native_login(
             request, broker_state=broker_state, session=session, provider=provider), True
-    landing = _validate_post_login_target(next_raw) or "/"
+    landing = _validate_post_login_target(next_raw) or "/app/"  # the app is the only page served
     return _externalize_post_login_target(landing, _prefix(request)), False
 
 

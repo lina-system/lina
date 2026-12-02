@@ -72,7 +72,6 @@ def test_detached_rust_turn_keeps_running_past_orphan_grace(
     monkeypatch.setenv("LINA_STORE_DSN", PROCESS_STORE.app_dsn())
     monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 3.0)
     monkeypatch.setattr(server, "_WS_ORPHAN_ACTIVITY_STALE_S", 12.0)
-    monkeypatch.setattr(web_server, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
     home = Path(get_hermes_home())
     monkeypatch.setattr(server, "_hermes_home", str(home))
     after_disconnect, finish_stream = Event(), Event()

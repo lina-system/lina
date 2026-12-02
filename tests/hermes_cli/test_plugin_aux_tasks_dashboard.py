@@ -26,7 +26,6 @@ from hermes_cli.web_server_config import (
     _stale_aux_pins,
 )
 from hermes_cli.web_server_profiles import _profile_scope
-from hermes_cli.web_routers.models import get_auxiliary_models
 
 
 def _write_plugin(bundled: Path, name: str, register_call: str) -> None:
@@ -71,37 +70,15 @@ def two_profile_homes(tmp_path, monkeypatch):
     plugins_mod._reset_plugin_managers_for_tests()
 
 
-def _rows(profile):
-    return {row["task"]: row for row in get_auxiliary_models(profile=profile)["tasks"]}
-
-
 def _resolved_model(profile):
     with _profile_scope(profile):
         return _get_auxiliary_task_config("side_task").get("model")
-
-
-def test_listing_is_per_profile_and_carries_inheritance(two_profile_homes):
-    listing = get_auxiliary_models(profile=None)["tasks"]
-    # Built-ins first, in their fixed order and pre-existing shape; plugin rows appended.
-    assert [row["task"] for row in listing][: len(_AUX_TASK_SLOTS)] == list(_AUX_TASK_SLOTS)
-    assert "label" not in listing[0] and "plugin" not in listing[0]
-
-    rows_a, rows_b = _rows(None), _rows("b")
-    assert "alpha_task" in rows_a and "alpha_task" not in rows_b
-    side_a, side_b = rows_a["side_task"], rows_b["side_task"]
-    assert (side_a["label"], side_a["hint"], side_a["plugin"]) == ("Side model", "side model for side", "side")
-    assert side_a["inherit_from"] == "compression" and rows_a["alpha_task"]["inherit_from"] is None
-    # Unpinned: own provider stays "auto"; ``effective`` is the base slot of THAT profile.
-    assert side_a["provider"] == "auto"
-    assert side_a["effective"] == {"provider": "openrouter", "model": "vendor/model-a", "base_url": ""}
-    assert side_b["effective"]["model"] == "vendor/model-b"
 
 
 def test_pin_persists_per_profile_and_is_honored_by_resolution(two_profile_homes):
     home_a, _home_b = two_profile_homes
     with _profile_scope("b"):
         _apply_model_assignment_sync("auxiliary", "nous", "hermes-4", "side_task", "", "")
-    assert _rows("b")["side_task"]["provider"] == "nous"
     assert "side_task" not in (home_a / "config.yaml").read_text()
     assert (_resolved_model("b"), _resolved_model(None)) == ("hermes-4", "vendor/model-a")
 
@@ -151,5 +128,3 @@ def test_plugin_discovery_failure_leaves_builtins_working(two_profile_homes, mon
     # Patch where production reads: the resolver imports the name from hermes_cli.plugins at call time.
     monkeypatch.setattr(plugins_mod, "get_plugin_auxiliary_tasks", _boom)
     assert _aux_task_slots() == _AUX_TASK_SLOTS
-    tasks = [row["task"] for row in get_auxiliary_models(profile=None)["tasks"]]
-    assert tasks == list(_AUX_TASK_SLOTS)

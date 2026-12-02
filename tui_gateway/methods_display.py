@@ -2,7 +2,7 @@
 
 ``display.status`` reports runtime + lease; ``display.start`` / ``display.stop`` manage the Xvnc/Xfce
 process; ``display.observe`` mints a single-use ticket the renderer redeems on ``/api/display/ws``
-(``hermes_cli.web_routers.display``) to stream raw RFB; ``display.lease.acquire`` / ``release`` are
+to stream raw RFB; ``display.lease.acquire`` / ``release`` are
 Take over / Hand back. ``display.install`` runs the distro package install on the gateway host: sudo
 privilege is asked for through the masked ``display.install.sudo`` server→client request (same ``_ask``
 bridge as the terminal tool's sudo prompt), stdout streams as ``display.install.log`` and the run ends with
