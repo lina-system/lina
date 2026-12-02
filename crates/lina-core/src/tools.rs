@@ -21,7 +21,7 @@ use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub use terminal::Shells;
+pub use terminal::{Shells, end_terminals};
 
 use crate::ask::Question;
 use crate::turn::{Services, Turn};

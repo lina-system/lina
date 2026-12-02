@@ -1,22 +1,26 @@
-//! terminal: a command run by bash on this machine, in the foreground. Each conversation keeps its shell's folder and
-//! exported variables from one command to the next; a stop, or the round's limit, ends the command's whole group.
+//! terminal: a command run by bash on this machine, in the foreground, for short work. Each conversation keeps its
+//! shell's folder and exported variables from one command to the next. The call's end, however it comes, ends the
+//! command's whole group, and the shell writes only to its conversation's scratch folder.
 
 mod danger;
 mod env;
 mod group;
 mod output;
+mod sandbox;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use rustix::process::Pid;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
@@ -46,6 +50,24 @@ const STATE_CAP: usize = 4 << 20;
 /// The longest preview line, in characters.
 const PREVIEW: usize = 120;
 
+/// What the model reads when a write outside the scratch folder was refused, or is put to the person.
+const HAND_OFF: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
+
+/// The process group of every command that runs, or whose group the call still ends. Process-wide, as the groups are
+/// this process's children whichever core state started them.
+static GROUPS: LazyLock<Mutex<HashSet<Pid>>> = LazyLock::new(Mutex::default);
+
+/// Ends the group of every command that runs, each with the grace and kill of a stop, together. It blocks; the core
+/// calls it as it shuts down.
+pub fn end_terminals() {
+    let groups: Vec<Pid> = lock(&GROUPS).iter().copied().collect();
+    thread::scope(|scope| {
+        for group in groups {
+            scope.spawn(move || group::end_group(group));
+        }
+    });
+}
+
 /// Where a conversation's shell stands between two commands.
 #[derive(Clone)]
 struct Shell {
@@ -70,17 +92,28 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         .clone()
         .or_else(std::env::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
+    let scratch = needs
+        .services
+        .home
+        .join("scratch")
+        .join(needs.conversation.to_string());
     tools.register(
         "terminal",
-        entry(needs.services.shells.clone(), needs.conversation, start),
+        entry(
+            needs.services.shells.clone(),
+            needs.conversation,
+            start,
+            scratch,
+        ),
     );
 }
 
 /// terminal in the table: a command may touch anything, so it never runs beside another call, and a stop after it
 /// started stores that its outcome is unknown.
-fn entry(shells: Shells, conversation: Uuid, start: PathBuf) -> Entry {
+fn entry(shells: Shells, conversation: Uuid, start: PathBuf, scratch: PathBuf) -> Entry {
+    let asked = scratch.clone();
     Entry {
-        description: "Run a shell command with bash on this machine. The working directory and exported variables carry from one call to the next in this conversation, so cd or export once rather than before every command. Use read_file to read files. A command runs in the foreground and is ended at the time limit, so do not start servers, watchers or other long work here. Large output is cut to its head and its tail. A command that could do damage is shown to the person first and runs only once they approve it.".into(),
+        description: "Run a shell command with bash on this machine. The working directory and exported variables carry from one call to the next in this conversation, so cd or export once rather than before every command. Use read_file to read files. A command runs in the foreground, is ended at the time limit, and ends with everything it started, so do not start servers, watchers or other long work here. A command may write only in $TMPDIR, this conversation's scratch folder; work that changes anything else, builds or installs needs a run: hand it to a goal. Large output is cut to its head and its tail. A command that could do damage is shown to the person first and runs only once they approve it.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -94,9 +127,9 @@ fn entry(shells: Shells, conversation: Uuid, start: PathBuf) -> Entry {
             writes: true,
         }),
         budget: Some(100_000),
-        ask: Box::new(|args| {
+        ask: Box::new(move |args| {
             let command = args["command"].as_str()?;
-            match danger::verdict(command) {
+            match verdict(command, &asked) {
                 Verdict::Asks(why) => Some(Question::Approval {
                     target: command.to_owned(),
                     summary: why.to_owned(),
@@ -105,9 +138,20 @@ fn entry(shells: Shells, conversation: Uuid, start: PathBuf) -> Entry {
             }
         }),
         body: Box::new(move |args, _, sofar| {
-            let (shells, start) = (shells.clone(), start.clone());
-            Box::pin(async move { run(args, shells, conversation, start, sofar).await })
+            let (shells, start, scratch) = (shells.clone(), start.clone(), scratch.clone());
+            Box::pin(async move { run(args, shells, conversation, start, scratch, sofar).await })
         }),
+    }
+}
+
+/// The guards' verdict. Without Landlock the operating system holds no write back, so a command whose text writes
+/// outside `scratch`, builds or installs is put to the person.
+fn verdict(command: &str, scratch: &Path) -> Verdict {
+    match danger::verdict(command) {
+        Verdict::Runs if !sandbox::available() && danger::leaves_scratch(command, scratch) => {
+            Verdict::Asks(HAND_OFF)
+        }
+        verdict => verdict,
     }
 }
 
@@ -126,6 +170,7 @@ async fn run(
     shells: Shells,
     conversation: Uuid,
     start: PathBuf,
+    scratch: PathBuf,
     sofar: Sofar,
 ) -> Value {
     let Some(command) = args["command"].as_str() else {
@@ -147,16 +192,34 @@ async fn run(
     if !shell.cwd.is_dir() {
         shell.cwd = start;
     }
-    let child = Command::new(&*BASH)
-        .args(["-c", WRAPPER, "bash", command])
+    let ruleset = match fs::create_dir_all(&scratch).and_then(|()| sandbox::ruleset(&scratch)) {
+        Ok(ruleset) => ruleset,
+        Err(error) => {
+            return json!({"error": format!("terminal could not prepare its scratch folder: {error}")});
+        }
+    };
+    let mut bash = Command::new(&*BASH);
+    bash.args(["-c", WRAPPER, "bash", command])
         .env_clear()
         .envs(shell.env.iter().map(|(name, value)| (name, value)))
+        .env("TMPDIR", &scratch)
         .current_dir(&shell.cwd)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    let sandboxed = ruleset.is_some();
+    let core = std::process::id();
+    // SAFETY: both make a few syscalls and allocate nothing, so they are safe between fork and exec.
+    unsafe {
+        bash.pre_exec(move || {
+            group::die_with(core)?;
+            ruleset
+                .as_ref()
+                .map_or(Ok(()), |ruleset| ruleset.restrict())
+        })
+    };
+    let child = bash.spawn();
     let child = match child {
         Ok(child) => child,
         Err(error) => return json!({"error": format!("terminal could not start bash: {error}")}),
@@ -179,6 +242,10 @@ async fn run(
     if let Some(note) = output::exit_note(command, code) {
         result["exit_code_meaning"] = json!(note);
     }
+    // Landlock answers a refused write with EACCES, which the shell and most tools print this way.
+    if sandboxed && lock(&collector).text().contains("Permission denied") {
+        result["error"] = json!(HAND_OFF);
+    }
     result
 }
 
@@ -186,18 +253,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The shell while it has not exited. Dropped then, because the body's future was dropped by a stop or the round's
-/// limit, it ends the shell's group on a thread of its own: a drop cannot wait, and the thread needs no runtime.
-struct Running(Option<Child>);
+/// The shell while it has not exited, and its group until the call ended it. Dropped before, because the body's future
+/// was dropped by a stop or the round's limit, it ends them on a thread of its own: a drop cannot wait, and the thread
+/// needs no runtime.
+struct Running {
+    shell: Option<Child>,
+    group: Option<Pid>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(child) = self.0.take() {
-            // Without a thread the group is left running; nothing else here could end it.
-            let _ = thread::Builder::new()
-                .name("terminal-end".into())
-                .spawn(move || group::end(child));
+        let (shell, group) = (self.shell.take(), self.group.take());
+        if shell.is_none() && group.is_none() {
+            return;
         }
+        // Without a thread the group is left running; nothing else here could end it.
+        let _ = thread::Builder::new()
+            .name("terminal-end".into())
+            .spawn(move || {
+                match shell {
+                    Some(shell) => group::end(shell),
+                    None => group.into_iter().for_each(group::end_group),
+                }
+                if let Some(group) = group {
+                    lock(&GROUPS).remove(&group);
+                }
+            });
     }
 }
 
@@ -210,7 +291,17 @@ async fn follow(
 ) -> io::Result<(ExitStatus, Option<Vec<u8>>)> {
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");
-    let mut running = Running(Some(child));
+    let group = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(Pid::from_raw);
+    if let Some(group) = group {
+        lock(&GROUPS).insert(group);
+    }
+    let mut running = Running {
+        shell: Some(child),
+        group,
+    };
     let (mut out, mut err) = ([0; 8192], [0; 8192]);
     let (mut out_open, mut err_open) = (true, true);
     let mut state = Some(Vec::new());
@@ -220,7 +311,7 @@ async fn follow(
         tokio::select! {
             exited = wait(&mut running), if status.is_none() => {
                 status = Some(exited?);
-                running.0 = None;
+                running.shell = None;
                 deadline = Some(Instant::now() + DRAIN);
             }
             read = stdout.read(&mut out), if out_open => match read {
@@ -242,12 +333,21 @@ async fn follow(
         }
     }
     let status = status.expect("the loop ends only after the shell exited");
+    // What the command left in its group ends with the call. Awaited, so the result comes once it ended; dropped
+    // meanwhile, the blocking task still runs to its end.
+    if let Some(group) = running.group.take() {
+        let _ = tokio::task::spawn_blocking(move || {
+            group::end_group(group);
+            lock(&GROUPS).remove(&group);
+        })
+        .await;
+    }
     Ok((status, state))
 }
 
 async fn wait(running: &mut Running) -> io::Result<ExitStatus> {
     running
-        .0
+        .shell
         .as_mut()
         .expect("waited on only while the shell runs")
         .wait()
