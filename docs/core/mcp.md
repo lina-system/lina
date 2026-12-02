@@ -21,7 +21,8 @@ and means no servers.
 - A tool is named `mcp__<server>__<tool>`, each part with every character outside `[A-Za-z0-9_]` made `_`. A name over
   64 characters keeps its first 55 and an 8-character sha256 suffix; a name an earlier tool took gets a suffix hashed
   from the server and tool as listed. Names are fixed at start, so a conversation's tool definitions never change.
-- A call has `timeout` seconds (default 120). The model reads the result's text parts, its embedded resources' text
+- A call has `timeout` seconds (default 120), and the round's limit ([tools.md](tools.md#the-tool-round), 60 seconds
+  by default) ends it when that is shorter. The model reads the result's text parts, its embedded resources' text
   and its resource links (URI, name, MIME type) as `{"result": ...}` (with `structuredContent` when given), or
   `{"error": ...}` when the server says the tool failed, the server crashed or closed the connection, the call timed
   out, or the server answered an error. Every MCP call counts as one that may have had an effect.

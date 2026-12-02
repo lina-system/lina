@@ -57,7 +57,10 @@ impl Core {
     }
 
     /// A core started with these arguments after `serve --listen`.
-    #[allow(dead_code, reason = "only the events tests pass extra serve arguments")]
+    #[allow(
+        dead_code,
+        reason = "not every test binary passes extra serve arguments"
+    )]
     pub fn start_with_args(database: &Database, magpie: &Magpie, args: &[&str]) -> Self {
         Self::launch(database, magpie, &[], args)
     }
@@ -105,7 +108,7 @@ impl Core {
     }
 
     /// The lines the core wrote to its stderr so far.
-    #[allow(dead_code, reason = "only the tests of the MCP client read the log")]
+    #[allow(dead_code, reason = "not every test binary reads the log")]
     pub fn stderr(&self) -> Vec<String> {
         self.stderr.lock().unwrap().clone()
     }

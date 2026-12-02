@@ -24,7 +24,7 @@ use crate::prompt;
 use crate::round::{self, Outcome, Round};
 use crate::split::{Piece, Splitter};
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::tools::{Needs, Tools};
+use crate::tools::{Needs, Shells, Tools};
 
 /// An agent the core serves: a row with a model that is not deleted.
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty
@@ -117,7 +117,11 @@ pub struct Services {
     pub questions: Questions,
     /// The MCP servers started before the core listened; every turn offers their tools.
     pub servers: Servers,
+    /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
+    pub shells: Shells,
     pub store: Store,
+    /// The longest a tool call may hold a turn.
+    pub tool_limit: Duration,
 }
 
 pub enum Admission {
@@ -401,6 +405,7 @@ async fn answer(
         .await
         .map_err(stored)?;
     let mut round = Round::new(Tools::offered(&Needs {
+        conversation: turn.conversation,
         services,
         workdir: context.workdir.clone(),
     }));
