@@ -1,5 +1,6 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
-//! on every event gets a 304 when nothing it shows changed; and its two writes, adding an item and answering a to-do.
+//! on every event gets a 304 when nothing it shows changed; and its two writes, adding an item and answering a to-do,
+//! which for a question that became the person's to-do (crate::ask::todo) also starts the turn that carries the answer.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
@@ -14,11 +15,14 @@ use axum::{Json, Router};
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{App, Refusal, query};
-use crate::store::AgentId;
-use crate::work::{self, Answer, Answered, Filter, NewTodo, TodoId};
+use super::{App, Refusal, query, talk};
+use crate::ask::todo::{APPROVE, Key, Kind};
+use crate::store::{AgentId, StoreError, Transaction};
+use crate::turn::{self, Opener};
+use crate::work::{self, Answer, Answered, Filter, Item, NewTodo, Raised, TodoId};
 
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
@@ -234,27 +238,103 @@ async fn answer(
         )
     })?;
     let answer = body.answer();
+    let todo = TodoId(id);
+    let raised = app
+        .services
+        .store
+        .shared(async |transaction| work::todo_raised(transaction, todo).await)
+        .await
+        .map_err(Refusal::store)?;
+    if let Some((raised, key)) =
+        raised.and_then(|raised| Key::parse(&raised.once_key).map(|key| (raised, key)))
+    {
+        return answer_todo(&app, todo, answer, raised, key).await;
+    }
     let answered = app
         .services
         .store
         .shared(async |transaction| {
-            let todos = match work::todo_answer(transaction, TodoId(id), answer).await? {
+            let todos = match work::todo_answer(transaction, todo, answer).await? {
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
-            let mut items = Vec::new();
-            for todo in todos {
-                items.push(
-                    work::item(transaction, todo.0)
-                        .await?
-                        .expect("a to-do it ended is an item"),
-                );
-            }
-            Ok(Ok(items))
+            Ok(Ok(ended(transaction, todos).await?))
         })
         .await
         .map_err(Refusal::store)?;
     Ok(Json(json!({"items": answered?})).into_response())
+}
+
+/// Answers a question that became the person's to-do. The answer and a new turn of the owner's that carries it are one
+/// commit, and the turn joins its conversation's queue as a talk turn does; with the keeper no longer served, the
+/// answer starts no turn. An approval given here lets the call it was asked for run once without asking again.
+async fn answer_todo(
+    app: &Arc<App>,
+    todo: TodoId,
+    answer: Answer<'_>,
+    raised: Raised,
+    key: Key,
+) -> Result<Response, Refusal> {
+    let keeper = &raised.keeper;
+    let mut waiting = app.waiting.lock().await;
+    let answered = app
+        .services
+        .store
+        .scoped(keeper, async |transaction| {
+            let row = turn::agent(transaction, keeper).await?;
+            let todos = match work::todo_answer(transaction, todo, answer).await? {
+                Answered::Ended(todos) => todos,
+                refusal => return Ok(Err(refused(refusal))),
+            };
+            let (Answer::Option(said) | Answer::Text(said)) = answer else {
+                unreachable!("a to-do has no recommendation, so rest never ends it");
+            };
+            let words = format!("My answer to \"{}\": {said}", raised.what);
+            let turn = match row {
+                Some(row) => Some(
+                    turn::queue(
+                        transaction,
+                        keeper,
+                        &row,
+                        key.conversation,
+                        Uuid::new_v4(),
+                        Opener::Owner,
+                        &words,
+                        &[],
+                    )
+                    .await?,
+                ),
+                None => None,
+            };
+            Ok(Ok((ended(transaction, todos).await?, turn)))
+        })
+        .await
+        .map_err(Refusal::store)?;
+    let (items, turn) = answered?;
+    if let (Kind::Approval, Answer::Option(APPROVE)) = (key.kind, answer) {
+        app.services
+            .questions
+            .grant(key.conversation, key.content_version, raised.what);
+    }
+    if let Some(turn) = turn {
+        // An answer has no client to read the turn's frames.
+        let (frames, _) = mpsc::unbounded_channel();
+        talk::push(app, &mut waiting, (turn, frames, app.stops.subscribe()));
+    }
+    Ok(Json(json!({"items": items})).into_response())
+}
+
+/// The items of the to-dos an answer ended.
+async fn ended(transaction: &Transaction<'_>, todos: Vec<TodoId>) -> Result<Vec<Item>, StoreError> {
+    let mut items = Vec::new();
+    for todo in todos {
+        items.push(
+            work::item(transaction, todo.0)
+                .await?
+                .expect("a to-do it ended is an item"),
+        );
+    }
+    Ok(items)
 }
 
 /// The body with its ETag, or 304 with no body when the request already holds that ETag.
