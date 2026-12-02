@@ -21,7 +21,9 @@ use crate::events;
 use crate::store::{StoreError, Transaction};
 
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
-pub use machine::{machine_invite, machine_join, machine_remove};
+pub use machine::{
+    Ask, Asked, machine_ask, machine_ask_end, machine_invite, machine_join, machine_remove,
+};
 pub use plan::{NewTask, TaskKind, plan_change};
 pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,

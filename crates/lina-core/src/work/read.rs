@@ -72,13 +72,25 @@ const FINISHED: &str = concat!(
 
 const ITEM: &str = concat!(item_select!(), " WHERE i.item_id = $1");
 
-/// A machine not removed, with its runs now and the runners its own runner reports, which `tools` names. A `tools` that
-/// is not an object is no list of runners.
+/// A machine not removed, with its runs now and the runners its own runner reports, which `tools` names, each in the
+/// contract's `{name, signIn, signingIn}`: whether a sign-in ask for it is open, and the state the newest ended one
+/// ended with. A `tools` that is not an object is no list of runners.
 const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         floor(extract(epoch FROM m.seen_at))::bigint, m.room,
         (SELECT count(*) FROM work.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
-        CASE WHEN jsonb_typeof(m.tools) = 'object'
-             THEN ARRAY(SELECT k FROM jsonb_object_keys(m.tools) AS k ORDER BY k) ELSE '{}' END
+        CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
+            SELECT coalesce(json_agg(json_build_object(
+                'name', k,
+                'signIn', (SELECT a.state FROM work.machine_asks a
+                           WHERE a.machine_id = m.machine_id AND a.action = 'sign-in' AND a.target = k
+                             AND a.ended_at IS NOT NULL
+                           ORDER BY a.ended_at DESC LIMIT 1),
+                'signingIn', EXISTS (SELECT 1 FROM work.machine_asks a
+                                     WHERE a.machine_id = m.machine_id AND a.action = 'sign-in' AND a.target = k
+                                       AND a.ended_at IS NULL))
+                ORDER BY k), '[]')
+            FROM jsonb_object_keys(m.tools) AS k)
+        ELSE '[]' END
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const AGENTS: &str = "SELECT id, name, specialty, reviewer FROM work.agents ORDER BY id";
@@ -120,7 +132,8 @@ pub struct Machine {
     pub cap: i32,
     /// Its runs in state running.
     pub running: i64,
-    pub runners: Vec<String>,
+    /// Its runners by name, each `{name, signIn, signingIn}`, built by the SELECT.
+    pub runners: serde_json::Value,
 }
 
 /// Where a goal stands, read from its rows (W6).
