@@ -644,7 +644,10 @@ def _fast_model_from_catalog(provider_id: str) -> str:
     except Exception:
         logger.debug("Fast-model catalog lookup failed for %s", provider_id, exc_info=True)
         return ""
-    ids = sorted((str(m) for m in catalog), key=_model_recency_key, reverse=True)
+    # The metadata dict also keys each "vendor/model" id by its bare "model" alias, which the
+    # endpoint never listed and may reject.
+    aliases = {m.split("/", 1)[1] for m in catalog if "/" in m}
+    ids = sorted((m for m in map(str, catalog) if m not in aliases), key=_model_recency_key, reverse=True)
     for family in _FAST_MODEL_FAMILIES:
         for model_id in ids:
             lowered = model_id.lower()
