@@ -4,6 +4,7 @@
 //! leaves one state for another with one guarded statement; from the wrong state it changes nothing and returns false
 //! or None, never an error. Each row it inserts or moves appends one event with source `work` in the same transaction.
 
+mod artifact;
 mod goal;
 mod line;
 mod machine;
@@ -19,6 +20,7 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{StoreError, Transaction};
 
+pub use artifact::{artifact, artifact_add};
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
 pub use line::line_set;
 pub use machine::{machine_by_token, machine_invite, machine_join, machine_remove};
@@ -29,7 +31,7 @@ pub use read::{
 };
 pub use run::{
     Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, run_check, run_claim, run_end,
-    run_lost, run_queue, run_renew, run_verdict, runs_lapsed,
+    run_lost, run_queue, run_renew, run_start, run_verdict, runs_lapsed,
 };
 pub use schedule::{Due, Fire, ScheduleChange, schedule_fire, schedule_set, schedules_due};
 pub use settings::{SettingsRevision, settings_history, settings_revision};

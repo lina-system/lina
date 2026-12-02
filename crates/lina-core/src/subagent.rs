@@ -1,0 +1,208 @@
+//! The plain subagent: a worker that needs no install. A run whose tool is `subagent` is never offered to a machine;
+//! the core starts it, asks the goal owner's model for a few replies, and ends it with the last reply as its memo.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::model::{Call, Message, Model, ModelError, Request};
+use crate::store::{AgentId, Store, StoreError};
+use crate::turn::{self, Services};
+use crate::work::{self, Claimed, End};
+use crate::{artifacts, judge};
+
+const OWNER: &str =
+    "SELECT g.owner FROM work.tasks t JOIN work.goals g USING (goal_id) WHERE t.task_id = $1";
+
+/// The most model replies one run may use; a run that is still asking for tools after them ends in error.
+const REPLIES: usize = 8;
+
+const SYSTEM: &str = "You are a plain subagent of LINA, started for one short look-up. Do the task you are given with \
+what you know and the tools you have. When you are done, reply with the memo of your run as your final reply and \
+nothing else: header lines of `key: value`, then a blank line, then the notes as free text. The keys are `result` \
+(required: `done`, or `blocked` when you cannot finish), `title`, `stands` (one line saying what now stands), `next`, \
+and `artifacts` (a comma list of the files you made). Save each file you name under `artifacts` with the `artifact` \
+tool before you reply.";
+
+/// What the `artifact` tool takes.
+#[derive(Deserialize)]
+struct Artifact {
+    name: String,
+    text: String,
+}
+
+fn definitions() -> Vec<Value> {
+    vec![json!({
+        "name": "artifact",
+        "description": "Saves a text file of this run under its name, replacing one of the same name.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "The file's name, a relative path with no `..`."},
+                "text": {"type": "string", "description": "The file's whole text."}
+            },
+            "required": ["name", "text"]
+        }
+    })]
+}
+
+/// Claims every queued run of the plain subagent, for the core to run.
+pub async fn claim(store: &Store, lease: Duration) -> Vec<Claimed> {
+    let claimed = store
+        .shared(async |transaction| {
+            let mut claimed = Vec::new();
+            while let Some(run) = work::run_start(transaction, lease).await? {
+                claimed.push(run);
+            }
+            Ok(claimed)
+        })
+        .await;
+    claimed.unwrap_or_else(|error| {
+        turn::report(&error);
+        Vec::new()
+    })
+}
+
+/// Runs one claimed run to its end and judges it. A store error is reported and leaves the run to its lease: the
+/// lost-machine rule queues it again.
+pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
+    let run = claimed.run;
+    let memo = match converse(services, &claimed, lease).await {
+        Ok(Some(memo)) => memo,
+        Ok(None) => return,
+        Err(error) => return turn::report(&error),
+    };
+    let end = End {
+        cause: "exit",
+        exit_code: Some(i32::from(memo.is_none())),
+        memo: memo.as_deref(),
+        head: None,
+    };
+    let ended = services
+        .store
+        .shared(async |transaction| work::run_end(transaction, run, claimed.claim, end).await)
+        .await;
+    match ended {
+        Ok(true) => {
+            if let Err(error) = judge::judge(&services.store, run).await {
+                turn::report(&error);
+            }
+        }
+        Ok(false) => {}
+        Err(error) => turn::report(&error),
+    }
+}
+
+/// The model's replies: Some(Some(memo)) when it ended with its memo, Some(None) when the model failed or never
+/// stopped asking for tools, and None when the claim no longer holds the run.
+async fn converse(
+    services: &Services,
+    claimed: &Claimed,
+    lease: Duration,
+) -> Result<Option<Option<String>>, StoreError> {
+    let owner = services
+        .store
+        .shared(async |transaction| {
+            Ok(AgentId::new(
+                transaction
+                    .query_one(OWNER, &[&claimed.task.0])
+                    .await?
+                    .get::<_, String>(0),
+            ))
+        })
+        .await?;
+    let Some((model, effort)) = services
+        .store
+        .scoped(&owner, async |transaction| {
+            Ok(turn::agent(transaction, &owner).await?.map(|row| {
+                (
+                    row.get::<_, String>("model"),
+                    row.get::<_, String>("reasoning_effort"),
+                )
+            }))
+        })
+        .await?
+    else {
+        return Ok(Some(None));
+    };
+    let session = claimed.run.0.to_string();
+    let tools = definitions();
+    let mut messages = vec![Message::User(claimed.brief.clone())];
+    for _ in 0..REPLIES {
+        let request = Request {
+            model: &model,
+            effort: &effort,
+            conversation: &session,
+            system: SYSTEM,
+            messages: &messages,
+            tools: &tools,
+        };
+        // Nobody reads the text as it comes: the final reply is stored whole.
+        let (text, mut deltas) = mpsc::channel(32);
+        let (completion, ()) = tokio::join!(services.model.complete(request, text), async {
+            while deltas.recv().await.is_some() {}
+        });
+        let completion = match completion {
+            Ok(completion) => completion,
+            Err(ModelError::Retry { message, .. } | ModelError::Final { message }) => {
+                eprintln!("lina-core: subagent run {}: {message}", claimed.run.0);
+                return Ok(Some(None));
+            }
+        };
+        // So a slow subagent is not lost.
+        let held = services
+            .store
+            .shared(async |transaction| {
+                work::run_renew(transaction, claimed.run, claimed.claim, lease).await
+            })
+            .await?;
+        if !held {
+            return Ok(None);
+        }
+        if completion.calls.is_empty() {
+            return Ok(Some(Some(completion.text)));
+        }
+        let mut results = Vec::new();
+        for call in &completion.calls {
+            let content = save(services, claimed, call).await?;
+            results.push(Message::Tool {
+                call: call.id.clone(),
+                content,
+            });
+        }
+        messages.push(Message::Assistant {
+            content: completion.text,
+            calls: completion.calls,
+        });
+        messages.extend(results);
+    }
+    Ok(Some(None))
+}
+
+/// The `artifact` tool: keeps the file under the run's claim. What went wrong is the model's result,
+/// so it may try again.
+async fn save(services: &Services, claimed: &Claimed, call: &Call) -> Result<String, StoreError> {
+    let Ok(file) = serde_json::from_str::<Artifact>(&call.arguments) else {
+        return Ok("the arguments are not {name, text}".to_owned());
+    };
+    let run = claimed.run;
+    if artifacts::path(&services.home, run, &file.name).is_none() {
+        return Ok("the name is empty, absolute or leaves the run's folder".to_owned());
+    }
+    let added = artifacts::keep(
+        &services.store,
+        &services.home,
+        run,
+        claimed.claim,
+        &file.name,
+        file.text.into_bytes(),
+    )
+    .await?;
+    Ok(if added {
+        format!("saved {}", file.name)
+    } else {
+        "the run is no longer running".to_owned()
+    })
+}
