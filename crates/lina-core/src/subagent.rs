@@ -170,6 +170,7 @@ async fn converse(
             results.push(Message::Tool {
                 call: call.id.clone(),
                 content,
+                parts: Vec::new(),
             });
         }
         messages.push(Message::Assistant {

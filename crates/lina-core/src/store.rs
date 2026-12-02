@@ -131,7 +131,7 @@ impl Drop for Lease {
     }
 }
 
-/// A clone shares the pool and the wake.
+/// A handle on the pool; a clone shares the pool and the wake, for a tool whose run outlives the borrow of the turn.
 #[derive(Clone)]
 pub struct Store {
     pool: Pool,

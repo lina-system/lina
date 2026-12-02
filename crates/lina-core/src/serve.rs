@@ -33,6 +33,7 @@ use url::form_urlencoded;
 use crate::ask::Questions;
 use crate::mcp::Servers;
 use crate::model::Magpie;
+use crate::steer::Steers;
 use crate::store::{AgentId, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::{self, Services};
@@ -129,6 +130,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             questions: Questions::default(),
             servers: core.servers,
             shells: Shells::default(),
+            steers: Steers::default(),
             store: core.store,
             tool_limit: core.tool_limit,
         },

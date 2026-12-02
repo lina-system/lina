@@ -13,6 +13,7 @@ mod round;
 pub mod schedule;
 pub mod serve;
 mod split;
+mod steer;
 pub mod store;
 mod subagent;
 pub mod tick;
