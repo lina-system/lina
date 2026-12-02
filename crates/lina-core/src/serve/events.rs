@@ -77,5 +77,5 @@ async fn issue_ticket(State(app): State<Arc<App>>) -> Json<IssuedTicket> {
 
 async fn changes(State(app): State<Arc<App>>, uri: Uri, upgrade: WebSocketUpgrade) -> Response {
     let since = query(&uri, "since");
-    upgrade.on_upgrade(async move |socket| events::stream(socket, &app.store, since).await)
+    upgrade.on_upgrade(async move |socket| events::stream(socket, &app.services.store, since).await)
 }

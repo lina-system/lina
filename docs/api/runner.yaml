@@ -1,0 +1,190 @@
+# The runner protocol of a work machine (lina#1152, build 3 design on lina#1306). The Rust core serves it
+# (`lina-core serve`, crates/lina-core/src/serve/runner.rs) from the one work record. crates/lina-core/tests/runner.rs
+# drives both calls through the real `lina-core serve` (check W3), with scripted clients and with the real `lina-runner`
+# (crates/lina-core/src/bin/lina-runner), which is the client of this contract on a work machine.
+openapi: 3.0.3
+info:
+  title: LINA runner API
+  version: 0.1.0
+  description: >
+    A work machine authenticates with its machine token as `Authorization: Bearer <token>`; the token of a machine that
+    is removed or never joined is refused. A claim token holds one run while the machine's lease lasts. Each poll
+    renews the lease of every claim the runner sends; the core's tick rejects a running run whose lease ran out with
+    cause `lost` and queues its task's next attempt for any machine. A report under a claim that does not hold the run
+    changes nothing. `lina-core serve --lease <seconds>` sets the lease, 90 seconds by default. A body that is not the
+    declared JSON, or a run that is not a uuid, is answered 400, 415 or 422 with a plain-text body before the token is
+    read. Join, artifacts and inputs are not served yet.
+servers:
+  - url: /api/lina/runner
+paths:
+  /poll:
+    post:
+      operationId: runnerPoll
+      summary: Renews the leases of the runs the runner holds and hands out at most one new run; it answers at once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PollRequest"
+      responses:
+        "200":
+          description: The new run, if any, and the held runs to stop.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PollAnswer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
+  /runs/{run}/end:
+    post:
+      operationId: runnerEnd
+      summary: The claim holder's end report; the run moves from running to checking.
+      parameters:
+        - name: run
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EndReport"
+      responses:
+        "204":
+          description: The run moved from running to checking with the report.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >
+            `stale_claim`: the claim does not hold the run (it was cancelled, lost or ended). Nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
+components:
+  responses:
+    Unauthorized:
+      description: "`unauthorized`: the bearer token matches no machine that is joined and not removed."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    StoreError:
+      description: "`store_error`: the store failed; the core's log has the detail."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    PollRequest:
+      type: object
+      required: [room, tools, claims]
+      properties:
+        room:
+          type: integer
+          minimum: 0
+          description: The runner's free slots. With none, or with no tools, it gets no new run.
+        tools:
+          type: array
+          items:
+            type: string
+          example: [claude]
+        claims:
+          type: array
+          description: The runs the runner holds, each with its claim.
+          items:
+            $ref: "#/components/schemas/Held"
+    Held:
+      type: object
+      required: [run, claim]
+      properties:
+        run:
+          type: string
+          format: uuid
+        claim:
+          type: string
+          format: uuid
+    PollAnswer:
+      type: object
+      required: [run, stop, lease]
+      properties:
+        run:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Given"
+        stop:
+          type: array
+          description: The run of each sent claim the core could not renew; the runner stops it.
+          items:
+            type: string
+            format: uuid
+        lease:
+          type: number
+          description: The core's lease in seconds, which paces the runner's polls.
+    Given:
+      type: object
+      required: [run, claim, task, tool, brief, repo, base]
+      properties:
+        run:
+          type: string
+          format: uuid
+        claim:
+          type: string
+          format: uuid
+          description: Sent with every later poll and with the end report.
+        task:
+          type: string
+          format: uuid
+        tool:
+          type: string
+          description: The task's tool, else the first of the runner's tools.
+        brief:
+          type: string
+        repo:
+          type: string
+          nullable: true
+          description: The repository of a task of kind code.
+        base:
+          type: string
+          nullable: true
+    EndReport:
+      type: object
+      required: [claim, cause, exit_code, memo, head]
+      properties:
+        claim:
+          type: string
+          format: uuid
+        cause:
+          type: string
+          enum: [exit, timeout, stopped]
+        exit_code:
+          type: integer
+          nullable: true
+        memo:
+          type: string
+          nullable: true
+          description: The text of the run's RESULT.md. `lina-runner` sends its first 64 KiB.
+        head:
+          type: string
+          nullable: true
+          description: The commit the runner pushed.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string

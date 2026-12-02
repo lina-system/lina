@@ -28,6 +28,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 
 async fn devices(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Refusal> {
     let machines = app
+        .services
         .store
         .shared(async |transaction| work::machines(transaction).await)
         .await
@@ -36,7 +37,7 @@ async fn devices(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Resp
 }
 
 async fn status_checks(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    let folder = app.home.join("status");
+    let folder = app.services.home.join("status");
     // A status file is read from disk, which may be slow, so the read leaves the async threads alone.
     let checks = tokio::task::spawn_blocking(move || status::checks(&folder, now()))
         .await

@@ -13,7 +13,7 @@ mod oauth;
 mod stdio;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::ask::{Question, Questions};
 use crate::frames::Frame;
-use crate::tools::{Entry, Sharing, Tools};
+use crate::tools::{Entry, Needs, Sharing, Tools};
 
 /// The protocol version the client asks for in `initialize`.
 const PROTOCOL: &str = "2025-06-18";
@@ -87,7 +87,7 @@ type Asked = mpsc::UnboundedSender<Value>;
 
 impl Transport {
     /// Sends one request and waits for its response; each request of the server meanwhile goes to `asked`, or with none
-    /// is answered `unasked`.
+    /// gets [`reply_to`]'s answer.
     async fn request(
         &self,
         method: &str,
@@ -200,8 +200,6 @@ struct Offers {
 
 /// The servers that started, shared by every turn.
 pub struct Servers {
-    /// The LINA home, where the core's own tools save a result too large to read whole.
-    home: PathBuf,
     offers: tokio::sync::Mutex<Offers>,
 }
 
@@ -243,7 +241,6 @@ impl Servers {
         }))
         .await;
         Self {
-            home: home.to_owned(),
             offers: tokio::sync::Mutex::new(Offers {
                 latest: Arc::new(named(started.into_iter().flatten())),
                 held: HashMap::new(),
@@ -251,22 +248,22 @@ impl Servers {
         }
     }
 
-    /// The table of one turn of this conversation: the core's own tools and those of every live server as the
-    /// conversation was first offered them, whose calls ask the person through `asker`.
-    pub async fn tools(
-        &self,
-        conversation: Uuid,
-        workdir: Option<PathBuf>,
-        asker: &Asker,
-    ) -> Tools {
-        let offer = self.offer(conversation).await;
-        let mut tools = Tools::new(workdir, self.home.clone());
+    /// Adds to a turn's table the tools of every live server as the turn's conversation was first offered them, whose
+    /// calls ask the person through the turn's frames.
+    pub(crate) async fn register(&self, tools: &mut Tools, needs: &Needs<'_>) {
+        let offer = self.offer(needs.conversation).await;
+        let asker = Asker {
+            questions: Arc::clone(&needs.services.questions),
+            frames: needs.frames.clone(),
+        };
         for (server, listed) in offer.iter() {
             for (name, tool) in listed {
-                tools.register(name.clone(), entry(server, tool, conversation, asker));
+                tools.register(
+                    name.clone(),
+                    entry(server, tool, needs.conversation, &asker),
+                );
             }
         }
-        tools
     }
 
     /// The offer this conversation holds; a new conversation holds the latest, made again first when a server said
@@ -817,10 +814,10 @@ impl Server {
     }
 
     /// The response to a request the server sent during a call: an elicitation is put to the person, anything else is
-    /// `unasked`.
+    /// [`reply_to`]'s.
     async fn answer(&self, request: &Value, asker: &Asker) -> Value {
         if request["method"] != "elicitation/create" {
-            return unasked(request);
+            return reply_to(request).expect("only requests of the server are handed to a call");
         }
         let result = self.elicit(&request["params"], asker).await;
         json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
@@ -869,17 +866,6 @@ impl Server {
             }
         }
         json!({"action": "accept", "content": content})
-    }
-}
-
-/// The whole response to a request of the server that nobody is asked about: a ping gets an empty result, any other
-/// method is refused.
-fn unasked(request: &Value) -> Value {
-    let id = &request["id"];
-    match request["method"].as_str().unwrap_or_default() {
-        "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-        method => json!({"jsonrpc": "2.0", "id": id,
-            "error": {"code": -32601, "message": format!("{method} is not supported")}}),
     }
 }
 
@@ -933,6 +919,19 @@ fn link(part: &Value) -> Option<String> {
     }
     line.push(']');
     Some(line)
+}
+
+/// The client's reply to a request of the server that no call takes, or None for a message that is not a request. A
+/// ping is answered, as the protocol asks of either side; any other method is refused as not supported.
+fn reply_to(message: &Value) -> Option<Value> {
+    let method = message["method"].as_str()?;
+    let id = message.get("id").filter(|id| !id.is_null())?;
+    Some(if method == "ping" {
+        json!({"jsonrpc": "2.0", "id": id, "result": {}})
+    } else {
+        json!({"jsonrpc": "2.0", "id": id,
+            "error": {"code": -32601, "message": format!("{method} is not supported")}})
+    })
 }
 
 /// Whether a JSON-RPC message answers a request rather than asking one or announcing.
@@ -1008,6 +1007,20 @@ mod tests {
         assert!(!hinted(json!("yes")));
         assert!(!hinted(json!(false)));
         assert!(!listed_tool(&json!({"name": "t"})).unwrap().read_only);
+    }
+
+    #[test]
+    fn a_ping_of_the_server_is_answered_and_other_requests_are_refused() {
+        let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
+        let sample = json!({"jsonrpc": "2.0", "id": "s", "method": "sampling/createMessage"});
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/progress"});
+
+        assert_eq!(
+            reply_to(&ping),
+            Some(json!({"jsonrpc": "2.0", "id": 7, "result": {}}))
+        );
+        assert_eq!(reply_to(&sample).unwrap()["error"]["code"], -32601);
+        assert_eq!(reply_to(&note), None);
     }
 
     #[test]

@@ -1,0 +1,136 @@
+//! The machine's side of the runner protocol (docs/api/runner.yaml).
+
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Bounds a call, so a core that stops answering is a failed call and not a stuck loop.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A run this machine holds, under its claim.
+#[derive(Clone, Copy, Serialize)]
+pub struct Held {
+    pub run: Uuid,
+    pub claim: Uuid,
+}
+
+#[derive(Serialize)]
+struct Poll<'a> {
+    room: u32,
+    tools: &'a [&'a str],
+    claims: &'a [Held],
+}
+
+#[derive(Deserialize)]
+pub struct Answer {
+    pub run: Option<Given>,
+    pub stop: Vec<Uuid>,
+    /// In seconds.
+    pub lease: f64,
+}
+
+#[derive(Deserialize)]
+pub struct Given {
+    pub run: Uuid,
+    pub claim: Uuid,
+    pub task: Uuid,
+    pub tool: Option<String>,
+    pub brief: String,
+    pub repo: Option<String>,
+    pub base: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cause {
+    Exit,
+    Timeout,
+}
+
+/// How a run ended, as its end report carries it.
+#[derive(Serialize)]
+pub struct Report {
+    pub cause: Cause,
+    /// None when a signal ended the tool or its set-up failed.
+    pub exit_code: Option<i32>,
+    /// The text of work/RESULT.md.
+    pub memo: Option<String>,
+    /// The commit origin's branch of the task had after this run's last push.
+    pub head: Option<String>,
+}
+
+#[derive(Serialize)]
+struct End<'a> {
+    claim: Uuid,
+    #[serde(flatten)]
+    report: &'a Report,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CallError {
+    #[error("the core could not be reached: {0}")]
+    Unreachable(#[from] reqwest::Error),
+    #[error("the core answered {0}")]
+    Status(StatusCode),
+}
+
+/// The core this machine joined, and its machine token.
+pub struct Core {
+    client: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+impl Core {
+    pub fn new(core: &str, token: String) -> Result<Self, reqwest::Error> {
+        Ok(Self {
+            client: reqwest::Client::builder().timeout(CALL_TIMEOUT).build()?,
+            base: format!("{}/api/lina/runner", core.trim_end_matches('/')),
+            token,
+        })
+    }
+
+    pub async fn poll(
+        &self,
+        room: u32,
+        tools: &[&str],
+        claims: &[Held],
+    ) -> Result<Answer, CallError> {
+        let response = self
+            .client
+            .post(format!("{}/poll", self.base))
+            .bearer_auth(&self.token)
+            .json(&Poll {
+                room,
+                tools,
+                claims,
+            })
+            .send()
+            .await?;
+        if response.status() != StatusCode::OK {
+            return Err(CallError::Status(response.status()));
+        }
+        Ok(response.json().await?)
+    }
+
+    /// Delivers the end report. Ok also when the core refused it: under a stale claim the report has nowhere to go,
+    /// and any other refusal would be the same on the next try. Then the lease runs out and the core loses the run.
+    pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
+        let response = self
+            .client
+            .post(format!("{}/runs/{}/end", self.base, held.run))
+            .bearer_auth(&self.token)
+            .json(&End {
+                claim: held.claim,
+                report,
+            })
+            .send()
+            .await?;
+        match response.status() {
+            status if status.is_success() || status.is_client_error() => Ok(()),
+            status => Err(CallError::Status(status)),
+        }
+    }
+}

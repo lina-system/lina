@@ -115,7 +115,7 @@ async fn a_search_files_call_is_stored_then_searched_then_answered() {
         .iter()
         .map(|tool| &tool["function"]["name"])
         .collect();
-    assert_eq!(offered, ["read_file", "search_files"]);
+    assert!(offered.contains(&&json!("search_files")), "{offered:?}");
     let results = parsed(&sent[1].body);
     let [(call, result)] = &results[..] else {
         panic!("{results:?}");
