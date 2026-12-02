@@ -4,6 +4,7 @@ mod budget;
 mod file_policy;
 pub mod guard;
 mod read_file;
+pub mod report;
 
 use std::collections::BTreeMap;
 use std::ops::Range;

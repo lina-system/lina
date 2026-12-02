@@ -204,7 +204,8 @@ owner's private material is served only to the owner's own session.
 **Why.** People do not send walls of text in a chat (the owner, 11-06: "a long report should feel like sending a link
 to a live web page"). A report that changes in place also keeps a progress question from costing another long message.
 
-**Builds it:** lina#263 (record, tool, client API, page, Telegram rendering; `docs/api/work-client.yaml` "Reports" and
-`ReportReference`, [store.md](../store.md#reports-reports)); the chat card is lina-app#50. Until lina#261 and lina#566
+**Builds it:** lina#263 (record, tool, client API, page, Telegram rendering; `docs/api/work-client.yaml` "Reports",
+the reference line in `gateway/report_reference.py`, [store.md](../store.md#reports-reports)); the chat card is
+lina-app#50. Until lina#261 and lina#566
 add the shared work-style text to the base instructions, this line reaches agents through the `report` tool's
 description.
