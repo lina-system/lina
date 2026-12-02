@@ -229,11 +229,15 @@ async fn the_models_quota_usage_and_model_check_are_what_magpie_says_and_an_unch
         .map(|row| row["account"].as_str().unwrap())
         .collect();
     assert_eq!(accounts.len(), 2);
+    // A fixed message, so a failure does not print an account.
     assert!(
         accounts[0].starts_with('#') && !accounts[0].contains('@'),
-        "{accounts:?}"
+        "an account with an address is not served as its hash"
     );
-    assert_eq!(accounts[1], "work");
+    assert!(
+        accounts[1] == "work",
+        "an account without an address is served by its name"
+    );
     // One row per caller key with a name, by name.
     let machines: Vec<&str> = usage["byMachine"]
         .as_array()

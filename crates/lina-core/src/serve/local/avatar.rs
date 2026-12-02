@@ -74,7 +74,13 @@ fn is_name(agent: &str) -> bool {
 
 /// The media type and bytes of the agent's picture, the first of `avatar.png` and `avatar.jpg` that is a regular file.
 fn stored(home: &Path, agent: &str) -> Option<(&'static str, Vec<u8>)> {
-    let profile = home.join("profiles").join(agent).canonicalize().ok()?;
+    // The default profile's folder is the home itself, as in the Python tree, so its picture stays where it is.
+    let profile = match agent {
+        "default" => home.to_path_buf(),
+        agent => home.join("profiles").join(agent),
+    }
+    .canonicalize()
+    .ok()?;
     let assets = profile.join("assets").canonicalize().ok()?;
     if !assets.starts_with(&profile) {
         return None;

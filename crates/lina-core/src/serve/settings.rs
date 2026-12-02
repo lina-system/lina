@@ -10,6 +10,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::view::{holds, stamped};
@@ -104,34 +105,49 @@ pub(super) async fn one(
     )))
 }
 
-/// The body of a route read: the labels of an issue, and its size.
-fn route_request(body: &[u8]) -> Option<(Vec<String>, Option<String>)> {
-    let Value::Object(body) = serde_json::from_slice(body).ok()? else {
-        return None;
-    };
-    let labels = match body.get("labels") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(labels)) => labels
-            .iter()
-            .map(|label| label.as_str().map(str::to_owned))
-            .collect::<Option<_>>()?,
-        Some(_) => return None,
-    };
-    let size = match body.get("size") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(size)) if ["S", "M", "L"].contains(&size.as_str()) => Some(size.clone()),
-        Some(_) => return None,
-    };
-    Some((labels, size))
+/// The contract's `RouteRequest`: the labels of an issue, and its size. Parsed into this shape, so a body of any
+/// other shape is refused as a whole.
+#[derive(Deserialize)]
+struct RouteRequest {
+    #[serde(default)]
+    labels: Option<Vec<String>>,
+    #[serde(default)]
+    size: Option<Size>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+enum Size {
+    S,
+    M,
+    L,
+}
+
+impl Size {
+    fn as_str(self) -> &'static str {
+        match self {
+            Size::S => "S",
+            Size::M => "M",
+            Size::L => "L",
+        }
+    }
 }
 
 pub(super) async fn route(
     State(app): State<Arc<App>>,
     body: Bytes,
 ) -> Result<Json<Value>, Refusal> {
-    let (labels, size) = route_request(&body).ok_or(Refusal::InvalidRoute)?;
+    // serde reads a struct from a JSON array too, and the contract's body is an object.
+    if body.trim_ascii_start().first() != Some(&b'{') {
+        return Err(Refusal::InvalidRoute);
+    }
+    let Json(request) =
+        Json::<RouteRequest>::from_bytes(&body).map_err(|_| Refusal::InvalidRoute)?;
+    let (labels, size) = (
+        request.labels.unwrap_or_default(),
+        request.size.map(Size::as_str),
+    );
     let settings = newest(&app).await?.settings;
-    let (runner, rule, matched) = match first_rule(&settings, &labels, size.as_deref()) {
+    let (runner, rule, matched) = match first_rule(&settings, &labels, size) {
         Some(rule) => (
             rule["runner"].clone(),
             rule.get("name").filter(|name| name.is_string()).cloned(),
