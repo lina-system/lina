@@ -1218,6 +1218,21 @@ async fn a_wait_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as_
         (400, json!("no_recommendation"))
     );
 
+    for body in [
+        json!({"text": null, "rest": "as_recommended"}),
+        json!({"rest": "as_recommended", "author": "alpha"}),
+        json!({"rest": "later"}),
+        json!({}),
+    ] {
+        let refused = answer(&core, hotel.0, body.clone()).await;
+        assert_eq!(
+            (refused.status, refused.json()["error"]["code"].clone()),
+            (400, json!("invalid_answer")),
+            "{body}"
+        );
+    }
+    assert_eq!(item(&core, hotel.0).await["state"], "waiting");
+
     let first = answer(&core, train.0, json!({"option": "Plane"})).await;
     assert_eq!(
         (first.status, answered(&first)),

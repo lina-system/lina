@@ -87,21 +87,48 @@ struct NewItem {
     due: Option<String>,
 }
 
-/// The contract's `Answer`; a body that does not parse holds none of the three.
-#[derive(Default, Deserialize)]
-struct AnswerBody {
-    option: Option<String>,
-    text: Option<String>,
-    rest: Option<String>,
+/// The contract's `Answer`: exactly one of three bodies, each with no other field, so a null or a stray field is not
+/// read as absent.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AnswerBody {
+    Option(OptionBody),
+    Text(TextBody),
+    Rest(RestBody),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OptionBody {
+    option: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextBody {
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestBody {
+    rest: AsRecommended,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AsRecommended {
+    AsRecommended,
 }
 
 impl AnswerBody {
-    fn answer(&self) -> Option<Answer<'_>> {
-        match (&self.option, &self.text, self.rest.as_deref()) {
-            (Some(option), None, None) => Some(Answer::Option(option)),
-            (None, Some(text), None) => Some(Answer::Text(text)),
-            (None, None, Some("as_recommended")) => Some(Answer::Rest),
-            _ => None,
+    fn answer(&self) -> Answer<'_> {
+        match self {
+            Self::Option(body) => Answer::Option(&body.option),
+            Self::Text(body) => Answer::Text(&body.text),
+            Self::Rest(RestBody {
+                rest: AsRecommended::AsRecommended,
+            }) => Answer::Rest,
         }
     }
 }
@@ -154,8 +181,8 @@ pub(super) async fn answer(
     body: Bytes,
 ) -> Result<Response, Refusal> {
     let id = Uuid::parse_str(&id).map_err(|_| Refusal::UnknownItem)?;
-    let body = Json::<AnswerBody>::from_bytes(&body).unwrap_or_default().0;
-    let answer = body.answer().ok_or(Refusal::InvalidAnswer)?;
+    let Json(body) = Json::<AnswerBody>::from_bytes(&body).map_err(|_| Refusal::InvalidAnswer)?;
+    let answer = body.answer();
     let answered = app
         .store
         .shared(async |transaction| {
