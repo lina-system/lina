@@ -437,6 +437,7 @@ async fn answer(
     let mut round = Round::new(Tools::offered(&Needs {
         conversation: turn.conversation,
         services,
+        turn,
         workdir: context.workdir.clone(),
     }));
     let mut said = Vec::new();
