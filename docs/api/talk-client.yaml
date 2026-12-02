@@ -116,9 +116,10 @@ paths:
             `talk.started` comes at once, then `done` alone once the running turn took the message at its next step,
             or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message
             waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a
-            question to the person is open in the conversation, the message is the answer to that question, and its
-            frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names
-            no turn. Each `message.started` opens one message of the reply, and a turn can carry several;
+            question to the person is open in the conversation, a message without images is the answer to that
+            question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows
+            `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can
+            carry several;
             `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started`
             then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and
             `preview`, all before the messages of the final answer. Once the turn is stored, one
@@ -143,7 +144,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "413":
-          description: The message is longer than 4000 characters (`message_too_long`).
+          description: >
+            The message is longer than 4000 characters (`message_too_long`), or the core only, its images are larger
+            than 20 MiB together (`image_too_large`).
           content:
             application/json:
               schema:
@@ -235,6 +238,15 @@ components:
           default: false
           description: >
             The core only. Queue the message behind the turn that runs in the conversation instead of steering it.
+        images:
+          type: array
+          items:
+            type: string
+          default: []
+          description: >
+            The core only. The images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in
+            order. Together they are at most 20 MiB; more is refused with 413 `image_too_large` and nothing is
+            stored.
     Error:
       type: object
       required: [error]

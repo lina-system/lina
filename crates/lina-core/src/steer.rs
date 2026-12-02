@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::frames::Frame;
 use crate::store::AgentId;
-use crate::turn::{FIRST_MESSAGE, Opener, Services, Turn, opening, send, stored};
+use crate::turn::{Opener, Services, Turn, insert_message, opening, send, stored};
 
 /// A message that waits for a step of its conversation's turn.
 pub struct Steer {
@@ -21,6 +21,8 @@ pub struct Steer {
     /// uid of that turn's opening message (crate::turn::opening), the one its `talk.started` names.
     pub id: Uuid,
     pub words: String,
+    /// The images sent with it, as data URLs.
+    pub images: Vec<String>,
     pub frames: UnboundedSender<Frame>,
     /// Subscribed when it arrived, so a turn it opens hears a stop sent since.
     pub stops: broadcast::Receiver<AgentId>,
@@ -61,38 +63,39 @@ impl Steers {
 }
 
 /// Stores the steers that wait for the turn's conversation as user rows of the turn, in one transaction, each with the
-/// first line of an owner's message. A steer leaves the inbox only once its row is committed, so a store error fails the
-/// turn and the steers still wait, for the next turn. Each taken steer's stream then ends with a lone `done`.
+/// first line of an owner's message and its images. A steer leaves the inbox only once its row is committed, so a store
+/// error fails the turn and the steers still wait, for the next turn. Each taken steer's stream then ends with a lone
+/// `done`.
 pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<(), String> {
     // Only the conversation's own task takes or pops its steers, so the ones read here are still first after the commit.
-    let taken: Vec<(String, String)> = match services.steers.waiting().get(&turn.conversation) {
-        Some(queue) => queue
-            .iter()
-            .map(|steer| (opening(&steer.agent, steer.id), steer.words.clone()))
-            .collect(),
-        None => return Ok(()),
-    };
-    let conversation = turn.conversation.to_string();
-    let opener = Opener::Owner;
+    let taken: Vec<(String, String, Vec<String>)> =
+        match services.steers.waiting().get(&turn.conversation) {
+            Some(queue) => queue
+                .iter()
+                .map(|steer| {
+                    (
+                        opening(&steer.agent, steer.id),
+                        steer.words.clone(),
+                        steer.images.clone(),
+                    )
+                })
+                .collect(),
+            None => return Ok(()),
+        };
     services
         .store
         .scoped(&turn.agent, async |transaction| {
-            for (message, words) in &taken {
-                transaction
-                    .execute(
-                        FIRST_MESSAGE,
-                        &[
-                            message,
-                            &turn.agent.as_str(),
-                            &conversation,
-                            &turn.id,
-                            &timezone,
-                            &opener.label(),
-                            &opener.speaker(),
-                            words,
-                        ],
-                    )
-                    .await?;
+            for (message, words, images) in &taken {
+                insert_message(
+                    transaction,
+                    turn,
+                    message,
+                    timezone,
+                    Opener::Owner,
+                    words,
+                    images,
+                )
+                .await?;
             }
             Ok(())
         })
