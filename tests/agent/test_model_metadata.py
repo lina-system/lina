@@ -4,7 +4,6 @@ probing, caching, and error parsing.
 Coverage levels:
   Token estimation       — concrete value assertions, edge cases
   Context length lookup  — resolution order, fuzzy match, cache priority
-  API metadata fetch     — caching, TTL, canonical slugs, stale fallback
   Probe tiers            — descending, boundaries, extreme inputs
   Error parsing          — OpenAI, Ollama, Anthropic, edge cases
   Persistent cache       — save/load, corruption, update, provider isolation
@@ -29,8 +28,6 @@ from agent.model_metadata import (
     get_cached_context_length,
     parse_context_limit_from_error,
     save_context_length,
-    fetch_model_metadata,
-    _MODEL_CACHE_TTL,
 )
 
 
@@ -242,10 +239,8 @@ class TestDefaultContextLengths:
     def test_nvidia_deepseek_v4_pro_context_is_endpoint_scoped(self):
         """NVIDIA's 262K NIM window must not lower DeepSeek V4 globally."""
         with patch("agent.model_metadata.get_cached_context_length", return_value=None), \
-             patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
              patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
-             patch("agent.model_metadata._query_ollama_api_show", return_value=None), \
-             patch("agent.models_dev.lookup_models_dev_context", return_value=None):
+             patch("agent.model_metadata._query_ollama_api_show", return_value=None):
             accepted_urls = (
                 "https://integrate.api.nvidia.com/v1",
                 "https://INTEGRATE.API.NVIDIA.COM/v1/",
@@ -286,10 +281,8 @@ class TestDefaultContextLengths:
         endpoint, stays endpoint-scoped.
         """
         with patch("agent.model_metadata.get_cached_context_length", return_value=None), \
-             patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
              patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
-             patch("agent.model_metadata._query_ollama_api_show", return_value=None), \
-             patch("agent.models_dev.lookup_models_dev_context", return_value=None):
+             patch("agent.model_metadata._query_ollama_api_show", return_value=None):
             accepted_urls = (
                 "https://api.kimi.com/coding",
                 "https://API.KIMI.COM/coding/",
@@ -330,9 +323,7 @@ class TestDefaultContextLengths:
     def _upstage_ctx(model):
         with patch("agent.model_metadata.get_cached_context_length", return_value=None), \
              patch("agent.model_metadata._query_ollama_api_show", return_value=None), \
-             patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
-             patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
-             patch("agent.models_dev.fetch_models_dev", return_value={}):
+             patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}):
             return get_model_context_length(model, provider="upstage", base_url="https://api.upstage.ai/v1")
 
     def test_upstage_solar_ids_match_legacy_keys_only_on_an_id_boundary(self):
@@ -485,24 +476,11 @@ class TestFetchEndpointModelMetadata:
 
 
 # =========================================================================
-# Nous Portal context-window resolution (provider="nous")
+# Endpoint /v1/models context-window resolution
 # =========================================================================
 
-class TestNousPortalContextResolution:
-    """Nous Portal /v1/models is authoritative for what Nous infra enforces
-    and may diverge from the OpenRouter catalog.
-
-    Invariants this class pins down:
-      1. Portal value wins over the OR fallback.
-      2. Portal-derived values are persisted to disk.
-      3. OR-fallback values are NEVER persisted — otherwise a single portal
-         blip would freeze the wrong value in via step-1 cache short-circuit.
-      4. Pre-fix persistent-cache entries (seeded from the OR catalog) are
-         bypassed at step 1 and overwritten once the portal responds.
-      5. Pre-fix persistent-cache entries SURVIVE on disk when the portal
-         is unreachable — no opportunistic invalidation that loses the only
-         value we have.
-    """
+class TestEndpointContextResolution:
+    """Context window read from an endpoint's own ``/v1/models`` listing."""
 
     def setup_method(self):
         import agent.model_metadata as mm
@@ -534,112 +512,13 @@ class TestNousPortalContextResolution:
             "", "http://localhost:8080/v1"
         ) == 131_072
 
-    @patch("agent.model_metadata.fetch_endpoint_model_metadata")
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_openrouter_fallback_is_not_persisted(
-        self, mock_or, mock_portal, tmp_path, monkeypatch
-    ):
-        """When the portal can't resolve a model (network blip, auth glitch,
-        model not yet listed) we fall back to the OR catalog so the agent
-        keeps working — but we must NOT write the OR value to disk.  Once
-        cached on disk, step-1 short-circuits forever and the user is stuck
-        with the wrong number until they manually clear the cache."""
-        import agent.model_metadata as mm
-        cache_file = tmp_path / "context_length_cache.yaml"
-        monkeypatch.setattr(mm, "_get_context_cache_path", lambda: cache_file)
-
-        mock_portal.return_value = {}  # portal unreachable / model unknown
-        mock_or.return_value = {
-            "qwen/qwen3.6-plus": {"context_length": 1_000_000},
-        }
-
-        base_url = "https://inference-api.nousresearch.com/v1"
-        ctx = mm.get_model_context_length(
-            model="qwen3.6-plus",
-            base_url=base_url,
-            api_key="fake",
-            provider="nous",
-        )
-        assert ctx == 1_000_000, "OR fallback should still serve the request"
-        assert not cache_file.exists() or not yaml.safe_load(
-            cache_file.read_text(encoding="utf-8")
-        ).get("context_lengths", {}), (
-            "OR-fallback values must NOT be persisted — a single portal blip "
-            "would otherwise freeze the wrong value in via step-1 cache hit"
-        )
-
-    @patch("agent.model_metadata.fetch_endpoint_model_metadata")
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_stale_cache_is_bypassed_and_overwritten_by_portal(
-        self, mock_or, mock_portal, tmp_path, monkeypatch
-    ):
-        """Users upgrading from pre-fix builds have ``qwen3.6-plus@…nous… =
-        1000000`` (OR-derived) sitting in their cache file.  Step 1 must
-        NOT short-circuit on that entry — step 5b reconciles against the
-        portal and overwrites the persistent value with 262144."""
-        import agent.model_metadata as mm
-        cache_file = tmp_path / "context_length_cache.yaml"
-        monkeypatch.setattr(mm, "_get_context_cache_path", lambda: cache_file)
-
-        base_url = "https://inference-api.nousresearch.com/v1"
-        stale_key = f"qwen3.6-plus@{base_url}"
-        other_key = "other-model@https://api.openai.com/v1"
-        cache_file.write_text(yaml.safe_dump({"context_lengths": {
-            stale_key: 1_000_000,     # pre-fix OR-derived value
-            other_key: 128_000,       # unrelated, must survive
-        }}))
-
-        mock_portal.return_value = {
-            "qwen3.6-plus": {"context_length": 262_144},
-        }
-        mock_or.return_value = {}
-
-        ctx = mm.get_model_context_length(
-            model="qwen3.6-plus",
-            base_url=base_url,
-            api_key="fake",
-            provider="nous",
-        )
-        assert ctx == 262_144, (
-            f"Stale OR-derived cache entry should not have leaked through; got {ctx}"
-        )
-
-        remaining = yaml.safe_load(cache_file.read_text(encoding="utf-8")).get(
-            "context_lengths", {}
-        )
-        assert remaining.get(stale_key) == 262_144, (
-            "Portal value should have overwritten the stale entry on disk"
-        )
-        assert remaining.get(other_key) == 128_000, (
-            "Unrelated cache entries must not be touched"
-        )
-
-
 # =========================================================================
 # get_model_context_length — resolution order
 # =========================================================================
 
 class TestGetModelContextLength:
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_known_model_from_api(self, mock_fetch):
-        mock_fetch.return_value = {
-            "test/model": {"context_length": 32000}
-        }
-        assert get_model_context_length("test/model") == 32000
-
-
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_api_missing_context_length_key(self, mock_fetch):
-        """Model in API but without context_length → defaults to the top
-        probe tier (currently 256K)."""
-        mock_fetch.return_value = {"test/model": {"name": "Test"}}
-        assert get_model_context_length("test/model") == CONTEXT_PROBE_TIERS[0]
-
-
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_no_base_url_skips_cache(self, mock_fetch, tmp_path):
+    def test_no_base_url_skips_cache(self, tmp_path):
         """Without base_url, cache lookup is skipped."""
-        mock_fetch.return_value = {}
         cache_file = tmp_path / "cache.yaml"
         with patch("agent.model_metadata._get_context_cache_path", return_value=cache_file):
             save_context_length("custom/model", "http://local", 32768)
@@ -647,52 +526,8 @@ class TestGetModelContextLength:
             result = get_model_context_length("custom/model")
             assert result == CONTEXT_PROBE_TIERS[0]
 
-    @patch("agent.model_metadata.fetch_model_metadata")
-    @patch("agent.models_dev.lookup_models_dev_context", return_value=None)
-    def test_stale_minimax_cache_32k_is_invalidated(self, mock_models_dev, mock_fetch, tmp_path):
-        """Stale 32K cache entries for MiniMax must not keep tripping the 64K floor."""
-        mock_fetch.return_value = {}
-        cache_file = tmp_path / "cache.yaml"
-        base_url = "https://api.minimax.io/anthropic"
-        with patch("agent.model_metadata._get_context_cache_path", return_value=cache_file):
-            save_context_length("MiniMax-M2.7", base_url, 32768)
-            result = get_model_context_length(
-                "MiniMax-M2.7",
-                base_url=base_url,
-                provider="minimax",
-            )
-            assert result == 204800
-            assert get_cached_context_length("MiniMax-M2.7", base_url) is None
-
-    @patch("agent.models_dev.lookup_models_dev_context", return_value=None)
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_openrouter_32k_underreport_for_minimax_falls_through_to_default(self, mock_fetch, mock_models_dev):
-        """Unknown-provider fallback must reject stale OpenRouter 32K for MiniMax."""
-        mock_fetch.return_value = {
-            "MiniMax-M2.7": {"context_length": 32768}
-        }
-        result = get_model_context_length("MiniMax-M2.7")
-        assert result == 204800
-
-    @patch("agent.model_metadata.fetch_model_metadata")
-    @patch("agent.models_dev.lookup_models_dev_context", return_value=None)
-    def test_non_minimax_32k_cache_is_still_respected(self, mock_models_dev, mock_fetch, tmp_path):
-        """The stale-32K invalidation must stay narrow and not touch unrelated models."""
-        mock_fetch.return_value = {}
-        cache_file = tmp_path / "cache.yaml"
-        base_url = "http://local"
-        with patch("agent.model_metadata._get_context_cache_path", return_value=cache_file):
-            save_context_length("qwen3.5:27b", base_url, 32768)
-            result = get_model_context_length(
-                "qwen3.5:27b",
-                base_url=base_url,
-            )
-            assert result == 32768
-
-    @patch("agent.model_metadata.fetch_model_metadata")
     @patch("agent.model_metadata.fetch_endpoint_model_metadata")
-    def test_custom_endpoint_metadata_beats_fuzzy_default(self, mock_endpoint_fetch, mock_fetch):
-        mock_fetch.return_value = {}
+    def test_custom_endpoint_metadata_beats_fuzzy_default(self, mock_endpoint_fetch):
         mock_endpoint_fetch.return_value = {
             "zai-org/GLM-5-TEE": {"context_length": 65536}
         }
@@ -705,9 +540,8 @@ class TestGetModelContextLength:
 
         assert result == 65536
 
-    @patch("agent.model_metadata.fetch_model_metadata")
     @patch("agent.model_metadata.fetch_endpoint_model_metadata")
-    def test_custom_endpoint_without_metadata_falls_back_to_catalog(self, mock_endpoint_fetch, mock_fetch):
+    def test_custom_endpoint_without_metadata_falls_back_to_catalog(self, mock_endpoint_fetch):
         """Custom endpoint with no metadata should fall back to the hardcoded
         catalog (not 256K) when the model name matches a known entry.
 
@@ -715,7 +549,6 @@ class TestGetModelContextLength:
         custom-endpoint branch short-circuited before the catalog lookup.
         See #38865.
         """
-        mock_fetch.return_value = {}
         mock_endpoint_fetch.return_value = {}
 
         # GLM-5-TEE resolves through DEFAULT_CONTEXT_LENGTHS (longest matching GLM key), not the generic default.
@@ -731,7 +564,6 @@ class TestGetModelContextLength:
     # ── Local vs non-local Ollama context resolution (#63122) ──────────
 
     @patch("agent.model_metadata.get_cached_context_length", return_value=None)
-    @patch("agent.model_metadata.fetch_model_metadata", return_value={})
     @patch("agent.model_metadata._resolve_endpoint_context_length", return_value=None)
     @patch("agent.model_metadata._query_ollama_api_show", return_value=131072)
     @patch("agent.model_metadata._query_local_context_length", return_value=32768)
@@ -743,7 +575,7 @@ class TestGetModelContextLength:
         mock_maybe_cache, mock_save,
         mock_is_local, mock_local_ctx,
         mock_ollama_show, mock_resolve_ep,
-        mock_fetch, mock_cache,
+        mock_cache,
     ):
         """Local Ollama: _query_local_context_length (num_ctx-first) must
         win over _query_ollama_api_show (GGUF-first).  The configured
@@ -817,14 +649,12 @@ class TestStripProviderPrefix:
     def test_ollama_model_tag_is_unchanged(self):
         assert _strip_provider_prefix("qwen3.5:27b") == "qwen3.5:27b"
 
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_ollama_model_tag_not_mangled_in_context_lookup(self, mock_fetch):
+    def test_ollama_model_tag_not_mangled_in_context_lookup(self):
         """Ensure 'qwen3.5:27b' is NOT reduced to '27b' during context length lookup.
 
         We mock a custom endpoint that knows 'qwen3.5:27b' — the full name
         must reach the endpoint metadata lookup intact.
         """
-        mock_fetch.return_value = {}
         with patch("agent.model_metadata.fetch_endpoint_model_metadata") as mock_ep, \
              patch("agent.model_metadata._is_custom_endpoint", return_value=True):
             mock_ep.return_value = {"qwen3.5:27b": {"context_length": 32768}}
@@ -833,96 +663,6 @@ class TestStripProviderPrefix:
                 base_url="http://localhost:11434/v1",
             )
         assert result == 32768
-
-
-# =========================================================================
-# fetch_model_metadata — caching, TTL, slugs, failures
-# =========================================================================
-
-class TestFetchModelMetadata:
-    def _reset_cache(self):
-        import agent.model_metadata as mm
-        mm._model_metadata_cache = {}
-        mm._model_metadata_cache_time = 0
-
-    def _isolate_disk_cache(self, monkeypatch, tmp_path):
-        import agent.model_metadata as mm
-        cache_path = tmp_path / "openrouter_model_metadata.json"
-        monkeypatch.setattr(mm, "_get_model_metadata_cache_path", lambda: cache_path)
-        return cache_path
-
-
-    def test_network_success_writes_disk_cache(self, tmp_path, monkeypatch):
-        self._reset_cache()
-        cache_path = self._isolate_disk_cache(monkeypatch, tmp_path)
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"id": "live/model", "context_length": 67890, "name": "Live"}]
-        }
-        mock_response.raise_for_status = MagicMock()
-
-        with patch("agent.model_metadata.model_metadata_http.get", return_value=mock_response):
-            fetch_model_metadata(force_refresh=True)
-
-        assert cache_path.exists()
-        assert "live/model" in cache_path.read_text(encoding="utf-8")
-
-    def test_network_failure_falls_back_to_stale_disk_cache(self, tmp_path, monkeypatch):
-        self._reset_cache()
-        cache_path = self._isolate_disk_cache(monkeypatch, tmp_path)
-        cache_path.write_text(
-            '{"stale/model":{"context_length":50000,"name":"Stale","pricing":{}}}',
-            encoding="utf-8",
-        )
-        old = time.time() - _MODEL_CACHE_TTL - 60
-        import os
-        os.utime(cache_path, (old, old))
-
-        with patch("agent.model_metadata.model_metadata_http.get", side_effect=Exception("Network error")):
-            result = fetch_model_metadata(force_refresh=True)
-
-        assert result["stale/model"]["context_length"] == 50000
-
-    @patch("agent.model_metadata.model_metadata_http.get")
-    def test_caches_result(self, mock_get):
-        self._reset_cache()
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{"id": "test/model", "context_length": 99999, "name": "Test"}]
-        }
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-
-        result1 = fetch_model_metadata(force_refresh=True)
-        assert "test/model" in result1
-        assert mock_get.call_count == 1
-
-        result2 = fetch_model_metadata()
-        assert "test/model" in result2
-        assert mock_get.call_count == 1  # cached
-
-
-    @patch("agent.model_metadata.model_metadata_http.get")
-    def test_canonical_slug_aliasing(self, mock_get):
-        """Models with canonical_slug get indexed under both IDs."""
-        self._reset_cache()
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "data": [{
-                "id": "anthropic/claude-3.5-sonnet:beta",
-                "canonical_slug": "anthropic/claude-3.5-sonnet",
-                "context_length": 200000,
-                "name": "Claude 3.5 Sonnet"
-            }]
-        }
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-
-        result = fetch_model_metadata(force_refresh=True)
-        # Both the original ID and canonical slug should work
-        assert "anthropic/claude-3.5-sonnet:beta" in result
-        assert "anthropic/claude-3.5-sonnet" in result
-        assert result["anthropic/claude-3.5-sonnet"]["context_length"] == 200000
 
 
 # =========================================================================
@@ -1028,11 +768,9 @@ class TestContextLengthCache:
             save_context_length("test/model", "http://x", -1)
             assert get_cached_context_length("test/model", "http://x") is None
 
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_non_positive_cached_entry_dropped_and_reresolved(self, mock_fetch, tmp_path):
+    def test_non_positive_cached_entry_dropped_and_reresolved(self, tmp_path):
         """A pre-existing 0 entry (corrupted cache / manual edit) must be
         invalidated at step 1 and re-resolved instead of returned."""
-        mock_fetch.return_value = {}
         cache_file = tmp_path / "cache.yaml"
         with patch("agent.model_metadata._get_context_cache_path", return_value=cache_file):
             # Write the poison entry directly — save_context_length now refuses it.
@@ -1067,9 +805,7 @@ class TestContextLengthCache:
             assert len(data["context_lengths"]) == 1
 
 
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_cached_value_takes_priority(self, mock_fetch, tmp_path):
-        mock_fetch.return_value = {}
+    def test_cached_value_takes_priority(self, tmp_path):
         cache_file = tmp_path / "cache.yaml"
         with patch("agent.model_metadata._get_context_cache_path", return_value=cache_file):
             save_context_length("unknown/model", "http://local", 65536)
@@ -1112,69 +848,6 @@ class TestContextLengthCache:
         assert list(cache_file.parent.glob(".cache_*.tmp")) == []
 
 
-class TestGrok43StaleCacheGuard:
-    """Pre-catalog builds resolved grok-4.3 via the generic 'grok-4' catch-all
-    (256,000) and persisted it before the 'grok-4.3' (1M) catalog entry was
-    added on 2026-05-15.  The step-1 cache guard must drop that stale value
-    and re-resolve to 1M, while leaving correct grok-4 entries (256,000)
-    untouched.
-    """
-
-
-    def test_stale_grok_4_3_dropped_and_reresolves_to_1m(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        import importlib
-        import agent.model_metadata as mm
-        importlib.reload(mm)
-        base = "https://api.x.ai/v1"
-        mm.save_context_length("grok-4.3", base, 256_000)
-        ctx = mm.get_model_context_length(
-            "grok-4.3", base_url=base, api_key="", provider="xai"
-        )
-        assert ctx == 1_000_000
-
-
-    def test_grok_4_not_clobbered(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        import importlib
-        import agent.model_metadata as mm
-        importlib.reload(mm)
-        base = "https://api.x.ai/v1"
-        # 256,000 is the CORRECT value for plain grok-4 — guard must not touch it.
-        for slug in ("grok-4", "grok-4-0709"):
-            mm.save_context_length(slug, base, 256_000)
-            ctx = mm.get_model_context_length(
-                slug, base_url=base, api_key="", provider="xai"
-            )
-            assert ctx == 256_000, f"{slug} should stay 256000, got {ctx}"
-
-
-class TestGenericPreCatalogStaleGuard:
-    """Generic _stale_pre_catalog_cache_entry guard: models whose catalog
-    entry postdates a shorter catch-all (qwen3.6-plus, grok-4-fast,
-    grok-4.20, ...) get their pre-catalog cached values dropped, while
-    correct or probe-derived values survive. Absorbs the per-model
-    predicates and PR #37684's requested guards.
-    """
-
-    def test_absorbed_pr_37684_models(self):
-        from agent.model_metadata import _stale_pre_catalog_cache_entry
-        # qwen3.6-plus (1M): old "qwen" catch-all persisted 131,072.
-        assert _stale_pre_catalog_cache_entry("qwen3.6-plus", 131_072)
-        assert _stale_pre_catalog_cache_entry("alibaba/qwen3.6-plus", 131_072)
-        assert not _stale_pre_catalog_cache_entry("qwen3.6-plus", 1_048_576)
-        # A 256K value for qwen3.6-plus is above the "qwen" catch-all —
-        # could be a genuine probe result, so it is NOT dropped.
-        assert not _stale_pre_catalog_cache_entry("qwen3.6-plus", 262_144)
-        # Sibling qwen slugs with legitimately small windows are untouched.
-        assert not _stale_pre_catalog_cache_entry("qwen3-coder", 131_072)
-
-    def test_unknown_models_never_dropped(self):
-        from agent.model_metadata import _stale_pre_catalog_cache_entry
-        assert not _stale_pre_catalog_cache_entry("totally-unknown-model", 4096)
-        assert not _stale_pre_catalog_cache_entry("minimax", 204_800)
-
-
 class TestMoAContextLength:
     """MoA virtual provider resolves context from the aggregator slot, not 256K default."""
 
@@ -1190,7 +863,7 @@ class TestMoAContextLength:
                     "p": {
                         "enabled": True,
                         "reference_models": [
-                            {"provider": "openrouter", "model": "openai/gpt-5.5"}
+                            {"provider": "magpie", "model": "gpt-5.5"}
                         ],
                         "aggregator": aggregator,
                     }
@@ -1207,13 +880,15 @@ class TestMoAContextLength:
     def test_moa_resolves_from_aggregator(self, tmp_path, monkeypatch):
         home = str(tmp_path / ".hermes")
         monkeypatch.setenv("HERMES_HOME", home)
-        self._write_moa_config(home, {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"})
+        monkeypatch.setenv("MAGPIE_API_KEY", "sk-magpie")
+        monkeypatch.setenv("MAGPIE_BASE_URL", "http://127.0.0.1:9/v1")  # closed port: no live listing
+        self._write_moa_config(home, {"provider": "magpie", "model": "claude-opus-4.8"})
 
         # The MoA preset name + virtual base_url would otherwise fall through to
         # the 256K default; instead it mirrors the aggregator's real window.
-        agg_ctx = get_model_context_length(
-            "anthropic/claude-opus-4.8", base_url="https://openrouter.ai/api/v1", provider="openrouter"
-        )
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        agg_base = resolve_runtime_provider(requested="magpie")["base_url"]
+        agg_ctx = get_model_context_length("claude-opus-4.8", base_url=agg_base, provider="magpie")
         moa_ctx = get_model_context_length("p", base_url="http://127.0.0.1/v1", provider="moa")
         assert moa_ctx == agg_ctx
 
@@ -1286,12 +961,10 @@ class TestFallbackWarning:
         stack = ExitStack()
         for target, value in [
             ("agent.model_metadata.get_cached_context_length", None),
-            ("agent.model_metadata.fetch_model_metadata", {}),
             ("agent.model_metadata.fetch_endpoint_model_metadata", {}),
             ("agent.model_metadata._query_ollama_api_show", None),
             ("agent.model_metadata._endpoint_scoped_context_length", None),
             ("agent.model_metadata._resolve_endpoint_context_length", None),
-            ("agent.models_dev.lookup_models_dev_context", None),
         ]:
             stack.enter_context(patch(target, return_value=value))
         return stack
@@ -1364,69 +1037,3 @@ class TestFallbackWarning:
             if r.levelno == logging.WARNING and "falling back" in r.getMessage()
         ]
         assert len(fallback_warnings) == 0
-
-
-# =========================================================================
-# get_model_context_length — OpenRouter routing-variant suffixes
-# =========================================================================
-
-class TestOpenRouterRoutingVariantContextLength:
-    """`:nitro`/`:floor`/`:exacto`/`:online` are request-time routing modifiers, not catalog
-    models: /models lists only the base id and the variant runs the same model, so a variant
-    must resolve to whatever its base resolves to instead of a generic family default (#97820).
-    `:free`/`:batch` are real SKUs with their own windows and must NOT be stripped."""
-
-    _CATALOG = {
-        "x-ai/grok-4.6": {"context_length": 2_000_000},
-        "thinkingmachines/inkling": {"context_length": 1_000_000},
-        "thinkingmachines/inkling:free": {"context_length": 64_000},
-    }
-
-    @pytest.mark.parametrize("suffix", ["nitro", "floor", "exacto", "online"])
-    @patch("agent.model_metadata.get_cached_context_length", return_value=None)
-    @patch("agent.models_dev.lookup_models_dev_context", return_value=None)
-    @patch("agent.model_metadata.fetch_model_metadata")
-    def test_variant_matches_base_but_real_sku_keeps_own_window(
-        self, mock_fetch, mock_models_dev, mock_cache, suffix
-    ):
-        mock_fetch.return_value = self._CATALOG
-        base_ctx = get_model_context_length("x-ai/grok-4.6", provider="openrouter")
-        variant_ctx = get_model_context_length(f"x-ai/grok-4.6:{suffix}", provider="openrouter")
-        assert variant_ctx == base_ctx == 2_000_000
-        assert variant_ctx != DEFAULT_CONTEXT_LENGTHS.get("grok")
-        assert get_model_context_length("thinkingmachines/inkling:free", provider="openrouter") == 64_000
-
-
-def test_endpoint_pricing_already_per_million_is_not_inflated():
-    """#112018 / #34256 / #79174: a /models catalog quoting USD per 1M tokens (with or without an explicit
-    ``unit``) must reach usage_pricing as per-token rates, so the cost estimate is $0.60/M — not $600,000/M."""
-    from agent import model_metadata as mm
-    from agent import usage_pricing as up
-
-    catalog = {
-        "minimax-m3": {"id": "minimax-m3", "pricing": {"currency": "USD", "prompt": 0.6, "completion": 1.2, "cache_read": 0.12}},
-        "glm-x": {"id": "glm-x", "pricing": {"currency": "CNY", "unit": "per_1m_tokens", "prompt": 1, "completion": 2}},
-        "crof-a": {"id": "crof-a", "cost": {"input": 0.04, "output": 0.15}},
-    }
-    meta = {mid: mm._endpoint_model_entry(model, mid, None) for mid, model in catalog.items()}
-    dollars_per_million = {
-        mid: up._pricing_entry_from_metadata(meta, mid, source_url="x", pricing_version="openai-compatible-models-api")
-        for mid in catalog
-    }
-    assert float(dollars_per_million["minimax-m3"].input_cost_per_million) == pytest.approx(0.6)
-    assert float(dollars_per_million["minimax-m3"].cache_read_cost_per_million) == pytest.approx(0.12)
-    assert float(dollars_per_million["glm-x"].output_cost_per_million) == pytest.approx(2.0)
-    assert float(dollars_per_million["crof-a"].input_cost_per_million) == pytest.approx(0.04)
-
-
-def test_endpoint_pricing_per_token_quotes_pass_through_unchanged():
-    """Control: per-token quotes (the OpenRouter convention) and per-request fees are left alone."""
-    from agent import model_metadata as mm
-    from agent import usage_pricing as up
-
-    model = {"id": "m", "pricing": {"prompt": "0.0000006", "completion": "0.0000012", "request": "0.005"}}
-    meta = {"m": mm._endpoint_model_entry(model, "m", None)}
-    entry = up._pricing_entry_from_metadata(meta, "m", source_url="x", pricing_version="openai-compatible-models-api")
-    assert float(entry.input_cost_per_million) == pytest.approx(0.6)
-    assert float(entry.output_cost_per_million) == pytest.approx(1.2)
-    assert float(entry.request_cost) == pytest.approx(0.005)

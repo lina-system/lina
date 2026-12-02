@@ -43,23 +43,6 @@ def test_live_catalog_drops_capability_typed_and_name_shaped_generation_models()
         ]
 
 
-def test_shared_chat_catalog_drops_cached_generation_ids():
-    """A warm picker cache is the list model.options serves. Generation ids must not survive it."""
-    from hermes_cli.models import cached_provider_model_ids
-
-    entry = {
-        "fp": "fp",
-        "at": 10**10,
-        "models": ["qwen3.7-plus", "wan2.7-image-pro", "acme/text-to-video", "qwen-vl-max"],
-    }
-    with (
-        patch("hermes_cli.models._credential_fingerprint", return_value="fp"),
-        patch("hermes_cli.models._load_provider_models_cache", return_value={"alibaba-token-plan": entry}),
-        patch("hermes_cli.models._spawn_swr_refresh"),
-    ):
-        assert cached_provider_model_ids("alibaba-token-plan") == ["qwen3.7-plus", "qwen-vl-max"]
-
-
 def test_direct_switch_rejects_a_generation_model_and_keeps_a_vision_chat_model():
     from hermes_cli.model_switch import _Switch, _validate_switch
 

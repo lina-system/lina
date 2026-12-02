@@ -15,10 +15,6 @@ def _h_gateway(args):  # pragma: no cover - identity only
     return "gateway"
 
 
-def _h_proxy(args):  # pragma: no cover - identity only
-    return "proxy"
-
-
 def _h_gateway_enroll(args):  # pragma: no cover - identity only
     return "gateway_enroll"
 
@@ -33,7 +29,6 @@ def _gateway_parser():
     build_gateway_parser(
         sub,
         cmd_gateway=_h_gateway,
-        cmd_proxy=_h_proxy,
         cmd_gateway_enroll=_h_gateway_enroll,
     )
     return p

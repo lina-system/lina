@@ -1,6 +1,6 @@
 """Shared runtime provider resolution for CLI, gateway, cron, and helpers: the resolution ORDER
 (:func:`resolve_runtime_provider`), api_mode / base_url helpers and the OAuth / explicit paths.
-Custom-provider lookup lives in :mod:`hermes_cli.runtime_provider_custom`; the OpenRouter/bare-custom
+Custom-provider lookup lives in :mod:`hermes_cli.runtime_provider_custom`; the bare-custom
 builder in :mod:`hermes_cli.runtime_provider_backends` — both re-exported here so
 ``hermes_cli.runtime_provider.<name>`` imports and test patches keep working."""
 
@@ -10,25 +10,22 @@ import copy
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
 from hermes_cli import auth as auth_mod
 from agent.secret_scope import get_secret_str
 from hermes_cli.auth import (
-    ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError,
-    PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
-    resolve_nous_runtime_credentials,
-    resolve_qwen_runtime_credentials, resolve_api_key_provider_credentials,
-    has_usable_secret, is_actual_local_base_url, looks_like_openrouter_key, normalize_actual_base_url,
+    AuthError,
+    PROVIDER_REGISTRY, format_auth_error, resolve_provider,
+    resolve_api_key_provider_credentials,
+    has_usable_secret,
 )
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
-from hermes_cli.providers import is_actual_route
 from hermes_cli.removed_routes import raise_if_removed
-from utils import base_url_host_matches, base_url_hostname, env_int
+from utils import base_url_host_matches, base_url_hostname
 
 
 # A frozen session route's config (``frozen_runtime_config``); None = the live profile config.
@@ -82,9 +79,8 @@ def _resolves_to_custom(name: str) -> bool:
 def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider: str) -> bool:
     """Whether ``model.base_url`` may back bare ``custom`` runtime resolution. The picker can select
     Custom while ``model.provider`` still names a previous provider, so non-loopback URLs are rejected
-    unless the YAML provider is already ``custom`` or a local-server alias (vllm/local —
-    else a legit LAN endpoint falls through to OpenRouter): a stale OpenRouter/Z.ai base_url
-    cannot hijack local sessions.
+    unless the YAML provider is already ``custom`` or a local-server alias (vllm/local): a stale
+    provider's base_url cannot hijack local sessions.
 
     See #14676.
     """
@@ -131,8 +127,6 @@ def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:
 def _resolve_plain_custom_api_mode(model_cfg: dict[str, Any], base_url: str) -> str:
     """api_mode for legacy/plain ``provider: custom`` endpoints: the persisted ``api_mode``, else URL
     detection, else ``chat_completions``."""
-    if is_actual_route(base_url=base_url):
-        return "chat_completions"
     return _parse_api_mode(model_cfg.get("api_mode")) or _detect_api_mode_for_url(base_url) or "chat_completions"
 
 
@@ -169,11 +163,6 @@ def _configured_or_fallback_api_mode(provider: str, model_cfg: dict[str, Any], b
     """Persisted ``model.api_mode`` when it belongs to this provider, else URL/transport fallback.
     OpenCode Zen/Go pick the wire per model, so (when ``opencode_by_model``) their mode is
     always re-derived from the effective model."""
-    if provider == "actual":
-        configured_mode = _configured_api_mode(provider, model_cfg)
-        if configured_mode and configured_mode != "chat_completions":
-            logger.info("Routing built-in Actual through chat_completions instead of persisted api_mode=%s", configured_mode)
-        return "chat_completions"
     if opencode_by_model and _models.opencode_provider_family(provider) is not None:
         return _models.opencode_model_api_mode(provider, effective_model)
     return _configured_api_mode(provider, model_cfg) or _fallback_api_mode(provider, base_url, effective_model)
@@ -189,9 +178,6 @@ def _api_key_provider_api_mode(provider: str, model_cfg: dict[str, Any], api_key
 
 def _runtime(provider: str, api_mode: str, base_url: Any, api_key: Any, **extra: Any) -> dict[str, Any]:
     """Build a resolved-runtime dict; ``extra`` carries source/requested_provider/provider-specific keys."""
-    if is_actual_route(provider, base_url):
-        api_mode = "chat_completions"
-        base_url = normalize_actual_base_url(base_url)
     return {"provider": provider, "api_mode": api_mode, "base_url": base_url, "api_key": api_key, **extra}
 
 
@@ -203,8 +189,6 @@ def _config_base_url_for_provider(model_cfg: dict[str, Any], provider: str) -> s
     """``model.base_url`` (stripped, no trailing slash) only when ``model.provider`` is
     ``provider`` — a stale base_url must not leak into another provider."""
     configured_provider = _cfg_provider(model_cfg)
-    if provider == "actual":
-        configured_provider = _models.normalize_provider(configured_provider)
     return str(model_cfg.get("base_url") or "").strip().rstrip("/") if _same_registered_provider(provider, configured_provider) else ""
 
 
@@ -255,21 +239,11 @@ def _host_gated_env_key_candidates(base_url: str, *, ollama: bool) -> list:
                          _host_derived_api_key(base_url)]
 
 
-def _nous_min_key_ttl() -> int:
-    return max(60, env_int("HERMES_NOUS_MIN_KEY_TTL_SECONDS", 1800))
-
-
-def _resolve_nous_creds() -> dict[str, Any]:
-    return resolve_nous_runtime_credentials(timeout_seconds=float(get_secret_str("HERMES_NOUS_TIMEOUT_SECONDS", "15")))
-
-
 def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     """Shared tail for the api-key paths: OpenCode /v1 rule (OpenCode URLs end with /v1
-    for OpenAI-compatible models), then the Actual base-URL normalization."""
+    for OpenAI-compatible models)."""
     if _models.opencode_provider_family(provider) is not None:
         base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
-    if provider == "actual":
-        base_url = normalize_actual_base_url(base_url)
     return base_url
 
 
@@ -347,81 +321,26 @@ from hermes_cli.runtime_provider_custom import (
     find_custom_provider_identity_by_model, has_named_custom_provider, is_routable_provider,
 )
 from hermes_cli.runtime_provider_backends import (
-    _resolve_openrouter_runtime,
+    _resolve_bare_custom_runtime,
 )
 
 
 # ── explicit (--api-key / --base-url) path ─────────────────────────────────────────────────
 
 
-def _creds_fallback(api_key, explicit_base_url, base_url, expiry, expiry_key, resolve):
-    """When no explicit key was given, take api_key / expiry / base_url from stored credentials
-    (an explicit --base-url still wins over the stored one)."""
-    if api_key:
-        return api_key, base_url, expiry
-    creds = resolve()
-    return creds.get("api_key", ""), explicit_base_url or creds.get("base_url", "").rstrip("/") or base_url, creds.get(expiry_key)
-
-
-def _explicit_qwen(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
-    # A supplied token is the credential: the Qwen CLI login is read only when none was given.
-    api_key, base_url, expires_at_ms = _creds_fallback(api_key, explicit_base_url, explicit_base_url or _qwen_base_url(),
-                                                       None, "expires_at_ms", resolve_qwen_runtime_credentials)
-    return _runtime("qwen-oauth", "chat_completions", base_url, api_key, source="explicit", expires_at_ms=expires_at_ms,
-                    requested_provider=requested_provider)
-
-
-def _explicit_nous(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
-    state = auth_mod.get_provider_auth_state("nous") or {}
-    base_url = (explicit_base_url or _nous_inference_env_override()
-                or str(state.get("inference_base_url") or auth_mod.DEFAULT_NOUS_INFERENCE_URL).strip().rstrip("/"))
-    # The agent_key compatibility field is used for inference only when it holds a NAS invoke JWT;
-    # raw OAuth access_token fallback is handled by resolve_nous_runtime_credentials().
-    api_key = api_key or (str(state.get("agent_key") or "").strip() if _agent_key_is_usable(state, _nous_min_key_ttl()) else "")
-    api_key, base_url, expires_at = _creds_fallback(api_key, explicit_base_url, base_url,
-                                                    state.get("agent_key_expires_at") or state.get("expires_at"), "expires_at",
-                                                    _resolve_nous_creds)
-    return _runtime("nous", "chat_completions", base_url, api_key, source="explicit",
-                    expires_at=expires_at, requested_provider=requested_provider)
-
-
-def _actual_local_key(provider: str, api_key: str, base_url: str) -> str:
-    """Actual Computer's loopback daemon speaks a no-auth local API — substitute the placeholder key."""
-    return ACTUAL_LOCAL_NOAUTH_PLACEHOLDER if provider == "actual" and not api_key and is_actual_local_base_url(base_url) else api_key
-
-
-def _actual_url(provider: str, base_url: str) -> str:
-    return normalize_actual_base_url(base_url) if provider == "actual" else base_url
-
-
 def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg, api_key, base_url, target_model):
     if not base_url:
-        if provider == "actual":
-            base_url = (_config_base_url_for_provider(model_cfg, provider)
-                        or resolve_api_key_provider_credentials(provider).get("base_url", ""))
-        elif provider in {"kimi-coding", "kimi-coding-cn"}:
-            base_url = resolve_api_key_provider_credentials(provider).get("base_url", "").rstrip("/")
-        else:
-            env_url = get_secret_str(pconfig.base_url_env_var, "").strip().rstrip("/") if pconfig.base_url_env_var else ""
-            base_url = env_url or pconfig.inference_base_url
-    base_url = _actual_url(provider, base_url)
+        env_url = get_secret_str(pconfig.base_url_env_var, "").strip().rstrip("/") if pconfig.base_url_env_var else ""
+        base_url = env_url or pconfig.inference_base_url
     if not api_key:
         creds = resolve_api_key_provider_credentials(provider)
         api_key = creds.get("api_key", "")
         if not base_url:
-            base_url = _actual_url(provider, creds.get("base_url", "").rstrip("/"))
+            base_url = creds.get("base_url", "").rstrip("/")
     api_mode = _api_key_provider_api_mode(provider, model_cfg, api_key, base_url, target_model or model_cfg.get("default", ""),
                                           opencode_by_model=True)
     base_url = _finalize_base_url(provider, api_mode, base_url)
-    api_key = _actual_local_key(provider, api_key, base_url)
     return _runtime(provider, api_mode, base_url.rstrip("/"), api_key, source="explicit", requested_provider=requested_provider)
-
-
-# Providers with a dedicated explicit-credential builder; everything else goes through the
-# registry ``api_key`` path (or None when the provider takes no explicit creds).
-_EXPLICIT_RESOLVERS: dict[str, Callable[..., dict[str, Any]]] = {
-    "nous": _explicit_nous, "qwen-oauth": _explicit_qwen,
-}
 
 
 def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_cfg: dict[str, Any],
@@ -431,74 +350,31 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
     if not explicit_api_key and not explicit_base_url:
         return None
-    resolver = _EXPLICIT_RESOLVERS.get(provider)
-    if resolver is not None:
-        return resolver(requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
     pconfig = PROVIDER_REGISTRY.get(provider)
     if not (pconfig and pconfig.auth_type == "api_key"):
         return None
     return _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
 
 
-# ── OAuth / auth-store providers ───────────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class _OAuthRuntimeSpec:
-    """Env/auth-store OAuth providers resolved by a single credential call."""
-
-    resolve: Callable[[], dict[str, Any]]
-    api_mode: str
-    default_source: str
-    expiry_key: str
-    failure_msg: str
-
-
-# ``resolve`` entries are late-bound lambdas so tests can monkeypatch the module-level
-# ``resolve_*_runtime_credentials`` names.
-_OAUTH_RUNTIME_PROVIDERS: dict[str, _OAuthRuntimeSpec] = {
-    "nous": _OAuthRuntimeSpec(_resolve_nous_creds, "chat_completions", "portal", "expires_at",
-                              "Auto-detected Nous provider but credentials failed"),
-    "qwen-oauth": _OAuthRuntimeSpec(lambda: resolve_qwen_runtime_credentials(), "chat_completions", "qwen-cli",
-                                    "expires_at_ms", "Qwen OAuth credentials failed"),
-}
-
-
-def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model) -> Optional[dict[str, Any]]:
-    """Runtime from an ``_OAUTH_RUNTIME_PROVIDERS`` spec; raises AuthError when the credential is
-    stale/revoked/benched (``_ladder_rungs`` decides whether an "auto" request falls through)."""
-    spec = _OAUTH_RUNTIME_PROVIDERS[provider]
-    creds = spec.resolve()
-    return _runtime(provider, spec.api_mode, (creds.get("base_url") or "").rstrip("/"),
-                    creds.get("api_key", ""), source=creds.get("source", spec.default_source),
-                    **{spec.expiry_key: creds.get(spec.expiry_key)}, requested_provider=requested_provider)
-
-
 # ── env/config paths for registry api_key providers ────────────────────────────────────────
 
 
 def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model) -> dict[str, Any]:
-    """Registry ``api_key`` providers (z.ai/GLM, Kimi, MiniMax, …) from env/config."""
+    """Registry ``api_key`` providers (magpie) from env/config."""
     creds = resolve_api_key_provider_credentials(provider)
-    # Actual Computer: a loopback model_cfg base_url selects the daemon's no-auth local API; inject
-    # the placeholder BEFORE the usable-secret gate (mirrors the env-driven path).
-    if provider == "actual" and not has_usable_secret(creds.get("api_key")):
-        cfg_url = _config_base_url_for_provider(model_cfg, provider)
-        if is_actual_local_base_url(normalize_actual_base_url(cfg_url or creds.get("base_url", "").rstrip("/"))):
-            creds = {**creds, "api_key": ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, "source": creds.get("source") or "local-offline"}
     # An explicitly selected API-key provider is authoritative: an empty key would defer failure
     # to the first request and make a later fallback look like a silent provider switch.
     if not has_usable_secret(creds.get("api_key")):
         from hermes_cli.runtime_readiness import missing_credentials_suffix
         hint = (f" Set {', '.join(pconfig.api_key_env_vars)}." if pconfig.api_key_env_vars else "") + missing_credentials_suffix(provider)
         raise AuthError(f"No usable credentials found for provider '{provider}'.{hint}", provider=provider, code="missing_api_key")
-    # Honour model.base_url when the configured provider matches (e.g. api.minimaxi.com China endpoint).
-    base_url = _actual_url(provider, _config_base_url_for_provider(model_cfg, provider) or creds.get("base_url", "").rstrip("/"))
+    # Honour model.base_url when the configured provider matches.
+    base_url = _config_base_url_for_provider(model_cfg, provider) or creds.get("base_url", "").rstrip("/")
     api_mode = _api_key_provider_api_mode(provider, model_cfg, creds.get("api_key", ""), base_url,
                                           target_model or model_cfg.get("default", ""), opencode_by_model=True)
     base_url = _finalize_base_url(provider, api_mode, base_url)
-    api_key = _actual_local_key(provider, creds.get("api_key", ""), base_url)
-    return _runtime(provider, api_mode, base_url, api_key, source=creds.get("source", "env"), requested_provider=requested_provider)
+    return _runtime(provider, api_mode, base_url, creds.get("api_key", ""), source=creds.get("source", "env"),
+                    requested_provider=requested_provider)
 
 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────
@@ -517,36 +393,6 @@ def _raise_if_provider_disabled(requested_provider: str) -> None:
                          f"(providers.{requested_provider}.enabled: false)")
 
 
-def _raise_if_local_alias_missing_endpoint(requested_provider: str, explicit_base_url: Optional[str]) -> None:
-    """A local-server alias (``vllm``, ``local`` — anything ``auth.resolve_provider`` maps to
-    ``custom`` without a rung of its own) with NO endpoint configured anywhere would otherwise walk
-    the whole ladder to the OpenRouter fallback and spend an unrelated cloud key there (#113703).
-    Keyed on the ABSENCE of an endpoint, not on the alias name: ``/model <direct-alias>`` resolves
-    the alias label with the alias endpoint as ``explicit_base_url`` and must keep working, which
-    is why the name-keyed version was reverted (e9a54c48f2 / a9fabe43c4). Endpoint sources:
-    explicit call base_url, ``CUSTOM_BASE_URL``, a trusted ``model.base_url``, or a
-    ``providers.<alias>`` block carrying a ``base_url``. ``OPENROUTER_BASE_URL`` is never the
-    alias endpoint, and an explicit api_key does not lift the guard — that key was meant for the
-    alias's own server."""
-    requested_norm = (requested_provider or "").strip().lower()
-    if requested_norm in ("", "custom") or not _resolves_to_custom(requested_norm):
-        return
-    if str(explicit_base_url or "").strip() or get_secret_str("CUSTOM_BASE_URL", "").strip():
-        return
-    model_cfg = _get_model_config()
-    if _config_base_url_trustworthy_for_bare_custom(str(model_cfg.get("base_url") or ""), _cfg_provider(model_cfg)):
-        return
-    if str((_get_named_custom_provider(requested_provider) or {}).get("base_url") or "").strip():
-        return
-    raise AuthError(
-        f"provider '{requested_provider}' has no endpoint configured, so the request is not sent anywhere "
-        f"(it would otherwise fall back to OpenRouter). Set providers.{requested_norm}.base_url or "
-        "model.base_url in config.yaml.",
-        provider=requested_provider,
-        code="missing_base_url",
-    )
-
-
 def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
     """Providers decided on the REQUESTED name alone, before custom / generic paths."""
     if requested_provider == "moa":
@@ -557,15 +403,14 @@ def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_
 
 def _local_endpoint_bypass(requested_provider: str, explicit_api_key, explicit_base_url) -> Optional[dict[str, Any]]:
     """provider "auto"/unset with a config base_url at a custom/local endpoint routes through the
-    OpenAI-compatible resolver, so resolve_provider() cannot pick up an env ANTHROPIC/OPENAI key
-    and send the request to a cloud API. Only non-cloud roots take the bypass; match on HOST, not
+    bare-custom resolver instead of magpie. Only non-cloud roots take the bypass; match on HOST, not
     substring, so a look-alike (api.anthropic.com.attacker.test) cannot leak a cloud credential."""
     model_cfg = _get_model_config()
     cfg_base_url = str(model_cfg.get("base_url") or "").strip()
     if (not cfg_base_url or _cfg_provider(model_cfg) not in ("auto", "")
             or any(base_url_host_matches(cfg_base_url, host) for host in _LOCAL_BYPASS_CLOUD_HOSTS)):
         return None
-    return _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url)
+    return _bare_custom_fallback(requested_provider, explicit_api_key, explicit_base_url)
 
 
 def _tag(runtime: Optional[dict[str, Any]], requested_provider: str) -> Optional[dict[str, Any]]:
@@ -581,9 +426,9 @@ def _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, 
                                              explicit_base_url=explicit_base_url, target_model=target_model), requested_provider)
 
 
-def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url) -> dict[str, Any]:
-    return _tag(_resolve_openrouter_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
-                                            explicit_base_url=explicit_base_url), requested_provider)
+def _bare_custom_fallback(requested_provider, explicit_api_key, explicit_base_url) -> dict[str, Any]:
+    return _tag(_resolve_bare_custom_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
+                                             explicit_base_url=explicit_base_url), requested_provider)
 
 
 def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_key: Optional[str] = None,
@@ -595,10 +440,9 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
       2. requested-name shortcuts: moa
       3. named custom provider / bare-custom direct alias
       4. local-endpoint bypass (no explicit creds, config base_url at a non-cloud host)
-      5. ``auth.resolve_provider`` → explicit --api-key/--base-url path
-      6. OAuth specs (nous/qwen; "auto" swallows AuthError, logs, and stamps it on a
-         keyless fallback as ``auth_error``) → registry api_key providers
-      7. OpenRouter / bare-custom fallback
+      5. ``auth.resolve_provider`` ("auto" = magpie) → explicit --api-key/--base-url path
+      6. registry api_key providers (magpie)
+      7. bare-custom fallback
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
     requested_provider = resolve_requested_provider(requested)
@@ -607,35 +451,12 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     # Same alias expansion the auxiliary client applies, so ``provider: openai`` means one thing on
     # every path (background review, curator, MoA slots, delegation) instead of "Unknown provider".
     requested_provider, explicit_base_url = expand_direct_api_alias(requested_provider, explicit_base_url)
-    _raise_if_local_alias_missing_endpoint(requested_provider, explicit_base_url)
-    runtime = next(r for r in _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model) if r)
-    _raise_for_credentialless_bare_custom(requested_provider, runtime)
-    return runtime
-
-
-def _raise_for_credentialless_bare_custom(requested_provider: str, runtime: dict[str, Any]) -> None:
-    """Reject a bare ``custom`` placeholder request that fell through the whole ladder to the
-    OpenRouter default endpoint with no credential. Every other custom rung (named entry, local
-    bypass, ``key_cmd``) yields a key, a callable or the ``no-key-required`` placeholder, so
-    an EMPTY key on a ``custom`` runtime is exactly the dead shape that otherwise dies at agent
-    construction as ``No LLM provider configured``. Keyed on the literal request, not the resolved
-    shape: local aliases (``vllm``, ``local``) are resolved tolerantly by ``/model`` direct-alias
-    switching, which supplies the alias endpoint AFTER this call and must not fail here. Typed
-    ``AuthError`` so every caller's fallback chain (CLI, gateway, TUI, cron) still advances (#17929).
-    """
-    if requested_provider != "custom" or runtime.get("provider") != "custom" or runtime.get("api_key"):
-        return
-    raise AuthError(
-        f"provider '{requested_provider}' resolved without credentials (no endpoint or API key configured). "
-        "If this is a named custom provider, use its real name (see providers: in config.yaml).",
-        provider=requested_provider,
-        code="missing_api_key",
-    )
+    return next(r for r in _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model) if r)
 
 
 def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model):
     """Ladder rungs 2-7, yielded lazily so each is evaluated only when the previous one returned
-    nothing; the last rung (OpenRouter / bare-custom fallback) always yields a runtime."""
+    nothing; the last rung (bare-custom fallback) yields a runtime or raises."""
     yield _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model)
     yield _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model)
     # If provider is "auto" (or unset) but config.yaml has an explicit base_url pointing at a custom/local
@@ -649,24 +470,10 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     yield _resolve_explicit_runtime(provider=provider, requested_provider=requested_provider, model_cfg=model_cfg,
                                     explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
                                     target_model=target_model)
-    swallowed_auth_error = None
-    if provider in _OAUTH_RUNTIME_PROVIDERS:
-        try:
-            yield _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model)
-        except AuthError as exc:
-            # Auto-detected login with stale/revoked/benched credentials: fall through to the env-var
-            # providers, but keep the error so a keyless fallback can still say what is wrong.
-            if requested_provider != "auto":
-                raise
-            logger.info("%s; falling through to next provider.", _OAUTH_RUNTIME_PROVIDERS[provider].failure_msg)
-            swallowed_auth_error = exc
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
         yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)
-    fallback = _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url)
-    if swallowed_auth_error is not None and not fallback.get("api_key"):
-        fallback["auth_error"] = swallowed_auth_error
-    yield fallback
+    yield _bare_custom_fallback(requested_provider, explicit_api_key, explicit_base_url)
 
 
 def format_runtime_provider_error(error: Exception) -> str:

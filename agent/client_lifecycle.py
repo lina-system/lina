@@ -5,16 +5,14 @@
 """
 import logging
 import threading
-import time
 from contextlib import suppress
 from typing import Any, Optional
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.timeouts import get_provider_request_timeout
-from utils import base_url_host_matches, env_float
+from utils import base_url_host_matches
 
 logger = logging.getLogger("run_agent")  # origin module's logger name: log records / caplog filters unchanged
-_QWEN_CODE_VERSION = "0.14.1"  # Qwen Portal mimics the QwenCode CLI
 # Per-request cache slot attribute name.
 _OPENAI_SLOT = "_request_client_cache"
 _NO_SOCKETS_SUFFIX = " — no sockets found; in-flight request may keep running until the provider finishes"
@@ -26,15 +24,6 @@ def _routermint_headers() -> dict:
     return {"User-Agent": f"HermesAgent/{get_version_info().base_version}"}
 
 
-def _qwen_portal_headers() -> dict:
-    import platform as _plat
-    _ua = f"QwenCode/{_QWEN_CODE_VERSION} ({_plat.system().lower()}; {_plat.machine()})"
-    return {
-        "User-Agent": _ua, "X-DashScope-CacheControl": "enable", "X-DashScope-UserAgent": _ua,
-        "X-DashScope-AuthType": "qwen-oauth",
-    }
-
-
 # Route-specific default headers; first host match wins (order preserved from the original chain).
 # Builders resolve their module lazily so run_agent keeps its import-time cost and avoids cycles.
 _ROUTE_DEFAULT_HEADERS = (
@@ -43,7 +32,6 @@ _ROUTE_DEFAULT_HEADERS = (
     ("integrate.api.nvidia.com", lambda self, url: _lazy_attr("agent.auxiliary_client", "build_nvidia_nim_headers")(url)),
     ("api.routermint.com", lambda self, url: _routermint_headers()),
     ("api.kimi.com", lambda self, url: _lazy_attr("agent.auxiliary_client", "_ai_gateway_headers")()),
-    ("portal.qwen.ai", lambda self, url: _qwen_portal_headers()),
     # provider=xai (api.x.ai).
     ("x.ai", lambda self, url: _lazy_attr("tools.xai_http", "hermes_xai_default_headers")()),
 )
@@ -460,78 +448,6 @@ class ClientLifecycleMixin:
         self._sync_client_kwargs_credentials()
         return self._replace_primary_openai_client(reason=reason)
 
-    def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
-        if self.provider != "nous":
-            return False
-        try:
-            from hermes_cli.auth import resolve_nous_runtime_credentials
-            timeout = env_float("HERMES_NOUS_TIMEOUT_SECONDS", 15)
-            # Pass the bearer that just 401'd so a refresh already done by a sibling process is
-            # adopted instead of rotating the grant again.
-            creds = resolve_nous_runtime_credentials(
-                timeout_seconds=timeout, force_refresh=force, stale_access_token=self.api_key or None,
-            )
-        except Exception as exc:
-            logger.debug("Nous credential refresh failed: %s", exc)
-            return False
-        api_key, base_url = creds.get("api_key"), creds.get("base_url")
-        if not _valid_credential_pair(api_key, base_url):
-            return False
-        if (str(api_key).strip() == str(self.api_key or "").strip()
-                and str(base_url).strip().rstrip("/") == str(self.base_url or "").strip().rstrip("/")):
-            return False  # store holds the same key on the same route: nothing to adopt, no client rebuild
-        if require_account is not None:
-            try:
-                from hermes_cli.auth_constants import _decode_jwt_claims
-                new_account = _decode_jwt_claims(str(api_key)).get("sub")
-            except Exception:
-                new_account = None
-            if str(new_account or "") != require_account:
-                logger.info(
-                    "Nous pre-expiry adoption skipped: the store's key belongs to a different account "
-                    "than the one in hand; keeping the current credential."
-                )
-                return False
-        # Nous requests should not inherit OpenRouter-only attribution headers.
-        self._client_kwargs.pop("default_headers", None)
-        return self._adopt_openai_credentials(api_key, base_url, reason="nous_credential_refresh")
-
-    # Adopt a fresh key this many seconds before the one in hand expires. Wider than the store's
-    # own refresh skew (120 s) so the keepalive has normally already minted the replacement.
-    _NOUS_KEY_ADOPT_SKEW_S = 180
-
-    def _adopt_nous_key_before_expiry(self) -> bool:
-        """Swap in a fresh Nous agent key BEFORE the one in hand expires, so the request never 401s.
-
-        The agent key is a JWT; its ``exp`` is read locally (no network). Inside the skew the store
-        is re-read under the auth-store lock: the keepalive thread normally holds a fresh key already
-        (adopt, no POST), otherwise ONE refresh runs and every peer adopts its result. Before this,
-        every agent in a process learned about the hourly expiry from its own 401, all in the same
-        minute (620 in one 200-subagent run). Returns True when a new key was adopted.
-
-        Identity guard: the replacement must belong to the SAME account (``sub`` claim) as the key
-        in hand. The store holds the logged-in singleton; an agent running on an explicitly supplied
-        key for a different account must never be silently moved onto it (that
-        changes who is billed). When either side lacks a ``sub`` nothing is adopted here; the
-        reactive 401 path is unchanged.
-        """
-        if getattr(self, "provider", "") != "nous" or not getattr(self, "api_key", None):
-            return False
-        try:
-            from hermes_cli.auth_constants import _decode_jwt_claims
-            claims = _decode_jwt_claims(self.api_key)
-        except Exception:
-            return False
-        exp, account = claims.get("exp"), claims.get("sub")
-        if not account or not isinstance(exp, (int, float)) or exp - time.time() > self._NOUS_KEY_ADOPT_SKEW_S:
-            return False
-        try:
-            return self._try_refresh_nous_client_credentials(force=False, require_account=str(account))
-        except Exception:
-            logger.debug("Nous key pre-expiry adoption failed", exc_info=True)
-            return False
-
-
     def _resolve_env_credentials(self) -> Optional[tuple]:
         """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
 
@@ -552,15 +468,6 @@ class ClientLifecycleMixin:
             env_url = (get_env_value_prefer_dotenv(url_var) or "").strip().rstrip("/") if url_var else ""
             default_base = (pconfig.inference_base_url or "").strip().rstrip("/")
             base_url = env_url or default_base
-            if self.provider == "actual":
-                from hermes_cli.auth import normalize_actual_base_url
-                from hermes_cli.runtime_provider import _config_base_url_for_provider, _get_model_config
-                configured_base = _config_base_url_for_provider(_get_model_config(), "actual")
-                base_url = normalize_actual_base_url(configured_base or base_url)
-            elif self.provider in ("kimi-coding", "zai"):
-                from hermes_cli import auth as _auth
-                resolver = _auth._resolve_kimi_base_url if self.provider == "kimi-coding" else _auth._resolve_zai_base_url
-                base_url = resolver(api_key, pconfig.inference_base_url, env_url).rstrip("/")
         elif self.provider == "custom":
             # Named custom provider: identity in config, credential in key_env; no key_env → nothing to watch.
             try:

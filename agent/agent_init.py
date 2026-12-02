@@ -30,9 +30,7 @@ from agent.iteration_budget import IterationBudget
 from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
-from agent.model_metadata import (
-    MINIMUM_CONTEXT_LENGTH, fetch_model_metadata, is_local_endpoint
-)
+from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, is_local_endpoint
 from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
@@ -253,41 +251,6 @@ def _resolve_api_mode(agent, api_mode, base_url):
     agent.api_mode = "chat_completions"
 
 
-def _finalize_routing(agent, api_mode):
-    from hermes_cli.providers import is_actual_route
-
-    # The Nous agent key lives ~1 h. Without the proactive refresher every agent in the process
-    # discovers expiry reactively, on its own next request, all in the same minute: with 200
-    # in-process subagents that was a 401 storm each hour (620 in one run). The gateway and web server start this thread
-    # at boot; the CLI process (and everything spawned inside it) never did. Idempotent,
-    # process-wide, daemon.
-    if agent.provider == "nous":
-        with suppress(Exception):
-            from hermes_cli.nous_auth_keepalive import start_nous_auth_keepalive
-            start_nous_auth_keepalive()
-
-    with suppress(Exception):
-        from hermes_cli.model_normalize import (
-            _AGGREGATOR_PROVIDERS, normalize_model_for_provider
-        )
-
-        if agent.provider not in _AGGREGATOR_PROVIDERS:
-            agent.model = normalize_model_for_provider(agent.model, agent.provider)
-
-    # Nous model policy follows the ROUTE (the welcome host serves one model).
-    from hermes_cli.anon_auth import pin_model_for_route
-    agent.model = pin_model_for_route(agent.provider, agent.base_url, agent.model)
-
-    # Pre-warm the OpenRouter metadata cache (1h TTL) off-thread so the first pricing estimate
-    # doesn't block. Process-level Event guard: an unguarded spawn leaks a thread per message.
-    if (agent.provider == "openrouter" or agent._is_openrouter_url()) and \
-            not _ra()._openrouter_prewarm_done.is_set():
-        _ra()._openrouter_prewarm_done.set()
-        threading.Thread(
-            target=fetch_model_metadata, daemon=True, name="openrouter-prewarm",
-        ).start()
-
-
 def _set_defaults(agent, table: dict[str, Any]) -> None:
     """Assign each ``name -> value`` on ``agent``; callables are factories (fresh per agent)."""
     for name, value in table.items():
@@ -356,10 +319,6 @@ _TURN_STATE: dict[str, Any] = {
     # a stale rebuild instead of clobbering a newer one.
     "_tool_snapshot_generation": 0,
     "_rate_limit_state": None,  # from x-ratelimit-* headers; read by /usage
-    # Credits tracking (dev-only, HERMES_DEV_CREDITS) from x-nous-credits-* headers; session
-    # start is latched on the first header so cumulative spend can be reported.
-    "_credits_state": None,
-    "_credits_session_start_micros": None,
     "_or_cache_hits": 0,  # X-OpenRouter-Cache-Status: HIT count
 }
 
@@ -475,8 +434,6 @@ def _init_turn_state(agent, run_budget_seconds):
     # Wall-clock run budget per turn: constructor arg wins, else agent.run_budget_seconds
     # (in _apply_agent_section). None = fully off (no clock reads, injection, or capping).
     agent.run_budget_seconds = _normalize_run_budget_seconds(run_budget_seconds)
-    from agent.credits_tracker import new_credits_latch
-    agent._credits_latch = new_credits_latch()  # threshold-notice latch (sticky keys + gates)
 
 
 def _setup_logging(agent):
@@ -562,10 +519,6 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     _routed_client, _ = resolve_provider_client(
         agent.provider or "auto", model=agent.model)
     if _routed_client is not None:
-        from hermes_cli.providers import is_actual_route, normalize_provider
-        effective_provider = getattr(_routed_client, "_hermes_aux_effective_provider", "")
-        if is_actual_route(effective_provider):
-            agent.provider = normalize_provider(effective_provider)
         return _client_kwargs_from_routed(_routed_client, _provider_timeout)
     # No credentials: try the fallback chain BEFORE failing; only explicitly named providers keep
     # the missing-key diagnostic.
@@ -669,9 +622,6 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
             if not agent.quiet_mode:
                 print(f"🤖 AI Agent initialized with MoA preset: {agent.model}")
             return
-    from hermes_cli.providers import is_actual_route
-    if is_actual_route(agent.provider, client_kwargs.get("base_url", "")):
-        agent.api_mode = "chat_completions"
     agent._client_kwargs = client_kwargs  # stored for rebuilding after interrupt
     _apply_openai_header_policy(agent, client_kwargs)
     agent.api_key = client_kwargs.get("api_key", "")
@@ -716,7 +666,6 @@ _HOST_DEFAULT_HEADERS: list[tuple[str, Callable[[Any, str], dict[str, str]]]] = 
      _lazy_headers("agent.auxiliary_client", "build_nvidia_nim_headers", pass_base=True)),
     ("api.routermint.com", _lazy_headers("agent.client_lifecycle", "_routermint_headers")),
     ("api.kimi.com", lambda _k, _b: {"User-Agent": "claude-code/0.1.0"}),
-    ("portal.qwen.ai", _lazy_headers("agent.client_lifecycle", "_qwen_portal_headers")),
     ("x.ai", _lazy_headers("tools.xai_http", "hermes_xai_default_headers")),
 ]
 
@@ -1237,13 +1186,6 @@ def _scope_context_length_to_default_runtime(
     _configured_default_model = str(_default or "").strip()
     _configured_default_runtime_model = _configured_default_model
     _active_runtime_model = agent.model
-    if _configured_default_model:
-        with suppress(Exception):
-            from hermes_cli.model_normalize import normalize_model_for_provider
-            _configured_default_runtime_model = normalize_model_for_provider(
-                _configured_default_model, agent.provider
-            )
-            _active_runtime_model = normalize_model_for_provider(agent.model, agent.provider)
     _configured_base_url = _configured_default_base_url(_agent_cfg, _model_cfg, _custom_providers)
     _active_base_url = _active_route_url(agent, base_url)
     _route_mismatch = _context_route_mismatch(
@@ -1728,10 +1670,6 @@ def init_agent(
     agent.skip_background_review = bool(skip_background_review)
     agent.log_prefix = f"{log_prefix} " if log_prefix else ""
     # Effective base URL for feature detection (prompt caching, reasoning, etc.)
-    from hermes_cli.providers import is_actual_route
-    if is_actual_route(provider, base_url):
-        from hermes_cli.auth import normalize_actual_base_url
-        base_url = normalize_actual_base_url(base_url)
     agent.base_url = base_url or ""
     provider_name = provider.strip().lower() if isinstance(provider, str) and provider.strip() else None
     agent.provider = provider_name or ""
@@ -1745,7 +1683,6 @@ def init_agent(
         if isinstance(key, str) and isinstance(value, bool)
     }
     _resolve_api_mode(agent, api_mode, base_url)
-    _finalize_routing(agent, api_mode)
 
     # Platform callbacks are stored under their parameter names verbatim.
     for _cb in _CALLBACK_PARAMS:

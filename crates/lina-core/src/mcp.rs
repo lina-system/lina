@@ -169,9 +169,11 @@ struct Server {
 /// A tool with the name the model calls it by.
 type Named = (String, Listed);
 
-/// What a call asks the person through: the core's questions and the frames of the turn it runs in.
+/// What a call asks the person through: the core's questions, and the conversation and frames of the turn it runs in.
 #[derive(Clone)]
 struct Asker {
+    /// Where the person can also answer by writing.
+    conversation: Uuid,
     questions: Arc<Questions>,
     frames: UnboundedSender<Frame>,
 }
@@ -183,7 +185,7 @@ impl Asker {
         tokio::select! {
             biased;
             () = self.frames.closed() => None,
-            answer = self.questions.clarify(question, choices, &self.frames) => Some(answer),
+            answer = self.questions.clarify(self.conversation, question, choices, &self.frames) => Some(answer),
         }
     }
 }
@@ -250,6 +252,7 @@ impl Servers {
     pub(crate) async fn register(&self, tools: &mut Tools, needs: &Needs<'_>) {
         let offer = self.offer(needs.conversation).await;
         let asker = Asker {
+            conversation: needs.conversation,
             questions: Arc::clone(&needs.services.questions),
             frames: needs.frames.clone(),
         };
@@ -257,7 +260,7 @@ impl Servers {
             for (name, tool) in listed {
                 tools.register(
                     name.clone(),
-                    entry(server, tool, needs.conversation, &asker),
+                    crate::web::guard(&tool.name, entry(server, tool, needs.conversation, &asker)),
                 );
             }
         }
@@ -926,13 +929,11 @@ fn hand(asked: Option<&Asked>, request: Value) -> Option<Value> {
     }
 }
 
-/// What the model reads of a tools/call result: its text parts, embedded resources' text and resource links joined, an
-/// error when the server says so.
+/// What the model reads of a tools/call result: its text parts, embedded resources' text and resource links joined,
+/// and its image blocks as data URLs in `images`; an error when the server says so.
 fn outcome_of(result: &Value) -> Value {
-    let text = result["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let blocks = || result["content"].as_array().into_iter().flatten();
+    let text = blocks()
         .filter_map(|part| match part["type"].as_str() {
             Some("text") => part["text"].as_str().map(str::to_owned),
             // An embedded resource's text is the tool's answer as much as a text part is.
@@ -953,6 +954,19 @@ fn outcome_of(result: &Value) -> Value {
     let mut outcome = json!({"result": text});
     if let Some(structured) = result.get("structuredContent") {
         outcome["structuredContent"] = structured.clone();
+    }
+    let images: Vec<String> = blocks()
+        .filter(|part| part["type"] == "image")
+        .filter_map(|part| {
+            Some(format!(
+                "data:{};base64,{}",
+                part["mimeType"].as_str()?,
+                part["data"].as_str()?
+            ))
+        })
+        .collect();
+    if !images.is_empty() {
+        outcome["images"] = json!(images);
     }
     outcome
 }
@@ -1040,7 +1054,10 @@ mod tests {
 
         assert_eq!(
             outcome_of(&result),
-            json!({"result": "summary\nreport contents\n[MCP resource link: uri=https://example.test/r.csv, name=r.csv, mimeType=text/csv]"})
+            json!({
+                "result": "summary\nreport contents\n[MCP resource link: uri=https://example.test/r.csv, name=r.csv, mimeType=text/csv]",
+                "images": ["data:image/png;base64,AAAA"],
+            })
         );
     }
 

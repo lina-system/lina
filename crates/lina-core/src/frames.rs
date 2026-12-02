@@ -15,11 +15,24 @@ pub struct ToolCall {
     pub preview: String,
 }
 
+/// What became of a message sent while a turn of its conversation ran.
+pub enum Delivery {
+    /// The running turn takes it at its next step.
+    Steered,
+    /// It waits for the turns before it, as the person asked.
+    Queued,
+    /// It is the answer to the question the turn put to the person.
+    Answered,
+}
+
 pub enum Frame {
     TalkStarted {
         agent: String,
         session_id: String,
-        message_id: String,
+        /// None for an answer, which is the call's result and no message.
+        message_id: Option<String>,
+        /// None for a turn that starts at once.
+        delivery: Option<Delivery>,
     },
     RunStarted {
         content: String,
@@ -86,7 +99,21 @@ impl Frame {
                 agent,
                 session_id,
                 message_id,
-            } => json!({"agent": agent, "session_id": session_id, "message_id": message_id}),
+                delivery,
+            } => {
+                let mut data = json!({"agent": agent, "session_id": session_id});
+                if let Some(message_id) = message_id {
+                    data["message_id"] = json!(message_id);
+                }
+                if let Some(delivery) = delivery {
+                    data["delivery"] = json!(match delivery {
+                        Delivery::Steered => "steered",
+                        Delivery::Queued => "queued",
+                        Delivery::Answered => "answered",
+                    });
+                }
+                data
+            }
             Self::RunStarted { content } => {
                 json!({"user_message": {"role": "user", "content": content}})
             }

@@ -6,7 +6,7 @@ Applies on top of the root `AGENTS.md`. Long-form: `website/docs/developer-guide
 
 `cli.py` holds `HermesCLI` (REPL loop, config, slash dispatch); behaviour lives in mixins
 `hermes_cli/cli_commands_mixin.py`, `cli_stream_mixin.py`, `cli_status_bar_mixin.py`,
-`cli_billing_mixin.py`, `cli_tui_mixin.py` (widgets, keybindings, panels), `cli_tui_runtime_mixin.py`
+`cli_tui_mixin.py` (widgets, keybindings, panels), `cli_tui_runtime_mixin.py`
 (run-loop phases: input dispatch, startup, signals, shutdown), `cli_init_mixin.py` (the `__init__`
 phases), ... Module-level helpers live in topical siblings that `cli.py` re-exports:
 `cli_config_load.py` (defaults + YAML merge, env mirroring), `cli_render.py` (ANSI/skin colours,
@@ -208,10 +208,11 @@ change to install/restart/status regenerates and diffs every kind; both user and
 recorded when both exist. Process liveness is `(pid, start_time)` or the canonical matchers
 (`gateway.status.live_gateway_pid_for_home`), never bare PID existence.
 
-## Nous free tier (`hermes_cli/anon_auth.py`)
+## Nous identity for hosted connectors (`hermes_cli/anon_auth.py`)
 
-`anon_auth.run_sign_in()` is the one sign-in composition: it yields `SignInState`s that carry their
-own `.copy` / `.copy_terminal`, persists only after a completed promotion AND a token grant, and runs
-`settle_after_upgrade` exactly once per completion. `hermes auth upgrade`, the CLI and gateway
+The Nous identity (a connectors guest or a signed-in account) serves hosted connectors and the managed
+tool gateway only; it carries no inference. `anon_auth.run_sign_in()` is the one sign-in composition:
+it yields `SignInState`s that carry their own `.copy` / `.copy_terminal` and persists only after a
+completed promotion AND a token grant. `hermes auth upgrade`, the CLI and gateway
 `/login` and the desktop poller are renderers over it; the desktop's plain device-code login
 (`_nous_plain_poller`) stays a separate path. Long form: `cli-internals.md` § Nous free tier sign-in.

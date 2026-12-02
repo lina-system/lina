@@ -159,15 +159,6 @@ class TestCreateWithProgressAffordableRetry:
 class TestOpenRouterMaxTokensPreserved:
     """Salvage of PR #41055 (@liuhao1024): OpenRouter keeps an explicit cap."""
 
-    def test_openrouter_provider_includes_max_tokens(self):
-        kwargs = _build_call_kwargs(
-            provider="openrouter",
-            model="openai/gpt-4o-mini",
-            messages=[{"role": "user", "content": "test"}],
-            max_tokens=2000,
-        )
-        assert kwargs.get("max_tokens") == 2000 or kwargs.get("max_completion_tokens") == 2000
-
     def test_openrouter_base_url_includes_max_tokens(self):
         kwargs = _build_call_kwargs(
             provider="openai",

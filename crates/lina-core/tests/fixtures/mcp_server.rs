@@ -2,9 +2,10 @@
 //! that gets its own pid as the first line, then one `call <tool>` line for each tools/call it receives, so a test sees
 //! that it ran, how often it was called, and that it is gone. It ends when stdin does, as an MCP server ends with its
 //! client. Tools: echo, look (echo marked read-only), env (the value of an environment variable), crash (exits
-//! mid-call), hang (never answers), sample and ping (ask the client a sampling/createMessage or ping request mid-call
-//! and return what it answered), elicit (asks the client an elicitation/create request with its arguments as the
-//! params and returns the answer), and shift (from its first call on, the list has `fresh` in place of `shift`, and the
+//! mid-call), hang (never answers), shot (a text block and a 1x1 PNG image block; the text is `chars` times "x" when
+//! that argument is given), sample and ping (ask the client a sampling/createMessage or ping request mid-call and
+//! return what it answered), elicit (asks the client an elicitation/create request with its arguments as the params
+//! and returns the answer), and shift (from its first call on, the list has `fresh` in place of `shift`, and the
 //! client hears notifications/tools/list_changed before the call's answer).
 
 use std::fs::OpenOptions;
@@ -12,6 +13,9 @@ use std::io::{Write, stdin, stdout};
 use std::process::exit;
 
 use serde_json::{Value, json};
+
+/// The base64 of a 1x1 PNG.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 fn main() {
     let log = std::env::args()
@@ -57,6 +61,16 @@ fn main() {
                         std::env::var(params["arguments"]["name"].as_str().unwrap_or_default())
                             .unwrap_or_default(),
                     ),
+                    "shot" => {
+                        let text = params["arguments"]["chars"].as_u64().map_or_else(
+                            || "a screenshot".to_owned(),
+                            |chars| "x".repeat(chars as usize),
+                        );
+                        json!({"content": [
+                            {"type": "text", "text": text},
+                            {"type": "image", "data": PNG, "mimeType": "image/png"},
+                        ]})
+                    }
                     "crash" => exit(1),
                     "sample" => ask("sampling/createMessage", &json!({})),
                     "ping" => ask("ping", &json!({})),
@@ -133,6 +147,8 @@ fn tools(shifted: bool) -> Value {
             "inputSchema": schema(json!({"name": {"type": "string"}}))},
         {"name": "crash", "description": "Ends this server mid-call.", "inputSchema": schema(json!({}))},
         {"name": "hang", "description": "Never answers.", "inputSchema": schema(json!({}))},
+        {"name": "shot", "description": "A screenshot: a text and a PNG.",
+            "inputSchema": schema(json!({"chars": {"type": "number"}}))},
         {"name": "sample", "description": "Asks the client for a sampling message.", "inputSchema": schema(json!({}))},
         {"name": "ping", "description": "Pings the client.", "inputSchema": schema(json!({}))},
         {"name": "elicit", "description": "Asks the client to fill in a form.",

@@ -18,7 +18,6 @@ pytestmark = pytest.mark.platforms("linux")
 def test_session_reasoning_changes_next_rust_request(tmp_path: Path, rust_binary: Path, store_dsn: str):
     home = tmp_path / "home"
     home.mkdir()
-    (home / "models_dev_cache.json").write_text(json.dumps({"magpie": {"models": {}}}))
     with loopback_model((Reply(text="First answer."), Reply(text="Second answer."))) as model:
         _config(home, tmp_path, model.url, "rust")
         path = home / "config.yaml"
@@ -67,7 +66,6 @@ def test_native_session_policy_survives_close_and_resume(
 ):
     home = tmp_path / "home"
     home.mkdir()
-    (home / "models_dev_cache.json").write_text(json.dumps({"magpie": {"models": {}}}))
     with loopback_model((Reply(text="First answer."), Reply(text="Resumed answer."))) as model:
         _config(home, tmp_path, model.url, "rust")
         path = home / "config.yaml"
@@ -118,7 +116,6 @@ def test_session_fast_uses_actual_route_and_next_native_plan(turn, monkeypatch, 
     model = "gpt-4.1"
     url = "https://api.openai.com/v1" if eligible else "http://127.0.0.1:9/v1"
     home = Path(session["profile_home"])
-    (home / "models_dev_cache.json").write_text(json.dumps({"openai": {"models": {}}}))
     config_path = home / "config.yaml"
     cfg = json.loads(config_path.read_text())
     cfg["model"].update(default=model, provider="openai", base_url=url)

@@ -94,44 +94,6 @@ def test_setup_delegates_to_select_provider_and_model(tmp_path, monkeypatch):
 
 
 
-def test_select_provider_and_model_warns_if_named_custom_provider_disappears(
-    tmp_path, monkeypatch, capsys
-):
-    """If a saved custom provider is deleted mid-selection, show a warning instead of silently doing nothing."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _clear_provider_env(monkeypatch)
-
-    cfg = load_config()
-    cfg["custom_providers"] = [{"name": "Local", "base_url": "http://localhost:8080/v1"}]
-    save_config(cfg)
-
-    def fake_prompt_provider_choice(choices, default=0):
-        current = load_config()
-        current["custom_providers"] = []
-        save_config(current)
-        return next(i for i, label in enumerate(choices) if label.startswith("Local (localhost:8080/v1)"))
-
-    monkeypatch.setattr("hermes_cli.auth.resolve_provider", lambda provider: None)
-    monkeypatch.setattr("hermes_cli.main._prompt_provider_choice", fake_prompt_provider_choice)
-    monkeypatch.setattr(
-        "hermes_cli.main._model_flow_named_custom",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("named custom flow should not run")),
-    )
-
-    from hermes_cli.main import select_provider_and_model
-
-    select_provider_and_model()
-
-    out = capsys.readouterr().out
-    assert "selected saved custom provider is no longer available" in out
-
-
-
-
-
-
-
-
 def test_modal_setup_persists_direct_mode_when_user_chooses_their_own_account(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.tool_backend_helpers.managed_nous_tools_enabled", lambda: True)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

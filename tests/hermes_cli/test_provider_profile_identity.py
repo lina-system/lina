@@ -28,7 +28,6 @@ def install_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(profiles, "_ALIASES", dict(profiles._ALIASES))
     monkeypatch.setattr(profiles, "_PROVIDER_LIST_CACHE", None)
     monkeypatch.setattr(profiles, "_BUNDLED_PLUGINS_DIR", tmp_path / "bundled")
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **kw: {})
     monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **kw: ACCEPT)
     auth_before = dict(auth_mod.PROVIDER_REGISTRY)
 
