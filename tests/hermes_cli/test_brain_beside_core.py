@@ -98,3 +98,4 @@ def test_the_atoms_phase_reads_the_wiki_pages_and_not_a_person_page(_memory_stor
     cited = _slugs(_memory_store, "SELECT page_slug FROM brain.atoms")
     assert atoms["answered"] == atoms["calls"] == len(_wiki_slugs(root))
     assert cited == _wiki_slugs(root) and person not in cited
+    assert _slugs(_memory_store, "SELECT slug FROM brain.dream_pages_seen") == _wiki_slugs(root)
