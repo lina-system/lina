@@ -113,7 +113,9 @@ whose transaction did not end is closed and never used again, and the statement 
 so the locks of that transaction go at once. A schedule's turn is a turn of the same conversation and ends the same
 way. One transaction then ends the turn: its staged calls
 become `unknown`, and each of them that may have had an effect gets a tool row with the `outcome_unknown` error, so
-every later request tells the model that the call may have run. A staged call that only reads gets no row and so
-leaves later requests. Rows the turn had already stored stay, and later requests carry them: the owner's message,
-and each finished round with its calls and results. The text of a reply that was still streaming is not stored. The
+every later request tells the model that the call may have run. A call whose question to the person (an approval or
+a clarify question) was open gets a tool row that says the person stopped the turn, so the question is withdrawn and
+the call did not run; the question is no longer pending, and an answer to it finds nothing. Any other staged call that
+only reads gets no row and so leaves later requests. Rows the turn had already stored stay, and later requests carry
+them: the owner's message, and each finished round with its calls and results. The text of a reply that was still streaming is not stored. The
 turn's stream ends with `run.cancelled`, naming the last message of the turn that is stored, then `done`.
