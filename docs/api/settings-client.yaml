@@ -216,7 +216,9 @@ components:
         type: string
   headers:
     ETag:
-      description: '"r<n>-<hash>": the revision and a hash of its settings.'
+      description: >
+        "r<n>-<hash>": the revision and a hash of its settings. A read by a caller that may not write (`writable`
+        false) answers "r<n>-<hash>-ro", so its next read is not a 304 once it may write.
       schema:
         type: string
   responses:

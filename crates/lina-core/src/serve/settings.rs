@@ -120,7 +120,12 @@ async fn current(
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     let newest = newest(&app).await?;
-    let etag = newest.etag();
+    // A caller the gate does not admit gets a tag of its own. Its read after the gate's answer changed, such as after
+    // a whois that failed, is then no 304, and it never writes, so it needs no tag to write on.
+    let etag = match device {
+        Some(_) => newest.etag(),
+        None => format!("{}-ro\"", newest.etag().trim_end_matches('"')),
+    };
     if holds(&headers, &etag) {
         return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
     }

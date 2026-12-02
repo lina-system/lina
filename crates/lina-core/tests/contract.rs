@@ -882,8 +882,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 .request(&core, method)
                 .header("x-hermes-session-token", TOKEN);
             if call.on_newest {
-                let settings = get(&core, "settings", "GET /work/settings", "/work/settings").await;
-                request = request.header("if-match", &settings.headers["etag"]);
+                // Read as the owner's phone reads: only a caller that may write is given the tag to write on.
+                let read = Call::to("/work/settings")
+                    .request(&core, "GET")
+                    .header("x-hermes-session-token", TOKEN);
+                request = request.header("if-match", &send(read).await.headers["etag"]);
             }
             let answer = send(request).await;
             answer.conforms(row.file, row.operation);
