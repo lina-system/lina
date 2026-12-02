@@ -36,15 +36,18 @@ to the mark `index` of `memory.refine_marks`, it does nothing. Otherwise it fetc
 file ending in `.md` (in any case), and hands the pages to `brain.index`, which in one transaction:
 
 1. deletes every page with a file that is no longer there, with its lines;
-2. adds each new page as shared, and updates a page whose file's sha256 changed. A page whose file did not change is
-   left alone, its lines included;
-3. in a new or changed page, deletes a line of its file whose text left the file and adds a line for a text that has
-   none. A line whose text stays keeps its row, and with it its id, grade and sources. Lines the refiners added are
-   never touched;
+2. adds each new page as shared, and updates a page whose file's sha256 changed;
+3. deletes a line of a file whose text left the file and adds a line for a text that has none. A line whose text
+   stays keeps its row, and with it its id and sources, and takes the date and the grade its file gives it now. Lines
+   the refiners added are never touched;
 4. sets the mark to the head.
 
-A pass that fails writes one line to the core's standard error and leaves the mark, so the next pass tries again. A
-pass after a crash converges, and a second pass at the same head does nothing.
+A pass that fails leaves the mark, so the next pass tries again, and writes one line to the core's standard error
+unless the pass before it failed the same way: a forge with no `brain` repository is reported once. A pass after a
+crash converges, and a second pass at the same head does nothing.
+
+Once the repository has a commit, the index holds its pages and no other page with a file: a page the Python import
+indexed from a local folder leaves the index with its lines when the repository has no file for its slug.
 
 A page file is read as the Python import reads it (`crates/lina-core/src/brain/page.rs`), so a slug and a line's text
 equal the rows the import wrote. A file in a hidden folder or with a hidden name, a metafile (`index.md`,
@@ -54,7 +57,8 @@ the file name). The compiled truth is the text between the frontmatter and the t
 whose next line with text is the heading `timeline` or `타임라인`. Each bullet under it, with the lines that follow it,
 is one line, dated by the date it starts with (else the day it is indexed). A line written as
 `- YYYY-MM-DD | <grade> | <ref> | <text>` has that grade; any other line was written by hand, the person's own, and
-is graded `owner` (the Python import graded it `external`). The slug is the file name's; when two files share it,
+is graded `owner` (the Python import graded it `external`). The tag is the grade's only record in a file, so a line
+edited by hand with its tag left on keeps the tag's grade, and taking the tag off makes the line the person's. The slug is the file name's; when two files share it,
 each takes its path's, and a digest of the path when even that is shared.
 
 ## The person refiner

@@ -262,7 +262,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?}: {output:?}");
 }
 
-/// The page file as the person keeps it: a frontmatter, compiled text and a timeline of a line the brain tagged
+/// The page file as the person keeps it: a frontmatter, compiled text and a timeline of two lines the brain tagged
 /// `agent`, one tagged `external` and one the person wrote by hand.
 const FARMER: &str = "---
 type: person
@@ -277,9 +277,11 @@ A farmer who grows peaches.
 - 2026-01-02 | agent | msg:a:peach | 복숭아를 키운다
 - 2026-01-03 | external | | 농장은 남쪽에 있다
 - 2026-01-04 무릎을 다쳤다
+- 2026-01-05 | agent | msg:a:plum | 자두도 판다
 ";
 
-/// The same page after the person edited the `agent` line by hand and removed their own line.
+/// The same page after the person edited the first `agent` line by hand, removed their own line, and took the tag
+/// off the other `agent` line and corrected its date.
 const EDITED: &str = "---
 type: person
 title: 복숭아 농부
@@ -292,6 +294,7 @@ A farmer who grows peaches.
 
 - 2026-01-02 복숭아와 자두를 키운다
 - 2026-01-03 | external | | 농장은 남쪽에 있다
+- 2026-01-06 자두도 판다
 ";
 
 /// Writes the page file in `work` and pushes it to the brain repository in one commit.
@@ -364,7 +367,7 @@ async fn the_index_follows_the_page_file_and_a_line_keeps_its_row_while_its_text
     let a = AgentId::new("a");
 
     commit(&work, &root.join("brain.git"), FARMER);
-    brain::sync(&store, &forge).await;
+    brain::sync(&store, &forge).await.unwrap();
     let (pages, lines) = indexed(&store, &a).await;
     assert_eq!(
         pages,
@@ -390,19 +393,21 @@ async fn the_index_follows_the_page_file_and_a_line_keeps_its_row_while_its_text
             line("2026-01-02", "agent", "복숭아를 키운다"),
             line("2026-01-03", "external", "농장은 남쪽에 있다"),
             line("2026-01-04", "owner", "무릎을 다쳤다"),
+            line("2026-01-05", "agent", "자두도 판다"),
         ]
     );
-    let kept = lines[1].0;
+    let (kept, retagged) = (lines[1].0, lines[3].0);
 
     commit(&work, &root.join("brain.git"), EDITED);
-    brain::sync(&store, &forge).await;
+    brain::sync(&store, &forge).await.unwrap();
     let (_, edited) = indexed(&store, &a).await;
     assert_eq!(
         unnumbered(&edited),
         [
             line("2026-01-03", "external", "농장은 남쪽에 있다"),
+            line("2026-01-06", "owner", "자두도 판다"),
             line("2026-01-02", "owner", "복숭아와 자두를 키운다"),
         ]
     );
-    assert_eq!(edited[0].0, kept);
+    assert_eq!((edited[0].0, edited[1].0), (kept, retagged));
 }
