@@ -200,9 +200,14 @@ async fn no_secret(database: &Database, stderr: &[String], bodies: &[String]) {
         ("talk response", bodies.join("\n")),
         ("rows", rows.join("\n")),
     ];
-    for secret in [ACCESS, FRESH, REFRESH, CLIENT_SECRET] {
+    for (name, secret) in [
+        ("the stored access token", ACCESS),
+        ("the refreshed access token", FRESH),
+        ("the refresh token", REFRESH),
+        ("the client secret", CLIENT_SECRET),
+    ] {
         for (place, text) in &places {
-            assert!(!text.contains(secret), "{secret} is in the {place}");
+            assert!(!text.contains(secret), "{name} is in the {place}");
         }
     }
 }
@@ -260,7 +265,10 @@ async fn a_refused_token_is_refreshed_once_and_kept_for_the_next_core() {
     assert_eq!((server.refused(), server.refreshes()), (1, 1));
     let file = home.join("mcp-tokens/web.json");
     let stored: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(stored["access_token"], FRESH);
+    assert!(
+        stored["access_token"] == FRESH,
+        "the stored access token is not the refreshed one"
+    );
     let mode = fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "the token file has mode {mode:o}");
     let mut stderr = core.stderr();
