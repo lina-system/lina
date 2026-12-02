@@ -411,7 +411,7 @@ pub(crate) async fn untold(transaction: &Transaction<'_>, goal: &Goal) -> Result
     Ok(row.get(0))
 }
 
-/// The text with every run of whitespace one space, for a report's summary, which is one line.
+/// The text with every run of whitespace one space, for a line the person reads on one line.
 pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

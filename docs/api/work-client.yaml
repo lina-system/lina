@@ -319,7 +319,7 @@ paths:
       summary: The bytes of one file a run uploaded; the one read path of a run's files.
       description: >
         `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's memo named in
-        `artifacts`; a report of the run lists those names.
+        `artifacts`; the task's item lists those names under the run's `artifacts`.
       parameters:
         - name: run
           in: path
@@ -1367,7 +1367,7 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided]
+          required: [direction, decided, tasks]
           properties:
             direction:
               type: string
@@ -1377,6 +1377,20 @@ components:
               description: What is already decided for it.
               items:
                 type: string
+            tasks:
+              type: object
+              additionalProperties: false
+              required: [proven, total]
+              description: >
+                How far the goal is: its tasks proven of its tasks. A task is proven when the core proved its run or
+                the goal's session accepted it. Dropped tasks are not counted.
+              properties:
+                proven:
+                  type: integer
+                  description: The tasks proven.
+                total:
+                  type: integer
+                  description: The tasks not dropped.
     TaskItem:
       type: object
       additionalProperties: false

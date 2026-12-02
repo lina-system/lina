@@ -1,8 +1,9 @@
 //! The goal session (lina#1080, build 3 design on lina#1306) through the real `lina-core serve`, a mock magpie keyed by
-//! session and a scripted runner on the runner protocol: a line in the conversation becomes a goal with tasks; a run
-//! the core rejects is followed up once by a rule, and after that the session asks the person; a usage limit leaves its
-//! run waiting for the reset; a goal is done only when every run has a verdict; and the person's words reach a goal's
-//! session once, at its next wake or its next step, while the conversation's own steps carry one note on the goals.
+//! session and a scripted runner on the runner protocol: a line in the conversation becomes a goal with one card and
+//! tasks; a run the core rejects is followed up once by a rule, and after that the session asks the person; a usage
+//! limit leaves its run waiting for the reset, and a retry waits for room under the live limit; a goal is done only
+//! when every run has a verdict, and the core writes no message for it; and the person's words reach a goal's session
+//! once, at its next wake or its next step, while the conversation's own steps carry one note on the goals.
 
 #[expect(
     dead_code,
@@ -83,8 +84,8 @@ fn failed() -> Reply {
     Reply::Status(500, r#"{"error":{"message":"magpie broke"}}"#.to_owned())
 }
 
-fn done(summary: &str) -> Value {
-    json!({"state": "done", "summary": summary, "worked": ["The rules followed the runs up."], "failed": []})
+fn done(line: &str) -> Value {
+    json!({"state": "done", "line": line, "worked": ["The rules followed the runs up."], "failed": []})
 }
 
 async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
@@ -333,8 +334,27 @@ async fn history(core: &Core, path: &str) -> Vec<Value> {
         .clone()
 }
 
-/// Posts the person's message to alpha and reads its turn to the end.
-async fn talk(core: &Core, message: &str) {
+/// How many messages of alpha's talk history point at the item.
+async fn cards(core: &Core, item: Uuid) -> usize {
+    let card = json!({"kind": "item", "id": item.to_string()});
+    history(core, "/agents/alpha/talk")
+        .await
+        .iter()
+        .filter(|message| message["ref"] == card)
+        .count()
+}
+
+/// The goal's runs queued or running.
+async fn live(store: &Store, goal: GoalId) -> usize {
+    goal_runs(store, goal)
+        .await
+        .iter()
+        .filter(|run| ["queued", "running"].contains(&run.state.as_str()))
+        .count()
+}
+
+/// Posts the person's message to alpha and reads its turn to the end: the data of each frame, by its event.
+async fn talk(core: &Core, message: &str) -> Vec<(String, Value)> {
     let response = reqwest::Client::new()
         .post(format!("{}/alpha/talk", core.agents))
         .header("x-hermes-session-token", TOKEN)
@@ -345,6 +365,15 @@ async fn talk(core: &Core, message: &str) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");
+    body.split("\n\n")
+        .filter_map(|block| {
+            let field = |name: &str| block.lines().find_map(|line| line.strip_prefix(name));
+            Some((
+                field("event: ")?.to_owned(),
+                serde_json::from_str(field("data: ")?).unwrap(),
+            ))
+        })
+        .collect()
 }
 
 /// A scripted runner: the machine's token on the core's runner paths.
@@ -468,7 +497,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
         ],
     );
     let core = Core::start(&database, &magpie);
-    talk(&core, "Find me five office chair vendors with prices.").await;
+    let frames = talk(&core, "Find me five office chair vendors with prices.").await;
 
     let goals: Vec<(Uuid, Uuid, String)> = store
         .scoped(&AgentId::new("alpha"), async |transaction| {
@@ -491,6 +520,22 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     let (goal, conversation, kind) = goals.into_iter().next().unwrap();
     let goal = GoalId(goal);
     assert_eq!(kind, "goal");
+    // The goal's one card is in the conversation it was asked in, and the turn that opened the goal streamed it whole.
+    assert_eq!(cards(&core, goal.0).await, 1);
+    let card = json!({"kind": "item", "id": goal.0.to_string()});
+    let at = frames
+        .iter()
+        .position(|(event, data)| event == "message.started" && data["message"]["ref"] == card)
+        .unwrap_or_else(|| panic!("the card was not streamed: {frames:?}"));
+    let (event, data) = &frames[at + 1];
+    assert_eq!(
+        (event.as_str(), &data["message_id"], &data["content"]),
+        (
+            "assistant.completed",
+            &frames[at].1["message"]["id"],
+            &json!("")
+        )
+    );
 
     // The driver wakes the new goal's session to plan it, on a digest of the record.
     until("the goal session was not woken", async || {
@@ -586,18 +631,24 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
         ]
     );
 
-    // The goal's talk shows the plan's report and never the digest.
+    // The plan is the items: the goal counts its tasks, and its card is still the one.
+    let read = items.iter().find(|item| item["kind"] == "goal").unwrap();
+    assert_eq!(read["goal"]["tasks"], json!({"proven": 0, "total": 2}));
+    assert_eq!(cards(&core, goal.0).await, 1);
+
+    // The goal's talk shows the session's own reply, and neither a report nor the digest.
     let talked = history(&core, &format!("/work/items/{}/talk", goal.0)).await;
-    let reports: Vec<&str> = talked
-        .iter()
-        .filter(|message| message["ref"]["kind"] == "report")
-        .map(content)
-        .collect();
-    assert_eq!(reports, ["The plan is set."]);
     assert!(
         talked
             .iter()
-            .all(|message| !content(message).contains("[LINA goal]")),
+            .any(|message| content(message) == "Two tasks are planned."),
+        "{talked:?}"
+    );
+    assert!(
+        talked
+            .iter()
+            .all(|message| message["ref"]["kind"] != "report"
+                && !content(message).contains("[LINA goal]")),
         "{talked:?}"
     );
 }
@@ -607,16 +658,20 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     let (database, store) = store("goal_w2").await;
     let token = machine(&store).await;
     let (goal, _, task) = one_task(&store).await;
+    let (gate, held) = mpsc::channel();
+    // The finish report is the session's own, in its words; the goal's line is its own sentence too.
+    let line = "Pick the vendor you want, and I will ask for a quote.";
+    let stands = "Five chair vendors are listed in notes.md.";
+    let report = json!({"title": "Five chair vendors", "summary": "Five vendors with their prices.",
+                        "body": "## Vendors\n\nThe five vendors are in notes.md.", "line": line});
     let magpie = Magpie::keyed(
         session,
         vec![
             (
                 "goal",
-                call(
-                    "goal_set",
-                    done("Five chair vendors are listed in notes.md."),
-                ),
+                Reply::GatedCalls(vec![calling("report", report)], held),
             ),
+            ("goal", call("goal_set", done(stands))),
             ("goal", text("The goal is done.")),
         ],
     );
@@ -679,6 +734,14 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     assert_eq!(second.run, both[1].id);
     runner.upload(&second, "notes.md", b"five vendors").await;
     runner.exit(&second, NOTES).await;
+    // The proven run moves the goal's item by itself, before the session's wake changes anything.
+    until("the goal session was not woken", async || {
+        asked(&magpie, "goal").len() == 1
+    })
+    .await;
+    let proven = get(&core, &format!("/work/items/{}", goal.0)).await;
+    assert_eq!(proven["goal"]["tasks"], json!({"proven": 1, "total": 1}));
+    gate.send(()).unwrap();
     let ended = reads(&store, goal, Reading::Done, &[]).await;
     assert!(ended.since > followed.since);
     assert_eq!(goal_state(&store, goal).await, "done");
@@ -695,7 +758,7 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     })
     .await;
     let woken = asked(&magpie, "goal");
-    assert_eq!(woken.len(), 2);
+    assert_eq!(woken.len(), 3);
     let digest = messages(&woken[0]);
     assert!(
         content(&digest[0]).contains("Why you are woken: decide what is next"),
@@ -703,24 +766,47 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         content(&digest[0])
     );
 
+    // No message anywhere holds the core's own words.
+    let worded: i64 = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM memory.messages
+                     WHERE content LIKE ANY (ARRAY['%Done:%', '%Goal done%', '%## Artifacts%'])",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(worded, 0);
+    // The person's chat holds nothing for the goal's task; the goal's talk holds the session's report, pointed at by
+    // its own line, and the report belongs to the goal.
     let app = history(&core, "/agents/alpha/talk").await;
-    let cards = app
-        .iter()
-        .filter(|message| message["ref"] == json!({"kind": "item", "id": goal.0.to_string()}))
-        .count();
-    assert_eq!(cards, 1);
+    assert!(
+        app.iter()
+            .all(|message| message["ref"]["id"] != task.0.to_string()),
+        "{app:?}"
+    );
     let talked = history(&core, &format!("/work/items/{}/talk", goal.0)).await;
     let reports: Vec<&str> = talked
         .iter()
         .filter(|message| message["ref"]["kind"] == "report")
         .map(content)
         .collect();
+    assert_eq!(reports, [line]);
+    let listed = get(&core, &format!("/reports?item={}", goal.0)).await;
+    let listed = listed["reports"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["title"], "Five chair vendors");
+    let read = get(&core, &format!("/work/items/{}", goal.0)).await;
     assert_eq!(
-        reports,
-        ["Done: Collect vendors", "Goal done: Find chair vendors"]
+        (&read["state"], &read["line"]),
+        (&json!("done"), &json!(stands))
     );
     // The model was asked for the one scripted wake only.
-    assert_eq!(magpie.requests().len(), 2);
+    assert_eq!(magpie.requests().len(), 3);
 }
 
 #[tokio::test]
@@ -745,7 +831,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
             (
                 "goal",
                 call(
-                    "judge",
+                    "verify",
                     json!({"task": 1, "verdict": "retry", "note": "The person named the list to use."}),
                 ),
             ),
@@ -972,6 +1058,109 @@ async fn a_usage_limit_leaves_the_goal_waiting_until_the_reset() {
 }
 
 #[tokio::test]
+async fn a_retry_waits_for_room_under_the_live_limit() {
+    let (database, store) = store("goal_retry_live").await;
+    let token = machine(&store).await;
+    // Only the first task runs on the runner's tool, so the runner takes run 1 of task 1.
+    let tasks = ["Chairs", "Desks", "Lamps", "Shelves"]
+        .iter()
+        .enumerate()
+        .map(|(at, title)| NewTask {
+            tool: Some(if at == 0 { "claude" } else { "codex" }.to_owned()),
+            ..task(title, TaskKind::Other { doer: None })
+        })
+        .collect();
+    let (goal, conversation, tasks) = goal(&store, "Equip the office", tasks).await;
+    let retry = json!({"task": 1, "verdict": "retry", "note": "The vendors' site is up again."});
+    let reject =
+        json!({"task": 1, "verdict": "reject", "note": "The site was down; I plan it anew."});
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("goal", call("verify", retry)),
+            ("goal", text("Task 1 waits for room.")),
+            ("goal", call("verify", reject)),
+            ("goal", text("Task 1 is rejected.")),
+        ],
+    );
+    let core = Core::start(&database, &magpie);
+    let runner = Runner::new(&core, &token);
+    reads(
+        &store,
+        goal,
+        Reading::Waiting,
+        &[
+            "queued: Chairs",
+            "queued: Desks",
+            "queued: Lamps",
+            "to start: Shelves",
+        ],
+    )
+    .await;
+
+    // Run 1 says it is blocked, so it waits for a verdict; the driver fills its slot with the fourth task and wakes the
+    // session in one commit.
+    let first = runner.take().await;
+    assert_eq!(first.run, runs(&store, tasks[0]).await[0].id);
+    runner.exit(&first, BLOCKED).await;
+    until("the goal session was not woken", async || {
+        !asked(&magpie, "goal").is_empty()
+    })
+    .await;
+    let digest = content(&messages(&asked(&magpie, "goal")[0])[0]).to_owned();
+    assert!(
+        digest.contains("Why you are woken: judge: Chairs"),
+        "{digest}"
+    );
+    assert_eq!(live(&store, goal).await, 3);
+
+    // The session retries task 1 while three runs are on their way: the retry is refused and queues nothing.
+    until("the refusal was not read", async || {
+        asked(&magpie, "goal").len() >= 2
+    })
+    .await;
+    let refusal = messages(&asked(&magpie, "goal")[1])
+        .into_iter()
+        .find(|message| message["role"] == "tool")
+        .unwrap();
+    assert!(
+        content(&refusal).contains(
+            "the goal has 3 runs on their way, the most at once: retry task 1 when one of them has ended; if its run \
+             waits for your verdict, reject it now"
+        ),
+        "{refusal}"
+    );
+    assert_eq!(live(&store, goal).await, 3);
+
+    // Its next wake rejects the run: the goal waits on its three runs, and no fourth is queued.
+    until("the goal session was not woken again", async || {
+        asked(&magpie, "goal").len() == 4
+    })
+    .await;
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+    reads(
+        &store,
+        goal,
+        Reading::Waiting,
+        &["queued: Desks", "queued: Lamps", "queued: Shelves"],
+    )
+    .await;
+    let first_runs = runs(&store, tasks[0]).await;
+    assert_eq!(first_runs.len(), 1);
+    assert_eq!(
+        (
+            first_runs[0].state.as_str(),
+            first_runs[0].judged_by.as_deref()
+        ),
+        ("rejected", Some("alpha"))
+    );
+    assert_eq!(live(&store, goal).await, 3);
+}
+
+#[tokio::test]
 async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     let (database, store) = store("goal_verdicts").await;
     let token = machine(&store).await;
@@ -990,7 +1179,7 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
             ("goal", failed()),
             (
                 "goal",
-                Reply::GatedCalls(vec![calling("judge", accept)], held),
+                Reply::GatedCalls(vec![calling("verify", accept)], held),
             ),
             ("goal", call("goal_set", done("Five vendors are listed."))),
             ("goal", text("The goal is done.")),
@@ -1065,6 +1254,14 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     })
     .await;
     assert_eq!(asked(&magpie, "goal").len(), 8);
+    // Neither the accept nor done wrote a card: the goal's item shows both.
+    assert_eq!(
+        (
+            pointing(&store, task.0).await,
+            pointing(&store, goal.0).await
+        ),
+        (0, 0)
+    );
 }
 
 #[tokio::test]

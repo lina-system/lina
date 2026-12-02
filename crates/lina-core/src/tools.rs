@@ -10,7 +10,6 @@ mod goal_open;
 mod goal_set;
 mod goal_tell;
 pub mod guard;
-mod judge;
 mod open;
 mod patch;
 mod plan;
@@ -23,6 +22,7 @@ mod search;
 mod search_files;
 mod terminal;
 mod v4a;
+mod verify;
 mod wait_close;
 mod wait_open;
 mod write_file;
@@ -165,8 +165,9 @@ impl Tools {
             }
             Kind::Goal => {
                 goal_set::register(&mut tools, needs);
-                judge::register(&mut tools, needs);
                 plan::register(&mut tools, needs);
+                report::register(&mut tools, needs);
+                verify::register(&mut tools, needs);
                 wait_close::register(&mut tools, needs);
                 wait_open::register(&mut tools, needs);
             }
