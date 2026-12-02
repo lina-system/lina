@@ -26,6 +26,8 @@ mod mcp_oauth;
 mod mcp_refresh;
 #[path = "talk/parts.rs"]
 mod parts;
+#[path = "talk/patch.rs"]
+mod patch;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]
@@ -48,6 +50,8 @@ mod terminal;
 mod turn;
 #[path = "talk/web.rs"]
 mod web;
+#[path = "talk/write_file.rs"]
+mod write_file;
 
 use std::fs;
 use std::path::{Path, PathBuf};
