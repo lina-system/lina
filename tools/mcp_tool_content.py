@@ -195,8 +195,7 @@ def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
     # Prepare in waves sized to the free slots, so a damaged or already-in-context image hands its slot to the
     # next one instead of hiding it. Decode/resize runs on the bounded vision pool (a parallel tool batch of
     # image-heavy calls must not decode dozens of large images at once on tool threads), each job in a copy of
-    # the caller's context: the active runtime (a managed local model: no WebP) and the profile's vision
-    # settings are ContextVars a bare pool thread would not see.
+    # the caller's context: the profile's vision settings are ContextVars a bare pool thread would not see.
     while candidates and len(attached) < _MCP_NATIVE_IMAGE_MAX:
         wave, candidates = candidates[:_MCP_NATIVE_IMAGE_MAX - len(attached)], candidates[_MCP_NATIVE_IMAGE_MAX - len(attached):]
         jobs = [(p, _vision_cpu_executor.submit(contextvars.copy_context().run, _mcp_native_image_part, p)) for p in wave]

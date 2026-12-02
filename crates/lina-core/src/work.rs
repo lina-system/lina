@@ -1,10 +1,11 @@
 //! The one work record (build 3 design on lina#1306): goals, their tasks and runs, waits, machines, and schedules with
 //! their fires. These functions are its only writer. Each takes the caller's transaction, so a caller composes several
-//! changes and a message in one commit, then calls [`Store::appended`](crate::store::Store::appended). Each change
+//! changes and a message in one commit, and the store wakes the events sockets after it. Each change
 //! leaves one state for another with one guarded statement; from the wrong state it changes nothing and returns false
 //! or None, never an error. Each row it inserts or moves appends one event with source `work` in the same transaction.
 
 mod goal;
+mod line;
 mod machine;
 mod plan;
 mod push;
@@ -21,6 +22,7 @@ use crate::events;
 use crate::store::{StoreError, Transaction};
 
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
+pub use line::line_set;
 pub use machine::{
     Ask, Asked, machine_ask, machine_ask_end, machine_invite, machine_join, machine_remove,
 };
@@ -29,8 +31,8 @@ pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };
 pub use read::{
-    Agent, Filter, Item, Machine, PersonWait, Reading, Stand, agents, item, items, machines,
-    person_waits, stand,
+    Agent, Filter, Item, Machine, PersonWait, Reading, Stand, agent_served, agents, item, items,
+    machines, person_waits, stand,
 };
 pub use run::{
     Check, Claimed, End, NewRun, StartedBy, Verdict, run_check, run_claim, run_end, run_lost,
@@ -41,7 +43,9 @@ pub use settings::{
     SettingsEdit, SettingsRevision, SettingsWrite, settings_history, settings_revision,
     settings_write,
 };
-pub use wait::{EndedBy, NewWait, wait_close, wait_open};
+pub use wait::{
+    Answer, Answered, EndedBy, NewWait, Revision, wait_answer, wait_close, wait_open, wait_revise,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GoalId(pub Uuid);

@@ -31,59 +31,6 @@ def _clear_local_ctx_probe_cache():
 # _query_local_context_length — unit tests with mocked httpx
 # ---------------------------------------------------------------------------
 
-class TestQueryLocalContextLengthOllama:
-    """_query_local_context_length with server_type == 'ollama'."""
-
-    def _make_resp(self, status_code, body):
-        resp = MagicMock()
-        resp.status_code = status_code
-        resp.json.return_value = body
-        return resp
-
-
-    def test_ollama_parameters_num_ctx(self):
-        """Falls back to num_ctx in parameters string when model_info lacks context_length."""
-        from agent.model_metadata import _query_local_context_length
-
-        show_resp = self._make_resp(200, {
-            "model_info": {},
-            "parameters": "num_ctx 32768\ntemperature 0.7\n"
-        })
-        models_resp = self._make_resp(404, {})
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = show_resp
-        client_mock.get.return_value = models_resp
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="ollama"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("some-model", "http://localhost:11434/v1")
-
-        assert result == 32768
-
-
-    def test_ollama_show_404_falls_through(self):
-        """When /api/show returns 404, falls through to /v1/models/{model}."""
-        from agent.model_metadata import _query_local_context_length
-
-        show_resp = self._make_resp(404, {})
-        model_detail_resp = self._make_resp(200, {"max_model_len": 65536})
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = show_resp
-        client_mock.get.return_value = model_detail_resp
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="ollama"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("some-model", "http://localhost:11434/v1")
-
-        assert result == 65536
-
-
 class TestQueryLocalContextLengthVllm:
     """_query_local_context_length with vLLM-style /v1/models/{model} response."""
 
@@ -442,97 +389,13 @@ class TestQueryLocalContextLengthAnthropicProxy:
         assert result == 1_000_000
 
 
-class TestQueryLocalContextLengthLmStudio:
-    """_query_local_context_length with LM Studio native /api/v1/models response."""
-
-    def _make_resp(self, status_code, body):
-        resp = MagicMock()
-        resp.status_code = status_code
-        resp.json.return_value = body
-        return resp
-
-    def _make_client(self, native_resp, detail_resp, list_resp):
-        """Build a mock httpx.Client with sequenced GET responses."""
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-
-        responses = [native_resp, detail_resp, list_resp]
-        call_idx = [0]
-
-        def get_side_effect(url, **kwargs):
-            idx = call_idx[0]
-            call_idx[0] += 1
-            if idx < len(responses):
-                return responses[idx]
-            return self._make_resp(404, {})
-
-        client_mock.get.side_effect = get_side_effect
-        return client_mock
-
-    def test_lmstudio_exact_key_match(self):
-        """Resolves loaded ctx when key matches exactly."""
-        from agent.model_metadata import _query_local_context_length
-
-        native_resp = self._make_resp(200, {
-            "models": [
-                {"key": "nvidia/nvidia-nemotron-super-49b-v1",
-                 "id": "nvidia/nvidia-nemotron-super-49b-v1",
-                 "max_context_length": 1_048_576,
-                 "loaded_instances": [{"config": {"context_length": 131072}}]},
-            ]
-        })
-        client_mock = self._make_client(
-            native_resp,
-            self._make_resp(404, {}),
-            self._make_resp(404, {}),
-        )
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="lm-studio"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length(
-                "nvidia/nvidia-nemotron-super-49b-v1", "http://192.168.1.22:1234/v1"
-            )
-
-        assert result == 131072
-
-
-
-
-
-    def test_lmstudio_native_api_base_url_is_not_doubled(self):
-        from agent.model_metadata import _query_local_context_length
-
-        native_resp = self._make_resp(200, {
-            "models": [
-                {
-                    "key": "publisher/model-a",
-                    "id": "publisher/model-a",
-                    "loaded_instances": [{"config": {"context_length": 32768}}],
-                },
-            ]
-        })
-        client_mock = self._make_client(
-            native_resp,
-            self._make_resp(404, {}),
-            self._make_resp(404, {}),
-        )
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="lm-studio"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("publisher/model-a", "http://localhost:1234/api/v1")
-
-        assert result == 32768
-        assert client_mock.get.call_args_list[0].args[0] == "http://127.0.0.1:1234/api/v1/models"
-
-
 class TestDetectLocalServerTypeAuth:
     def test_passes_bearer_token_to_probe_requests(self):
         from agent.model_metadata import detect_local_server_type
 
         resp = MagicMock()
         resp.status_code = 200
+        resp.json.return_value = {"version": "0.9.0"}
 
         client_mock = MagicMock()
         client_mock.__enter__ = lambda s: client_mock
@@ -540,31 +403,12 @@ class TestDetectLocalServerTypeAuth:
         client_mock.get.return_value = resp
 
         with patch("httpx.Client", return_value=client_mock) as mock_client:
-            result = detect_local_server_type("http://localhost:1234/v1", api_key="lm-token")
+            result = detect_local_server_type("http://localhost:8000/v1", api_key="local-token")
 
-        assert result == "lm-studio"
+        assert result == "vllm"
         assert mock_client.call_args.kwargs["headers"] == {
-            "Authorization": "Bearer lm-token"
+            "Authorization": "Bearer local-token"
         }
-
-    def test_native_api_base_url_is_not_doubled(self):
-        from agent.model_metadata import detect_local_server_type
-
-        resp = MagicMock()
-        resp.status_code = 200
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.get.return_value = resp
-
-        result = None
-        with patch("httpx.Client", return_value=client_mock):
-            result = detect_local_server_type("http://localhost:1234/api/v1")
-
-        assert result == "lm-studio"
-        assert client_mock.get.call_args_list[0].args[0] == "http://127.0.0.1:1234/api/v1/models"
-
 
 class TestDetectLocalServerTypeLocalhostIPv4:
     """detect_local_server_type should resolve localhost to 127.0.0.1."""
@@ -607,77 +451,6 @@ class TestDetectLocalServerTypeLocalhostIPv4:
             url = call[0][0]
             assert "192.168.1.100" in url
 
-
-
-class TestFetchEndpointModelMetadataLmStudio:
-    """fetch_endpoint_model_metadata should use LM Studio's native models endpoint."""
-
-    def _make_resp(self, body):
-        resp = MagicMock()
-        resp.raise_for_status.return_value = None
-        resp.json.return_value = body
-        return resp
-
-    def test_uses_native_models_endpoint_only(self):
-        from agent.model_metadata import fetch_endpoint_model_metadata
-
-        native_resp = self._make_resp(
-            {
-                "models": [
-                    {
-                        "key": "lmstudio-community/Qwen3.5-27B-GGUF/Qwen3.5-27B-Q8_0.gguf",
-                        "id": "lmstudio-community/Qwen3.5-27B-GGUF/Qwen3.5-27B-Q8_0.gguf",
-                        "max_context_length": 1_048_576,
-                        "loaded_instances": [
-                            {"config": {"context_length": 131072}}
-                        ],
-                    }
-                ]
-            }
-        )
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="lm-studio"), \
-             patch("agent.model_metadata_http.get", return_value=native_resp) as mock_get:
-            result = fetch_endpoint_model_metadata(
-                "http://localhost:1234/v1",
-                api_key="lm-token",
-                force_refresh=True,
-            )
-
-        assert mock_get.call_count == 1
-        assert mock_get.call_args[0][0] == "http://localhost:1234/api/v1/models"
-        assert mock_get.call_args.kwargs["headers"] == {
-            "Authorization": "Bearer lm-token"
-        }
-        assert result["lmstudio-community/Qwen3.5-27B-GGUF/Qwen3.5-27B-Q8_0.gguf"]["context_length"] == 131072
-        assert result["Qwen3.5-27B-GGUF/Qwen3.5-27B-Q8_0.gguf"]["context_length"] == 131072
-
-    def test_native_api_base_url_is_not_doubled(self):
-        from agent.model_metadata import fetch_endpoint_model_metadata
-
-        native_resp = self._make_resp(
-            {
-                "models": [
-                    {
-                        "key": "publisher/model-a",
-                        "id": "publisher/model-a",
-                        "loaded_instances": [
-                            {"config": {"context_length": 65536}}
-                        ],
-                    }
-                ]
-            }
-        )
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="lm-studio"), \
-             patch("agent.model_metadata_http.get", return_value=native_resp) as mock_get:
-            result = fetch_endpoint_model_metadata(
-                "http://localhost:1234/api/v1",
-                force_refresh=True,
-            )
-
-        assert mock_get.call_args[0][0] == "http://localhost:1234/api/v1/models"
-        assert result["publisher/model-a"]["context_length"] == 65536
 
 
 class TestQueryLocalContextLengthNetworkError:
@@ -840,18 +613,16 @@ class TestLocalContextProbeTTLCache:
     def test_second_call_within_ttl_does_not_reprobe(self):
         from agent.model_metadata import _query_local_context_length
 
-        show_resp = self._make_resp(200, {"model_info": {"llama.context_length": 32768}})
-        models_resp = self._make_resp(404, {})
+        detail_resp = self._make_resp(200, {"max_model_len": 32768})
         client_mock = MagicMock()
         client_mock.__enter__ = lambda s: client_mock
         client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = show_resp
-        client_mock.get.return_value = models_resp
+        client_mock.get.return_value = detail_resp
 
-        with patch("agent.model_metadata.detect_local_server_type", return_value="ollama") as detect, \
+        with patch("agent.model_metadata.detect_local_server_type", return_value="vllm") as detect, \
              patch("httpx.Client", return_value=client_mock):
-            first = _query_local_context_length("m", "http://localhost:11434/v1")
-            second = _query_local_context_length("m", "http://localhost:11434/v1")
+            first = _query_local_context_length("m", "http://localhost:8000/v1")
+            second = _query_local_context_length("m", "http://localhost:8000/v1")
 
         assert first == 32768
         assert second == 32768
@@ -861,18 +632,16 @@ class TestLocalContextProbeTTLCache:
     def test_different_key_still_probes(self):
         from agent.model_metadata import _query_local_context_length
 
-        show_resp = self._make_resp(200, {"model_info": {"llama.context_length": 32768}})
-        models_resp = self._make_resp(404, {})
+        detail_resp = self._make_resp(200, {"max_model_len": 32768})
         client_mock = MagicMock()
         client_mock.__enter__ = lambda s: client_mock
         client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = show_resp
-        client_mock.get.return_value = models_resp
+        client_mock.get.return_value = detail_resp
 
-        with patch("agent.model_metadata.detect_local_server_type", return_value="ollama") as detect, \
+        with patch("agent.model_metadata.detect_local_server_type", return_value="vllm") as detect, \
              patch("httpx.Client", return_value=client_mock):
-            _query_local_context_length("m1", "http://localhost:11434/v1")
-            _query_local_context_length("m2", "http://localhost:11434/v1")
+            _query_local_context_length("m1", "http://localhost:8000/v1")
+            _query_local_context_length("m2", "http://localhost:8000/v1")
 
         assert detect.call_count == 2
 
@@ -1032,16 +801,16 @@ class TestReconcileSelfHealsPoisonedCache:
 
 
 class TestDetectLocalServerTypeSkipsHostedProviders:
-    """Hosted provider hosts must never receive the Ollama/LM Studio/llama.cpp/vLLM discovery waterfall
-    (#61421: /api/tags, /v1/props, /version 404s on api.openai.com polluted egress logs)."""
+    """Hosted provider hosts must never receive the vLLM discovery probe
+    (#61421: /version 404s on api.openai.com polluted egress logs)."""
 
     @pytest.mark.parametrize(
         "base_url, expect_requests",
         [
             ("https://api.openai.com/v1", 0),
             ("https://api.openai.com./v1", 0),  # trailing-dot FQDN must not bypass the guard
-            ("http://127.0.0.1:11434/v1", 5),  # control: local endpoints still get the full waterfall
-            ("http://my-box:8080/v1", 5),  # unqualified LAN hostname is local by definition
+            ("http://127.0.0.1:8000/v1", 1),  # control: local endpoints still get the probe
+            ("http://my-box:8080/v1", 1),  # unqualified LAN hostname is local by definition
         ],
     )
     def test_public_hosts_get_no_probe_local_hosts_do(self, base_url, expect_requests):

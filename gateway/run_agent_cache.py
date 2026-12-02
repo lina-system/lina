@@ -18,7 +18,6 @@ from gateway.session import SessionSource, build_session_context_prompt
 from gateway.session_prompt_pin import PROMPT_PIN_VERSION, sanitize_prompt_pin
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -29,7 +28,7 @@ logger = logging.getLogger("gateway.run")
 
 # Override fields layered onto runtime kwargs when non-None (partial overrides don't clobber defaults).
 _OVERRIDE_APPLY_KEYS = (
-    "provider", "requested_provider", "api_key", "base_url", "api_mode", "credential_pool", "capabilities", "max_tokens",
+    "provider", "requested_provider", "api_key", "base_url", "api_mode", "capabilities", "max_tokens",
 )
 
 
@@ -171,13 +170,11 @@ class GatewayAgentCacheMixin:
             # retries the resolution for that provider on each turn (default route + notice meanwhile).
             try:
                 runtime = _resolve_runtime_agent_kwargs_for_provider(provider, target_model=persisted.get("model") or None)
-                for k in ("api_key", "api_mode", "credential_pool", "requested_provider", "max_tokens"):
+                for k in ("api_key", "api_mode", "requested_provider", "max_tokens"):
                     override[k] = runtime.get(k)
                 override["request_overrides"] = dict(runtime.get("request_overrides") or {})
                 override["capabilities"] = dict(runtime.get("capabilities") or {})
-                if not override.get("base_url") or provider.strip().lower() in LLAMACPP_ALIASES:
-                    # The managed llama.cpp supervisor owns its live port; a persisted loopback URL from a
-                    # boot that fell back to an ephemeral port would strand the session on a dead endpoint.
+                if not override.get("base_url"):
                     override["base_url"] = runtime.get("base_url")
                 from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
                 if opencode_provider_family(provider) is not None and override.get("base_url"):
@@ -198,7 +195,6 @@ class GatewayAgentCacheMixin:
     def _apply_session_model_override(self, session_key: str, model: str, runtime_kwargs: dict) -> tuple:
         """Apply /model session overrides (precedence over config.yaml defaults; ``None`` fields skipped
         so partial overrides don't clobber defaults), returning (model, runtime_kwargs)."""
-        from gateway.run import _credential_pool_for_provider
         override = self._session_model_override(session_key)
         if not override:
             return model, runtime_kwargs
@@ -213,12 +209,6 @@ class GatewayAgentCacheMixin:
         if "request_overrides" in override:
             ro = override.get("request_overrides")
             runtime_kwargs["request_overrides"] = dict(ro) if isinstance(ro, dict) and ro else ro
-        if (
-            runtime_kwargs.get("api_key")
-            and runtime_kwargs.get("credential_pool") is None
-            and override.get("provider")
-        ):
-            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(override.get("provider"))
         return model, runtime_kwargs
 
     def _snapshot_session_model_override(self, session_key: str) -> dict:

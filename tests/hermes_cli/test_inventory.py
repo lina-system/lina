@@ -630,7 +630,6 @@ def test_picker_metadata_uses_one_config_read_for_real_models_dev_lookups(tmp_pa
 
         with (
             _list_auth_returning(_rows(model_ids)),
-            patch("hermes_cli.inventory._local_runtime_row", return_value=None),
             patch("hermes_cli.inventory._moa_provider_row", return_value=None),
             patch("hermes_cli.models.model_supports_fast_mode", return_value=False),
             patch("hermes_cli.inventory._reasoning_catalog_reader", return_value=None),
@@ -667,23 +666,3 @@ def test_picker_metadata_uses_one_config_read_for_real_models_dev_lookups(tmp_pa
     # allow-list and is never shortlisted — the constant-read invariant above is now carried
     # by the capabilities lookups alone.
     assert large_row["featured_models"] == []
-
-
-def test_apply_limits_skips_window_plan_rows():
-    """A window plan says its limits in ``plan_usage``; the credential-cooldown chip would add a second,
-    unrelated reset time, so ``_apply_limits`` leaves that row alone. Other pooled rows keep it."""
-    from hermes_cli import inventory
-
-    class _Pool:
-        def limit_state(self, models):
-            return {"scope": "account", "resets_at": 1_800_000_000}
-
-    rows = [
-        {"slug": "nous", "models": ["a/b"], "plan_usage": {"kind": "usage_window"}},
-        {"slug": "example", "models": ["a/b"]},
-    ]
-    with patch("hermes_cli.auth.read_credential_pool", return_value={"nous": [{}], "example": [{}]}), \
-            patch("agent.credential_pool.load_pool", return_value=_Pool()):
-        inventory._apply_limits(rows)
-    assert "limit" not in rows[0]
-    assert rows[1]["limit"]["scope"] == "account"

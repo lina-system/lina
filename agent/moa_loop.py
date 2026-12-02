@@ -24,7 +24,7 @@ from agent.auxiliary_client import call_llm
 from agent.message_content import flatten_message_text
 from agent.message_metadata import DATA_USE
 from agent.moa_alternation import destination_key, is_role_alternation_rejection, merge_same_role_messages
-from agent.transports import get_transport
+from agent.transports.chat_completions import ChatCompletionsTransport
 from agent.usage_pricing import CanonicalUsage
 
 logger = logging.getLogger(__name__)
@@ -830,7 +830,7 @@ def _reference_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _extract_text(response: Any) -> str:
     """Assistant text of a completed response: transport-normalized, else ``choices[0]``."""
     with contextlib.suppress(Exception):
-        text = (get_transport("chat_completions").normalize_response(response).content or "").strip()
+        text = (ChatCompletionsTransport().normalize_response(response).content or "").strip()
         if text:
             return text
     try:

@@ -534,14 +534,8 @@ def _validated_main_model_selection(
     if is_bare_custom and base_url.strip():
         # The submitted endpoint IS the route this pick asked for; the credential step may have
         # re-resolved the bare target onto an env/config endpoint (CUSTOM_BASE_URL, a stale
-        # model.base_url, the OPENROUTER_BASE_URL mirror). Restore the submitted endpoint AND the
-        # wire protocol it mandates: ``model.base_url`` and ``model.api_mode`` are persisted
-        # together, so a mode derived from the displaced host would route the submitted endpoint
-        # over the wrong wire.
-        from hermes_cli.providers import determine_api_mode
-        url = base_url.strip()
-        result = replace(result, base_url=url,
-                         api_mode=determine_api_mode(result.target_provider, url))
+        # model.base_url, the OPENROUTER_BASE_URL mirror). Restore the submitted endpoint.
+        result = replace(result, base_url=base_url.strip())
     return result
 
 

@@ -9,9 +9,9 @@ Two behaviours are covered:
    ``op run``).  ``.op.env`` must never override a token already present
    in the environment (e.g. injected by a systemd ``EnvironmentFile``).
 
-2. ``credential_pool._seed_from_env`` (via the inner
-   ``_get_env_prefer_dotenv``) must prefer an already-resolved value from
-   ``os.environ`` over a raw ``op://`` reference still sitting in ``.env``,
+2. ``hermes_cli.config.get_env_value_prefer_dotenv`` must prefer an
+   already-resolved value from ``os.environ`` over a raw ``op://`` reference
+   still sitting in ``.env``,
    while leaving the normal ``.env``-takes-precedence behaviour untouched
    for every non-``op://`` value.
 
@@ -34,7 +34,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from hermes_cli import env_loader
-from agent import credential_pool
 
 
 @pytest.fixture(autouse=True)
@@ -74,20 +73,16 @@ def test_op_env_autoloads_bootstrap_token_in_cron_context(tmp_path, monkeypatch)
 
 
 # ---------------------------------------------------------------------------
-# Patch 2 — credential_pool prefers resolved value over raw op:// ref
+# Patch 2 — the dotenv-preferring read prefers a resolved value over a raw op:// ref
 # ---------------------------------------------------------------------------
 
 
-def _seed_openrouter_token(monkeypatch, dotenv_value, environ_value):
-    """Drive _seed_from_env('openrouter') and return the seeded access_token.
+def _resolve_openrouter_token(monkeypatch, dotenv_value, environ_value):
+    """Resolve OPENROUTER_API_KEY through ``get_env_value_prefer_dotenv``."""
+    import hermes_cli.config as config_mod
 
-    _get_env_prefer_dotenv is a closure inside _seed_from_env, so we exercise
-    it through the openrouter seeding path, which calls
-    _get_env_prefer_dotenv('OPENROUTER_API_KEY') and stores the result as the
-    pooled credential's access_token.
-    """
     monkeypatch.setattr(
-        credential_pool,
+        config_mod,
         "load_env",
         lambda: {"OPENROUTER_API_KEY": dotenv_value},
     )
@@ -95,20 +90,12 @@ def _seed_openrouter_token(monkeypatch, dotenv_value, environ_value):
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     else:
         monkeypatch.setenv("OPENROUTER_API_KEY", environ_value)
-    # Never treat the synthetic source as suppressed.
-    monkeypatch.setattr(
-        "hermes_cli.auth.is_source_suppressed", lambda _p, _s: False
-    )
-
-    entries: list = []
-    changed, _sources = credential_pool._seed_from_env("openrouter", entries)
-    assert changed and entries, "expected a seeded openrouter credential"
-    return entries[0].access_token
+    return config_mod.get_env_value_prefer_dotenv("OPENROUTER_API_KEY")
 
 
-def test_credential_pool_prefers_resolved_env_over_raw_op_ref(monkeypatch):
+def test_dotenv_read_prefers_resolved_env_over_raw_op_ref(monkeypatch):
     """A raw op:// reference in .env must lose to the resolved os.environ value."""
-    token = _seed_openrouter_token(
+    token = _resolve_openrouter_token(
         monkeypatch,
         dotenv_value="op://Vault/Item/field",
         environ_value="resolved-value",
@@ -116,9 +103,9 @@ def test_credential_pool_prefers_resolved_env_over_raw_op_ref(monkeypatch):
     assert token == "resolved-value"
 
 
-def test_credential_pool_still_prefers_dotenv_for_non_op_values(monkeypatch):
+def test_dotenv_read_still_prefers_dotenv_for_non_op_values(monkeypatch):
     """Regression guard: .env still beats os.environ for ordinary values."""
-    token = _seed_openrouter_token(
+    token = _resolve_openrouter_token(
         monkeypatch,
         dotenv_value="dotenv-value",
         environ_value="shell-value",
@@ -126,14 +113,14 @@ def test_credential_pool_still_prefers_dotenv_for_non_op_values(monkeypatch):
     assert token == "dotenv-value"
 
 
-def test_credential_pool_falls_back_to_env_when_dotenv_is_only_op_ref(monkeypatch):
+def test_dotenv_read_falls_back_to_env_when_dotenv_is_only_op_ref(monkeypatch):
     """An unresolved op:// in .env with no resolved env value yields the raw ref.
 
     This is the pre-resolution / misconfigured edge: there is nothing better
     to return, so behaviour is unchanged (the raw reference is surfaced rather
     than silently dropping the credential).
     """
-    token = _seed_openrouter_token(
+    token = _resolve_openrouter_token(
         monkeypatch,
         dotenv_value="op://Vault/Item/field",
         environ_value=None,

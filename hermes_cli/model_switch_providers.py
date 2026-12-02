@@ -13,7 +13,7 @@ import time
 import threading as _threading
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
-from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
+from agent.command_token_source import build_command_token_provider
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
 from utils import base_url_host_matches
 
@@ -85,102 +85,18 @@ def _discovered_catalog_stale(entry: dict, model_ids: list[str]) -> bool:
     return True
 
 
-class _NativePickerModelList(list[str]):
-    """A successful native catalog, including an authoritative empty one."""
-
-
 def _fetch_picker_live_models(
-    api_key: Any, api_url: str, native_catalog_provider: str, preserve_native_models: bool,
-    headers: dict[str, str] | None = None, timeout: float = 5.0,
-    api_mode: str | None = None, *, cache: bool = True) -> list[str] | None:
-    """Fetch picker models with native Ollama and cached generic discovery."""
-    from hermes_cli.models import _get_ollama_native_headers, cached_fetch_api_models, fetch_api_models
-    from hermes_cli.models_local import (
-        _OLLAMA_LOCAL_MODELS_CACHE_TTL,
-        _normalize_openai_base_url,
-        fetch_ollama_local_models,
-        should_use_ollama_native_catalog,
-    )
+    api_key: Any, api_url: str, headers: dict[str, str] | None = None, timeout: float = 5.0,
+    api_mode: str | None = None) -> list[str] | None:
+    """Fetch picker models through the cached generic ``/models`` discovery; None when empty."""
+    from hermes_cli.models import cached_fetch_api_models
 
-    if callable(api_key):
-        # Let the catalog cache decide whether any token or network I/O is needed.
-        return cached_fetch_api_models(
-            api_key, api_url, timeout=timeout, headers=headers, api_mode=api_mode,
-            fetch_models=lambda: _fetch_picker_live_models(
-                materialize_probe_api_key(api_key), api_url, native_catalog_provider,
-                preserve_native_models, headers, timeout, api_mode, cache=False))
-
-    candidate_headers = _get_ollama_native_headers(api_url, api_key=api_key)
-
-    def _drop(pred) -> None:
-        for key in tuple(candidate_headers):
-            if pred(key.lower()):
-                del candidate_headers[key]
-
-    caller_has_authorization = any(key.lower() == "authorization" for key in (headers or {}))
-    if headers:
-        lowered = {existing.lower() for existing in headers}
-        _drop(lambda k: k in lowered)
-        candidate_headers.update(headers)
-    if api_key and not caller_has_authorization:
-        _drop(lambda k: k == "authorization")
-        candidate_headers["Authorization"] = f"Bearer {api_key}"
-    use_native = should_use_ollama_native_catalog(
-        native_catalog_provider, api_url, headers=candidate_headers or None)
-    resolved_headers = candidate_headers or None if use_native else headers
-
-    if use_native:
-        if preserve_native_models:
-            return None
-
-        def _probe_native_catalog() -> _NativePickerModelList | None:
-            models = fetch_ollama_local_models(api_url, timeout=timeout, headers=resolved_headers)
-            return None if models is None else _NativePickerModelList(models)
-
-        # Admit the native catalog to the SHARED disk cache: a no-probe picker open (every endpoint
-        # that is not the current one) reads ``provider_models_cache.json`` only, so a native probe
-        # that answered here but was never stored came back empty on the next open — the provider's
-        # whole group vanished from the picker until the user hit Refresh Models. Key the entry on
-        # the caller's ``headers`` (what that cache_only read hashes), not ``resolved_headers``: the
-        # native probe's synthesized Authorization would otherwise land under a fingerprint the
-        # read side never computes, and a keyed endpoint kept flickering. Clamp the fresh window
-        # to the native TTL (300s, as cached_provider_model_ids does for the built-in slug): a
-        # locally pulled model must not stay invisible for the generic 1h TTL.
-        native_models = (
-            cached_fetch_api_models(
-                api_key, api_url, timeout=timeout, headers=headers, api_mode=api_mode,
-                fetch_models=_probe_native_catalog, ttl_seconds=_OLLAMA_LOCAL_MODELS_CACHE_TTL)
-            if cache else _probe_native_catalog())
-        if native_models is not None:
-            return native_models
-        # A failed native probe is not authoritative: retry the cached generic catalog.
-        api_url = _normalize_openai_base_url(api_url)
-    generic_models = (cached_fetch_api_models if cache else fetch_api_models)(
-        api_key, api_url, timeout=timeout, headers=resolved_headers, api_mode=api_mode)
-    return generic_models if generic_models or use_native else None
+    return cached_fetch_api_models(api_key, api_url, timeout=timeout, headers=headers, api_mode=api_mode) or None
 
 
 # Process-level guard: the prewarm thread is spawned at most once per process, otherwise a
 # long-lived process (or repeated triggers) would leak one OS thread per call.
 _picker_prewarm_done = _threading.Event()
-
-
-def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False, for_picker: bool = False) -> bool:
-    """Whether *provider* has a credential that can be selected now.
-
-    Legacy opaque ``auth.json`` pool values that do not deserialize into ``PooledCredential``
-    stay visible (``raw_pool_present``); a real pool's availability is authoritative — an
-    all-exhausted/dead pool is not authenticated. ``for_picker`` (human-facing pickers) also
-    accepts a pool whose entries are all in cooldown: a rate-limited provider is not a signed-out
-    one, and limits are per-model for many providers, so another model may still work."""
-    try:
-        from agent.credential_pool import load_pool
-        pool = load_pool(provider)
-        if pool.has_credentials():
-            return for_picker or pool.has_available()
-    except Exception:
-        pass
-    return raw_pool_present
 
 
 def prewarm_picker_cache_async() -> Optional[_threading.Thread]:
@@ -217,8 +133,7 @@ def _prefetch_provider_models_parallel(provider_slugs: list[str]) -> None:
 
     Only providers the serial call cannot serve from disk are fetched — missing,
     fingerprint-mismatched, or hard-expired entries. TTL-expired non-empty rows are served
-    inside the stale-serve window while revalidating off-thread, and an empty local-ollama
-    catalog is authoritative inside its own short native TTL, so prefetching either trades a
+    inside the stale-serve window while revalidating off-thread, so prefetching them trades a
     non-blocking serial read for a parallel fetch the picker waits on. Persistence is
     ``cached_provider_model_ids``'s own locked write; workers add none of their own."""
     from hermes_cli.models import (
@@ -227,16 +142,13 @@ def _prefetch_provider_models_parallel(provider_slugs: list[str]) -> None:
 
     now = time.time()
 
-    # Gate on the row the serial call actually reads — _normalized_cache_slug keeps a bare
-    # "ollama" as its own key instead of letting normalize_provider fold it into "custom".
-    # cached_provider_model_ids re-reads the cache itself, so a concurrent change between
-    # check and fetch is harmless.
+    # Gate on the row the serial call actually reads. cached_provider_model_ids re-reads the
+    # cache itself, so a concurrent change between check and fetch is harmless.
     stale_slugs: list[str] = []
     cache = _load_provider_models_cache()
     for slug in provider_slugs:
         key = _normalized_cache_slug(slug)
-        if key and _disk_serve_tier(cache.get(key), _credential_fingerprint(key), now,
-                                    is_ollama=key == "ollama") is None:
+        if key and _disk_serve_tier(cache.get(key), _credential_fingerprint(key), now) is None:
             stale_slugs.append(key)
 
     if not stale_slugs:
@@ -314,24 +226,9 @@ def _auth_store_has_provider(*keys: str) -> bool:
         return False
 
 
-def _raw_pool_usable(hermes_id: str, *, for_picker: bool = False) -> bool:
-    """Section-1 pool check: only consult the pool when auth.json lists a raw entry."""
-    try:
-        from hermes_cli.auth import _load_auth_store
-        store = _load_auth_store()
-        if store and store.get("credential_pool", {}).get(hermes_id):
-            return _credential_pool_is_usable(hermes_id, raw_pool_present=True, for_picker=for_picker)
-    except Exception:
-        pass
-    return False
-
-
-def _pool_usable(slug: str, *, for_picker: bool = False) -> bool:
-    try:
-        return _credential_pool_is_usable(slug, for_picker=for_picker)
-    except Exception as exc:
-        logger.debug("Credential pool check failed for %s: %s", slug, exc)
-        return False
+def _openrouter_env_key(slug: str, read_env) -> bool:
+    """OpenRouter has no PROVIDER_REGISTRY row, so the canonical lap reads its one key var here."""
+    return slug == "openrouter" and bool(read_env("OPENROUTER_API_KEY"))
 
 
 def _overlay_has_env_creds(pid: str, hermes_slug: str, overlay, read_env) -> bool:
@@ -541,32 +438,27 @@ def _group_display_name(display_name: str) -> str:
 
 
 def _discover_endpoint_models(
-    api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool, *,
+    api_key: Any, api_url: str, has_explicit_models: bool, *,
     headers: dict | None, api_mode: str | None, probe_live: bool, discovery_allowed: bool,
-    fast_custom_probe: bool) -> tuple[list | None, bool]:
-    """Return ``(models, native_catalog_empty)`` for a custom endpoint row.
+    fast_custom_probe: bool) -> list | None:
+    """Return the discovered models for a custom endpoint row.
 
-    ``probe_live`` runs the native-aware picker fetch; otherwise, when discovery is allowed, a
+    ``probe_live`` runs the picker fetch; otherwise, when discovery is allowed, a
     warm same-fingerprint cache entry still serves the full catalog with no round-trip.
     ``has_explicit_models`` gates the *probe* (a network-cost guard for keyless endpoints that
     declare a catalog), never the cache read — applying it to the read re-pins the endpoint to
-    its declared subset. Returns ``(None, False)`` when nothing usable was found.
+    its declared subset. Returns None when nothing usable was found.
 
-    ``fast_custom_probe`` picks the discovery budget (1.5s fast / 5s full) independently of the
-    caller's exhausted-pool visibility flag: a picker that keeps cooldown providers visible
-    still deserves the full budget when it is the one surface that live-probes the current
-    custom endpoint."""
+    ``fast_custom_probe`` picks the discovery budget (1.5s fast / 5s full): a picker still
+    deserves the full budget when it is the one surface that live-probes the current custom
+    endpoint."""
     timeout = 1.5 if fast_custom_probe else 5.0
     if probe_live:
         try:
             live_models = _fetch_picker_live_models(
-                api_key, api_url, native_catalog_provider, has_explicit_models,
-                headers=headers, timeout=timeout, api_mode=api_mode)
-            is_native = isinstance(live_models, _NativePickerModelList)
-            if is_native and has_explicit_models:
-                return None, False
-            if live_models is not None and (live_models or not has_explicit_models or is_native):
-                return live_models, (is_native and not live_models)
+                api_key, api_url, headers=headers, timeout=timeout, api_mode=api_mode)
+            if live_models:
+                return live_models
         except Exception:
             pass
     elif discovery_allowed:
@@ -575,13 +467,11 @@ def _discover_endpoint_models(
             cached_models = cached_fetch_api_models(
                 api_key, api_url, cache_only=True, timeout=timeout, headers=headers, api_mode=api_mode,
             )
-            if has_explicit_models and isinstance(cached_models, _NativePickerModelList):
-                return None, False
-            if cached_models or isinstance(cached_models, _NativePickerModelList):
-                return cached_models, isinstance(cached_models, _NativePickerModelList) and not cached_models
+            if cached_models:
+                return cached_models
         except (ImportError, OSError, RuntimeError, TimeoutError, TypeError, ValueError, http.client.HTTPException):
             pass
-    return None, False
+    return None
 
 
 def _collect_authed_provider_slugs(
@@ -606,7 +496,7 @@ def _collect_authed_provider_slugs(
         seen.update(k.lower() for k in keys)
 
     for hermes_id, _mdev_id, _pconfig, env_vars in _iter_builtin_candidates(models_dev_data, excluded_set, seen):
-        if _any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id):
+        if _any_env(env_vars, _scoped_key_env):
             _emit(hermes_id, hermes_id)
 
     mdev_to_hermes = {v: k for k, v in models_dev_provider_map().items()}
@@ -616,7 +506,7 @@ def _collect_authed_provider_slugs(
             continue
         if (
             _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
-            or _auth_store_has_provider(pid, hermes_slug) or _pool_usable(hermes_slug)):
+            or _auth_store_has_provider(pid, hermes_slug)):
             _emit(hermes_slug, pid, hermes_slug)
 
     for cp in CANONICAL_PROVIDERS:
@@ -625,7 +515,7 @@ def _collect_authed_provider_slugs(
         cp_config = PROVIDER_REGISTRY.get(cp.slug)
         has_creds = bool(
             cp_config and cp_config.api_key_env_vars and _any_env(cp_config.api_key_env_vars, _scoped_key_env))
-        if has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug):
+        if has_creds or _auth_store_has_provider(cp.slug) or _openrouter_env_key(cp.slug, _scoped_key_env):
             _emit(cp.slug, cp.slug)
 
     # Nous excluded: its picker branch builds from the curated list and never reads the
@@ -650,9 +540,8 @@ class _PickerBuild:
     refresh: bool
     excluded: set
     curated: dict
-    # Discovery budget override for custom endpoints (1.5s fast / 5s full). None keeps the
-    # historical coupling to for_picker; callers that only want exhausted-pool visibility set
-    # for_picker=True, fast_custom_probe=False so their probe budget is unchanged (#103843).
+    # Discovery budget override for custom endpoints (1.5s fast / 5s full). None defers to
+    # for_picker; fast_custom_probe=False keeps the full budget (#103843).
     fast_custom_probe: bool | None = None
     # GUI read path: catalogs are read from cache only; stale/missing ones warm in the background.
     non_blocking_catalogs: bool = False
@@ -708,13 +597,13 @@ class _PickerBuild:
         self.record_builtin_endpoint(slug)
 
     def add_endpoint_row(
-        self, slug: str, name: str, api_url: str, models: list, is_current: bool, native_catalog_empty: bool,
+        self, slug: str, name: str, api_url: str, models: list, is_current: bool,
         *, source: str = "user-config", shown: list | None = None) -> None:
         """Append a user-defined endpoint row (sections 3, 3b, 4)."""
         self.results.append({
             "slug": slug, "name": name, "is_current": is_current, "is_user_defined": True,
             "models": models if shown is None else shown, "total_models": len(models), "source": source,
-            "api_url": api_url, "native_catalog_empty": native_catalog_empty})
+            "api_url": api_url})
         self.seen_slugs.add(slug.lower())
 
     def record_section3_pair(self, name: str, url_norm: str) -> bool:
@@ -735,10 +624,10 @@ class _PickerBuild:
                 and url_norm == self.current_base_url_norm and url_match_ok))
 
     def discover_endpoint(
-        self, api_key: Any, api_url: str, native_provider: str, has_explicit_models: bool, *,
+        self, api_key: Any, api_url: str, has_explicit_models: bool, *,
         headers: dict | None, api_mode: str | None, discovery_allowed: bool, is_current: bool,
-    ) -> tuple[list | None, bool, bool]:
-        """Probe policy shared by sections 3 and 4 (returns ``(models, native_empty, probed)``):
+    ) -> tuple[list | None, bool]:
+        """Probe policy shared by sections 3 and 4 (returns ``(models, probed)``):
         with an api_key live /models is the source of truth (replaces the partial ``models:``
         subset); without one, an allowlist-shaped ``models:`` narrows a public endpoint and skips
         the probe. A dict-shaped ``models:`` is metadata, so still probe; pin with
@@ -746,34 +635,11 @@ class _PickerBuild:
         probe_live = (
             discovery_allowed and (bool(api_key) or not has_explicit_models)
             and self.can_probe_custom(row_is_current=is_current))
-        discovered, native_catalog_empty = _discover_endpoint_models(
-            api_key, api_url, native_provider, has_explicit_models,
+        discovered = _discover_endpoint_models(
+            api_key, api_url, has_explicit_models,
             headers=headers, api_mode=api_mode, probe_live=probe_live,
             discovery_allowed=discovery_allowed, fast_custom_probe=self.resolved_fast_custom_probe)
-        return discovered, native_catalog_empty, probe_live
-
-
-def _lap_lmstudio_row(b: _PickerBuild, user_providers: dict) -> None:
-    """Section 0: the active / ``providers:``-configured LM Studio row from the live catalog.
-
-    LM Studio has no models.dev mapping and its overlay row (section 2) needs a credential, so a
-    hand-written ``model.provider: lmstudio`` left the slug unclaimed until section 3, where a bare
-    ``providers.lmstudio: {request_timeout_seconds: ...}`` block (no ``base_url``/``models``) cannot
-    discover anything and rendered a one-model ``user-config`` row — discarding the catalog
-    ``_build_curated_lists`` had already live-probed into ``b.curated["lmstudio"]``. A block that
-    points the slug at an endpoint of its own stays with section 3's custom-endpoint handling."""
-    if "lmstudio" in b.excluded or "lmstudio" in b.seen_slugs:
-        return
-    configured = user_providers.get("lmstudio")
-    if isinstance(configured, dict) and _entry_base_url(configured, ("base_url", "api", "url")):
-        return
-    is_current = b.current_provider_norm == "lmstudio"
-    if not (is_current or isinstance(configured, dict)):
-        return
-    from hermes_cli.model_switch import _declared_model_ids
-    configured_models = _declared_model_ids(configured.get("models")) if isinstance(configured, dict) else []
-    model_ids = list(dict.fromkeys([*configured_models, *b.curated.get("lmstudio", [])]))
-    b.add_builtin_row("lmstudio", get_label("lmstudio"), is_current, model_ids, "hermes")
+        return discovered, probe_live
 
 
 def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None:
@@ -783,7 +649,7 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
     for hermes_id, mdev_id, pconfig, env_vars in _iter_builtin_candidates(data, b.excluded, b.seen_slugs):
         # Per-profile scope, never raw os.environ: a secondary profile's picker otherwise listed the
         # LAUNCH profile's env-keyed providers and hid its own .env-keyed ones.
-        if not (_any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, for_picker=b.for_picker)):
+        if not _any_env(env_vars, _scoped_key_env):
             continue
         model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs)
         # A providers.<built-in>.models block extends the discovered catalog; section 3 cannot
@@ -798,19 +664,11 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
 
 
 def _overlay_has_creds(b: _PickerBuild, pid: str, hermes_slug: str, overlay) -> bool:
-    """Section-2 credential ladder: env, auth store, pool."""
+    """Section-2 credential ladder: env, then the auth store."""
     from hermes_cli.model_switch import _scoped_key_env
-    has_creds = _overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
-    # Auth store / credential pool cover OAuth providers AND api_key providers that also support OAuth.
-    has_creds = has_creds or _auth_store_has_provider(pid, hermes_slug)
-    if not has_creds:
-        # Full auto-seeding pool check catches external credential stores not yet in auth.json.
-        try:
-            if _credential_pool_is_usable(hermes_slug, for_picker=b.for_picker):
-                has_creds = True
-        except Exception as exc:
-            logger.debug("Credential pool check failed for %s: %s", hermes_slug, exc)
-    return has_creds
+    # The auth store covers OAuth providers AND api_key providers that also support OAuth.
+    return (_overlay_has_env_creds(pid, hermes_slug, overlay, _scoped_key_env)
+            or _auth_store_has_provider(pid, hermes_slug))
 
 
 def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None:
@@ -849,6 +707,7 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
 def _lap_canonical_rows(b: _PickerBuild) -> None:
     """Section 2b: CANONICAL_PROVIDERS missed by sections 1/2."""
     from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.model_switch import _scoped_key_env
     from hermes_cli.models import CANONICAL_PROVIDERS
     for cp in CANONICAL_PROVIDERS:
         if _skip(b.seen_slugs, b.excluded, cp.slug):
@@ -865,7 +724,8 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
             sib_vars = set(sib.api_key_env_vars) if sib else set()
             if lit and lit <= sib_vars < set(cp_config.api_key_env_vars) and cp.slug != b.current_provider:
                 continue
-        has_creds = has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug, for_picker=b.for_picker)
+        has_creds = (has_creds or _auth_store_has_provider(cp.slug)
+                     or _openrouter_env_key(cp.slug, _scoped_key_env))
         if not has_creds:
             continue
         model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,
@@ -916,15 +776,13 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
         ep_url_norm = _norm_url(api_url)
         ep_aliases = {str(alias).lower() for alias in grp["aliases"]}
         is_current = b.endpoint_is_current(ep_name, ep_aliases, ep_url_norm)
-        discovered, native_catalog_empty, _ = b.discover_endpoint(
-            grp["api_key"], api_url,
-            ep_name if str(ep_name).strip().lower() in {"ollama", "custom:ollama"} else "custom",
-            grp["has_explicit_models"], headers=grp["headers"] or None, api_mode=grp["api_mode"],
+        discovered, _ = b.discover_endpoint(
+            grp["api_key"], api_url, grp["has_explicit_models"], headers=grp["headers"] or None, api_mode=grp["api_mode"],
             discovery_allowed=grp["discovery_allowed"], is_current=is_current)
         if discovered is not None:
             models_list = discovered
 
-        b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty)
+        b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current)
         b.seen_slugs.update(ep_aliases)
         # Record every raw member name so section 4 can match per-model custom_providers rows
         # even though the group label was collapsed.
@@ -971,10 +829,9 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     api_url = base_url.strip().rstrip("/")
     is_current = b.current_provider_norm == "custom" and b.current_base_url_norm == _norm_url(api_url)
     models = [default_model] if default_model else []
-    native_catalog_empty = False
     try:
-        discovered, native_catalog_empty = _discover_endpoint_models(
-            "", api_url, "custom", False, headers=None, api_mode=None,
+        discovered = _discover_endpoint_models(
+            "", api_url, False, headers=None, api_mode=None,
             probe_live=bool(b.refresh or (b.probe_current_custom_provider and is_current)),
             discovery_allowed=True,
             fast_custom_probe=b.resolved_fast_custom_probe)
@@ -983,7 +840,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     except Exception:
         pass
     b.add_endpoint_row(
-        "custom", "Custom endpoint", api_url, models, is_current, native_catalog_empty,
+        "custom", "Custom endpoint", api_url, models, is_current,
         source="model-config", shown=_cap_models(models, b.max_models))
 
 
@@ -1049,10 +906,8 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         is_current = b.endpoint_is_current(
             slug, {str(alias).lower() for alias in grp["aliases"]}, grp_url_norm,
             url_match_ok=current_url_group_count == 1)
-        discovered, native_catalog_empty, probe_live = b.discover_endpoint(
-            api_key, api_url,
-            "ollama" if "ollama" in {str(slug).strip().lower(), str(grp.get("name") or "").strip().lower()} else "custom",
-            bool(grp.get("has_explicit_models")), headers=grp.get("extra_headers") or None,
+        discovered, probe_live = b.discover_endpoint(
+            api_key, api_url, bool(grp.get("has_explicit_models")), headers=grp.get("extra_headers") or None,
             api_mode=grp.get("api_mode"), discovery_allowed=bool(api_url) and grp.get("discover_models", True),
             is_current=is_current)
         if discovered is not None:
@@ -1064,14 +919,13 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
                         credential_identity=grp["credential_identity"])
                 except Exception:
                     pass
-        b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty)
+        b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current)
         section4_slugs.add(slug.lower())
 
 
-def _build_curated_lists(current_provider: str, current_base_url: str, current_model: str,
-                        non_blocking: bool = False) -> dict[str, list[str]]:
+def _build_curated_lists(non_blocking: bool = False) -> dict[str, list[str]]:
     """Curated model lists keyed by hermes provider id, plus the dynamic ones (nous manifest,
-    Ollama Cloud, LM Studio live probe). ``non_blocking`` (GUI read path) takes cached Ollama Cloud
+    Ollama Cloud). ``non_blocking`` (GUI read path) takes cached Ollama Cloud
     ids and warms them in the background rather than waiting on an 8s probe (#114215)."""
     from hermes_cli.models import OPENROUTER_MODELS, _PROVIDER_MODELS, get_curated_nous_model_ids
     curated: dict[str, list[str]] = dict(_PROVIDER_MODELS)
@@ -1088,26 +942,6 @@ def _build_curated_lists(current_provider: str, current_base_url: str, current_m
         from hermes_cli.models import fetch_ollama_cloud_models
         # Read path: cache only; the row's own SWR refresh (cached_provider_model_ids) warms it.
         curated["ollama-cloud"] = fetch_ollama_cloud_models(cache_only=non_blocking)
-    # LM Studio has no static catalog: probe its native endpoint live. Base URL precedence:
-    # LM_BASE_URL > active config base_url (when current) > default. On auth rejection /
-    # unreachable, fall back to the current model so the picker still shows something offline.
-    # Left live even on the non-blocking path: it is a loopback endpoint with a 1.5s timeout, so it
-    # cannot be the degraded remote provider this path must never wait on.
-    is_current_lmstudio = current_provider.strip().lower() == "lmstudio"
-    if "lmstudio" not in curated and (os.environ.get("LM_API_KEY") or os.environ.get("LM_BASE_URL") or is_current_lmstudio):
-        from hermes_cli.models_local import fetch_lmstudio_models
-        from hermes_cli.auth import AuthError
-        lm_base = (
-            os.environ.get("LM_BASE_URL")
-            or (current_base_url if is_current_lmstudio and current_base_url else None)
-            or "http://127.0.0.1:1234/v1")
-        try:
-            live = fetch_lmstudio_models(api_key=os.environ.get("LM_API_KEY", ""), base_url=lm_base, timeout=1.5)
-        except AuthError:
-            live = []
-        if not live and is_current_lmstudio and current_model:
-            live = [current_model]
-        curated["lmstudio"] = live
     return curated
 
 
@@ -1130,9 +964,8 @@ def list_authenticated_providers(
     ``non_blocking_catalogs`` is the GUI read path (``model.options``): provider catalogs come from
     the disk cache only and stale/missing ones warm in the background, so a degraded provider
     never stalls the picker (#114215). ``fast_custom_probe`` overrides the custom-endpoint
-    discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps the
-    historical coupling, ``False`` retains the full 5s budget for callers that only want
-    exhausted-pool visibility (#103843)."""
+    discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps it,
+    ``False`` retains the full 5s budget (#103843)."""
 
     from agent.models_dev import fetch_models_dev
     from hermes_cli.config import coerce_provider_id, stringify_provider_map
@@ -1166,8 +999,7 @@ def list_authenticated_providers(
         probe_custom_providers=probe_custom_providers, probe_current_custom_provider=probe_current_custom_provider,
         refresh=refresh, excluded={str(p).strip().lower() for p in (excluded_providers or []) if p},
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
-        curated=_build_curated_lists(current_provider, current_base_url, current_model,
-                                     non_blocking=non_blocking_catalogs))
+        curated=_build_curated_lists(non_blocking=non_blocking_catalogs))
 
     # Warm the disk cache in parallel before the serial section loops (otherwise 15-30s of live
     # round-trips on a cold cache). Skipped when refresh=True (serial path force-refreshes) and
@@ -1182,7 +1014,6 @@ def list_authenticated_providers(
         except Exception:
             pass  # best-effort; serial path still works
 
-    _lap_lmstudio_row(b, user_providers if isinstance(user_providers, dict) else {})
     _lap_builtin_rows(b, data, user_providers)
     _lap_overlay_rows(b, data, user_providers)
     _lap_canonical_rows(b)
@@ -1218,7 +1049,7 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) -> 
     # provider's row.
     if current_model:
         for row in results:
-            if not row.get("is_current") or row.get("native_catalog_empty"):
+            if not row.get("is_current"):
                 continue
             models = row.get("models") or []
             if current_model not in models:

@@ -47,11 +47,9 @@ def _home(tmp_path: Path, *, env: str = "", config: str = "", auth: dict | None 
 @pytest.mark.parametrize(("config", "env", "auth", "jobs"), [
     ("model:\n  provider: copilot\n  default: gpt-5.4\n", "", None, None),
     ("model:\n  provider: GitHub-Copilot\n", "", None, None),
-    ("model:\n  provider: copilot-acp\n", "", None, None),
     ("fallback_providers:\n  - provider: copilot\n    model: gpt-5.4\n", "", None, None),
     ("fallback_model:\n  provider: github-models\n  model: gpt-4.1\n", "", None, None),
     ("auxiliary:\n  vision:\n    provider: copilot\n", "", None, None),
-    ("delegation:\n  provider: copilot-acp\n", "", None, None),
     ("delegation:\n  fallback_providers:\n    - provider: copilot\n      model: gpt-5.4\n", "", None, None),
     ("moa:\n  presets:\n    mine:\n      reference_models:\n        - provider: copilot\n          model: gpt-5.4\n"
      "      aggregator:\n        provider: nous\n        model: hermes-4\n", "", None, None),
@@ -72,7 +70,6 @@ def test_copilot_in_use_is_any_provider_slot_naming_it(tmp_path, config, env, au
 @pytest.mark.parametrize(("config", "env", "auth"), [
     ("model:\n  provider: nous\n", "GH_TOKEN=gho_x\nCOPILOT_GITHUB_TOKEN=gho_y\n", None),
     ("model:\n  provider: openrouter\n  default: github/copilot-like\n", "", None),
-    ("", "", {"credential_pool": {"copilot": [{"source": "gh_cli", "access_token": "t"}]}}),
     ("model: copilot\n", "", None),  # a bare model string names a model, not a provider
     # the user's own endpoint under a name that is also a Copilot alias: the resolver serves it as custom
     ("model:\n  provider: github\ncustom_providers:\n  - name: github\n"

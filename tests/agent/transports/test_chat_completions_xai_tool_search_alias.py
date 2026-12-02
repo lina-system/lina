@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.transports import get_transport
+from agent.transports.chat_completions import ChatCompletionsTransport
 from agent.transports.chat_completions import (
     _XAI_TOOL_SEARCH_ALIAS,
     _rename_tool_search_bridge_for_xai,
@@ -27,8 +27,7 @@ from agent.transports.chat_completions import (
 
 @pytest.fixture
 def transport():
-    import agent.transports.chat_completions
-    return get_transport("chat_completions")
+    return ChatCompletionsTransport()
 
 
 class TestRenameToolSearchBridgeForXai:

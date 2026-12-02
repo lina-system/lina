@@ -406,7 +406,6 @@ class TestPerProviderReasoningEcho:
             "use_prompt_caching": True,
             "reasoning_echo_flag": True,  # snapshot saved by switch_model
         }
-        agent._transport_cache = {}
         agent.client = None
         agent._client_kwargs = {"api_key": "sk-fallback", "base_url": "https://fallback.com/v1"}
         agent._use_prompt_caching = False

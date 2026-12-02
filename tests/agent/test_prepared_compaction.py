@@ -39,13 +39,6 @@ class _StubCompressor(ContextCompressor):
         from hermes_constants import get_hermes_home
 
         worker = threading.current_thread().name == "compaction-prepare"
-        if worker and self.read_seconds:
-            from agent.local_prompt_progress import current_prompt_reading_hook
-
-            pending = self.prepared_compaction._pending
-            wait_until(lambda: pending.on_reading is not None, what="compaction waiting on the pass")
-            current_prompt_reading_hook()(self.read_seconds)  # a local server reading the prompt
-            self.after_read()
         if worker and self.gate is not None:
             from agent.auxiliary_client import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
 
@@ -75,7 +68,7 @@ def _compressor(*, enabled: bool = True, session_id: str = "S1") -> _StubCompres
         cc.context_length = 40960
     cc.threshold_tokens = 20000
     cc.tail_token_budget = 2500
-    cc.calls, cc.gate, cc.stream_progress, cc.read_seconds, cc.after_read = [], None, False, 0.0, None
+    cc.calls, cc.gate, cc.stream_progress = [], None, False
     cc._session_id = session_id
     if enabled:
         cc.prepared_compaction = PreparedCompaction()
@@ -452,31 +445,6 @@ def test_wait_ends_at_the_host_deadline_then_summarises_inline_and_the_pass_cann
     cc.gate.set()
     running.join(5.0)
     assert cc.prepared_compaction._entry is None
-
-
-def test_prompt_reading_in_the_pass_extends_the_deadline_the_wait_honours():
-    """A local server still reading the pass's prompt pushes the host deadline back exactly as it would
-    inline, and the wait follows the live deadline instead of the one it started with."""
-    from agent.auxiliary_client import aux_stream_deadline
-    from agent.local_prompt_progress import prompt_reading_hook
-
-    cc = _compressor()
-    initial = []
-    # The pass finishes only after the deadline the wait started with has passed.
-    cc.read_seconds = 5.0
-    cc.after_read = lambda: wait_until(lambda: initial and time.monotonic() > initial[0] + 0.3, timeout=10)
-    msgs = _messages(30)
-    running = pc.maybe_prepare(_agent(cc), msgs, origin="test")
-    assert running is not None
-    # The deadline starts once the pass is running, with room for a busy runner to reach the wait.
-    deadline = [time.monotonic() + 2.0]
-    initial.append(deadline[0])
-    with aux_stream_deadline(lambda: deadline[0]), prompt_reading_hook(lambda s: deadline.__setitem__(0, deadline[0] + s)):
-        compressed = cc.compress(msgs, current_tokens=cc.threshold_tokens + 1)
-    running.join(5.0)
-
-    assert [c["worker"] for c in cc.calls] == [True], "the extended wait outlived the initial deadline"
-    assert "Summary v1" in _summary_row(compressed)["content"]
 
 
 def test_host_cancel_ends_the_wait_and_cancels_the_superseded_pass(monkeypatch):

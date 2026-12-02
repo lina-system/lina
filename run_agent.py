@@ -27,7 +27,6 @@ import json
 import logging
 logger = logging.getLogger(__name__)
 import os
-import re
 import time
 import threading
 import uuid
@@ -160,20 +159,6 @@ def _call_engine_hook(engine: Any, hook: str, *args, **kwargs) -> None:
         logger.debug("context engine %s during transition: %s", hook, exc)
 
 
-def _positive_int(value: Any) -> Optional[int]:
-    """``value`` when it is a real positive int (bools excluded), else None."""
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
-
-
-def _review_should_defer(agent: Any, task_cfg: Optional[dict[str, Any]]) -> bool:
-    """True when an automatic background review targets the managed local runtime under ``defer: auto``."""
-    from agent.review_idle_queue import defer_mode, review_targets_managed_local
-    return defer_mode(task_cfg) == "auto" and review_targets_managed_local(agent, task_cfg)
-
-
-def _review_queue_key(agent: Any) -> str:
-    return str(getattr(agent, "session_id", None) or id(agent))
-
 
 def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> None:
     """Tell the context engine the session ended (flush DAG, close DBs) at the same lifecycle moment as the
@@ -181,16 +166,6 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
     engine = getattr(agent, "context_compressor", None)
     if engine:
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
-
-
-def _pool_may_recover_from_rate_limit(pool) -> bool:
-    """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
-
-    Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
-
-    See issues #11314 and #13636.
-    """
-    return pool is not None and pool.has_available() and len(pool.entries()) > 1
 
 
 class AIAgent(
@@ -252,7 +227,7 @@ class AIAgent(
         skip_memory: bool = False, skip_background_review: bool = False,
         session_db=None, parent_session_id: str | None = None,
         iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-        fallback_model: dict[str, Any] | None = None, credential_pool=None,
+        fallback_model: dict[str, Any] | None = None,
         checkpoints_enabled: bool = False, checkpoint_max_snapshots: int = 20,
         checkpoint_max_total_size_mb: int = 500, checkpoint_max_file_size_mb: int = 10,
         pass_session_id: bool = False, requested_provider: str | None = None,
@@ -408,41 +383,6 @@ class AIAgent(
             except Exception as exc:
                 logger.debug("context engine bind_session_state during reset: %s", exc)
 
-    @staticmethod
-    def _effective_lmstudio_context_length(config_context_length: Optional[int], runtime_context_length: Any) -> Optional[int]:
-        """Return a safe context budget from explicit intent and verified runtime."""
-        explicit = _positive_int(config_context_length)
-        runtime = _positive_int(getattr(runtime_context_length, "context_length", runtime_context_length))
-        if bool(getattr(runtime_context_length, "rejected", False)) or (
-            bool(getattr(runtime_context_length, "load_attempted", False)) and runtime is None
-        ):
-            return None
-        if runtime is not None and explicit is not None:
-            return min(runtime, explicit)
-        return runtime if runtime is not None else explicit
-
-    @staticmethod
-    def _lmstudio_load_was_unverified(load_result: Any) -> bool:
-        """Return true when a management load was rejected or unverifiable."""
-        return bool(getattr(load_result, "rejected", False)) or (
-            bool(getattr(load_result, "load_attempted", False)) and getattr(load_result, "context_length", None) is None
-        )
-
-    def _ensure_lmstudio_runtime_loaded(self, config_context_length: Optional[int] = None) -> Any:
-        """Preload LM Studio unless configured to rely on JIT loading."""
-        if (self.provider or "").strip().lower() != "lmstudio":
-            return None
-        if (getattr(self, "lmstudio_load_mode", "explicit") or "explicit").strip().lower() == "jit":
-            logger.debug("LM Studio explicit preload skipped: lmstudio_load_mode=jit")
-            return None
-        from hermes_cli.models_local import ensure_lmstudio_model_loaded
-
-        if config_context_length is None:
-            config_context_length = getattr(self, "_config_context_length", None)
-        return ensure_lmstudio_model_loaded(
-            self.model, self.base_url, getattr(self, "api_key", ""), config_context_length, return_load_result=True,
-        )
-
     switch_model = _forward("agent.agent_runtime_helpers", "switch_model")
 
     _stream_diag_init = _forward_static("agent.stream_diag", "stream_diag_init")
@@ -579,57 +519,6 @@ class AIAgent(
 
     _strip_think_blocks = _forward("agent.agent_runtime_helpers", "strip_think_blocks")
 
-    @staticmethod
-    def _has_natural_response_ending(content: str) -> bool:
-        """Heuristic: does visible assistant text look intentionally finished?"""
-        stripped = (content or "").rstrip()
-        if not stripped:
-            return False
-        last = stripped[-1]
-        # Closing punctuation/brackets, a fenced-code close, or an emoji (Misc Symbols, Dingbats, Emoticons, ...).
-        return stripped.endswith("```") or last in '.!?:)"\']}。！？：）】」』》^' or ord(last) >= 0x1F300
-
-    def _is_ollama_glm_backend(self) -> bool:
-        """Ollama-hosted GLM models misreport finish_reason='stop'. Matches only explicit Ollama signatures
-        (port 11434, "ollama" in URL, provider ollama), never arbitrary local proxies; excludes Ollama Cloud
-        (``ollama.com`` / ``:cloud``), which reports faithfully — rewriting it would manufacture truncations.
-
-        Crucially it does NOT match arbitrary local/private endpoints (LiteLLM/sglang/vLLM/LM Studio
-        proxies, Tailscale boxes), which report finish_reason correctly and were the source of #13971's
-        false-positive truncation continuations.
-        Two signatures identify it: the ``ollama.com`` host (provider ``ollama-cloud``) and the ``:cloud``
-        model suffix (cloud generation proxied through a local 11434 endpoint, #98406). Applying the
-        stop→length rewrite to them manufactures false truncations and causes the continuation nudge to
-        consume the model's output budget on the next retry, making further false-positives more likely.
-        """
-        model_lower = (self.model or "").lower()
-        provider_lower = (self.provider or "").lower()
-        if "glm" not in model_lower and provider_lower != "zai":
-            return False
-        base = self._base_url_lower
-        # Ollama Cloud (hosted service or :cloud proxy) forwards finish_reason faithfully — do not rewrite.
-        if "ollama.com" in base or ":cloud" in model_lower:
-            return False
-        if "ollama" in base or ":11434" in base:
-            return True
-        return provider_lower == "ollama"
-
-    def _should_treat_stop_as_truncated(self, finish_reason: str, assistant_message, messages: Optional[list] = None) -> bool:
-        """Detect conservative stop->length misreports for Ollama-hosted GLM models."""
-        if finish_reason != "stop" or self.api_mode != "chat_completions" or not self._is_ollama_glm_backend():
-            return False
-        if not any(isinstance(msg, dict) and msg.get("role") == "tool" for msg in (messages or [])):
-            return False
-        if assistant_message is None or getattr(assistant_message, "tool_calls", None):
-            return False
-        content = getattr(assistant_message, "content", None)
-        if not isinstance(content, str):
-            return False
-        visible_text = self._strip_think_blocks(content).strip()
-        if len(visible_text) < 20 or not re.search(r"\s", visible_text):
-            return False
-        return not self._has_natural_response_ending(visible_text)
-
     _looks_like_intermediate_ack = _forward("agent.agent_runtime_helpers", "looks_like_intermediate_ack")
     _extract_reasoning = _forward("agent.agent_runtime_helpers", "extract_reasoning")
     _cleanup_task_resources = _forward("agent.chat_completion_helpers", "cleanup_task_resources")
@@ -640,14 +529,11 @@ class AIAgent(
 
     def _spawn_background_review(self, messages_snapshot: list[dict], review_memory: bool = False,
                                  review_skills: bool = False, focus: Optional[str] = None, explicit: bool = False) -> None:
-        """Post-turn review entry point: decide WHEN, then spawn.
+        """Post-turn review entry point: gate, then spawn.
 
-        A review whose runtime is the MANAGED LOCAL llama-server is queued for machine idle (``defer: auto``)
-        instead of hitting the user's GPU mid-session; everything else spawns immediately. ``explicit``
-        (/refine, with or without focus) is user-initiated: it bypasses the automatic-only delegate,
-        ``enabled`` and idle-defer gates (#87250: ``enabled: false`` stops only automatic forks).
+        ``explicit`` (/refine, with or without focus) is user-initiated: it bypasses the automatic-only
+        delegate and ``enabled`` gates (#87250: ``enabled: false`` stops only automatic forks).
         """
-        # Automatic-review gates run at enqueue/spawn time; the idle dispatcher re-checks `enabled` at dispatch time.
         if not explicit and focus is None and getattr(self, "_delegate_depth", 0) > 0:
             return
         task_cfg = None
@@ -657,31 +543,24 @@ class AIAgent(
             if not enabled:
                 return
 
-        # Structural clone at the single chokepoint: the fork sanitizes in place, and a shallow copy would
-        # alias the live history's nested tool_calls/content.
-        # Structural clone at the single chokepoint every review path (automatic, /refine, idle-queue
-        # deferral) goes through. See #100795.
+        # Structural clone at the single chokepoint every review path (automatic, /refine) goes through:
+        # the fork sanitizes in place, and a shallow copy would alias the live history's nested
+        # tool_calls/content. See #100795.
         from agent.turn_finalizer import _clone_background_review_messages
         kwargs = dict(messages_snapshot=_clone_background_review_messages(messages_snapshot),
                       review_memory=review_memory, review_skills=review_skills, focus=focus, task_cfg=task_cfg,
                       explicit=explicit)
-        if focus is None and not explicit and _review_should_defer(self, task_cfg):
-            from agent.review_idle_queue import QUEUE
-            QUEUE.enqueue(self, _review_queue_key(self), kwargs)
-            return
         self._spawn_background_review_now(**kwargs)
 
     def _spawn_background_review_now(self, messages_snapshot: list[dict], review_memory: bool = False,
                                      review_skills: bool = False, focus: Optional[str] = None,
-                                     task_cfg: Optional[dict[str, Any]] = None, _requeue_attempts: int = 0,
-                                     explicit: bool = False) -> None:
+                                     task_cfg: Optional[dict[str, Any]] = None, explicit: bool = False) -> None:
         """Spawn the background memory/skill review thread.
 
         ``threading.Thread`` is constructed here so tests patching ``run_agent.threading.Thread`` keep working.
         ``focus`` is /refine steering text; ``task_cfg`` is the pre-loaded config block (None on direct calls).
         ``explicit`` (/refine) forks under the ``refine_review`` write origin, keeping the full
-        memory operation set. A deferred review preempted by a live turn is requeued (bounded)
-        rather than lost.
+        memory operation set.
         """
         from agent.background_review import (
             finish_background_review_run, prepare_background_review_run, spawn_background_review_thread,
@@ -697,42 +576,12 @@ class AIAgent(
                 focus=focus, task_cfg=task_cfg, review_run=review_run, explicit=explicit,
             )
 
-            def _target_with_requeue() -> None:
-                target()
-                self._maybe_requeue_preempted_review(review_run, dict(
-                    messages_snapshot=messages_snapshot, review_memory=review_memory, review_skills=review_skills,
-                    focus=focus, task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1,
-                    explicit=explicit))
-
             # Carry the active profile into the review thread so MEMORY.md / skill review writes land in the
             # right profile.
-            threading.Thread(target=propagate_context_to_thread(_target_with_requeue), daemon=True, name="bg-review").start()
+            threading.Thread(target=propagate_context_to_thread(target), daemon=True, name="bg-review").start()
         except Exception:
             finish_background_review_run(self, review_run)
             raise
-
-    _REVIEW_REQUEUE_MAX_ATTEMPTS = 3
-
-    def _maybe_requeue_preempted_review(self, review_run, kwargs) -> None:
-        """Requeue a deferred-mode review that a live turn cancelled.
-
-        Only for automatic reviews on the managed local runtime; bounded attempts stop a busy box cycling
-        forever.
-        """
-        try:
-            # Not cancelled == ran to completion (or was never admitted).
-            if not review_run.cancel_requested.is_set() or kwargs.get("focus") is not None or kwargs.get("explicit"):
-                return
-            if kwargs.get("_requeue_attempts", 0) > self._REVIEW_REQUEUE_MAX_ATTEMPTS:
-                logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
-                return
-            if not _review_should_defer(self, kwargs.get("task_cfg")):
-                return
-            from agent.review_idle_queue import QUEUE
-            # kwargs carries the incremented _requeue_attempts through the queue so the cap survives.
-            QUEUE.enqueue(self, _review_queue_key(self), dict(kwargs))
-        except Exception:
-            logger.debug("Preempted-review requeue failed", exc_info=True)
 
     _build_memory_write_metadata = _forward("agent.background_review", "build_memory_write_metadata")
     _apply_pending_steer_to_tool_results = _forward("agent.agent_runtime_helpers", "apply_pending_steer_to_tool_results")

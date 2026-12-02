@@ -17,9 +17,9 @@ def test_hint_names_a_command_the_cli_accepts(monkeypatch):
                         lambda names, target=None, **kwargs: 0 if not names else pytest.fail(f"tools installed: {names}"))
     monkeypatch.setattr(install_mod, "activate", lambda **kwargs: [])
 
-    argv = install_hint("anthropic").split()[2:]
+    argv = install_hint("exa").split()[2:]
     assert cli.main(argv) == 0
-    assert synced == [(["anthropic"], {"explicit": True})]
+    assert synced == [(["exa"], {"explicit": True})]
 
 
 def test_extra_syncs_only_the_named_extras(monkeypatch):
@@ -48,7 +48,7 @@ def test_cold_runtime_refusal_names_the_extra(monkeypatch, tmp_path):
         monkeypatch.setattr(receipt, name, lambda *args, **kwargs: None)
 
     with pytest.raises(InstallError) as info:
-        client._request("sync_venv", {"extras": ["bedrock"], "explicit": False, "repair": False},
+        client._request("sync_venv", {"extras": ["exa"], "explicit": False, "repair": False},
                         project_root=tmp_path)
-    assert install_hint("bedrock") in info.value.remedy
-    assert "bedrock" in info.value.cause
+    assert install_hint("exa") in info.value.remedy
+    assert "exa" in info.value.cause

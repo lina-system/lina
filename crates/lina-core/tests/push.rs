@@ -24,7 +24,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, EndedBy, NewWait, WaitId};
+use lina_core::work::{self, EndedBy, NewWait, Revision, WaitId};
 use magpie::Magpie;
 use p256::ecdsa::signature::Verifier as _;
 use p256::ecdsa::{Signature, VerifyingKey};
@@ -281,6 +281,8 @@ impl Setup {
             material: "",
             awaited: None,
             once_key: None,
+            options: &[],
+            due: None,
         };
         self.store
             .shared(async |transaction| {
@@ -334,33 +336,19 @@ async fn a_question_is_shown_once_shown_again_when_it_changes_and_closed_when_an
     let opened = service.after(1).await;
     assert_eq!(shown(phone.read(&opened[0])), show(wait, "Pick the venue"));
 
-    // The record has no revise function yet; this is the change it will make, in one transaction.
-    setup
+    let revision = Revision {
+        what: "Pick the venue by Friday",
+        why: "",
+        recommend: "",
+        material: "",
+        options: &[],
+    };
+    let revised = setup
         .store
-        .shared(async |transaction| {
-            transaction
-                .execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended('memory.events', 0))",
-                    &[],
-                )
-                .await?;
-            transaction
-                .execute(
-                    "UPDATE work.waits SET what = 'Pick the venue by Friday', state_at = now()
-                     WHERE wait_id = $1",
-                    &[&wait.0],
-                )
-                .await?;
-            transaction
-                .execute(
-                    "INSERT INTO memory.events (source, kind, id) VALUES ('work', 'wait', $1)",
-                    &[&wait.0.to_string()],
-                )
-                .await?;
-            Ok(())
-        })
+        .shared(async |transaction| work::wait_revise(transaction, wait, revision).await)
         .await
         .unwrap();
+    assert!(revised);
     let changed = service.after(2).await;
     assert_eq!(
         shown(phone.read(&changed[1])),

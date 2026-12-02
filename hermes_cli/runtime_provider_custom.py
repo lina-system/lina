@@ -1,7 +1,7 @@
-"""Custom-provider resolution: ``providers:`` / ``custom_providers:`` lookup, identity recovery,
-custom credential pools, and the named-custom runtime builder. Extracted from
+"""Custom-provider resolution: ``providers:`` / ``custom_providers:`` lookup, identity recovery
+and the named-custom runtime builder. Extracted from
 :mod:`hermes_cli.runtime_provider`; origin-internal collaborators
-(``load_config``, ``_get_model_config``, ``load_pool``, ``has_usable_secret``, …) are looked up on
+(``load_config``, ``_get_model_config``, ``has_usable_secret``, …) are looked up on
 the origin module AT CALL TIME via :func:`_rp` so ``monkeypatch.setattr(runtime_provider, name, …)``
 keeps working for moved bodies."""
 
@@ -12,13 +12,73 @@ import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug
-from agent.custom_entry_pool import custom_entry_for_endpoint, entry_declares_credential, entry_scoped_pool
 from agent.secret_scope import get_secret_str
 from utils import base_url_hostname
 
 logger = logging.getLogger("hermes_cli.runtime_provider")
 
-_LLAMACPP_ALIASES = ("llamacpp", "llama.cpp", "llama-cpp")
+_DECLARED_CREDENTIAL_KEYS = ("api_key", "key_env", "api_key_env", "key_cmd")
+
+
+def entry_declares_credential(entry: Any) -> bool:
+    """Whether a custom entry names its own credential (``api_key`` / ``key_env`` / ``key_cmd``)."""
+    return isinstance(entry, dict) and any(str(entry.get(k) or "").strip() for k in _DECLARED_CREDENTIAL_KEYS)
+
+
+def _normalize_custom_name(name: str) -> str:
+    return name.strip().lower().replace(" ", "-")
+
+
+def _iter_custom_entries(config: Optional[dict] = None):
+    """Yield ``(normalized_name, entry)`` from the merged custom-provider config view."""
+    try:
+        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+        if config is None:
+            config = _rp()._FROZEN_RUNTIME_CONFIG.get() or load_config_readonly()
+        custom_providers = get_compatible_custom_providers(config)
+    except Exception:
+        logger.debug("Custom provider config unreadable; no custom entries", exc_info=True)
+        return
+    for entry in custom_providers or ():
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+            yield _normalize_custom_name(entry["name"]), entry
+
+
+def _entry_name_aliases(norm_name: str, entry: dict[str, Any]) -> set:
+    provider_key = _normalize_custom_name(str(entry.get("provider_key") or ""))
+    return {norm_name, provider_key} if provider_key else {norm_name}
+
+
+def _requested_name_aliases(provider_name: str) -> set:
+    normalized = _normalize_custom_name(provider_name)
+    aliases = {normalized} if normalized else set()
+    if normalized.startswith("custom:") and (suffix := _normalize_custom_name(normalized[len("custom:"):])):
+        aliases.add(suffix)
+    return aliases
+
+
+def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:
+    """``(normalized_name, entry)`` of the configured custom entry ``provider_name`` names, else None."""
+    aliases = _requested_name_aliases(provider_name) if provider_name else set()
+    if not aliases:
+        return None
+    return next(((n, e) for n, e in _iter_custom_entries(config) if aliases & _entry_name_aliases(n, e)), None)
+
+
+def custom_entry_for_endpoint(
+    base_url: Optional[str], provider_name: Optional[str] = None, config: Optional[dict] = None,
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """``(normalized_name, entry)`` of the configured custom entry that owns ``base_url``: by name
+    first (a named entry never serves another URL), else by URL. ``config`` is a frozen route's
+    config, whose entry owns the endpoint even after a live edit."""
+    url = str(base_url or "").strip().rstrip("/")
+    if not url:
+        return None
+    if (named := named_custom_entry(provider_name, config)) is not None:
+        entry_url = str(named[1].get("base_url") or "").strip().rstrip("/")
+        return None if entry_url and entry_url != url else named
+    return next(((n, e) for n, e in _iter_custom_entries(config)
+                 if str(e.get("base_url") or "").strip().rstrip("/") == url), None)
 
 
 def _rp():
@@ -219,7 +279,7 @@ def named_custom_provider_config_path(requested_provider: str, config: dict[str,
 def custom_provider_config_path_for_url(base_url: Any, config: dict[str, Any]) -> Optional[tuple]:
     """The config path of the entry a bare ``custom`` route at *base_url* takes its key from: the
     first compatible ``custom_providers`` / ``providers`` entry with that URL (trailing slash
-    ignored), the same owner the credential pool seeds from. Reads no credential."""
+    ignored). Reads no credential."""
     url = str(base_url or "").strip().rstrip("/")
     if not url or isinstance(config.get("custom_providers"), dict):
         return None
@@ -372,25 +432,10 @@ def routed_custom_identity(base_url: Optional[str], model: Optional[str],
             or (url and _find_custom_identity(on_url, config)) or None)
 
 
-def _endpoint_identity(base_url: str) -> Optional[str]:
-    """The menu identity that owns ``base_url``: a configured entry, else the managed server."""
-    identity = find_custom_provider_identity(base_url)
-    if identity:
-        return identity
-    # The managed server has no custom-provider config entry. Recover its menu key
-    # from the ownership-checked endpoint, never from a model name or a fixed port.
-    from hermes_cli.local_runtime.endpoint import _state_endpoint
-    endpoint = _state_endpoint()
-    if endpoint and _route_key(base_url) == _route_key(endpoint["base_url"]):
-        return "llamacpp"
-    return None
-
-
 def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider: Optional[str] = None,
                               model: Optional[str] = None, requested: Optional[str] = None) -> Optional[str]:
     """Recover the durable menu identity for a bare custom provider. Match a configured
-    endpoint first, then the ownership-checked managed server, then a configured model or
-    provider. Every session persistence/restore path shares this lookup."""
+    endpoint first, then a configured model or provider. Every session persistence/restore path shares this lookup."""
     rp = _rp()
     # The entry the live agent resolved (*requested*) while it still serves base_url, else its owner.
     identity = session_provider_identity("custom", requested, base_url) if base_url else "custom"
@@ -443,7 +488,7 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
         if entry and _route_key(_entry_url(entry)) == url:
             return requested
     if url:
-        return _endpoint_identity(_clean(base_url)) or adapter
+        return find_custom_provider_identity(_clean(base_url)) or adapter
     return canonical_custom_identity(model=_clean(model) or None) or adapter
 
 
@@ -502,46 +547,6 @@ def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:
     return next((c for c in candidates if rp.has_usable_secret(c)), "")
 
 
-def _try_resolve_from_custom_pool(
-    base_url: str, provider_label: str, api_mode_override: Optional[str] = None, provider_name: Optional[str] = None,
-) -> Optional[dict[str, Any]]:
-    """Runtime dict from the first credential pool that owns this custom endpoint, else None. A pool
-    the owning entry shares with a same-named built-in yields only the entry's rows (entry_scoped_pool)."""
-    rp = _rp()
-    try:
-        # A frozen route's entry owns the pool, never the live one (a live URL edit would drop it).
-        frozen = rp._FROZEN_RUNTIME_CONFIG.get()
-        scope = {} if frozen is None else {"config": frozen}
-        raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
-        owner = _owning_entry(rp, base_url, provider_name)
-    except Exception:
-        raw_keys, owner = [], None
-    # Order-preserving dedupe of normalized keys.
-    candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))
-    for pool_key in candidates:
-        try:
-            if (pool := entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner)) is None:
-                continue
-            entry = pool.select() if pool.has_credentials() else None
-            pool_api_key = rp._pool_entry_api_key(entry) if entry is not None else ""
-            if not pool_api_key:
-                continue
-            if not rp.has_usable_secret(pool_api_key) and rp._loopback_hostname(base_url_hostname(base_url)):
-                # Legacy configs used short placeholder keys ('123', 'm') for local no-auth
-                # services; has_usable_secret's 4-char floor rejects them. Every other path
-                # substitutes "no-key-required" for a loopback endpoint — this was the one gap.
-                # Every OTHER resolution path in this file already substitutes "no-key-required" for a
-                # loopback endpoint with no usable secret (the config-based custom_providers fallback a few
-                # hundred lines below, and the "actual" provider's local-offline exemption further down) --
-                # this pool path was the one gap (issue #86864).
-                pool_api_key = "no-key-required"
-            return rp._runtime(provider_label, api_mode_override or rp._detect_api_mode_for_url(base_url) or "chat_completions",
-                               base_url, pool_api_key, source=f"pool:{pool_key}", credential_pool=pool)
-        except Exception:
-            continue
-    return None
-
-
 def _custom_provider_request_overrides(custom_provider: dict[str, Any]) -> dict[str, Any]:
     extra_body = custom_provider.get("extra_body")
     if not isinstance(extra_body, dict) or not extra_body:
@@ -564,50 +569,6 @@ def _apply_custom_provider_extras(custom_provider: dict[str, Any], target_model:
     request_overrides = _custom_provider_request_overrides(custom_provider)
     if request_overrides:
         result["request_overrides"] = {**(result.get("request_overrides") or {}), **request_overrides}
-
-
-class LocalRuntimeUnavailableError(ValueError):
-    """The selected model is the managed local runtime and its server is not serving.
-
-    Typed so readiness probes can say "configured, but the local server is down" instead of
-    "nothing configured": provider onboarding cannot start a local server.
-    """
-
-    error_code = "local_runtime_unavailable"
-
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
-        super().__init__(message)
-        self.retryable = retryable
-
-
-def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
-    """Managed llama.cpp runtime: the supervised (or detected external) server, or a typed error.
-    No server => say so and stop; falling through to the generic custom path would surface "local
-    server is off" as OpenRouter's baffling "401 Invalid API key". The switch's state picks the
-    message (server off → point at the switch; else the setup pane)."""
-    rp = _rp()
-    try:
-        from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
-    except Exception:
-        endpoint = None
-    if endpoint:
-        return rp._runtime("custom", "chat_completions", endpoint["base_url"],
-                           (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
-                           requested_provider=requested_provider)
-    try:
-        enabled = bool((rp.load_config().get("local_runtime") or {}).get("enabled"))
-    except Exception:
-        enabled = False
-    if enabled:
-        raise LocalRuntimeUnavailableError("The local model server isn't running. It may still be "
-                                           "starting — try again in a moment, or switch to another "
-                                           "model with /model.", retryable=True)
-    # Every chat surface (messaging, TUI, Webapp) shows this sentence, so it names both places a
-    # user can start the server and no Desktop-only pane; the Desktop client links its pane itself.
-    raise LocalRuntimeUnavailableError("The local model server is turned off. Start it from the Hermes "
-                                       "desktop app or `hermes model` → Local models, or switch to "
-                                       "another model with /model.")
 
 
 def _custom_runtime(rp, base_url: str, api_key: Any, api_mode: Optional[str], **extra: Any) -> dict[str, Any]:
@@ -644,14 +605,6 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     """Bare ``custom`` + explicit base_url (e.g. a ``model_aliases:`` direct alias)."""
     rp = _rp()
     base_url = explicit_base_url.strip().rstrip("/")
-    # Pool first — mirrors the named-custom path so bare `provider: custom` with a configured
-    # custom_providers entry gets its api_key from the pool instead of env fallbacks. An explicit
-    # launch key still wins over the pool (R2-M1).
-    explicit_key = (explicit_api_key or "").strip()
-    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(base_url, "custom", None)
-    if pool_result:
-        pool_result["source"] = "direct-alias"
-        return pool_result
     # OLLAMA_API_KEY gets its own gate here: without it a `model_aliases:` entry pointing at
     # Ollama Cloud resolved no key at all.
     # ``model.key_env`` only when this alias endpoint IS the configured model.base_url (#67453).
@@ -685,48 +638,27 @@ def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optio
 def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: Optional[str] = None,
                                   explicit_base_url: Optional[str] = None,
                                   target_model: Optional[str] = None, config=None) -> Optional[dict[str, Any]]:
-    """Runtime for a llamacpp alias, a bare-custom direct alias, or a configured custom entry.
-    Aliases resolving to "custom" (ollama, vllm, llamacpp, …) are treated like bare ``custom``. A
-    llamacpp alias with no explicit base_url resolves to the managed server first; an explicit
-    base_url always wins."""
+    """Runtime for a bare-custom direct alias or a configured custom entry. Aliases resolving to
+    "custom" (vllm, local, …) are treated like bare ``custom``; an explicit base_url always wins."""
     rp = _rp()
     # Bare `provider="custom"` with an explicit base_url (e.g. propagated from a `model_aliases:`
     # direct-alias resolution) — build a runtime directly so the alias's base_url actually takes effect.
-    # GitHub #27132: provider aliases that resolve to "custom" at runtime (ollama, vllm, llamacpp, …) are
-    # treated identically here, so a YAML `provider: ollama` with a LAN/WireGuard `base_url` doesn't
+    # GitHub #27132: provider aliases that resolve to "custom" at runtime (vllm, local, …) are
+    # treated identically here, so a YAML `provider: vllm` with a LAN/WireGuard `base_url` doesn't
     # silently fall through to OpenRouter.
     requested_norm = (requested_provider or "").strip().lower()
-    custom_provider = None
-    if requested_norm in _LLAMACPP_ALIASES and not explicit_base_url:
-        custom_provider = rp._get_named_custom_provider(requested_provider)
-        if not custom_provider:
-            return _resolve_llamacpp_runtime(requested_provider, explicit_api_key)
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     if requested_norm == "custom" and explicit_base_url:
         return _resolve_direct_alias_runtime(requested_provider, explicit_api_key, explicit_base_url)
-    if custom_provider is None:
-        custom_provider = (rp._get_named_custom_provider(requested_provider) if config is None
-                           else _get_named_custom_provider(requested_provider, config=config))
+    custom_provider = (rp._get_named_custom_provider(requested_provider) if config is None
+                       else _get_named_custom_provider(requested_provider, config=config))
     if not custom_provider:
         return None
     base_url = ((explicit_base_url or "").strip() or custom_provider.get("base_url", "")).rstrip("/")
     if not base_url:
         return None
     explicit_key = (explicit_api_key or "").strip()
-    # The credential pool is the profile's auth store (``hermes auth add``), not config: a frozen
-    # config snapshot still owes a pooled ``providers:`` entry its keys, or the turn ships the
-    # ``no-key-required`` placeholder to a host that wants one (C11 pool rows). An explicit launch
-    # key is the operator's credential for this route and wins over the pool (R2-M1). An entry
-    # that names its own credential never borrows a same-named built-in's env-seeded pool rows.
-    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(
-        base_url, "custom", custom_provider.get("api_mode"),
-        provider_name=custom_provider.get("provider_key") or custom_provider.get("name"),
-    )
-    if pool_result:
-        # The pool doesn't know the custom_providers fields — propagate them here too.
-        _apply_custom_provider_extras(custom_provider, target_model, pool_result)
-        return pool_result
     # An explicit --api-key wins as the one-off recovery escape hatch. ``key_cmd`` credentials are
     # minted per request (short-lived bearers would go stale mid-session); both wire clients accept a
     # callable api_key (the Entra ID contract). A declared credential that resolves to nothing gets no

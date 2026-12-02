@@ -224,7 +224,6 @@ async def test_status_command_prefers_rehydrated_session_model_override(tmp_path
             base_url="https://b.example/v1",
             api_mode=None,
             request_overrides={},
-            runtime_capabilities={},
         )
         switch_ctx = SimpleNamespace(
             session_key=session_entry.session_key,

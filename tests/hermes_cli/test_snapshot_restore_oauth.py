@@ -4,22 +4,7 @@ import json
 import os
 
 
-def _oauth_row(provider, token, *, row_id="shared", priority=0):
-    access = f"sk-ant-oat01-{token}" if provider == "anthropic" else f"access-{token}"
-    return {
-        "id": row_id,
-        "label": row_id,
-        "auth_type": "oauth",
-        "priority": priority,
-        "source": "manual",
-        "access_token": access,
-        "refresh_token": f"refresh-{token}",
-    }
-
-
-def test_quick_snapshot_restore_keeps_live_oauth_and_restores_static_auth(
-    tmp_path, monkeypatch
-):
+def test_quick_snapshot_restore_keeps_live_oauth(tmp_path, monkeypatch):
     from hermes_cli.backup import restore_quick_snapshot
 
     home = tmp_path / ".hermes"
@@ -34,12 +19,6 @@ def test_quick_snapshot_restore_keeps_live_oauth_and_restores_static_auth(
                 "refresh_token": "refresh-rotated",
             }
         },
-        "credential_pool": {
-            "nous": [_oauth_row("nous", "rotated")],
-            "openrouter": [
-                {"id": "static", "auth_type": "api_key", "priority": 0, "api_key": "live-static"}
-            ],
-        },
     }
     (home / "auth.json").write_text(json.dumps(live), encoding="utf-8")
 
@@ -50,12 +29,6 @@ def test_quick_snapshot_restore_keeps_live_oauth_and_restores_static_auth(
                 "access_token": "access-spent",
                 "refresh_token": "refresh-spent",
             }
-        },
-        "credential_pool": {
-            "nous": [_oauth_row("nous", "spent")],
-            "openrouter": [
-                {"id": "static", "auth_type": "api_key", "priority": 0, "api_key": "snapshot-static"}
-            ],
         },
     }
     snap_dir = home / "state-snapshots" / "20260928-before-rotation"
@@ -72,10 +45,7 @@ def test_quick_snapshot_restore_keeps_live_oauth_and_restores_static_auth(
     ) is True
 
     restored = json.loads((home / "auth.json").read_text(encoding="utf-8"))
-    nous = restored["credential_pool"]["nous"][0]
-    assert nous["refresh_token"] == "refresh-rotated"
     assert restored["providers"]["nous"]["refresh_token"] == "refresh-rotated"
-    assert restored["credential_pool"]["openrouter"][0]["api_key"] == "snapshot-static"
     if os.name != "nt":
         assert (home / "auth.json").stat().st_mode & 0o777 == 0o600
 

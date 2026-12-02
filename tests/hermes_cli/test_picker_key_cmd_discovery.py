@@ -28,7 +28,6 @@ def test_picker_command_auth_is_lazy_and_credential_scoped(monkeypatch, route, s
 
     monkeypatch.setattr(command_token_source, "_mint", mint)
     monkeypatch.setattr(models, "fetch_api_models", fetch)
-    monkeypatch.setattr("hermes_cli.models_local.should_use_ollama_native_catalog", lambda *a, **k: False)
     entry = {"name": "Gateway", "base_url": "https://gateway.invalid/v1", "key_cmd": "tenant-a",
              "model": "fallback", "default_model": "fallback", **static}
 
@@ -58,16 +57,6 @@ def test_picker_command_auth_is_lazy_and_credential_scoped(monkeypatch, route, s
     if route == "custom_providers":
         rows([entry])
         assert load_config()["custom_providers"][1].get("models") is None
-    source = command_token_source.build_command_token_provider("tenant-a")
-    empty = picker._NativePickerModelList()
-    result = models.cached_fetch_api_models(
-        source, entry["base_url"], force_refresh=True, fetch_models=lambda: empty)
-    assert isinstance(result, picker._NativePickerModelList) and result == []
-    cached_empty = models.cached_fetch_api_models(source, entry["base_url"], cache_only=True)
-    assert isinstance(cached_empty, picker._NativePickerModelList) and cached_empty == []
-    for probe in [False, True]:
-        native_row = rows([entry], probe=probe)[0]
-        assert native_row["models"] == [] and native_row["native_catalog_empty"]
     models.clear_provider_models_cache()
 
     distinct = rows([entry, {**entry, "key_cmd": "tenant-b"}])
@@ -108,7 +97,6 @@ def test_setup_probe_credentials_never_become_saved_credentials(monkeypatch, rou
 
     monkeypatch.setattr(command_token_source, "_mint", mint)
     monkeypatch.setattr(models, "fetch_api_models", fetch)
-    monkeypatch.setattr("hermes_cli.models_local.should_use_ollama_native_catalog", lambda *a, **k: False)
     monkeypatch.setattr(setup, "_pick_named_custom_model", pick)
     monkeypatch.setattr(setup, "_ask", lambda *a, **k: "fallback")
     setup._model_flow_named_custom(config, info)

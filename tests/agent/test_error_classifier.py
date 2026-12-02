@@ -512,8 +512,7 @@ class TestClassifyApiError:
     def test_429_with_overloaded_body_is_overloaded_not_rate_limit(self):
         """Z.AI / Zhipu reuse HTTP 429 for server-wide overload. The credential
         is valid — the server is just busy — so it must classify as overloaded
-        (back off + retry the same key), NOT rate_limit (which would rotate and
-        exhaust the pool, doing nothing for a single-key user). (#14038)"""
+        (back off + retry the same key), NOT rate_limit. (#14038)"""
         e = MockAPIError(
             "The service may be temporarily overloaded, please try again later",
             status_code=429,
@@ -959,9 +958,6 @@ class TestClassifyApiError:
                 },
             }]
 
-            def _recover_with_credential_pool(self, **kwargs):
-                return False, False
-
             def __getattr__(self, name):
                 return lambda *args, **kwargs: None
 
@@ -972,7 +968,7 @@ class TestClassifyApiError:
         classified = classify_api_error(e, provider="custom", model="gpt-5.5")
         assert classified.reason == FailoverReason.llama_cpp_grammar_pattern
         agent = _Agent()
-        retry_now, _ = recover_after_classification(
+        retry_now = recover_after_classification(
             agent, e, classified, TurnRetryState(),
             status_code=400, error_context=None, messages=[], api_messages=[],
         )
@@ -1231,8 +1227,7 @@ class TestAdversarialEdgeCases:
         #82154: the identical body is ALSO returned when Anthropic's content
         filter rejects part of the request on a subscription OAuth token, so
         the billing verdict must be marked unverified — downstream surfaces
-        hedge instead of asserting exhaustion, and the credential pool skips
-        the one-hour billing bench."""
+        hedge instead of asserting exhaustion."""
         e = MockAPIError(
             "You're out of extra usage. Add more at claude.ai/settings/usage and keep going.",
             status_code=400,

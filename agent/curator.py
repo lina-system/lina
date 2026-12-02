@@ -1059,7 +1059,7 @@ def _resolve_review_runtime(cfg: dict[str, Any]) -> _ReviewRuntimeBinding:
 
 def _resolve_review_provider() -> tuple:
     """``(runtime_provider, model_name, provider_name, request_overrides)`` resolved the way the CLI does: AIAgent() without
-    explicit provider/model hits an auto-resolution path that fails for OAuth-only providers and pooled credentials
+    explicit provider/model hits an auto-resolution path that fails for OAuth-only providers
     (HTTP 400 "No models provided"). Never raises."""
     rp: dict[str, Any] = {}
     overrides, provider, model_name, binding = {}, None, "", None
@@ -1100,7 +1100,7 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
 
         review_agent = AIAgent(
             model=model_name, provider=provider, api_key=rp.get("api_key"), base_url=rp.get("base_url"),
-            api_mode=rp.get("api_mode"), credential_pool=rp.get("credential_pool"),
+            api_mode=rp.get("api_mode"),
             request_overrides=request_overrides,
             # Same chokepoint as every other surface: without it ``agent.reasoning_effort`` never reaches
             # the review fork and the transport applies its default effort (a 400 on non-reasoning models).

@@ -165,7 +165,7 @@ class _CapsSource:
 
     ``cache``: model id → parsed caps from one full-catalog fetch, kept for the process lifetime.
     ``failed_at``: monotonic timestamp of the last FAILED fetch; suppresses re-fetch storms from
-    per-turn callers for 60s (mirrors the LM Studio/Ollama probe caching). ``disk_checked`` /
+    per-turn callers for 60s. ``disk_checked`` /
     ``warm_started``: once-per-process guards for the disk hydrate and the background warm.
     """
     cache: str

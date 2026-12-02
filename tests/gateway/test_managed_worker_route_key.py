@@ -179,16 +179,14 @@ def test_primary_auth_failure_never_borrows_a_fallback_providers_key(tmp_path, m
 def _kanban_failures():
     from hermes_cli import kanban_db as kb
     from hermes_cli.auth import AuthError
-    from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE
-    return [(AuthError('quota', provider='qwen-oauth', code=CODEX_RATE_LIMITED_CODE), kb.KANBAN_RATE_LIMIT_EXIT_CODE),
-            (AuthError('relogin', provider='nous', relogin_required=True), kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE)]
+    return [(AuthError('relogin', provider='nous', relogin_required=True), kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE)]
 
 
 @pytest.mark.parametrize('error, expected', _kanban_failures())
 def test_keyless_worker_credential_failure_keeps_the_kanban_start_exit(tmp_path, monkeypatch, error, expected):
     """An AuthError from the key-less worker's own route resolution goes through the worker's real
-    start-failure path (``execute`` -> ``_construct_agent`` -> ``record_start_failure``): a quota wall
-    books 75, a re-login 78, and the agent is never built."""
+    start-failure path (``execute`` -> ``_construct_agent`` -> ``record_start_failure``): a re-login
+    books 78, and the agent is never built."""
     from gateway import session_kanban
     from tests.gateway.test_kanban_result_exit import _bound_claim
     path, context = _bound_claim(tmp_path / 'kanban', monkeypatch)
