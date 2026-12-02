@@ -360,3 +360,22 @@ async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder
     let error = result["error"].as_str().unwrap();
     assert!(error.contains("hand it to a goal"), "{error}");
 }
+
+#[tokio::test]
+async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
+    let name = "terminal_shutdown";
+    let database = support::database(name);
+    alpha(&database);
+    let home = home(name);
+    let command = r#"echo $$ > "$TMPDIR/shell"; sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/child"; sleep 300"#;
+    let magpie = Magpie::start(vec![calls("call_run", command)]);
+    let mut core = core_at(&database, &magpie, &home);
+    let _stream = send(&core, "alpha", "Start it.").await;
+    let shell = written(&home, "shell").await;
+    let child = written(&home, "child").await;
+
+    core.terminate();
+
+    gone(&shell).await;
+    gone(&child).await;
+}

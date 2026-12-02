@@ -80,7 +80,7 @@ fn unquote(word: &str) -> String {
 }
 
 /// `NAME=value`: an assignment before the command, not the command.
-pub(super) fn is_assignment(word: &str) -> bool {
+fn is_assignment(word: &str) -> bool {
     let name_len = word
         .bytes()
         .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')

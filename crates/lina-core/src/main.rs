@@ -15,6 +15,7 @@ use lina_core::schedule::ScheduleError;
 use lina_core::serve::Core;
 use lina_core::store::{CoreLock, Store, StoreError};
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
 
 const USAGE: &str = "usage: lina-core migrate
@@ -121,6 +122,16 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     })
 }
 
+/// A shut-down core ends every terminal command with its process group: they are its children, and a default
+/// SIGTERM or SIGINT would leave a shell and what it started running with nobody to stop them.
+async fn end_terminals() -> Result<(), Error> {
+    // The call blocks while the groups end, so it keeps a thread of its own.
+    tokio::task::spawn_blocking(lina_core::serve::end_terminals)
+        .await
+        .map_err(std::io::Error::other)?;
+    Ok(())
+}
+
 async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let dsn = required("LINA_STORE_DSN")?;
     let token = required("LINA_APP_TOKEN")?;
@@ -138,6 +149,10 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     lina_core::web::seed(&home)?;
     let servers = Servers::start(&home).await;
     let listener = TcpListener::bind(flags.listen).await?;
+    // Both streams exist before the listening line, so a signal sent once the line is read never meets the default
+    // action, which would leave the commands of the terminal running.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
     println!("lina-core: listening on {}", listener.local_addr()?);
     let core = Core {
         home,
@@ -152,6 +167,8 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     tokio::select! {
         served = lina_core::serve::serve(listener, core) => Ok(served?),
         lost = lock.lost() => Err(lost.into()),
+        _ = terminate.recv() => end_terminals().await,
+        _ = interrupt.recv() => end_terminals().await,
     }
 }
 

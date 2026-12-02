@@ -64,6 +64,27 @@ pub fn end_group(group: Pid) {
     let _ = kill_process_group(group, Signal::KILL);
 }
 
+/// Asks, in the shell between fork and exec, for SIGKILL when the core dies, so a crash leaves no shell behind. The
+/// request is tied to the thread that forked, a runtime worker that lives as long as the core; a core that died before
+/// it was made is seen as a new parent. Processes the shell starts do not inherit it.
+#[cfg(target_os = "linux")]
+pub fn die_with(core: u32) -> std::io::Result<()> {
+    // SAFETY: plain syscalls on integers, safe after fork.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if u32::try_from(unsafe { libc::getppid() }) != Ok(core) {
+        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+    }
+    Ok(())
+}
+
+/// macOS has no parent-death signal; the core's shutdown still ends the groups.
+#[cfg(not(target_os = "linux"))]
+pub fn die_with(_: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Every process below `root` in `processes`.
 fn descendants(root: i32, processes: &[Process]) -> Vec<Process> {
     let mut children: HashMap<i32, Vec<&Process>> = HashMap::new();
