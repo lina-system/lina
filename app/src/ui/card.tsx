@@ -2,7 +2,7 @@ import { useEffect } from "preact/hooks";
 import { finalItems, type Item } from "../api/client";
 import { cardOf, type Card } from "../model/card";
 import { navigate } from "../router";
-import { W } from "../words";
+import { SEP, W } from "../words";
 import { useActions } from "./actions";
 import { AgentMark, ErrorLine, useApp } from "./parts";
 
@@ -69,7 +69,14 @@ export function ItemCard({ id }: { id: string }) {
           <button type="button" class="item-card-title" onClick={() => openDetail(item)}>
             {card.title}
           </button>
-          {card.folded ? null : (
+          {card.folded ? (
+            card.status ? (
+              <span class="item-card-answer">
+                {SEP}
+                {card.status}
+              </span>
+            ) : null
+          ) : (
             <span class="item-card-status">
               <AgentMark id={card.agent} />
               <span class="one-line">{card.status}</span>

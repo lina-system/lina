@@ -58,6 +58,7 @@ export interface Card {
   readonly struck: boolean;
   /** The agent whose face starts the status line. */
   readonly agent: string;
+  /** The one status line. On a folded card: the answer, when the agent wrote no line for it. */
   readonly status: string;
   /** An answered question: one line with the green check. */
   readonly folded: boolean;
@@ -101,8 +102,8 @@ export function cardOf(item: Item, context: CardContext): Card {
     return { ...card, mark: done ? { kind: "done" } : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };
   }
   if (closed(item)) {
-    const answer = item.todo.answer === null ? "" : optionOf(item.todo.answer).label;
-    return { ...card, folded: true, title: item.line || [item.title, answer].filter(Boolean).join(SEP), status: "" };
+    const answer = item.todo.answer === null ? "" : optionOf(item.todo.answer).label.replace(/\s+/g, " ").trim();
+    return { ...card, folded: true, title: item.line || item.title, status: item.line ? "" : answer };
   }
   const recommend = item.todo.recommend;
   const options = item.todo.options.map((value): CardOption => ({ value, ...optionOf(value), recommended: value === recommend }));
