@@ -46,7 +46,7 @@ pub async fn make(
 }
 
 /// The answer of one turn of `agent` to `words`: the text of every message it said, joined by a blank line. Err says
-/// why there is none. A question to the person would wait without end, so it stops the turn.
+/// why there is none. A question to the person would wait its limit and become a to-do nobody answers, so it stops the turn.
 pub async fn ask(services: &Services, agent: &AgentId, words: &str) -> Result<String, String> {
     let admitted = turn::admit(&services.store, agent, Uuid::new_v4(), words, &[])
         .await

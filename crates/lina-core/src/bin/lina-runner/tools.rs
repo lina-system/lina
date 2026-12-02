@@ -19,6 +19,10 @@ pub struct Tool {
     pub brief: Brief,
     /// Added when the run continues in a folder an earlier run of the task left.
     continued: &'static [&'static str],
+    /// The tool's project skills folder, relative to work/, if it has one. Like the run arguments, these are not proven
+    /// on a signed-in machine yet (open point 4 of the build 3 design: proven by asking the tool to name a rendered
+    /// skill).
+    pub skills: Option<&'static str>,
 }
 
 /// What every vendor's tool takes to say its version.
@@ -36,6 +40,7 @@ pub const TOOLS: [Tool; 5] = [
         args: &["-p", "--permission-mode", "acceptEdits"],
         brief: Brief::Stdin,
         continued: &["--continue"],
+        skills: Some(".claude/skills"),
     },
     Tool {
         name: "codex",
@@ -43,6 +48,7 @@ pub const TOOLS: [Tool; 5] = [
         args: &["exec", "--full-auto", "--skip-git-repo-check", "-"],
         brief: Brief::Stdin,
         continued: &[],
+        skills: Some(".agents/skills"),
     },
     Tool {
         name: "cursor",
@@ -50,6 +56,7 @@ pub const TOOLS: [Tool; 5] = [
         args: &["-p", "--trust", "--output-format", "text"],
         brief: Brief::After("-p"),
         continued: &[],
+        skills: Some(".cursor/skills"),
     },
     Tool {
         name: "antigravity",
@@ -57,6 +64,7 @@ pub const TOOLS: [Tool; 5] = [
         args: &["-p", "--print-timeout", "150s"],
         brief: Brief::After("-p"),
         continued: &[],
+        skills: Some(".agent/skills"),
     },
     Tool {
         name: "aside",
@@ -64,6 +72,7 @@ pub const TOOLS: [Tool; 5] = [
         args: &["exec"],
         brief: Brief::After("exec"),
         continued: &[],
+        skills: None,
     },
 ];
 
