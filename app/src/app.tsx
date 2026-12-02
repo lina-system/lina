@@ -13,6 +13,7 @@ import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSh
 import { PinnedBar } from "./screens/pinned-bar";
 import { AgentCard, AgentTalk, TalkHead, TalkNameLine, TalkPreview, talkRowName } from "./screens/talk";
 import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
+import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { reportKey, SETTINGS_HISTORY } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
@@ -92,6 +93,13 @@ function wantsFor(route: Route, store: Store): Want {
     case "goal":
     case "item":
       return [["item", route.id]];
+    case "todos": {
+      // A detail in the to-do list's panel reads what its own page does (lina-app#295): a task's is its card page, whose
+      // reports stand as cards. The record says which it is, so a task's reports are asked once it is read.
+      if (route.panel?.kind !== "detail") return [];
+      const id = route.panel.id;
+      return store.get("item", id)?.kind === "task" ? [["item", id], ["reports", id]] : [["item", id]];
+    }
     case "card":
       // The card's own row, and the reports that belong to it stand in its detail as cards (lina-app#50).
       return [["item", route.id], ["reports", route.id]];
@@ -134,6 +142,7 @@ function Screen({ route }: { route: Route }) {
     case "talks":
       return <NoChat />;
     case "todos":
+      return <TodoListScreen />;
     case "desk":
       return (
         <p class="empty" data-testid="placeholder">
@@ -521,6 +530,7 @@ function lastListIn(stack: readonly string[], tab: Tab): Route | null {
 function parentOf(route: Route, stack: readonly string[], root: Route): Route {
   if (stack.length > 1) return parse(stack[stack.length - 2]);
   if (route.name === "talk" && route.goal) return { name: "talk", id: route.id };
+  if (route.name === "todos" && route.panel) return { name: "todos" };
   if (isList(route)) return root;
   if (route.name === "setting") return settingParent(route.page);
   return defaultListFor(route);
@@ -650,9 +660,12 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   const tab = tabOf(base);
   const listRoute: Route = base.name === "home" ? { name: "running" } : isList(base) ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
   const detailRoute = frame ?? (isList(route) || route.name === "home" ? null : route);
+  // The to-do list's panel stands beside the list, which stays as it is: its scroll is the list's own (lina-app#295).
+  const panel = !frame && listRoute.name === "todos" ? (listRoute.panel ?? null) : null;
   const listRef = useRef<HTMLElement>(null);
   const detailRef = useRef<HTMLElement>(null);
-  useScrollKeeping({ list: listRef, detail: detailRef }, { list: href(listRoute), detail: detailRoute ? href(detailRoute) : "", main: "" }, scroll);
+  const listKey = listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute);
+  useScrollKeeping({ list: listRef, detail: detailRef }, { list: listKey, detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
     <div class="split" data-layout="wide" data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar">
@@ -669,7 +682,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
             <Bell />
           </div>
         </header>
-        <div class={detailRoute ? "panes" : "panes is-folded"} data-testid="panes">
+        <div class={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"} data-testid="panes">
           <section class="pane list-pane" ref={listRef} aria-label={titleOf(listRoute, model, store)}>
             <Screen route={listRoute} />
           </section>
@@ -677,6 +690,13 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
             <section class="pane detail-pane" ref={detailRef} aria-label={titleOf(detailRoute, model, store)} data-testid="detail-pane">
               {frame ? <PanelFrame route={frame} /> : <Screen route={detailRoute} />}
             </section>
+          ) : panel ? (
+            <aside class="pane card-pane detail-pane todo-panel" aria-label={titleOf(panel.kind === "chat" ? { name: "talk", id: panel.agent } : { name: "goal", id: panel.id }, model, store)} data-testid="todo-panel">
+              <TodoPanelHead panel={panel} />
+              <section class="todo-panel-body" ref={detailRef}>
+                <TodoPanelBody panel={panel} />
+              </section>
+            </aside>
           ) : null}
         </div>
       </div>
@@ -705,6 +725,8 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   const large = isRoot || isList(screen);
   // An agent's 대화 window has a chat app's bar: the menu, the agent's mark and name, the chip and the bell (lina-app#191).
   const talkAgent = !sheet && screen.name === "talk" && !screen.goal ? screen.id : null;
+  // The to-do list's panel is the whole screen, its head the bar's; back closes it (lina-app#295).
+  const panel = !sheet && screen.name === "todos" ? (screen.panel ?? null) : null;
   const goBack = () => {
     if (stack.length > 1) back();
     else navigate(sheet ? screen : parent, { replace: true, direction: sheet ? "none" : "pop" });
@@ -727,8 +749,10 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   }, []);
   return (
     <div class="stack" data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"}>
-      <header class={talkAgent ? "navbar is-talk" : "navbar"}>
-        {talkAgent ? (
+      <header class={talkAgent || panel ? "navbar is-talk" : "navbar"}>
+        {panel ? (
+          <TodoPanelHead panel={panel} bar />
+        ) : talkAgent ? (
           <>
             <MenuButton current={screen} />
             <TalkHead agent={talkAgent} />
@@ -754,13 +778,13 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
       </header>
       <main class="phone-main" ref={mainRef}>
         {/* A first screen's heading is for a screen reader only (lina-app#193). */}
-        {large ? (
+        {large && !panel ? (
           <h1 class={isRoot ? "visually-hidden" : "large-title"} data-testid="screen-title">
             {titleOf(screen, model, store)}
           </h1>
         ) : null}
         {/* Under a goal chosen in 대화 stands the card it was chosen on, not the window and its field (lina-app#143). */}
-        {sheet?.name === "talk" && screen.name === "talk" ? <AgentCard agent={screen.id} /> : <Screen route={screen} />}
+        {panel ? <TodoPanelBody panel={panel} /> : sheet?.name === "talk" && screen.name === "talk" ? <AgentCard agent={screen.id} /> : <Screen route={screen} />}
       </main>
       <footer class="bottombar">
         <span />

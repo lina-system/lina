@@ -258,7 +258,7 @@ describe("the change stream", () => {
 
 describe("what a change touches", () => {
   test("a work event names the open and final items and that item; worker and kanban events name nothing", () => {
-    const store = { readIds: () => [] };
+    const store = { readIds: (name: string) => (name === "items" ? ["final:50"] : []) };
     expect(routesFor([{ source: "work", kind: "answered", id: "T4", at: 1 }], store)).toEqual([["items"], ["items", "final:50"], ["item", "T4"]]);
     expect(routesFor([{ source: "worker", kind: "exec_end", id: "job-1", at: 1 }], store)).toEqual([]);
     expect(routesFor([{ source: "kanban", kind: "moved", id: "k-102", at: null }], store)).toEqual([]);

@@ -17,14 +17,6 @@ export function ago(seconds: number): string {
   return `${Math.floor(seconds / DAY)}일 전`;
 }
 
-export function total(seconds: number): string {
-  const minutes = Math.max(1, Math.round(seconds / MIN));
-  if (minutes < 60) return `${minutes}분`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest ? `${hours}시간 ${rest}분` : `${hours}시간`;
-}
-
 /** A reset time: hours (rounded up) under a day, whole days at or over a day. */
 export function until(seconds: number): string {
   if (seconds < DAY) return `${Math.max(1, Math.ceil(seconds / HOUR))}시간 후`;

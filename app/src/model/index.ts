@@ -21,7 +21,7 @@ import { clockAt } from "../time";
 import { checksView, type ChecksView } from "./checks";
 import { foldReason, holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutLatin, withoutRefs } from "./fold";
 import { cardKind, type CardKind } from "./kind";
-import { dueGroups, type RecordView } from "./items";
+import { dueGroups, todoList, type RecordView, type TodoList } from "./items";
 import { ocxView, type OcxView } from "./usage";
 
 export interface ModelInput {
@@ -31,6 +31,8 @@ export interface ModelInput {
   readonly cardsAt?: number;
   /** Every finished card the core holds and whether `cards` holds them all (lina-app#186); absent: it holds them all. */
   readonly finished?: { readonly total: number; readonly all: boolean };
+  /** The final rows' last read came back full: older ones may remain, a page more away (Store.readMoreFinal, lina-app#295). */
+  readonly finalMore?: boolean;
   readonly devices?: DevicesView;
   /** The models on and each machine's OCX link (lina#232). */
   readonly modelsState?: CoreModelsState;
@@ -94,9 +96,8 @@ export interface CardRow {
   readonly startedAt: number | null;
   /** Waiting or stopped: when it entered that state or last beat. */
   readonly stateAt: number | null;
-  /** Done: when it ended and how long it took. */
+  /** Done: when it ended. How long it took is not known: the contract gives no task's start (lina-app#295). */
   readonly endedAt: number | null;
-  readonly totalSeconds: number | null;
   readonly now: string | null;
   /** The checked result line of a finished card. */
   readonly result: string | null;
@@ -265,6 +266,8 @@ export interface Model {
   readonly names: ReadonlyMap<string, string>;
   /** The person's open to-dos: how many, and since when the oldest of each agent's has waited. */
   readonly todos: { readonly open: number; readonly waitingSince: ReadonlyMap<string, number> };
+  /** The to-do list (lina-app#295): the person's to-dos by when, the agents' open goals and the finished rows. */
+  readonly todoList: TodoList;
   /** The agent that keeps each row of the record, by the row's id. */
   readonly keepers: ReadonlyMap<string, string>;
   readonly inbox: { readonly sections: readonly Section<InboxRow>[]; readonly rows: readonly InboxRow[] };
@@ -568,7 +571,6 @@ function workCardRow(card: WorkCardSummary, detail: WorkCardDetail | undefined, 
     stateAt: card.state === "stopped" ? (lastBeat ?? base) : card.state === "done" ? null : base,
     // With neither the row's end nor a read detail, a finished card's end is unknown, not "just now" (lina-app#100).
     endedAt: card.state === "done" ? (ended ?? (detail ? receivedAt : null)) : null,
-    totalSeconds: card.state === "done" ? card.elapsedSeconds : null,
     now: card.plain.now,
     result: card.plain.result,
     progress: card.todoProgress.total > 0 ? { done: card.todoProgress.done, total: card.todoProgress.total } : null,
@@ -914,6 +916,7 @@ export function buildModel(input: ModelInput, now: number): Model {
       finished: { ...section("finished", W.done, finished), count: finishedCount },
     },
     todos: { open: input.record?.todos?.length ?? 0, waitingSince },
+    todoList: todoList(input.record, today, input.finalMore ?? false),
     keepers: input.record?.keepers ?? new Map(),
     summariesStopped: false,
     goals,

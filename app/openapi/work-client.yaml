@@ -181,7 +181,9 @@ paths:
         to-do must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest`
         ends this to-do and every other open to-do of the same goal that has a recommendation, each with its own
         recommendation; a to-do without one stays open. The core writes `answered_by` as `person`. It answers the
-        items it changed, the to-do in the path first, and each change is one `work` event.
+        items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a question
+        became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn in the
+        conversation that asked, which carries the answer; the response is the same.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
@@ -1367,7 +1369,7 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided]
+          required: [direction, decided, tasks_verified, tasks_planned]
           properties:
             direction:
               type: string
@@ -1377,6 +1379,14 @@ components:
               description: What is already decided for it.
               items:
                 type: string
+            tasks_verified:
+              type: integer
+              nullable: true
+              description: How many of its tasks the core marked done, or null when none remain that are not dropped.
+            tasks_planned:
+              type: integer
+              nullable: true
+              description: How many of its tasks are not dropped, or null when none remain that are not dropped.
     TaskItem:
       type: object
       additionalProperties: false

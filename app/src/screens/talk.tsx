@@ -9,6 +9,7 @@ import { ReportCard, reportLinkClick } from "../report/viewer";
 import { agentView, foldTitle, itemWords, todoItemLine } from "../model";
 import { href, linkClick } from "../router";
 import { clock } from "../time";
+import { ItemCard } from "../ui/card";
 import { AgentMark, agentName, Box, Disclosure, ErrorLine, Link, ListSection, useApp } from "../ui/parts";
 import { SEP, STATE_WORD, W } from "../words";
 import { GoalLine, goalProgress } from "./lists";
@@ -118,12 +119,17 @@ export interface ThreadLine {
   readonly agent?: string;
   /** The core's id of a history line (lina#753); an older core sends none. */
   readonly id?: string;
+  /** What a card message stands for (lina-app#293): an item, or a report with the agent's line in `text`. */
+  readonly ref?: MessageRef;
 }
 
-/** A date between days, or a run of one sender's messages: its time is the last message's. */
+type MessageRef = NonNullable<AgentTalkHistory["messages"][number]["ref"]>;
+
+/** A date between days, a run of one sender's messages (its time is the last message's), or a card of its own. */
 export type ThreadPart =
   | { readonly kind: "day"; readonly key: string; readonly label: string }
-  | { readonly kind: "group"; readonly key: string; readonly mine: boolean; readonly agent: string | undefined; readonly lines: readonly ThreadLine[]; readonly at: number | null };
+  | { readonly kind: "group"; readonly key: string; readonly mine: boolean; readonly agent: string | undefined; readonly lines: readonly ThreadLine[]; readonly at: number | null }
+  | { readonly kind: "card"; readonly key: string; readonly line: ThreadLine & { readonly ref: MessageRef } };
 
 /** A pause longer than this starts a new group, as a chat app does. */
 const GROUP_GAP_S = 5 * 60;
@@ -142,7 +148,7 @@ function dayWord(at: number, now: number): string {
 /**
  * The window's messages as a chat app lays them out (lina-app#187): a date before each day's first message, and the
  * consecutive messages of one sender (of one agent, for the agent's) in one group unless more than GROUP_GAP_S passed. A message with no time joins
- * the group before it.
+ * the group before it. A card message stands on its own, between groups (lina-app#293).
  */
 export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[] {
   const parts: ThreadPart[] = [];
@@ -153,6 +159,11 @@ export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[
       day = dayOf(line.at);
       parts.push({ kind: "day", key: `day-${line.key}`, label: dayWord(line.at, now) });
       group = null;
+    }
+    if (line.ref) {
+      parts.push({ kind: "card", key: `card-${line.key}`, line: { ...line, ref: line.ref } });
+      group = null;
+      continue;
     }
     const joins = group && group.mine === line.mine && group.agent === line.agent && (line.at === null || group.at === null || line.at - group.at <= GROUP_GAP_S);
     if (!group || !joins) {
@@ -313,9 +324,10 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * A window's messages: the owner's on the right, plain text; the agent's on the left under its mark and name, its
  * markdown drawn; a date between days. A new message keeps the window at the bottom, and the owner's own always goes
  * there; read up, the window stays put and 맨 아래로 counts what came in (lina-app#187). `after` draws one line under
- * the group that holds the message it names.
+ * the group that holds the message it names. `mark` names the item whose card the window opens at, brought into view
+ * and marked briefly once it is drawn (lina-app#295).
  */
-function Thread({ lines, agent, after }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren } }) {
+function Thread({ lines, agent, after, mark }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string }) {
   const { model, now } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -359,6 +371,21 @@ function Thread({ lines, agent, after }: { lines: readonly ThreadLine[]; agent: 
     else if (lines.length > before.count) setUnseen((count) => count + lines.length - before.count);
   }, [lines.length, last?.key, last?.text, lastMine]);
 
+  // After the move to the end above: the card the window opens at, once, when its message is drawn.
+  const marked = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    // Opened with no card (an agent's heading), the window forgets the last one, so that card can be opened at again.
+    if (!mark) marked.current = null;
+    if (!mark || marked.current === mark) return;
+    const card = [...(list.current?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].find((each) => each.dataset.item === mark);
+    if (!card) return;
+    marked.current = mark;
+    card.scrollIntoView?.({ block: "center" });
+    card.classList.remove("is-marked");
+    void card.offsetWidth;
+    card.classList.add("is-marked");
+  }, [mark, lines.length]);
+
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
@@ -366,6 +393,10 @@ function Thread({ lines, agent, after }: { lines: readonly ThreadLine[]; agent: 
           part.kind === "day" ? (
             <li key={part.key} class="talk-day" data-testid="talk-day">
               <span>{part.label}</span>
+            </li>
+          ) : part.kind === "card" ? (
+            <li key={part.key} class="talk-card">
+              {part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />}
             </li>
           ) : (
             <li key={part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
@@ -624,9 +655,10 @@ function keepLastLine(source: Source, agent: string, line: string | undefined) {
 function lastLineOf(history: AgentTalkHistory, brokenOff: readonly string[] = []): string {
   // The agent's last message, without its markdown marks (lina-app#187). An owner's message after it is a turn still
   // going, sent from another device, and the row does not read it (lina-app#190); a turn of this page's that broke off
-  // (`brokenOff`) is read as the owner's words.
+  // (`brokenOff`) is read as the owner's words. A card message with no words of its own is passed over (lina-app#293).
   for (let at = history.messages.length - 1; at >= 0; at -= 1) {
     const message = history.messages[at];
+    if (message.ref && !message.content.trim()) continue;
     if (message.role !== "user") return plainLine(referencesAsSummaries(message.content));
     if (brokenOff.includes(ownText(message.content))) return firstLine(ownText(message.content));
   }
@@ -737,7 +769,7 @@ export function TalkPreview({ agent }: { agent: string }) {
 
 /** The earlier turns the core's history holds, as lines. */
 function keptLines(history: AgentTalkHistory): ThreadLine[] {
-  return history.messages.map((message, index) => ({ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}) }));
+  return history.messages.map((message, index) => ({ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}) }));
 }
 
 /** One turn sent from an agent's window. It lives outside the window, so leaving the window neither cancels nor drops it (lina-app#127). */
@@ -833,12 +865,16 @@ function sentLines(turn: Sent): ThreadLine[] {
   ];
 }
 
-/** The assistant lines that follow `from`, stopping at the next message of the owner or one another turn holds. */
+/**
+ * The assistant lines that follow `from`, stopping at the next message of the owner or one another turn holds. A card
+ * message belongs to no turn: it is passed over and stays where the history has it (lina-app#293).
+ */
 function assistantRun(kept: readonly ThreadLine[], from: number, used: ReadonlySet<number>): number[] {
   const indexes: number[] = [];
   for (let index = from; index < kept.length; index += 1) {
     const line = kept[index];
     if (line.mine || used.has(index)) break;
+    if (line.ref) continue;
     indexes.push(index);
   }
   return indexes;
@@ -964,9 +1000,9 @@ export function TalkHead({ agent }: { agent: string }) {
 /**
  * The owner's own window on one agent (lina#482): the earlier turns read from the core, then this page's turns, the
  * reply streaming in under the agent's mark. It is the agent's app conversation, not its messenger chat. Its head is
- * TalkHead, in the bar above it.
+ * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295).
  */
-export function AgentTalk({ agent, children }: { agent: string; children?: ComponentChildren }) {
+export function AgentTalk({ agent, card, children }: { agent: string; card?: string; children?: ComponentChildren }) {
   const { model, store, wide } = useApp();
   /** The core's history as last read; null until the first read lands. This page's own turns are drawn after it (`withTurns`). */
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
@@ -1113,7 +1149,8 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
           case "talk.started":
             turn.id = event.data.message_id ?? turn.id;
             delivery = deliveryOf(event);
-            if (delivery === "steered") {
+            // An answer to the open question (lina-app#293) has no reply of its own: the question's card folds instead.
+            if (delivery === "steered" || delivery === "answered") {
               turn.state = "done";
               turn.bubbles = [];
             } else if (delivery === "queued") {
@@ -1174,8 +1211,8 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
     void store.source.stopAgentTalk(agent);
   };
 
-  // A reply that broke off before its first word leaves no bubble.
-  const shown = withTurns(lines ?? [], box.applied, box.turns).lines.filter((line) => line.mine || line.text || line.state === "streaming");
+  // A reply that broke off before its first word leaves no bubble; a card has no words and stays.
+  const shown = withTurns(lines ?? [], box.applied, box.turns).lines.filter((line) => line.mine || line.text || line.state === "streaming" || line.ref);
 
   if (missing) {
     return (
@@ -1202,7 +1239,7 @@ export function AgentTalk({ agent, children }: { agent: string; children?: Compo
           </p>
         ) : null}
         {shown.length ? (
-          <Thread lines={shown} agent={agent} />
+          <Thread lines={shown} agent={agent} mark={card} />
         ) : lines === null ? null : (
           <p class="empty" data-testid="no-turns">
             {historyError ? W.historyFailed : W.noTurns}

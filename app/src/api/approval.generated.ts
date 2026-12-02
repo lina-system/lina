@@ -66,7 +66,7 @@ export interface components {
             action_summary: string;
             agent: string;
             content_version: components["schemas"]["ContentVersion"];
-            /** @description Absolute deadline in Unix epoch seconds. A request from the core waits with no time limit and carries 253402300799, the last second of the year 9999. */
+            /** @description Absolute deadline in Unix epoch seconds. A request from the core carries the time it was asked plus the question limit (600 seconds unless `lina-core serve --question-limit` sets another); then it is withdrawn and becomes the person's to-do on the work view. */
             expires_at: number;
             request_id: string;
             /** @enum {string} */

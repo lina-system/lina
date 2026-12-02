@@ -14,7 +14,7 @@ import { WORK_ONLY } from "../mode";
 import { back, baseOf, href, isFrame, navigate, parse, tabOf, type Route } from "../router";
 import { ago, clockAt, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
-import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progress, StateTime, cardTime, cardTook, stateWords, useApp } from "../ui/parts";
+import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progress, StateTime, cardTime, stateWords, useApp } from "../ui/parts";
 import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, SEP, STATE_WORD, W, waitWord } from "../words";
 import { FoldLine, SendButton } from "./comments";
 import { FinishedLine } from "./lists";
@@ -695,7 +695,7 @@ export function CardScreen({ id }: { id: string }) {
     return (
       <article class="detail" data-testid="screen-card">
         <CardHead work={row.work} title={led?.name ?? row.title}>
-          <HeadState state={row.state} reason={row.reason} row={row} time={[cardTime(row, now), cardTook(row)].filter(Boolean).join(SEP)} readOnly={row.readOnly} />
+          <HeadState state={row.state} reason={row.reason} row={row} time={cardTime(row, now)} readOnly={row.readOnly} />
           {row.state === "stopped" ? <StopWhy reason={row.reason} words={row.stop?.words} whole={row.stop?.reason} carried={stateSaysWhy(row.state, row.reason, row, Boolean(row.readOnly))} stoppedAt={row.stateAt} card={row} /> : null}
           <OwnTitleLine own={row.own} title={led?.name ?? row.title} />
           {led ? (
@@ -748,7 +748,7 @@ export function CardScreen({ id }: { id: string }) {
   return (
     <article class="detail" data-testid="screen-card">
       <CardHead work={row?.work ?? "code"} title={title} untitled={unlisted ? W.loading : undefined}>
-        <HeadState state={state} reason={reason} row={row} time={row ? [cardTime(row, now), cardTook(row)].filter(Boolean).join(SEP) : ""} readOnly={readOnly} />
+        <HeadState state={state} reason={reason} row={row} time={row ? cardTime(row, now) : ""} readOnly={readOnly} />
         {state === "stopped" ? <StopWhy reason={reason} words={row?.stop?.words} whole={row?.stop?.reason} carried={stateSaysWhy(state, reason, row, readOnly)} stoppedAt={row?.stateAt ?? null} card={row} /> : null}
         {unlisted ? null : <OwnTitleLine own={own} title={title} />}
         {goalLine && goalLine !== title ? (

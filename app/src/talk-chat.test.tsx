@@ -42,7 +42,7 @@ test("consecutive messages of one sender group, a sender change or a pause of ov
     ],
     today + 400,
   );
-  expect(parts.map((part) => (part.kind === "day" ? `[${part.label}]` : `${part.mine ? "me" : "agent"}:${part.lines.map((each) => each.key).join("")}`))).toEqual(["[" + dayOf(noon(9)) + "]", "me:a", "[어제]", "agent:b", "[오늘]", "me:cd", "agent:ef", "agent:g"]);
+  expect(parts.map((part) => (part.kind === "day" ? `[${part.label}]` : part.kind === "group" ? `${part.mine ? "me" : "agent"}:${part.lines.map((each) => each.key).join("")}` : part.key))).toEqual(["[" + dayOf(noon(9)) + "]", "me:a", "[어제]", "agent:b", "[오늘]", "me:cd", "agent:ef", "agent:g"]);
   const groups = parts.filter((part) => part.kind === "group");
   expect(groups.map((group) => group.at)).toEqual([noon(9), noon(1), today + 30, today + 90, today + 391]);
 });
@@ -57,7 +57,7 @@ test("a date of another year carries its year; a message with no time joins the 
   lastYear.setFullYear(lastYear.getFullYear() - 1);
   const old = Math.floor(lastYear.getTime() / 1000);
   const parts = threadOf([line("a", false, old), line("b", false, null)], noon());
-  expect(parts.map((part) => (part.kind === "day" ? part.label : part.lines.length))).toEqual([`${lastYear.getFullYear()}년 ${lastYear.getMonth() + 1}월 ${lastYear.getDate()}일`, 2]);
+  expect(parts.map((part) => (part.kind === "day" ? part.label : part.kind === "group" ? part.lines.length : part.key))).toEqual([`${lastYear.getFullYear()}년 ${lastYear.getMonth() + 1}월 ${lastYear.getDate()}일`, 2]);
 });
 
 test("the agent's window: earlier turns under a date, the agent's mark and name once at the top of its group, the time once at its end", async () => {

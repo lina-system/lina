@@ -22,6 +22,64 @@ export interface RecordView {
   readonly todos: readonly TodoItem[];
   /** The agent that keeps each row, by the row's id: whose chat holds it. */
   readonly keepers: ReadonlyMap<string, string>;
+  /** The agents' open goals, agent by agent, for the to-do list (lina-app#295). */
+  readonly agentGoals: AgentGoals;
+  /** The done and dropped rows the final read holds, newest first. */
+  readonly finished: readonly FinishedRow[];
+}
+
+/**
+ * One row of the person's to-dos in the to-do list (lina-app#295): an open to-do, or a question when it offers options.
+ * `keeper` is the agent that keeps it, whose chat holds its card; `note` what it says beyond its title; `item` the row
+ * its card (lina-app#293) is drawn from.
+ */
+export interface TodoRow {
+  readonly kind: "todo" | "question";
+  readonly id: string;
+  readonly item: TodoItem;
+  readonly title: string;
+  readonly keeper: string;
+  readonly due: string | null;
+  readonly dueToday: boolean;
+  readonly goal: { readonly id: string; readonly title: string } | null;
+  readonly note: string | null;
+}
+
+/** The to-dos due by when, on the owner's calendar: today (overdue too), this week (to Sunday), later. */
+export interface TodoGroup {
+  readonly id: "today" | "week" | "later";
+  readonly rows: readonly TodoRow[];
+}
+
+/** An agent's open goal (lina-app#295); its card (lina-app#293), drawn from `item`, gives its ring and its status. */
+export interface GoalLine {
+  readonly id: string;
+  readonly title: string;
+  readonly agent: string;
+  readonly item: GoalItem;
+}
+
+/** Each agent with an open goal and those goals, in the core's agent order. */
+export type AgentGoals = readonly { readonly agent: { readonly id: string; readonly name: string }; readonly goals: readonly GoalLine[] }[];
+
+/** A row of the final read: done, or dropped without being done; `at` is when it closed; its card is drawn from `item`. */
+export interface FinishedRow {
+  readonly id: string;
+  readonly item: Item;
+  readonly title: string;
+  readonly keeper: string;
+  readonly done: boolean;
+  readonly at: number;
+}
+
+/**
+ * The to-do list (lina-app#295): the person's to-dos in their groups (no group drawn empty), the agents' open goals, and
+ * the finished rows, with whether a page more of them may remain.
+ */
+export interface TodoList {
+  readonly groups: readonly TodoGroup[];
+  readonly agents: AgentGoals;
+  readonly finished: { readonly rows: readonly FinishedRow[]; readonly more: boolean };
 }
 
 /** The v1 state of a row's state. A dropped row is closed without being done: it reads as stopped where it is shown at all. */
@@ -45,12 +103,6 @@ const agentOf = (item: Item) => item.doer ?? item.agent;
 /** The one line a stopped or waiting row says: what it waits for or why it stopped, else the agent's sentence. */
 const askOf = (item: Item) => item.detail[0] ?? (item.line || null);
 
-/** A task's first run time, the start of the work a finished row took. */
-function startedAt(item: Item): number | null {
-  const runs = item.kind === "task" ? item.task.runs : [];
-  return runs.length ? Math.min(...runs.map((run) => run.at)) : null;
-}
-
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
 export function workCard(item: Item, goalTitle: string | null, at: number): WorkCardSummary {
   const state = workState(item.state);
@@ -59,8 +111,9 @@ export function workCard(item: Item, goalTitle: string | null, at: number): Work
   return {
     agent: agentOf(item),
     ...(state === "stopped" || state === "waiting" ? { ask } : {}),
-    // A finished row counts its work from its first run to its end; any other counts from its last change.
-    elapsedSeconds: Math.max(0, ended ? item.since - (startedAt(item) ?? item.since) : at - item.since),
+    // An open row counts from its last change. The contract gives no task's start (a run's `at` is its last change), so
+    // how long a finished row took is not known: it counts nothing (lina-app#295).
+    elapsedSeconds: ended ? 0 : Math.max(0, at - item.since),
     ...(ended ? { endedAt: item.since } : {}),
     goalTitle,
     id: item.id,
@@ -152,7 +205,8 @@ function goalRow(goal: GoalItem, tasks: readonly TaskItem[]): ItemSummary {
  * `elapsedSeconds` counts to. Dropped rows are not listed.
  */
 export function recordView(rows: readonly Item[], agents: readonly AgentCard[], at: number): RecordView {
-  const items = [...new Map(rows.map((item) => [item.id, item])).values()].filter((item) => item.state !== "dropped");
+  const every = [...new Map(rows.map((item) => [item.id, item])).values()];
+  const items = every.filter((item) => item.state !== "dropped");
   const goals = items.filter((item): item is GoalItem => item.kind === "goal");
   const tasks = items.filter((item): item is TaskItem => item.kind === "task");
   const waits = openTodos(items);
@@ -163,6 +217,16 @@ export function recordView(rows: readonly Item[], agents: readonly AgentCard[], 
     todos: waits,
     // An open to-do's agent is its owner, as in the inbox below.
     keepers: new Map([...items.map((item) => [item.id, agentOf(item)] as const), ...waits.map((wait) => [wait.id, wait.agent] as const)]),
+    agentGoals: agents
+      .map((agent) => ({
+        agent: { id: agent.id, name: agent.name },
+        goals: goals.filter((goal) => open(goal) && goal.agent === agent.id).map((goal): GoalLine => ({ id: goal.id, title: goal.title, agent: goal.agent, item: goal })),
+      }))
+      .filter((each) => each.goals.length > 0),
+    finished: every
+      .filter((item) => !open(item))
+      .sort((a, b) => b.since - a.since)
+      .map((item) => ({ id: item.id, item, title: item.title, keeper: item.kind === "todo" ? item.agent : agentOf(item), done: item.state === "done", at: item.since })),
     items: {
       agents: agents.map((agent) => ({ id: agent.id, name: agent.name })),
       at,
@@ -196,12 +260,17 @@ export function recordView(rows: readonly Item[], agents: readonly AgentCard[], 
   };
 }
 
-/** The open rows' due days as the due screen's groups on the owner's calendar: overdue, today, this week (to Sunday), later. */
-export function dueGroups(rows: readonly ItemRow[], today: string): DueGroups {
+/** The last day of the owner's calendar week `today` falls in: its Sunday. */
+function weekEndOf(today: string): string {
   const date = new Date(`${today}T00:00:00`);
   date.setDate(date.getDate() + (7 - ((date.getDay() + 6) % 7)) - 1);
   const pad = (n: number) => String(n).padStart(2, "0");
-  const weekEnd = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** The open rows' due days as the due screen's groups on the owner's calendar: overdue, today, this week (to Sunday), later. */
+export function dueGroups(rows: readonly ItemRow[], today: string): DueGroups {
+  const weekEnd = weekEndOf(today);
   const sorted = [...rows].sort((a, b) => (a.due ?? "").localeCompare(b.due ?? ""));
   const due = (row: ItemRow) => row.due ?? "";
   return {
@@ -210,6 +279,29 @@ export function dueGroups(rows: readonly ItemRow[], today: string): DueGroups {
     week: sorted.filter((row) => due(row) > today && due(row) <= weekEnd),
     later: sorted.filter((row) => due(row) > weekEnd),
   };
+}
+
+/**
+ * The to-do list on the owner's calendar day `today` (lina-app#295). A dated to-do stands by its due day: overdue and
+ * today under today, then this week (to Sunday), then later. With no date, one an agent waits on (it has a goal or a
+ * task, or it is a question) stands under today; only the person's own to-dos stand under later. Dated rows come first,
+ * the earliest first; the rest keep the core's order. `more`: a page more of the finished rows may remain.
+ */
+export function todoList(view: RecordView | undefined, today: string, more: boolean): TodoList {
+  // A record built in part (a test's) lists no to-dos, goals or finished rows where it leaves them out, as buildModel reads it.
+  if (!view) return { groups: [], agents: [], finished: { rows: [], more: false } };
+  const titles = new Map((view.goals?.goals ?? []).map((goal) => [goal.id, goal.title]));
+  const weekEnd = weekEndOf(today);
+  const byDue = [...(view.todos ?? [])].sort((a, b) => (a.due === b.due ? 0 : a.due === null ? 1 : b.due === null ? -1 : a.due < b.due ? -1 : 1));
+  const rows = byDue.map((todo) => {
+    const kind = todo.todo.options.length > 0 ? "question" : "todo";
+    const group: TodoGroup["id"] = todo.due ? (todo.due <= today ? "today" : todo.due <= weekEnd ? "week" : "later") : todo.goal_id || todo.task_id || kind === "question" ? "today" : "later";
+    const goal = todo.goal_id ? { id: todo.goal_id, title: titles.get(todo.goal_id) ?? "" } : null;
+    const row: TodoRow = { kind, id: todo.id, item: todo, title: todo.title, keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal: goal?.title ? goal : null, note: todo.todo.reason || todo.line || todo.detail[0] || null };
+    return { group, row };
+  });
+  const groups = (["today", "week", "later"] as const).map((id) => ({ id, rows: rows.filter((each) => each.group === id).map((each) => each.row) })).filter((group) => group.rows.length > 0);
+  return { groups, agents: view.agentGoals ?? [], finished: { rows: view.finished ?? [], more } };
 }
 
 /**
