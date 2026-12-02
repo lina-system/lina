@@ -1428,15 +1428,46 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_boundary_inside_an_expansion_snaps_to_the_expansion() {
-        let done = replace("value = x\u{2014}y\n", "value = x--y", "value = x-@-y");
+    fn an_edit_inside_a_normalised_expansion_uses_the_replacement() {
+        // Splitting an em dash must come out as the replacement, never as the dash written twice.
+        let done = replace("a\u{2014}b\n", "a--b", "a-X-b");
         assert_eq!(done.strategy, "unicode_normalized");
-        assert_eq!(done.content, "value = x\u{2014}@\u{2014}y\n");
+        assert_eq!(done.content, "a-X-b\n");
 
-        // The same boundary class for a 3-char expansion (ellipsis -> '...').
+        let done = replace("value = x\u{2014}y\n", "value = x--y", "value = x-@-y");
+        assert_eq!(done.content, "value = x-@-y\n");
+
+        // The same cut through an ellipsis ('...').
         let done = replace("a\u{2026}b\n", "a...b", "a..X.b");
-        assert_eq!(done.strategy, "unicode_normalized");
-        assert_eq!(done.content, "a\u{2026}X\u{2026}b\n");
+        assert_eq!(done.content, "a..X.b\n");
+
+        // The dash stays when its whole '--' is untouched.
+        let done = replace("a\u{2014}b\n", "a--b", "a--c");
+        assert_eq!(done.content, "a\u{2014}c\n");
+
+        // Every other fold, with the edit on the character its expansion is.
+        let singles = [
+            ('\u{201c}', "\""),
+            ('\u{201d}', "\""),
+            ('\u{2018}', "'"),
+            ('\u{2019}', "'"),
+            ('\u{2013}', "-"),
+            ('\u{2212}', "-"),
+            ('\u{00a0}', " "),
+            ('\u{202f}', " "),
+            ('\u{205f}', " "),
+            ('\u{3000}', " "),
+        ];
+        for (ch, expansion) in singles {
+            let content = format!("a{ch}b\n");
+            let done = replace(&content, &format!("a{expansion}b"), "aXb");
+            assert_eq!(done.content, "aXb\n", "U+{:04X}", ch as u32);
+        }
+        for ch in '\u{2000}'..='\u{200a}' {
+            let content = format!("a{ch}b\n");
+            let done = replace(&content, "a b", "aXb");
+            assert_eq!(done.content, "aXb\n", "U+{:04X}", ch as u32);
+        }
     }
 
     #[test]
