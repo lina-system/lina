@@ -30,7 +30,7 @@ fn entry(home: PathBuf, agent: AgentId) -> Entry {
         }),
         budget: Some(100_000),
         ask: Box::new(|_| None),
-        body: Box::new(move |_, _, _| {
+        body: Box::new(move |_, _, _, _| {
             let (home, agent) = (home.clone(), agent.clone());
             Box::pin(async move { list(&home, &agent) })
         }),

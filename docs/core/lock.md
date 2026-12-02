@@ -2,7 +2,9 @@
 
 At start `lina-core serve` takes the session-level advisory lock `hashtextextended('lina.core', 0)` on a connection
 of its own, outside the pool. If another core holds it, the core exits with `another core holds this store`; when
-that connection ends, the core exits too. A core that holds the lock then calls `memory.recover_turns()` (migration
+that connection ends, the core exits too. A core that holds the lock then ends the process group of each terminal call left staged that recorded one
+(`0067_core_recover_groups.sql`), when the group leader's start time is still that process or that process is already
+gone, and leaves a reused process id alone. It does this before `memory.recover_turns()` (migration
 `0036_core_recovery.sql`, replaced in `0040_core_tool_calls.sql` and `0064_core_recover_outcome.sql`), which ends every
 turn left `queued` or `running` as `interrupted` and sets every tool call left `staged` to `unknown`: those belong to a
 core that died, and their replies died with it. Each of those calls that may have had an effect gets the tool row

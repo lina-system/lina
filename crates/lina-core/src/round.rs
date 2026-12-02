@@ -201,11 +201,16 @@ impl Round {
         let runs: Vec<usize> = (0..calls.len())
             .filter(|index| calls[*index].2.is_none())
             .collect();
-        let named: Vec<(&str, &Value, Option<String>)> = runs
+        let named: Vec<(&str, &Value, Option<String>, &str)> = runs
             .iter()
             .map(|index| {
                 let (call, arguments, _) = &calls[*index];
-                (call.name.as_str(), arguments, replies[*index].take())
+                (
+                    call.name.as_str(),
+                    arguments,
+                    replies[*index].take(),
+                    call.id.as_str(),
+                )
             })
             .collect();
         *open = runs
