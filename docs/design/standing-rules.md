@@ -260,7 +260,7 @@ from it.
 Start with the shared files in a marked installation copy. The repository ships a Desk template.
 The deployed contents and any additional shared files depend on the installation.
 
-1. **Desk instructions.** Both `scripts/install.sh` and `scripts/install.ps1` run `desk init --adopt`.
+1. **Desk instructions.** `scripts/install.sh` runs `desk init --adopt`.
    `hermes_cli/desk.py::init_desk` creates `<desk>/AGENTS.md` from `AGENTS_MD` if missing and
    preserves an existing file on adoption. Every profile reads `desk.path` from the root config.
    A new Desk defaults to `~/Desk`. Copy the configured Desk under the marked root and enumerate

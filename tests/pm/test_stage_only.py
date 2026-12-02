@@ -59,42 +59,6 @@ def _arm_lock(monkeypatch, artifacts):
     return lock
 
 
-TARGET = "linux-arm64-bionic"
-ENTRY = "stage-test-1.0-linux-arm64-bionic"
-
-
-@pytest.mark.parametrize("name,relative", [
-    ("python", "bin/python3.14"), ("uv", "bin/uv"), ("node", "bin/node"),
-])
-def test_bionic_deb_stages_real_packages_without_host_execution(tmp_path, monkeypatch, name, relative):
-    from pm import paths
-    from tests.pm.test_deb_safety import _build_deb
-    from pm.registry import get_package
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
-    lock = Lockfile(tmp_path / "lock.json")
-    monkeypatch.setattr(paths, "lockfile_path", lambda: lock.path)
-    deb = tmp_path / "tool.deb"
-    main = "data/data/com.termux/files/usr/" + relative
-    _build_deb(deb, [(main, b"bionic fixture"), ("data/data/com.termux/files/usr/lib/keep", b"library")])
-    digest = _sha(deb.read_bytes())
-    lock.set_pin(name, "1.0", {TARGET: {"url": "https://example.invalid/tool.deb", "sha256": digest}})
-    lock.save()
-    cached = paths.store_root() / f"fetch-{digest}"
-    cached.mkdir(parents=True)
-    (cached / "tool.deb").write_bytes(deb.read_bytes())
-    paths.facts_path().write_bytes(b'{"schema":1,"packages":{}}')
-    before = paths.facts_path().read_bytes()
-    monkeypatch.setattr("pm.packages.subprocess.run", lambda *a, **kw: pytest.fail("bionic executed on host"))
-    entry = ensure_mod.stage_only(name, TARGET)
-    assert get_package(name).binary(entry, TARGET) == entry / main
-    assert (entry / main).read_bytes() == b"bionic fixture"
-    assert paths.facts_path().read_bytes() == before
-    (entry / main).unlink()
-    assert get_package(name).verify(entry, TARGET)
-
-
 @pytest.mark.platforms("linux", arch="x86_64")
 def test_real_node_foreign_stage_checks_bytes_without_exec(tmp_path, monkeypatch):
     import io

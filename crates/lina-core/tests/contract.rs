@@ -1,0 +1,903 @@
+//! The client contract the core serves (lina#1365, design on lina#1099): the real `lina-core serve` against a test
+//! store and a mock magpie. One test holds every operation of the six `docs/api/*-client.yaml` files, served or not
+//! yet; the others drive the item read's boxes. Every answer is checked against the operation the files declare.
+
+#[expect(
+    dead_code,
+    reason = "these tests only end turns and read one recorded header"
+)]
+mod magpie;
+mod server;
+mod support;
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::path::Path;
+use std::process;
+use std::sync::OnceLock;
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use lina_core::point::{self, NewReport};
+use lina_core::store::{AgentId, Store};
+use lina_core::work::{self, GoalId, NewTask, NewWait, Reading, TaskId, TaskKind, WaitId};
+use magpie::{Magpie, Reply};
+use reqwest::header::HeaderMap;
+use reqwest::{Method, RequestBuilder};
+use serde_json::{Map, Value, json};
+use server::{Core, KEY, TOKEN};
+use support::Database;
+use uuid::Uuid;
+
+const FILES: [(&str, &str); 6] = [
+    (
+        "approval",
+        include_str!("../../../docs/api/approval-client.yaml"),
+    ),
+    ("board", include_str!("../../../docs/api/board-client.yaml")),
+    ("push", include_str!("../../../docs/api/push-client.yaml")),
+    (
+        "settings",
+        include_str!("../../../docs/api/settings-client.yaml"),
+    ),
+    ("talk", include_str!("../../../docs/api/talk-client.yaml")),
+    ("work", include_str!("../../../docs/api/work-client.yaml")),
+];
+
+/// The operations of the six files the core does not serve yet, each with the issue that brings it.
+const NOT_YET: [(&str, &str, u32); 24] = [
+    ("approval", "GET /approvals", 1093),
+    ("approval", "POST /approvals/{request_id}", 1093),
+    ("board", "GET /devices", 1102),
+    ("board", "POST /devices/{name}/restart", 1107),
+    ("board", "POST /devices/{name}/sign-in", 1107),
+    ("board", "GET /quota", 1102),
+    ("board", "GET /usage", 1102),
+    ("board", "GET /models/state", 1102),
+    ("board", "POST /work/items", 1367),
+    ("board", "GET /agents/{agent}/avatar", 1102),
+    ("board", "GET /status/checks", 1102),
+    ("push", "GET /push/key", 1102),
+    ("push", "POST /push/subscriptions", 1107),
+    ("push", "POST /push/subscriptions/remove", 1107),
+    ("settings", "GET /work/settings", 1102),
+    ("settings", "PATCH /work/settings", 1107),
+    ("settings", "GET /work/settings/history", 1102),
+    ("settings", "GET /work/settings/history/{rev}", 1102),
+    ("settings", "POST /work/settings/rollback", 1107),
+    ("settings", "GET /work/settings/models", 1102),
+    ("settings", "POST /work/settings/route", 1102),
+    ("talk", "POST /work/items/{item_id}/talk", 1080),
+    ("work", "POST /work/inbox/{id}/answer", 1367),
+    ("work", "GET /reports", 1102),
+];
+
+/// A uuid no row has.
+const NO_ITEM: &str = "00000000-0000-4000-8000-000000000000";
+
+/// Long enough for the core to bind, so a broken build fails instead of hanging.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// OpenAPI 3.0 `nullable: true` beside a `type`, as JSON Schema's `type: [t, "null"]`.
+fn json_schema(node: &Value) -> Value {
+    match node {
+        Value::Array(nodes) => nodes.iter().map(json_schema).collect(),
+        Value::Object(node) => {
+            let mut out: Map<String, Value> = node
+                .iter()
+                .filter(|(key, _)| *key != "nullable")
+                .map(|(key, value)| (key.clone(), json_schema(value)))
+                .collect();
+            if node.get("nullable") == Some(&json!(true))
+                && let Some(kind) = out.get_mut("type")
+            {
+                *kind = json!([kind.clone(), "null"]);
+            }
+            Value::Object(out)
+        }
+        _ => node.clone(),
+    }
+}
+
+/// One of the six files by its short name, nullable turned into JSON Schema.
+fn contract(file: &str) -> &'static Value {
+    static CONTRACTS: OnceLock<Vec<(&str, Value)>> = OnceLock::new();
+    let contracts = CONTRACTS.get_or_init(|| {
+        FILES
+            .iter()
+            .map(|(name, text)| {
+                let contract: Value = serde_norway::from_str(text).unwrap();
+                (*name, json_schema(&contract))
+            })
+            .collect()
+    });
+    &contracts
+        .iter()
+        .find(|(name, _)| *name == file)
+        .unwrap_or_else(|| panic!("no contract file {file}"))
+        .1
+}
+
+/// Every operation of the six files, as (file, "METHOD /path").
+fn operations() -> BTreeSet<(String, String)> {
+    let methods = ["get", "put", "post", "delete", "patch", "head", "options"];
+    let mut operations = BTreeSet::new();
+    for (file, _) in FILES {
+        for (path, item) in contract(file)["paths"].as_object().unwrap() {
+            for method in item.as_object().unwrap().keys() {
+                if methods.contains(&method.as_str()) {
+                    let operation = format!("{} {path}", method.to_uppercase());
+                    operations.insert((file.to_owned(), operation));
+                }
+            }
+        }
+    }
+    operations
+}
+
+/// The response the file declares for this operation and status, a `$ref` into `components.responses` resolved.
+fn declared(file: &str, operation: &str, status: u16) -> Option<&'static Value> {
+    let contract = contract(file);
+    let (method, path) = operation.split_once(' ').unwrap();
+    let response =
+        contract["paths"][path][method.to_lowercase()]["responses"].get(status.to_string())?;
+    Some(match response["$ref"].as_str() {
+        Some(reference) => {
+            let name = reference.strip_prefix("#/components/responses/").unwrap();
+            &contract["components"]["responses"][name]
+        }
+        None => response,
+    })
+}
+
+/// The frames of a server-sent event stream, each as `{event, data}`.
+fn frames(body: &str) -> Vec<Value> {
+    body.split("\n\n")
+        .filter(|block| !block.trim().is_empty() && !block.starts_with(':'))
+        .map(|block| {
+            let field = |name: &str| {
+                block
+                    .lines()
+                    .find_map(|line| line.strip_prefix(name))
+                    .unwrap_or_else(|| panic!("no {name:?} in {block:?}"))
+            };
+            json!({"event": field("event: "), "data": serde_json::from_str::<Value>(field("data: ")).unwrap()})
+        })
+        .collect()
+}
+
+/// One answer of the core, read whole.
+struct Answer {
+    status: u16,
+    headers: HeaderMap,
+    body: String,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap()
+    }
+
+    /// Its status, headers and body as text, for a search.
+    fn text(&self) -> String {
+        let headers: String = self
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {}\n", String::from_utf8_lossy(value.as_bytes())))
+            .collect();
+        format!("{}\n{headers}\n{}", self.status, self.body)
+    }
+
+    /// The status is one the file declares for the operation, and the body is valid against that status's schema.
+    fn conforms(&self, file: &str, operation: &str) -> &Self {
+        let response = declared(file, operation, self.status).unwrap_or_else(|| {
+            panic!(
+                "{file}: {operation} declares no {}: {}",
+                self.status, self.body
+            )
+        });
+        // A declared status with no content has no body to validate.
+        let Some(content) = response.get("content") else {
+            return self;
+        };
+        let media = self.headers["content-type"].to_str().unwrap();
+        let media = media.split(';').next().unwrap().trim();
+        let schema = &content
+            .get(media)
+            .unwrap_or_else(|| panic!("{file}: {operation} {} declares no {media}", self.status))["schema"];
+        let instances = match media {
+            "text/event-stream" => frames(&self.body),
+            _ => vec![self.json()],
+        };
+        let mut schema = schema.as_object().unwrap().clone();
+        schema.insert("components".into(), contract(file)["components"].clone());
+        let validator = jsonschema::draft7::new(&Value::Object(schema)).unwrap();
+        for instance in instances {
+            if let Err(error) = validator.validate(&instance) {
+                panic!(
+                    "{file}: {operation} {}: {instance} is not valid: {error}",
+                    self.status
+                );
+            }
+        }
+        self
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+fn url(core: &Core, path: &str) -> String {
+    format!("{}{path}", core.agents.strip_suffix("/agents").unwrap())
+}
+
+async fn send(request: RequestBuilder) -> Answer {
+    let response = request.send().await.unwrap();
+    Answer {
+        status: response.status().as_u16(),
+        headers: response.headers().clone(),
+        body: response.text().await.unwrap(),
+    }
+}
+
+/// A GET with the token, checked against the operation.
+async fn get(core: &Core, file: &str, operation: &str, path: &str) -> Answer {
+    let answer = send(
+        client()
+            .get(url(core, path))
+            .header("x-hermes-session-token", TOKEN),
+    )
+    .await;
+    answer.conforms(file, operation);
+    answer
+}
+
+/// The items of a list read, which answers 200.
+async fn items(core: &Core, query: &str) -> Vec<Value> {
+    let answer = get(
+        core,
+        "work",
+        "GET /work/items",
+        &format!("/work/items{query}"),
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    answer.json()["items"].as_array().unwrap().clone()
+}
+
+async fn item(core: &Core, id: Uuid) -> Value {
+    let answer = get(
+        core,
+        "work",
+        "GET /work/items/{id}",
+        &format!("/work/items/{id}"),
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    answer.json()
+}
+
+/// Posts a message and reads the whole turn.
+async fn talk(core: &Core, agent: &str, message: &str) {
+    let answer = send(
+        client()
+            .post(url(core, &format!("/agents/{agent}/talk")))
+            .header("x-hermes-session-token", TOKEN)
+            .json(&json!({"message": message})),
+    )
+    .await;
+    assert_eq!(answer.status, 200);
+    answer.conforms("talk", "POST /agents/{agent}/talk");
+}
+
+/// alpha and beta, each with a name and a specialty.
+fn agents(database: &Database) {
+    for (id, name, specialty) in [
+        ("alpha", "Alpha", "Keeps the calendar."),
+        ("beta", "Beta", "Reviews the code."),
+    ] {
+        database.lina_core(&[
+            "agent",
+            "set",
+            id,
+            "--model",
+            "test-model",
+            "--display-name",
+            name,
+            "--specialty",
+            specialty,
+        ]);
+    }
+}
+
+async fn store(database: &Database) -> Store {
+    Store::connect(&database.app_dsn(), 1).await.unwrap()
+}
+
+/// An open goal of `owner` in a new conversation of kind goal, which no core function makes yet, and that
+/// conversation.
+async fn goal(store: &Store, owner: &str, title: &str) -> (GoalId, Uuid) {
+    let owner = AgentId::new(owner);
+    let conversation: Uuid = store
+        .scoped(&owner, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES (gen_random_uuid(), $1, 'goal', 'You are a LINA agent.')
+                     RETURNING conversation_id",
+                    &[&owner.as_str()],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    let goal = store
+        .shared(async |transaction| {
+            work::goal_open(transaction, &owner, conversation, title, "do it", None).await
+        })
+        .await
+        .unwrap();
+    (goal, conversation)
+}
+
+fn task(title: &str, doer: Option<&str>) -> NewTask {
+    NewTask {
+        title: title.to_owned(),
+        done_when: format!("{title} is done"),
+        kind: TaskKind::Other {
+            doer: doer.map(AgentId::new),
+        },
+        brief: format!("do {title}"),
+        skills: Vec::new(),
+        tool: None,
+        reviewer: None,
+        after: Vec::new(),
+    }
+}
+
+async fn plan(store: &Store, goal: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
+    store
+        .shared(async |transaction| work::plan_change(transaction, goal, tasks, &[]).await)
+        .await
+        .unwrap()
+}
+
+/// An open wait on the person, kept by `keeper`.
+async fn wait(store: &Store, keeper: &str, goal: Option<GoalId>, what: &str) -> WaitId {
+    let new = NewWait {
+        goal,
+        task: None,
+        what,
+        why: "",
+        recommend: "",
+        material: "",
+        awaited: None,
+        once_key: None,
+    };
+    store
+        .shared(async |transaction| work::wait_open(transaction, &AgentId::new(keeper), new).await)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The goal's state, detail and time as `work::stand` reads them, in the item's words.
+async fn stand(store: &Store, goal: GoalId) -> Value {
+    let stand = store
+        .shared(async |transaction| work::stand(transaction, goal).await)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = match stand.reading {
+        Reading::Running => "running",
+        Reading::Waiting => "waiting",
+        Reading::Stopped => "stopped",
+        Reading::Stuck => "stuck",
+        Reading::Done => "done",
+    };
+    let since = stand.since.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    json!({"state": state, "detail": stand.detail, "since": since})
+}
+
+/// A report `agent` wrote in its `conversation`, and the id it has.
+async fn report(store: &Store, agent: &str, conversation: Uuid) -> String {
+    let new = NewReport {
+        title: "The trip",
+        summary: "Where the trip stands.",
+        body: "# The trip\n\nThe train is booked.",
+        line: "Read the trip report.",
+        item: None,
+    };
+    store
+        .scoped(&AgentId::new(agent), async |transaction| {
+            point::report_save(transaction, conversation, &new).await
+        })
+        .await
+        .unwrap()
+        .report
+}
+
+fn ids(items: &[Value]) -> Vec<&str> {
+    items
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect()
+}
+
+/// The first line the core wrote to this file, once it is there.
+fn first_line(path: &Path) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let text = fs::read_to_string(path).unwrap();
+        if let Some((line, _)) = text.split_once('\n') {
+            return line.to_owned();
+        }
+        assert!(Instant::now() < deadline, "lina-core serve wrote no line");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// One request the test sends: its path below `/api/lina` and its JSON body, if any.
+struct Call {
+    path: String,
+    body: Option<Value>,
+}
+
+impl Call {
+    fn to(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            body: None,
+        }
+    }
+
+    fn with(path: impl Into<String>, body: Value) -> Self {
+        Self {
+            path: path.into(),
+            body: Some(body),
+        }
+    }
+
+    fn request(&self, core: &Core, method: &str) -> RequestBuilder {
+        let method = Method::from_bytes(method.as_bytes()).unwrap();
+        let request = client().request(method, url(core, &self.path));
+        match &self.body {
+            Some(body) => request.json(body),
+            None => request,
+        }
+    }
+}
+
+/// One operation the core serves, a request that succeeds and a request that fails.
+struct Row {
+    file: &'static str,
+    operation: &'static str,
+    succeeds: Call,
+    fails: Option<Call>,
+}
+
+#[tokio::test]
+async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_yet() {
+    let database = support::database("contract");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
+    plan(&store, goal, &[task("Book the train", None)]).await;
+    wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    let report = report(&store, "alpha", conversation).await;
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
+
+    // The core's whole output goes to files, so the end of the test can search it.
+    let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contract-{}", process::id()));
+    fs::create_dir_all(&output).unwrap();
+    let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
+    let child = server::command(&database, &magpie)
+        .stdout(File::create(&stdout).unwrap())
+        .stderr(File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    let core = Core::listening(child, &first_line(&stdout));
+
+    let rows = [
+        Row {
+            file: "board",
+            operation: "GET /agents",
+            succeeds: Call::to("/agents"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "talk",
+            operation: "POST /agents/{agent}/talk",
+            succeeds: Call::with("/agents/alpha/talk", json!({"message": "Hi."})),
+            fails: Some(Call::with("/agents/nobody/talk", json!({"message": "Hi."}))),
+        },
+        Row {
+            file: "talk",
+            operation: "GET /agents/{agent}/talk",
+            succeeds: Call::to("/agents/alpha/talk"),
+            fails: Some(Call::to("/agents/nobody/talk")),
+        },
+        Row {
+            file: "talk",
+            operation: "POST /agents/{agent}/talk/stop",
+            succeeds: Call::to("/agents/alpha/talk/stop"),
+            // It takes any agent and no body, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "work",
+            operation: "GET /work/items",
+            succeeds: Call::to(format!("/work/items?conversation={conversation}")),
+            fails: Some(Call::to("/work/items?conversation=not-a-uuid")),
+        },
+        Row {
+            file: "work",
+            operation: "GET /work/items/{id}",
+            succeeds: Call::to(format!("/work/items/{}", goal.0)),
+            fails: Some(Call::to(format!("/work/items/{NO_ITEM}"))),
+        },
+        Row {
+            file: "work",
+            operation: "GET /reports/{id}",
+            succeeds: Call::to(format!("/reports/{report}")),
+            fails: Some(Call::to("/reports/rep_000000000000")),
+        },
+    ];
+
+    let named: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| (row.file, row.operation))
+        .chain(
+            NOT_YET
+                .iter()
+                .map(|(file, operation, _)| (*file, *operation)),
+        )
+        .map(|(file, operation)| (file.to_owned(), operation.to_owned()))
+        .collect();
+    let unique: BTreeSet<(String, String)> = named.iter().cloned().collect();
+    assert_eq!(unique.len(), named.len(), "an operation is named twice");
+    assert_eq!(unique, operations());
+
+    let mut answers = Vec::new();
+    for row in &rows {
+        let method = row.operation.split_once(' ').unwrap().0;
+        let calls = [Some(&row.succeeds), row.fails.as_ref()];
+        for (succeeds, call) in [true, false].into_iter().zip(calls) {
+            let Some(call) = call else { continue };
+            let refused = send(call.request(&core, method)).await;
+            assert_eq!(refused.status, 401, "{} {}", row.operation, call.path);
+            answers.push(refused);
+
+            let answer = send(
+                call.request(&core, method)
+                    .header("x-hermes-session-token", TOKEN),
+            )
+            .await;
+            answer.conforms(row.file, row.operation);
+            let class = if succeeds { 200..300 } else { 400..500 };
+            assert!(
+                class.contains(&answer.status),
+                "{} {}: {} {}",
+                row.operation,
+                call.path,
+                answer.status,
+                answer.body
+            );
+            if row.operation == "GET /work/items" && succeeds {
+                let kinds: BTreeSet<String> = answer.json()["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["kind"].as_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!(
+                    kinds,
+                    BTreeSet::from(["goal", "task", "wait"].map(String::from))
+                );
+            }
+            answers.push(answer);
+        }
+    }
+
+    // A2: the core held the key, since it called the model with it, yet no output, event or answer shows either secret.
+    assert!(
+        magpie
+            .requests()
+            .iter()
+            .any(|request| request.headers["authorization"] == format!("Bearer {KEY}"))
+    );
+    drop(core);
+    let events: Vec<String> = store
+        .shared(async |transaction| {
+            let rows = transaction
+                .query("SELECT row_to_json(e)::text FROM memory.events e", &[])
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await
+        .unwrap();
+    assert!(!events.is_empty());
+    let output = [
+        fs::read_to_string(&stdout).unwrap(),
+        fs::read_to_string(&stderr).unwrap(),
+    ];
+    let searched = output
+        .into_iter()
+        .chain(events)
+        .chain(answers.iter().map(Answer::text));
+    for text in searched {
+        for secret in [TOKEN, KEY] {
+            // A fixed message, so a failure does not print the secret it found.
+            assert!(
+                !text.contains(secret),
+                "the token or the model key is in the core's output, an event or an answer"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_goal_and_its_tasks_read_as_items_and_an_unchanged_read_is_304() {
+    let database = support::database("contract_goal_items");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
+    let tasks = plan(
+        &store,
+        goal,
+        &[task("Book the train", None), task("Book the hotel", None)],
+    )
+    .await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let path = format!("/work/items?conversation={conversation}");
+    let read = get(&core, "work", "GET /work/items", &path).await;
+    assert_eq!(read.status, 200);
+    let items = read.json()["items"].as_array().unwrap().clone();
+    let expected: Vec<String> = [goal.0]
+        .into_iter()
+        .chain(tasks.iter().map(|task| task.0))
+        .map(|id| id.to_string())
+        .collect();
+    assert_eq!(ids(&items), expected);
+    let read_goal = &items[0];
+    assert_eq!(
+        json!({"state": read_goal["state"], "detail": read_goal["detail"], "since": read_goal["since"]}),
+        stand(&store, goal).await
+    );
+    for (item, title) in items[1..].iter().zip(["Book the train", "Book the hotel"]) {
+        assert_eq!(item["task"]["done_when"], format!("{title} is done"));
+    }
+
+    let etag = read.headers["etag"].to_str().unwrap();
+    let again = send(
+        client()
+            .get(url(&core, &path))
+            .header("x-hermes-session-token", TOKEN)
+            .header("if-none-match", etag),
+    )
+    .await;
+    again.conforms("work", "GET /work/items");
+    assert_eq!(again.status, 304);
+    assert_eq!(again.body, "");
+}
+
+#[tokio::test]
+async fn each_agent_s_goal_shows_in_the_list_and_each_history_holds_only_its_own_talk() {
+    let database = support::database("contract_two_agents");
+    agents(&database);
+    let store = store(&database).await;
+    let (alpha_goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let (beta_goal, _) = goal(&store, "beta", "Review the code").await;
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["Alpha here.".into()], None),
+        Reply::Stream(vec!["Beta here.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let goals: Vec<(Value, Value)> = items(&core, "")
+        .await
+        .into_iter()
+        .filter(|item| item["kind"] == "goal")
+        .map(|item| (item["id"].clone(), item["owner"].clone()))
+        .collect();
+    assert_eq!(
+        goals,
+        [
+            (json!(alpha_goal.0.to_string()), json!("alpha")),
+            (json!(beta_goal.0.to_string()), json!("beta")),
+        ]
+    );
+
+    talk(&core, "alpha", "Hi, Alpha.").await;
+    talk(&core, "beta", "Hi, Beta.").await;
+    for (agent, said, reply) in [
+        ("alpha", "Hi, Alpha.", "Alpha here."),
+        ("beta", "Hi, Beta.", "Beta here."),
+    ] {
+        let path = format!("/agents/{agent}/talk");
+        let history = get(&core, "talk", "GET /agents/{agent}/talk", &path).await;
+        assert_eq!(history.status, 200);
+        let messages = history.json()["messages"].as_array().unwrap().clone();
+        assert_eq!(messages.len(), 2, "{agent}: {messages:?}");
+        assert_eq!(messages[0]["role"], "user");
+        assert!(
+            messages[0]["content"].as_str().unwrap().ends_with(said),
+            "{agent}: {messages:?}"
+        );
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"], reply);
+    }
+}
+
+#[tokio::test]
+async fn the_agents_read_lists_each_agent_with_its_name_and_specialty() {
+    let database = support::database("contract_agents");
+    agents(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let answer = get(&core, "board", "GET /agents", "/agents").await;
+
+    assert_eq!(answer.status, 200);
+    assert_eq!(
+        answer.json(),
+        json!({"agents": [
+            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar.", "reviewer": false},
+            {"id": "beta", "name": "Beta", "specialty": "Reviews the code.", "reviewer": false},
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn a_task_handed_to_another_agent_shows_its_owner_and_its_doer() {
+    let database = support::database("contract_doer");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Ship the release").await;
+    let [handed] = plan(&store, goal, &[task("Review the diff", Some("beta"))])
+        .await
+        .try_into()
+        .unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let read = item(&core, handed.0).await;
+
+    assert_eq!(read["kind"], "task");
+    assert_eq!(read["owner"], "alpha");
+    assert_eq!(read["doer"], "beta");
+}
+
+#[tokio::test]
+async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
+    let database = support::database("contract_task_since");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let [planned] = plan(&store, goal, &[task("Book the train", None)])
+        .await
+        .try_into()
+        .unwrap();
+    // The task was planned an hour ago, so the time of the wait is not the task's own.
+    store
+        .shared(async |transaction| {
+            Ok(transaction
+                .execute(
+                    "UPDATE work.tasks SET state_at = state_at - interval '1 hour' WHERE task_id = $1",
+                    &[&planned.0],
+                )
+                .await?)
+        })
+        .await
+        .unwrap();
+    let new = NewWait {
+        goal: None,
+        task: Some(planned),
+        what: "Which class?",
+        why: "",
+        recommend: "",
+        material: "",
+        awaited: None,
+        once_key: None,
+    };
+    let asked = store
+        .shared(async |transaction| work::wait_open(transaction, &AgentId::new("alpha"), new).await)
+        .await
+        .unwrap()
+        .unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let read = item(&core, planned.0).await;
+
+    assert_eq!(read["state"], "waiting");
+    assert_eq!(read["detail"], json!(["person: Which class?"]));
+    assert_eq!(read["since"], item(&core, asked.0).await["since"]);
+}
+
+#[tokio::test]
+async fn the_person_s_list_holds_each_agent_s_open_wait_under_its_owner() {
+    let database = support::database("contract_person");
+    agents(&database);
+    let store = store(&database).await;
+    let alpha_wait = wait(&store, "alpha", None, "Sign the lease.").await;
+    let beta_wait = wait(&store, "beta", None, "Approve the budget.").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let held: Vec<(Value, Value, Value)> = items(&core, "?on_person=true")
+        .await
+        .into_iter()
+        .map(|item| {
+            (
+                item["id"].clone(),
+                item["owner"].clone(),
+                item["on_person"].clone(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        held,
+        [
+            (json!(alpha_wait.0.to_string()), json!("alpha"), json!(true)),
+            (json!(beta_wait.0.to_string()), json!("beta"), json!(true)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn at_each_moment_of_a_goal_the_item_reads_its_state_what_it_waits_for_and_its_line() {
+    let database = support::database("contract_moments");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    // No record function writes `line` before lina#1367, so the test writes it.
+    let line = async |line: &str| {
+        store
+            .shared(async |transaction| {
+                Ok(transaction
+                    .execute(
+                        "UPDATE work.goals SET line = $2 WHERE goal_id = $1",
+                        &[&goal.0, &line],
+                    )
+                    .await?)
+            })
+            .await
+            .unwrap();
+    };
+    let read = async |state: &str, line: &str| {
+        let read = item(&core, goal.0).await;
+        let stand = stand(&store, goal).await;
+        assert_eq!(stand["state"], state);
+        assert_eq!(read["state"], stand["state"]);
+        assert_eq!(read["detail"], stand["detail"]);
+        assert_eq!(read["line"], line);
+        read
+    };
+
+    line("Working out a plan.").await;
+    read("running", "Working out a plan.").await;
+
+    plan(&store, goal, &[task("Book the train", None)]).await;
+    wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    line("Waiting on the day.").await;
+    let waiting = read("waiting", "Waiting on the day.").await;
+    assert_ne!(waiting["detail"], json!([]));
+
+    store
+        .shared(async |transaction| work::goal_stop(transaction, goal, "The trip is off.").await)
+        .await
+        .unwrap();
+    line("Stopped as asked.").await;
+    let stopped = read("stopped", "Stopped as asked.").await;
+    assert_eq!(stopped["detail"], json!(["The trip is off."]));
+}

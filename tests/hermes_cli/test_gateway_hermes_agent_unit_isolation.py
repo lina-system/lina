@@ -89,8 +89,6 @@ def _touched_hermes_agent(account) -> bool:
 def test_lina_service_names_are_not_hermes_agents(account, monkeypatch):
     assert gateway_cli.get_service_name() == "lina-gateway"
     assert gateway_cli.get_launchd_label() == "ai.lina.gateway"
-    from hermes_cli import gateway_windows
-    assert gateway_windows._TASK_NAME_DEFAULT == "LINA_Gateway"   # get_task_name() runs on Windows only
 
 
 @pytest.mark.platforms("linux")

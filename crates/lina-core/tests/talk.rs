@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::point;
 use lina_core::store::{AgentId, Store, StoreError};
-use lina_core::work::{self, Reading};
+use lina_core::work;
 use magpie::{Magpie, Reply};
 use serde_json::{Value, json};
 use server::{Core, KEY, TOKEN};
@@ -1845,15 +1845,16 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
             .await
             .unwrap()
     };
-    let reading = async || {
-        store
-            .scoped(&owner, async |transaction| {
-                work::stand(transaction, goal).await
-            })
+    let state = async || {
+        let base = core.agents.strip_suffix("/agents").unwrap();
+        let response = client()
+            .get(format!("{base}/work/items/{}", goal.0))
+            .header("x-hermes-session-token", TOKEN)
+            .send()
             .await
-            .unwrap()
-            .unwrap()
-            .reading
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        response.json::<Value>().await.unwrap()["state"].clone()
     };
 
     let uid = card().await.expect("the first card is written");
@@ -1892,7 +1893,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
     assert_eq!(card().await, None);
     assert_eq!(text().await, before);
 
-    assert_eq!(reading().await, Reading::Running);
+    assert_eq!(state().await, "running");
     let stopped = store
         .scoped(&owner, async |transaction| {
             work::goal_stop(transaction, goal, "person said stop").await
@@ -1901,7 +1902,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
         .unwrap();
     assert!(stopped);
     assert_eq!(text().await, before);
-    assert_eq!(reading().await, Reading::Stopped);
+    assert_eq!(state().await, "stopped");
 
     let refused = store
         .scoped(&owner, async |transaction| {

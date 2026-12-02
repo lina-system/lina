@@ -458,8 +458,6 @@ def _install(
 
     entry_name = package.store_entry(version, target)
     entry = store.entry(entry_name)
-    if getattr(package, "pin_only", False):
-        return entry
     artifacts = lockfile.artifacts(package.name, target)
     pin = json.dumps({"target": target, "sha256": [a["sha256"] for a in artifacts]})
 

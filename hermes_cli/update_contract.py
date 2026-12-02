@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from hermes_cli.steward import STEWARD_APT_TERMUX, STEWARD_DESKTOP, STEWARD_DOCKER, STEWARD_NIX
+from hermes_cli.steward import STEWARD_DESKTOP, STEWARD_DOCKER, STEWARD_NIX
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ def is_commit_build(project_root: Path) -> bool:
 class UpdateRefusal:
     """Why an in-place update is refused, and what to run instead."""
 
-    code: str              # image-marker | image-marker-invalid | docker | nix | apt | desktop-app | <steward>
+    code: str              # image-marker | image-marker-invalid | docker | nix | desktop-app | <steward>
     message: str           # full user-facing text (multi-line ok)
     update_command: str    # the one-line remediation command
 
@@ -49,12 +49,10 @@ def _refusal(code: str, method: str, message: Optional[Callable[[str], str]] = N
 
 
 # Sealed-tree steward -> install method whose CLI command remediates it. The
-# refusal code is the steward name itself. APT owns the Termux code tree:
-# ``pkg upgrade`` replaces it wholesale, so it must never update in place.
+# refusal code is the steward name itself.
 _STEWARD_UPDATE_METHODS: dict[str, str] = {
     STEWARD_DOCKER: "docker",
     STEWARD_NIX: "nix",
-    STEWARD_APT_TERMUX: "apt",
 }
 
 
@@ -116,18 +114,7 @@ def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
         from hermes_cli.steward import sealed_steward
 
         steward = sealed_steward(project_root)
-        if steward is None:
-            from hermes_constants import is_termux
-
-            if is_termux():
-                from hermes_cli.steward import SOURCE_ON_TERMUX_UPDATE_COMMAND, SOURCE_ON_TERMUX_UPDATE_MESSAGE
-
-                return UpdateRefusal(
-                    code=STEWARD_APT_TERMUX,
-                    message=SOURCE_ON_TERMUX_UPDATE_MESSAGE,
-                    update_command=SOURCE_ON_TERMUX_UPDATE_COMMAND,
-                )
-        elif steward != "unknown":
+        if steward is not None and steward != "unknown":
             return _steward_refusal(steward)
     except Exception as exc:
         logger.debug("Steward admission check failed: %s", exc)
@@ -139,8 +126,8 @@ def evaluate_update_admission(project_root: Path) -> Optional[UpdateRefusal]:
         method = detect_install_method(project_root)
         if method == "docker":
             return _refusal("docker", method)
-        if is_nix_install_method(method) or method == "apt":
-            return _refusal(method if method == "apt" else "nix", method)
+        if is_nix_install_method(method):
+            return _refusal("nix", method)
     except Exception as exc:
         logger.debug("Install-method admission check failed: %s", exc)
     return None

@@ -1,14 +1,8 @@
-"""Cached runtime-environment predicates for WSL, containers, and Termux."""
+"""Cached runtime-environment predicates for WSL and containers."""
 
 from __future__ import annotations
 
 import os
-
-
-def is_termux() -> bool:
-    """Return whether this process runs inside Termux."""
-    prefix = os.getenv("PREFIX", "")
-    return bool(os.getenv("TERMUX_VERSION") or "com.termux/files/usr" in prefix)
 
 
 _wsl_detected: bool | None = None

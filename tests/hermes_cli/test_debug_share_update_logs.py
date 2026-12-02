@@ -1,35 +1,28 @@
-"""Regression tests: debug share captures update.log + desktop-update-handoff.log.
+"""Regression tests: debug share captures update.log.
 
 A Desktop-driven update that fails at the Electron rebuild (updater exit 6)
-stores its root cause in exactly two files: ``logs/update.log`` (full
-stdout/stderr mirror of ``hermes update``) and
-``logs/desktop-update-handoff.log`` (hand-off stages incl. the rebuild
-retry). The updater's failure message and the Desktop error box both point
-users at ``hermes debug share``, yet the share captured neither file, so
-update-failure reports arrived with zero root-cause signal (#100874).
+stores its root cause in ``logs/update.log`` (full stdout/stderr mirror of
+``hermes update``). The updater's failure message and the Desktop error box
+both point users at ``hermes debug share``, yet the share did not capture the
+file, so update-failure reports arrived with zero root-cause signal (#100874).
 
 These tests fail against the pre-fix capture set (five logs only).
 """
 
 import pytest
 
-# Lines the writers really produce (main.py _UpdateOutputStream mirror and
-# scripts/desktop-update/windows.ps1 Write-HandoffLog / posix.sh log()).
+# Lines the writer really produces (main.py _UpdateOutputStream mirror).
 UPDATE_LOG_BODY = (
     "=== hermes update started 2026-09-02T03:21:09 ===\n"
     "→ Fetching updates...\n"
     "→ Building desktop packaged app...\n"
     "✗ Desktop GUI build failed\n"
 )
-HANDOFF_LOG_BODY = (
-    "2026-09-02T03:21:08 desktop rebuild exit code: 1\n"
-    "2026-09-02T03:21:08 rebuild!| npm ERR! code ELIFECYCLE\n"
-)
 
 
 @pytest.fixture
 def home_with_update_logs(tmp_path, monkeypatch):
-    """Isolated HERMES_HOME whose logs directory holds the update pair."""
+    """Isolated HERMES_HOME whose logs directory holds update.log."""
     home = tmp_path / "hermes_test_home"
     logs = home / "logs"
     logs.mkdir(parents=True)
@@ -37,7 +30,6 @@ def home_with_update_logs(tmp_path, monkeypatch):
         "2026-09-02 03:21:00 INFO agent.conversation_loop: API call #1\n"
     )
     (logs / "update.log").write_text(UPDATE_LOG_BODY)
-    (logs / "desktop-update-handoff.log").write_text(HANDOFF_LOG_BODY)
     monkeypatch.setenv("HERMES_HOME", str(home))
     return home
 
@@ -55,20 +47,18 @@ def home_without_update_logs(tmp_path, monkeypatch):
 
 
 class TestCaptureDefaultLogSnapshots:
-    """The snapshot collector must include the update/hand-off pair."""
+    """The snapshot collector must include update.log."""
 
-    def test_snapshots_include_update_and_handoff_keys(self, home_with_update_logs):
+    def test_snapshots_include_update_key(self, home_with_update_logs):
         from hermes_cli.debug import _capture_default_log_snapshots
 
         snaps = _capture_default_log_snapshots(100)
 
         assert "update" in snaps
-        assert "handoff" in snaps
         assert "Desktop GUI build failed" in snaps["update"].tail_text
-        assert "ELIFECYCLE" in snaps["handoff"].tail_text
 
     def test_snapshots_read_the_root_home_update_logs_under_a_profile(self, tmp_path, monkeypatch):
-        """``hermes update`` and the hand-off scripts write the ROOT home's logs, whatever profile."""
+        """``hermes update`` writes the ROOT home's logs, whatever profile."""
         from hermes_cli.debug import _capture_default_log_snapshots
 
         root = tmp_path / "root"
@@ -76,13 +66,11 @@ class TestCaptureDefaultLogSnapshots:
         (root / "logs").mkdir(parents=True)
         (profile / "logs").mkdir(parents=True)
         (root / "logs" / "update.log").write_text(UPDATE_LOG_BODY)
-        (root / "logs" / "desktop-update-handoff.log").write_text(HANDOFF_LOG_BODY)
         monkeypatch.setenv("HERMES_HOME", str(profile))
 
         snaps = _capture_default_log_snapshots(100)
 
         assert "Desktop GUI build failed" in snaps["update"].tail_text
-        assert "ELIFECYCLE" in snaps["handoff"].tail_text
 
     def test_missing_files_report_absence_without_raising(
         self, home_without_update_logs
@@ -94,23 +82,19 @@ class TestCaptureDefaultLogSnapshots:
 
         # Keys exist; the snapshots describe the missing files honestly.
         assert "update" in snaps
-        assert "handoff" in snaps
         assert "not found" in snaps["update"].tail_text
-        assert "not found" in snaps["handoff"].tail_text
 
 
 class TestCollectDebugReport:
     """The summary report (what users paste) shows the update tails."""
 
-    def test_report_contains_update_and_handoff_sections(self, home_with_update_logs):
+    def test_report_contains_update_section(self, home_with_update_logs):
         from hermes_cli.debug import collect_debug_report
 
         report = collect_debug_report(log_lines=50, dump_text="dump")
 
         assert "--- update.log" in report
         assert "Desktop GUI build failed" in report
-        assert "--- desktop-update-handoff.log" in report
-        assert "ELIFECYCLE" in report
 
     def test_report_omits_update_sections_when_logs_absent(
         self, home_without_update_logs
@@ -123,7 +107,6 @@ class TestCollectDebugReport:
         # (snapshot present), never a KeyError. The classic five remain.
         assert "--- agent.log" in report
         assert "--- update.log" in report
-        assert "--- desktop-update-handoff.log" in report
 
     def test_report_tolerates_a_hand_built_snapshots_dict(self, home_with_update_logs):
         """Gateway /debug and older callers pass dicts without the new keys.
@@ -155,8 +138,6 @@ class TestCollectShareBundle:
         assert "update.log" in bundle
         assert "Desktop GUI build failed" in bundle["update.log"]
         assert "--- full update.log ---" in bundle["update.log"]
-        assert "desktop-update-handoff.log" in bundle
-        assert "ELIFECYCLE" in bundle["desktop-update-handoff.log"]
 
     def test_bundle_omits_update_keys_when_files_absent(
         self, home_without_update_logs
@@ -166,13 +147,12 @@ class TestCollectShareBundle:
         bundle = collect_share_bundle(log_lines=50, redact=False)
 
         assert "update.log" not in bundle
-        assert "desktop-update-handoff.log" not in bundle
         # The classic five keep uploading.
         assert "agent.log" in bundle
 
 
 class TestFullLogUploadLabels:
-    """build_debug_share uploads every bundle log — including the new pair."""
+    """build_debug_share uploads every bundle log — including update.log."""
 
     def test_upload_label_list_includes_update_logs(self):
         """The paste-upload loop must not silently skip the new labels.
@@ -186,7 +166,6 @@ class TestFullLogUploadLabels:
 
         source = inspect.getsource(debug.build_debug_share)
         assert '"update.log"' in source
-        assert '"desktop-update-handoff.log"' in source
 
     def test_local_print_label_list_includes_update_logs(self):
         """run_debug_share --local prints bundle logs by the same contract."""
@@ -196,17 +175,15 @@ class TestFullLogUploadLabels:
 
         source = inspect.getsource(debug.run_debug_share)
         assert '"FULL update.log"' in source
-        assert '"FULL desktop-update-handoff.log"' in source
 
 
 class TestLogsRegistry:
     """LOG_FILES gains readable keys for files `hermes logs list` already shows."""
 
-    def test_update_and_handoff_keys_resolve_real_filenames(self):
+    def test_update_key_resolves_the_real_filename(self):
         from hermes_cli.logs import LOG_FILES
 
         assert LOG_FILES.get("update") == "update.log"
-        assert LOG_FILES.get("handoff") == "desktop-update-handoff.log"
 
     def test_tail_log_reads_update_log_from_hermes_home(self, home_with_update_logs):
         """End-to-end: `hermes logs update` resolves and prints the file."""
@@ -226,4 +203,3 @@ class TestLogsRegistry:
         # The available-log hint teaches the new keys.
         hint = capsys.readouterr().out
         assert "update" in hint
-        assert "handoff" in hint

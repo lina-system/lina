@@ -20,8 +20,8 @@ def homes(tmp_path, monkeypatch):
     """Temp home/checkout/userData; every step that reaches outside tmp_path is stubbed.
 
     The full wipe otherwise boots out real launchd jobs, rmtrees real
-    ~/Library/Caches dirs and /Applications/Hermes.app, and (on Windows) edits
-    the registry — so stub those helpers and refuse any stray rmtree or
+    ~/Library/Caches dirs and /Applications/Hermes.app — so stub those
+    helpers and refuse any stray rmtree or
     subprocess instead of silently touching the developer's machine. Refusals
     are recorded in ``violations`` because the uninstall steps catch and log
     exceptions, so a raised AssertionError alone would leave the test green.
@@ -34,7 +34,6 @@ def homes(tmp_path, monkeypatch):
     userdata.mkdir()
     (userdata / "connections.json").write_text("{}", encoding="utf-8")
 
-    monkeypatch.setattr(uninstall, "_is_windows", lambda: False)
     monkeypatch.setattr(uninstall, "uninstall_gateway_service", lambda: True)
     for name in ("remove_path_from_shell_configs", "remove_wrapper_script",
                  "remove_node_symlinks", "remove_legacy_runtime_trees",

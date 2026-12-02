@@ -92,10 +92,7 @@ runs:
         _PM_PACKAGES: ${{ inputs.packages }}
       run: |
         set -euo pipefail
-        # Windows provides python, not necessarily python3. The host resolver
-        # in PM still selects ARM64 when this bootstrap Python runs under x64.
-        if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
-        "$bootstrap" -S "$_PM_ACTION/../../../scripts/ci/setup_toolchain.py" prepare \
+        python3 -S "$_PM_ACTION/../../../scripts/ci/setup_toolchain.py" prepare \
           --toolchain "$_PM_TOOLCHAIN" --extras "$_PM_EXTRAS" --packages "$_PM_PACKAGES" --home "$RUNNER_TEMP/setup-pm"
 
     # The key covers the PM code and this action, not only the lock: a
@@ -216,5 +213,4 @@ runs:
         _PM_CACHE_INPUTS: ${{ toJSON(inputs) }}
         _PM_CACHE_STEPS: ${{ toJSON(steps) }}
       run: |
-        if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
-        "$bootstrap" -S "$_PM_ACTION/../../../scripts/ci/pm_cache_log.py"
+        python3 -S "$_PM_ACTION/../../../scripts/ci/pm_cache_log.py"
