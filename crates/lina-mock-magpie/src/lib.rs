@@ -1,6 +1,7 @@
-//! A mock magpie on a local port: it plays one scripted reply per request, in order, and records
-//! every request for the test to read. Each connection carries one request, so a client that
-//! restarts or goes away mid-request does not disturb the next one.
+//! A mock magpie on a local port: it plays one reply per request, the next scripted one or what a
+//! function answers to it, and records every request for the test to read. Each connection
+//! carries one request, so a client that restarts or goes away mid-request does not disturb the
+//! next one.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -28,6 +29,9 @@ pub enum Reply {
     /// gate's sender, then the reply ends as `Stream` with no usage does. The mock answers no other
     /// request while it waits.
     Gated(Vec<String>, Receiver<()>),
+    /// Each chunk streamed as its own delta with this pause after it, then the reply ends as
+    /// `Stream` with no usage does. The mock answers no other request while it streams.
+    Slow(Vec<String>, Duration),
     /// Each call `(id, name, arguments)` streamed as chat-completions `tool_calls` deltas: its id
     /// and name, then its arguments in two fragments; then a `tool_calls` finish and `[DONE]`.
     Calls(Vec<(String, String, Value)>),
@@ -53,6 +57,19 @@ pub struct Magpie {
 
 impl Magpie {
     pub fn start(replies: Vec<Reply>) -> Self {
+        let mut replies = VecDeque::from(replies);
+        Self::answering(move |_| {
+            replies.pop_front().unwrap_or_else(|| {
+                Reply::Status(
+                    500,
+                    r#"{"error":{"message":"no scripted reply left"}}"#.into(),
+                )
+            })
+        })
+    }
+
+    /// A mock whose reply to each request is what `answer` says to it.
+    pub fn answering(mut answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -60,20 +77,14 @@ impl Magpie {
         let written = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&written);
         std::thread::spawn(move || {
-            let mut replies = VecDeque::from(replies);
             let mut held = Vec::new();
             for socket in listener.incoming() {
                 // A client that went away before its request was read uses no reply.
                 let Ok((socket, request)) = socket.and_then(read_request) else {
                     continue;
                 };
-                recorded.lock().unwrap().push(request);
-                let reply = replies.pop_front().unwrap_or_else(|| {
-                    Reply::Status(
-                        500,
-                        r#"{"error":{"message":"no scripted reply left"}}"#.into(),
-                    )
-                });
+                recorded.lock().unwrap().push(request.clone());
+                let reply = answer(&request);
                 // A client that went away mid-reply must not stop the next one.
                 if let Ok(open) = write_reply(socket, reply) {
                     held.extend(open);
@@ -173,6 +184,25 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             }
             // A dropped sender opens the gate too.
             let _ = gate.recv();
+            for part in end {
+                socket.write_all(part.as_bytes())?;
+                socket.flush()?;
+            }
+            return Ok(None);
+        }
+        Reply::Slow(chunks, pause) => {
+            // No length, so the body ends when the socket is dropped after `[DONE]`.
+            write!(
+                socket,
+                "HTTP/1.1 200 Mock\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            )?;
+            let parts = stream(text(&chunks, None));
+            let (deltas, end) = parts.split_at(chunks.len());
+            for part in deltas {
+                socket.write_all(part.as_bytes())?;
+                socket.flush()?;
+                std::thread::sleep(pause);
+            }
             for part in end {
                 socket.write_all(part.as_bytes())?;
                 socket.flush()?;
