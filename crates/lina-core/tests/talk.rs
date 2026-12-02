@@ -2084,15 +2084,9 @@ async fn a_stop_ends_the_turn_while_its_results_wait_to_be_stored() {
 
     stopped_within(&core, &database).await;
 
-    // The insert still waits on the lock; it ends, and the trigger goes.
+    // The stop cancelled the insert that waited on the lock, with its connection; the trigger goes.
     owner
-        .batch_execute(
-            "SELECT pg_terminate_backend(pid) FROM pg_locks
-                WHERE locktype = 'advisory' AND NOT granted
-                    AND database = (SELECT oid FROM pg_database WHERE datname = current_database());
-            DROP TRIGGER hold ON memory.messages;
-            SELECT pg_advisory_unlock(1089);",
-        )
+        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
         .await
         .unwrap();
     let second = post(&core, "alpha", "Second.").await;
@@ -2103,6 +2097,70 @@ async fn a_stop_ends_the_turn_while_its_results_wait_to_be_stored() {
         ["assistant.completed", "run.completed", "done"]
     );
     let (_, messages) = stored(&database).await;
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1].body["messages"].as_array().unwrap()[1..],
+        [
+            json!({"role": "user", "content": messages[0].1}),
+            second[1].data["user_message"].clone(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
+    let database = support::database("talk_stop_answering");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["A first answer.".into()], None),
+        Reply::Stream(vec!["A second answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    // The insert of the final answer waits on an advisory lock this test holds, the turn already marked complete in the
+    // same transaction.
+    let owner = owner(&database).await;
+    hold(&owner, "NEW.role = 'assistant'").await;
+    let mut first = send(&core, "alpha", "First.").await;
+    held(&owner).await;
+
+    stopped_within(&core, &database).await;
+
+    // The lock is still held, and the stream ends all the same.
+    let mut body = String::new();
+    tokio::time::timeout(STOPPED_WITHIN, read(&mut first, &mut body, None))
+        .await
+        .expect("the stream did not end within STOPPED_WITHIN");
+    let first = frames(&body);
+    assert_eq!(
+        events(&first),
+        [
+            "talk.started",
+            "run.started",
+            "message.started",
+            "assistant.delta",
+            "run.cancelled",
+            "done"
+        ]
+    );
+    assert_eq!(
+        data(&first, "run.cancelled")[0]["message_id"],
+        first[0].data["message_id"]
+    );
+    owner
+        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
+        .await
+        .unwrap();
+    let second = post(&core, "alpha", "Second.").await;
+
+    assert_eq!(
+        data(&second, "assistant.completed")[0]["content"],
+        "A second answer."
+    );
+    let (turns, messages) = stored(&database).await;
+    assert_eq!(turns, ["interrupted", "complete"]);
+    let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
+    assert_eq!(roles, ["user", "user", "assistant"]);
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
     assert_eq!(
