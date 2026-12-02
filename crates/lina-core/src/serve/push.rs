@@ -181,6 +181,7 @@ async fn subscribe(
         Some(_) => return Err(invalid_subscription("expirationTime is not a time")),
     };
     let (id, created) = app
+        .services
         .store
         .shared(async |transaction| {
             work::push_subscribe(transaction, &request.endpoint, &p256dh, &auth, expires).await
@@ -197,6 +198,7 @@ async fn unsubscribe(
     let request: RemoveRequest =
         parse(body).ok_or_else(|| invalid_subscription(r#"the body is {"endpoint": text}"#))?;
     let removed = app
+        .services
         .store
         .shared(async |transaction| work::push_unsubscribe(transaction, &request.endpoint).await)
         .await

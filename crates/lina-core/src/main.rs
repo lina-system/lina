@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, iter};
 
+use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
 use lina_core::serve::{Core, Owner};
@@ -21,11 +22,12 @@ const USAGE: &str = "usage: lina-core migrate
                                [--workdir <absolute path>]
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
-       lina-core serve --listen <addr> [--owner-agents <a,b>] [--owner-devices <a,b>]
+       lina-core serve --listen <addr> [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
                        [--owner-login <login>] [--tailscale <command>] [--ticket-life <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
+const DEFAULT_LEASE: Duration = Duration::from_secs(90);
 const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
@@ -73,6 +75,7 @@ fn required(name: &'static str) -> Result<String, Error> {
 
 /// The flags of `lina-core serve`, in name order: a new flag has its own place here and in [`serve_flags`].
 struct ServeFlags<'a> {
+    lease: Duration,
     listen: &'a str,
     owner: Owner,
     ticket_life: Duration,
@@ -87,6 +90,7 @@ fn names(list: &str) -> Vec<String> {
 }
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
+    let mut lease = DEFAULT_LEASE;
     let mut listen = None;
     let mut owner = Owner {
         agents: Vec::new(),
@@ -100,6 +104,14 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             return Err(Error::Usage);
         };
         match flag {
+            "--lease" => {
+                lease = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|seconds| *seconds > 0.0)
+                    .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                    .ok_or(Error::Usage)?;
+            }
             "--listen" => listen = Some(value),
             "--owner-agents" => owner.agents = names(value),
             "--owner-devices" => owner.devices = names(value),
@@ -113,6 +125,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         }
     }
     Ok(ServeFlags {
+        lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
         ticket_life,
@@ -133,12 +146,15 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         .ok_or(Error::Unset("LINA_HOME"))?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
+    let servers = Servers::start(&home).await;
     let listener = TcpListener::bind(flags.listen).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);
     let core = Core {
         home,
+        lease: flags.lease,
         model,
         owner: flags.owner,
+        servers,
         store,
         ticket_life: flags.ticket_life,
         token,

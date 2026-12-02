@@ -44,6 +44,9 @@ const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
     WHERE machine_id = $1 AND removed_at IS NULL";
 
+const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
+    WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
+
 /// What the owner asks of a machine.
 #[derive(Clone, Copy, Debug)]
 pub enum Ask<'a> {
@@ -129,6 +132,15 @@ pub async fn machine_remove(
     }
     event(transaction, Kind::Machine, machine.0).await?;
     Ok(true)
+}
+
+/// The joined machine that holds `token`; a removed machine's token was cleared, so it matches none.
+pub async fn machine_by_token(
+    transaction: &Transaction<'_>,
+    token: &str,
+) -> Result<Option<MachineId>, StoreError> {
+    let row = transaction.query_opt(BY_TOKEN, &[&token]).await?;
+    Ok(row.map(|row| MachineId(row.get(0))))
 }
 
 /// Records what the owner asked of the machine named `name`.

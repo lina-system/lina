@@ -11,6 +11,7 @@ mod magpie;
 mod push;
 mod questions;
 mod reports;
+mod runner;
 mod settings;
 mod talk;
 mod view;
@@ -33,9 +34,10 @@ use tokio::sync::{Mutex, broadcast};
 use url::form_urlencoded;
 
 use crate::ask::Questions;
+use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
-use crate::turn;
+use crate::turn::{self, Services};
 
 pub use gate::Owner;
 
@@ -44,9 +46,13 @@ pub use gate::Owner;
 pub struct Core {
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
+    /// How long a runner's claim holds its run without a poll.
+    pub lease: Duration,
     pub model: Magpie,
     /// Who may write through the app.
     pub owner: Owner,
+    /// The MCP servers started before the core listened; every turn offers their tools.
+    pub servers: Servers,
     pub store: Store,
     /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
@@ -54,17 +60,14 @@ pub struct Core {
 }
 
 struct App {
-    home: PathBuf,
-    model: Magpie,
+    lease: Duration,
     owner: Owner,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
-    /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
-    questions: Questions,
+    services: Services,
     /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
     /// it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
-    store: Store,
     /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
     tickets: events::Tickets,
     token: String,
@@ -124,13 +127,17 @@ impl IntoResponse for Refusal {
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let vapid = push::Vapid::from_env();
     let app = Arc::new(App {
-        home: core.home,
-        model: core.model,
+        lease: core.lease,
         owner: core.owner,
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
-        questions: Questions::default(),
+        services: Services {
+            home: core.home,
+            model: core.model,
+            questions: Questions::default(),
+            servers: core.servers,
+            store: core.store,
+        },
         stops: broadcast::Sender::new(talk::STOPS),
-        store: core.store,
         tickets: events::Tickets::new(core.ticket_life),
         token: core.token,
         waiting: Mutex::default(),
@@ -154,10 +161,13 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         ));
     let router = Router::new()
         .nest("/api/lina", api)
+        // Beside the layer above: a work machine holds its machine token, not the app's.
+        .nest("/api/lina/runner", runner::routes())
         .with_state(Arc::clone(&app));
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
+    tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(talk::schedules(app));
     // The gate judges the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();

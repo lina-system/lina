@@ -107,7 +107,8 @@ fn revision(revision: &SettingsRevision) -> Value {
 }
 
 async fn newest(app: &App) -> Result<SettingsRevision, Refusal> {
-    app.store
+    app.services
+        .store
         .shared(async |transaction| work::settings_revision(transaction, None).await)
         .await
         .map_err(Refusal::store)?
@@ -178,6 +179,7 @@ async fn write(
 ) -> Result<Response, Refusal> {
     let by = device.by();
     let written = app
+        .services
         .store
         .shared(async |transaction| work::settings_write(transaction, expect, edit, &by).await)
         .await
@@ -206,6 +208,7 @@ async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, R
         },
     };
     let revisions = app
+        .services
         .store
         .shared(async |transaction| work::settings_history(transaction, limit).await)
         .await
@@ -225,6 +228,7 @@ fn revision_number(text: &str) -> Option<i32> {
 async fn one(State(app): State<Arc<App>>, Path(rev): Path<String>) -> Result<Json<Value>, Refusal> {
     let number = revision_number(&rev).ok_or_else(unknown_revision)?;
     let found = app
+        .services
         .store
         .shared(async |transaction| work::settings_revision(transaction, Some(number)).await)
         .await
