@@ -12,17 +12,10 @@ from __future__ import annotations
 
 import json
 import sys
-import threading
-import time
 
 import pytest
-from fastapi.testclient import TestClient
 
-from hermes_cli.web_server import _SESSION_TOKEN, app
-from tests.waiting import wait_until
 
-client = TestClient(app)
-HEADERS = {"X-Hermes-Session-Token": _SESSION_TOKEN}
 NAME = "acme-device"
 
 _PLUGIN_SOURCE = '''
@@ -102,79 +95,6 @@ def acme(tmp_path, monkeypatch):
             _pkg._ALIASES.pop(alias, None)
     _pkg._PROVIDER_LIST_CACHE = None
     _rediscover()
-
-
-def _cards(profile: str | None = None) -> dict[str, dict]:
-    url = "/api/providers/oauth" + (f"?profile={profile}" if profile else "")
-    resp = client.get(url, headers=HEADERS)
-    assert resp.status_code == 200, resp.text
-    return {p["id"]: p for p in resp.json()["providers"]}
-
-
-def _wait(session_id: str, profile: str) -> dict:
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        body = client.get(f"/api/providers/oauth/{NAME}/poll/{session_id}?profile={profile}&wait=2",
-                          headers=HEADERS).json()
-        if body["status"] != "pending":
-            return body
-    raise AssertionError("device login never settled")
-
-
-def test_profile_device_login_lists_starts_and_saves_in_the_owning_profile(acme):
-    coder, events = acme
-    card = _cards("coder")[NAME]
-    assert {k: card[k] for k in ("name", "flow", "docs_url")} == {
-        "name": "Acme Account", "flow": "device_code", "docs_url": "https://acme.example/docs"}
-
-    start = client.post(f"/api/providers/oauth/{NAME}/start?profile=coder", headers=HEADERS)
-    assert start.status_code == 200, start.text
-    body = start.json()
-    assert {k: body[k] for k in ("flow", "user_code", "verification_url", "expires_in", "poll_interval")} == {
-        "flow": "device_code", "user_code": "ACME-1234", "verification_url": "https://acme.example/device",
-        "expires_in": 60, "poll_interval": 1}
-
-    assert _wait(body["session_id"], "coder")["status"] == "approved"
-    saves = [e for e in events() if e["event"] == "save"]
-    assert saves == [{"event": "save", "home": str(coder), "credential": "acme-secret"}]
-    assert [e["polls"] for e in events() if e["event"] == "poll"] == [1, 2]
-
-
-def test_profile_device_login_polls_in_the_owning_profile(acme):
-    """The background poller binds the session's ``?profile=`` home around every poll, so a hook that
-    reads config (or a hosted profile picking its plugin host) sees coder's home, not the launch one."""
-    coder, events = acme
-    body = client.post(f"/api/providers/oauth/{NAME}/start?profile=coder", headers=HEADERS).json()
-    assert _wait(body["session_id"], "coder")["status"] == "approved"
-    assert [e["home"] for e in events() if e["event"] == "poll"] == [str(coder), str(coder)]
-
-
-def test_profile_device_login_cancel_before_approval_never_saves(acme, monkeypatch):
-    _coder, events = acme
-    monkeypatch.setenv("ACME_APPROVE_AT", "1")   # the very first poll would approve and save
-    body = client.post(f"/api/providers/oauth/{NAME}/start?profile=coder", headers=HEADERS).json()
-    resp = client.delete(f"/api/providers/oauth/sessions/{body['session_id']}?profile=coder", headers=HEADERS)
-    assert resp.json()["ok"] is True
-    poller = f"oauth-poll-{body['session_id'][:6]}"
-    wait_until(lambda: not any(t.name == poller for t in threading.enumerate()), timeout=10, what="poller exit")
-    assert [e["event"] for e in events()] == ["start"]   # cancelled inside the first wait: no poll, no save
-
-
-def test_profile_device_login_denied_ends_the_session_with_the_profile_message(acme, monkeypatch):
-    _coder, events = acme
-    monkeypatch.setenv("ACME_APPROVE_AT", "1")
-    monkeypatch.setenv("ACME_DENY", "1")
-    body = client.post(f"/api/providers/oauth/{NAME}/start?profile=coder", headers=HEADERS).json()
-    result = _wait(body["session_id"], "coder")
-    assert (result["status"], result["error_message"]) == ("denied", "nope")
-    assert not [e for e in events() if e["event"] == "save"]
-
-
-def test_provider_without_device_login_cannot_start_one(acme):
-    # A built-in external card is still refused; an unknown id is still unknown.
-    resp = client.post("/api/providers/oauth/qwen-oauth/start", headers=HEADERS)
-    assert resp.status_code == 400 and "external CLI" in resp.json()["detail"]
-    assert client.post("/api/providers/oauth/no-such-provider/start", headers=HEADERS).status_code == 400
 
 
 def test_hermes_model_dispatch_and_effort_picker_consult_the_profile(acme, monkeypatch):

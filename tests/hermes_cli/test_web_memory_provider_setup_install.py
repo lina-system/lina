@@ -8,10 +8,8 @@ import sys
 
 import pytest
 
-from hermes_cli.web_routers import memory_providers as mp
 
-
-@pytest.mark.parametrize("surface", ["dashboard", "cli"])
+@pytest.mark.parametrize("surface", ["cli"])
 @pytest.mark.parametrize("declaration", ["pyproject", "python_dependencies", "pip_dependencies"])
 def test_setup_admits_real_provider_union_and_keeps_selection_on_failure(tmp_path, monkeypatch, surface, declaration):
     import pm
@@ -63,8 +61,6 @@ def test_setup_admits_real_provider_union_and_keeps_selection_on_failure(tmp_pat
     import provider_dep
     assert provider_dep.VALUE == "ambient, not admitted"
     def prepare():
-        if surface == "dashboard":
-            return mp._install_memory_provider_python_dependencies("candidate")
         memory_setup._install_dependencies("candidate")
     pm.lock_project(core, explicit=True, offline=True)
     pm.sync_venv(explicit=True)
@@ -76,19 +72,13 @@ def test_setup_admits_real_provider_union_and_keeps_selection_on_failure(tmp_pat
     assert info["dependencies_installed"] is False
     assert set(home.rglob("*")) == before_listing, "listing must not prepare dependencies"
 
-    if surface == "dashboard":
-        failed = prepare()
-        assert failed[0]["status"] == "failed", failed
-    else:
-        with pytest.raises(pm.InstallError):
-            prepare()
+    with pytest.raises(pm.InstallError):
+        prepare()
     assert selected_venv(core) == original
     assert config.read_bytes() == original_config
 
     declare(["provider_dep==1.0"])
-    success = prepare()
-    if surface == "dashboard":
-        assert success[0]["status"] == "restart_required", success
+    prepare()
     python = venv_python(selected_venv(core))
     result = subprocess.run([str(python), "-I", "-c", "import existing_dep, provider_dep; print('both')"],
                             check=True, capture_output=True, text=True, timeout=30)
@@ -103,41 +93,6 @@ def test_setup_admits_real_provider_union_and_keeps_selection_on_failure(tmp_pat
     assert _memory_provider_setup_info("candidate")["dependencies_installed"] is False
     assert selected_venv(core) == selected
 
-
-@pytest.mark.parametrize("python_failure", [False, True])
-def test_setup_reports_restart_and_preserves_external_steps(tmp_path, monkeypatch, python_failure):
-    import shlex
-
-    provider = tmp_path / "provider"
-    provider.mkdir()
-    (provider / "plugin.yaml").write_text(json.dumps({
-        "name": "provider", "extra": "mem0", "external_dependencies": [
-            {"name": "external-sidecar", "check": f'{shlex.quote(sys.executable)} -c "pass"'},
-        ],
-    }))
-    monkeypatch.setattr("plugins.memory.find_provider_dir", lambda name: provider)
-    monkeypatch.setattr(mp, "_load_memory_provider", lambda name: None)
-    monkeypatch.setattr(mp, "_discover_memory_provider_statuses", list)
-    # The resolver seam is isolated; real union behavior is exercised above.
-    def sync(*args, **kwargs):
-        if python_failure:
-            raise RuntimeError("Python preparation refused")
-    monkeypatch.setattr("pm.sync_venv", sync)
-    # A sync selects a new generation the running interpreter has not activated.
-    monkeypatch.setattr("pm.environments.selected_venv", lambda root: tmp_path / "next-generation")
-    result = mp._install_memory_provider_setup("provider")
-    assert result["ok"] is not python_failure
-    assert result["results"][0]["status"] == ("failed" if python_failure else "restart_required")
-    assert result["results"][1]["name"] == "external-sidecar"
-    assert result["results"][1]["status"] == "already_installed"
-    assert all(row["status"] != "no_declared_steps" for row in result["results"])
-
-
-def test_malformed_candidate_manifest_is_not_a_successful_noop(tmp_path, monkeypatch):
-    (tmp_path / "plugin.yaml").write_text('name: [unterminated\n')
-    monkeypatch.setattr("plugins.memory.find_provider_dir", lambda name: tmp_path)
-    [row] = mp._install_memory_provider_python_dependencies("broken")
-    assert row["status"] == "failed"
 
 @pytest.mark.parametrize("manifest_lists", [False, True])
 def test_setup_lists_the_requirements_pm_would_install(tmp_path, monkeypatch, manifest_lists):

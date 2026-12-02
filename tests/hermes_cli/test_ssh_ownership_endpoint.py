@@ -2,56 +2,8 @@ import os
 import types
 
 import pytest
-from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
-
-
-def test_ssh_ownership_endpoint_requires_token_and_returns_exact_nonce(monkeypatch):
-    token = "t" * 64
-    nonce = "0123456789abcdef"
-    monkeypatch.setattr(web_server, "_SESSION_TOKEN", token)
-    monkeypatch.setattr(web_server, "_SSH_OWNER_NONCE", nonce)
-    web_server.app.state.auth_required = False
-    client = TestClient(web_server.app)
-
-    assert client.get("/api/ssh/ownership").status_code == 401
-    response = client.get(
-        "/api/ssh/ownership",
-        headers={"X-Hermes-Session-Token": token},
-    )
-    assert response.status_code == 200
-    assert response.json() == {
-        "ok": True,
-        "sshOwnerNonce": nonce,
-        "protocolVersion": 1,
-        "runtimeIntact": True,
-    }
-
-
-def test_ssh_ownership_reports_replaced_runtime(tmp_path, monkeypatch):
-    token = "t" * 64
-    monkeypatch.setattr(web_server, "_SESSION_TOKEN", token)
-    monkeypatch.setattr(web_server, "_SSH_OWNER_NONCE", "0123456789abcdef")
-    monkeypatch.setattr(web_server, "_SSH_RUNTIME_MARKER", None)
-    # A REAL purelib file whose recorded inode deliberately mismatches what
-    # os.stat now reports — never patch os.stat globally here: web_server.os
-    # is the os module itself, and swapping its stat() poisons every other
-    # thread in this worker process (daemon threads from earlier tests crash
-    # in their excepthooks → nondeterministic teardown errors across the
-    # whole suite, the Aug 2026 CI flake).
-    purelib = tmp_path / "site-packages"
-    purelib.mkdir()
-    st = purelib.stat()
-    monkeypatch.setattr(
-        web_server, "_SSH_RUNTIME_PURELIB", (str(purelib), st.st_dev, st.st_ino + 1)
-    )
-    client = TestClient(web_server.app)
-
-    response = client.get("/api/ssh/ownership", headers={"X-Hermes-Session-Token": token})
-
-    assert response.status_code == 200
-    assert response.json()["runtimeIntact"] is False
 
 
 def test_ssh_runtime_marker_detects_recreated_venv_even_with_reused_inode(
@@ -145,17 +97,3 @@ def test_ssh_runtime_readonly_purelib_falls_back_to_stat(tmp_path, monkeypatch):
             web_server._apply_ssh_owner_nonce(None)
     finally:
         purelib.chmod(0o755)  # let tmp_path cleanup succeed
-
-
-def test_ssh_ownership_endpoint_is_absent_without_owner_nonce(monkeypatch):
-    token = "t" * 64
-    monkeypatch.setattr(web_server, "_SESSION_TOKEN", token)
-    monkeypatch.setattr(web_server, "_SSH_OWNER_NONCE", None)
-    web_server.app.state.auth_required = False
-    client = TestClient(web_server.app)
-
-    response = client.get(
-        "/api/ssh/ownership",
-        headers={"X-Hermes-Session-Token": token},
-    )
-    assert response.status_code == 404

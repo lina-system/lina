@@ -14,9 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-import uuid
 
-import httpx
 import pytest
 from websockets.asyncio.client import connect
 
@@ -74,28 +72,6 @@ def test_per_profile_grants_edit_old_local_rows_of_their_own_profile(tmp_path):
             def ticket(profile, purpose='native-http'):
                 return control(home, 'session-ticket', {'profile_id': homes[profile], 'purpose': purpose,
                                                        'instance_id': descriptor['instance_id']})['ticket']
-
-            def grant(profile):
-                return {'X-Hermes-Gateway-Ticket': ticket(profile)}
-
-            with httpx.Client(base_url=descriptor['api_origin'], trust_env=False, timeout=30) as client:
-                def pin(sid, profile, minted_for):
-                    snap = client.get(f'/api/sessions/{sid}/mutation-snapshot', params={'profile': profile},
-                                      headers=grant(minted_for))
-                    if snap.status_code != 200:
-                        return snap.status_code
-                    return client.patch(f'/api/sessions/{sid}', headers=grant(minted_for), json={
-                        'profile': profile, 'pinned': True, 'request_id': uuid.uuid4().hex,
-                        'expected_revision': snap.json()['runtime_revision']}).status_code
-
-                # Each old local row, in each profile, through a grant for that profile (403 before).
-                for sid, profile in (('old-desktop-root', 'default'), ('old-tui-root', 'default'),
-                                     ('old-desktop-beta', 'beta'), ('old-oneshot-beta', 'beta'),
-                                     ('old-desktop-nous', 'beta')):
-                    assert pin(sid, profile, profile) == 200, (sid, profile)
-                # The grant still reaches only its own profile, and a foreign identity stays refused.
-                assert pin('old-desktop-beta', 'beta', 'default') == 403
-                assert pin('old-desktop-foreign', 'beta', 'beta') == 403
 
             async def stored_picker():
                 async with connect(descriptor['api_origin'].replace('http:', 'ws:') + '/api/ws', subprotocols=[

@@ -21,7 +21,6 @@ import hashlib
 import base64
 import html
 import re
-import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -33,7 +32,6 @@ from hermes_cli.dashboard_auth import (
     register_provider,
 )
 from hermes_cli.dashboard_auth import native_flow
-from hermes_cli.dashboard_auth.base import Session
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 
 
@@ -99,26 +97,6 @@ def _reset_broker():
     web_server.app.state.auth_required = prev_required
     web_server.app.state.bound_host = prev_host
     web_server.app.state.bound_port = prev_port
-
-
-def _stub_session(exp_offset: int = 3600) -> Session:
-    now = int(time.time())
-    return Session(
-        user_id="u1",
-        email="u1@example.test",
-        display_name="U One",
-        org_id="org1",
-        provider="stub",
-        expires_at=now + exp_offset,
-        access_token="at-opaque",
-        refresh_token="rt-opaque",
-    )
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -372,44 +350,6 @@ def test_bearer_authenticates_gated_route_without_cookie(gated_client):
     assert r.json()["user_id"] == "stub-user-1"
 
 
-def test_a_native_bearer_reads_the_full_webapp_status(gated_client, monkeypatch):
-    """The Webapp trims a signed-out ``/api/status``; a Desktop's redeemed bearer is signed in."""
-    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
-    monkeypatch.setattr(web_server.app.state, "listener_public_url", "", raising=False)
-    verifier, challenge = _make_pkce()
-    code, _state = _walk_native_login(
-        gated_client, redirect_uri="http://127.0.0.1:53999/cb", challenge=challenge)
-    at = gated_client.post(
-        "/auth/native/token", json={"code": code, "code_verifier": verifier}).json()["access_token"]
-    gated_client.cookies.clear()
-
-    assert "install_id" not in gated_client.get("/api/status").json()
-    full = gated_client.get("/api/status", headers={"Authorization": f"Bearer {at}"}).json()
-    assert full["install_id"] and "profiles" in full
-
-
-
-
-# ---------------------------------------------------------------------------
-# Capability advertisement on /api/status
-# ---------------------------------------------------------------------------
-
-
-
-
-def test_status_loopback_mode_has_no_auth_flows():
-    clear_providers()
-    prev_required = getattr(web_server.app.state, "auth_required", None)
-    web_server.app.state.auth_required = False
-    try:
-        client = TestClient(web_server.app, base_url="http://127.0.0.1:8080")
-        body = client.get("/api/status").json()
-        assert body["auth_required"] is False
-        assert body["auth_flows"] == []
-    finally:
-        web_server.app.state.auth_required = prev_required
-
-
 # ---------------------------------------------------------------------------
 # Native flow for password providers (system-browser autofill path)
 # ---------------------------------------------------------------------------
@@ -448,15 +388,6 @@ def pw_gated_client():
     web_server.app.state.bound_host = prev_host
     web_server.app.state.bound_port = prev_port
     web_server.app.state.auth_required = prev_required
-
-
-def test_status_advertises_native_pkce_for_password_only_gateway(
-    pw_gated_client,
-):
-    body = pw_gated_client.get("/api/status").json()
-    assert body["auth_required"] is True
-    assert "cookie" in body["auth_flows"]
-    assert "native_pkce" in body["auth_flows"]
 
 
 def test_native_authorize_password_provider_redirects_to_login(
@@ -726,7 +657,7 @@ def test_password_login_without_broker_still_mints_cookies(pw_gated_client):
         json={"provider": "testpw", "username": "admin", "password": "hunter2"},
     )
     assert r.status_code == 200, r.text
-    assert r.json()["next"] == "/"
+    assert r.json()["next"] == "/app/"
     set_cookie = r.headers.get("set-cookie", "")
     assert "hermes_session_at" in set_cookie
 

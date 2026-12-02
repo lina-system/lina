@@ -1594,9 +1594,8 @@ def _cron_tick_profile_homes(config: object) -> list[tuple[str, Path]]:
 def _cron_profile_gate(name: str, home: Path) -> bool:
     """Tick ``home`` this cycle unless ANOTHER gateway process owns it.
 
-    Same stand-down the serve/Desktop ticker applies (``hermes_cli/web_server.py``): a host that
-    has not finished converging onto the one host gateway (``hermes gateway migrate --multiplex``)
-    may still run profile B's own gateway, and without this both it and this process race B's
+    A host that has not finished converging onto the one host gateway
+    (``hermes gateway migrate --multiplex``) may still run profile B's own gateway, and without this both it and this process race B's
     ``cron/.tick.lock``. The lock stops a simultaneous double-run but not the race: when this
     process wins, B's delivery leaves through ``SharedRouteAdapters``/fail-closed instead of B's
     live adapters.

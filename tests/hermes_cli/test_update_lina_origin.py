@@ -2,7 +2,7 @@
 
 The pre-pull checkout phase must not prompt to add NousResearch/hermes-agent,
 add it as ``upstream``, or fetch it — including when a maintainer already
-added that remote (docs/forking.md). ``hermes update --check`` compares
+added that remote. ``hermes update --check`` compares
 origin, not that remote.
 """
 
@@ -105,7 +105,7 @@ def test_lina_origin_preflight_does_not_prompt_or_fetch_hermes(tmp_path, monkeyp
         assert _git(checkout, "remote").stdout.split() == ["origin"]
 
     _git(checkout, "remote", "set-url", "origin", _LINA_URLS[0])
-    # Maintainer remote from docs/forking.md. The test adds it; the update must not fetch it.
+    # Maintainer remote. The test adds it; the update must not fetch it.
     subprocess.run(
         ["git", "remote", "add", "upstream", _HERMES], cwd=checkout, check=True,
     )

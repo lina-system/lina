@@ -177,10 +177,9 @@ def _user_image_display_text(content: Any) -> str | None:
 
     import base64
     import binascii
+    import stat
     from pathlib import Path
-    from fastapi import HTTPException
-    from hermes_cli.web_routers.files import _fs_regular_file
-    from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
+    from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES as _FS_DATA_URL_MAX_BYTES
     image_parts = content[1:1 + len(paths)]
     if len(image_parts) != len(paths) or len(content) not in (1 + len(paths), 2 + len(paths)):
         return None
@@ -196,10 +195,12 @@ def _user_image_display_text(content: Any) -> str | None:
         if not match or len(match[1]) > ((_FS_DATA_URL_MAX_BYTES + 2) // 3) * 4:
             return None
         try:
-            target, st = _fs_regular_file(Path(path))
-            if st.st_size > _FS_DATA_URL_MAX_BYTES or target.read_bytes() != base64.b64decode(match[1], validate=True):
+            target = Path(path)
+            st = target.stat()
+            if (not stat.S_ISREG(st.st_mode) or st.st_size > _FS_DATA_URL_MAX_BYTES
+                    or target.read_bytes() != base64.b64decode(match[1], validate=True)):
                 return None
-        except (OSError, ValueError, binascii.Error, HTTPException):
+        except (OSError, ValueError, binascii.Error):
             return None
     return projected
 
