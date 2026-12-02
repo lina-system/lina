@@ -27,6 +27,10 @@ when the turn fails, so the next request carries it. A reply splits into message
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
 `GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)).
 
+The shell hooks ([hooks.md](hooks.md)) fire at three points of a turn: `pre_llm_call` before its first request,
+which may veto the turn or add context that is never stored; `pre_verify` before a reply ends a turn that edited
+files, which may keep it going with a `[LINA hook]` user row; and `post_llm_call` after a completed turn's stream ends.
+
 ## A message while a turn runs
 
 No migration: a message that steers waits in the core's memory until a turn takes it. The answer to every message
