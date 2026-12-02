@@ -1,0 +1,14 @@
+# One core for each store
+
+At start `lina-core serve` takes the session-level advisory lock `hashtextextended('lina.core', 0)` on a connection
+of its own, outside the pool. If another core holds it, the core exits with `another core holds this store`; when
+that connection ends, the core exits too. A core that holds the lock then calls `memory.recover_turns()` (migration
+`0036_core_recovery.sql`, replaced in `0040_core_tool_calls.sql`), which ends every turn left `queued` or `running` as
+`interrupted` and sets every tool call left `staged` to `unknown`: those belong to a core that died, and their replies
+died with it. An interrupted turn keeps the owner's message and every round it had finished, so the next request
+carries them; a call left without a result is not in it. The function runs with the rights of the role that ran `migrate`,
+which must bypass row-level security to see every agent's turns, as the store's superuser does.
+
+Two Python paths leave these rows alone. `lina store gc` (`collect_unreferenced`) never collects a row that has a
+turn, and a profile rename (`move_agent_rows`) moves the rows of the profile's transcript and leaves the rows of a
+core turn with their agent row.
