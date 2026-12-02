@@ -1924,29 +1924,6 @@ DEFAULT_CONFIG = {
         # TCP timeout before falling back. True skips IPv6 entirely.
         "force_ipv4": False,
     },
-    # Gateway monitoring: service health + redacted operational diagnostics exported over OTLP to an
-    # operator endpoint (OTEL Collector, DataDog, ...). Content-free by construction: no prompts,
-    # messages, tool args/results, session history, usage analytics, audit logs, or trajectories.
-    # Nothing is collected or sent until enabled with an endpoint.
-    "monitoring": {
-        # Stable install identifier on exported signals so operators can tell instances apart. "" =
-        # mint a fresh UUID on first use; clear it to rotate. Carries no account identity.
-        "install_id": "",
-        "gateway_health_export": {  # Gateway health & diagnostics export.
-            "enabled": False,
-            "metrics_enabled": True,
-            "diagnostic_events_enabled": True,
-            "warning_error_events_enabled": True,
-            "export_interval_seconds": 60,
-            "logs_export_interval_seconds": 5,
-            "resource_attributes": {
-                "service.name": "hermes-gateway", "deployment.environment.name": "production"
-            },
-        },
-        # OTLP destination. headers_env maps header names to ENVIRONMENT VARIABLE NAMES (never
-        # secret values); values are read from the environment at export time.
-        "export": {"otlp": {"enabled": False, "endpoint": "", "headers_env": {}}},
-    },
     # Native hosted-room Discussion ceilings, shared by all members per discussion.
     # Positive integers only (no unlimited/0). Read from the root owner's config at service
     # startup for all hosted rooms; restart the owning service after changing them.

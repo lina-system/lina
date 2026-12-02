@@ -30,8 +30,8 @@ def test_extra_syncs_only_the_named_extras(monkeypatch):
     monkeypatch.setattr(install_mod, "sync_venv", lambda extras, **kwargs: synced.append(list(extras)))
     monkeypatch.setattr(install_mod, "activate", lambda **kwargs: [])
     monkeypatch.setattr(cli, "_install_names", lambda names, target=None, **kwargs: 0)
-    assert cli.cmd_install(SimpleNamespace(names=[], extra=["otlp", "mcp", "otlp"], target=None, tools_only=False)) == 0
-    assert synced == [["otlp", "mcp"]]
+    assert cli.cmd_install(SimpleNamespace(names=[], extra=["exa", "mcp", "exa"], target=None, tools_only=False)) == 0
+    assert synced == [["exa", "mcp"]]
 
 
 def test_cold_runtime_refusal_names_the_extra(monkeypatch, tmp_path):
