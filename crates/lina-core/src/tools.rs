@@ -7,12 +7,14 @@ mod clarify;
 pub(crate) mod file_policy;
 mod fuzzy;
 pub mod guard;
+mod open;
 mod patch;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
 mod report;
 mod routine_set;
+mod search;
 mod search_files;
 mod terminal;
 mod v4a;
@@ -134,9 +136,11 @@ impl Tools {
         patch::register(&mut tools, needs, &checkpoint);
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
+        open::register(&mut tools, needs);
         read_file::register(&mut tools, needs);
         report::register(&mut tools, needs);
         routine_set::register(&mut tools, needs);
+        search::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
         write_file::register(&mut tools, needs, checkpoint);
