@@ -15,6 +15,9 @@ const OPEN: &str = "INSERT INTO work.waits (wait_id, keeper, goal_id, task_id, w
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
+/// A wait the core raised is no change of the goal's session, so it ends no run of wakes that changed nothing.
+const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $1";
+
 const CLOSE: &str =
     "UPDATE work.waits SET state = 'done', answer = $2, ended_by = $3, state_at = now()
     WHERE wait_id = $1 AND state = 'open'
@@ -132,8 +135,12 @@ pub async fn wait_open(
         return Ok(None);
     };
     event(transaction, Kind::Wait, wait.0).await?;
-    if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
-        touch(transaction, GoalId(goal)).await?;
+    match (row.get::<_, Option<Uuid>>(0), new.once_key) {
+        (Some(goal), None) => touch(transaction, GoalId(goal)).await?,
+        (Some(goal), Some(_)) => {
+            transaction.execute(RAISED, &[&goal]).await?;
+        }
+        (None, _) => {}
     }
     Ok(Some(wait))
 }
