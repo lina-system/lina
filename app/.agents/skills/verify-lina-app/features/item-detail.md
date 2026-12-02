@@ -36,20 +36,19 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 
 ## How to get to it (user POV)
 
-- Choose a to-do on a goal page or a 마감일 row.
-- From 수신함: choose a `결정 필요` row aimed at a to-do.
-- Address `/app/#/items/<id>`. In the app's code, `openDetail(id)` (`src/screens/item-detail.tsx`) opens it.
+- Tap the title of an item's card in 대화.
+- Address `/app/#/items/<id>`.
 
 ## Driving it with verify.mjs
 
 Preconditions:
 
 - A running instance of this run (`state.json`) and the page `/app/?source=synthetic`.
-- The `item-detail` driver does not cover these steps: drive them by address with Playwright, at 1280 and 390 wide.
+- The driver opens each item by its address, at 1280 and 390 wide.
 
 - **Running task.** `#/items/k-101`: `왜` reads `병합된 변경이 빠짐없이 목록에 있음`; `기록` reads `등록`, then three timed runs, each ending with its worker and machine, the second with its cause, the last `진행 중`.
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line holds `중단됨 · 응답 없음`.
-- **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; `기록` ends with `<time> · 완료`; no control reopens it.
+- **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; the last `기록` line is `<time> · 완료 · 지난 한 달 백업이 모두 끝까지 돌았음`; no control reopens it.
 - **Follow-up.** `#/items/k-106`: the `이어서` box reads `백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; `기록` reads `등록` alone.
 - **Answer.** `#/items/T2`: `왜` reads `금요일 오후가 사용량이 가장 적어요.`; choose `금요일 오후`. A box `질문 · 답` holds the answer, and after the next refresh `기록` holds the question with the answer.
 
