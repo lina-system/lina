@@ -2,6 +2,8 @@
 //! the errors in the contract's `Error` shape.
 
 mod items;
+mod reports;
+mod settings;
 mod view;
 
 use std::collections::hash_map::Entry;
@@ -74,6 +76,11 @@ enum Refusal {
     UnknownAgent(AgentId),
     InvalidFilter,
     UnknownItem,
+    InvalidVersion,
+    UnknownReport,
+    InvalidLimit,
+    UnknownRevision,
+    InvalidRoute,
     Store,
 }
 
@@ -117,6 +124,31 @@ impl IntoResponse for Refusal {
                 "unknown_item",
                 "no goal, task or wait has this id".to_owned(),
             ),
+            Self::InvalidVersion => (
+                StatusCode::BAD_REQUEST,
+                "invalid_version",
+                "version must be a whole number from 1".to_owned(),
+            ),
+            Self::UnknownReport => (
+                StatusCode::NOT_FOUND,
+                "unknown_report",
+                "no report or version has this id".to_owned(),
+            ),
+            Self::InvalidLimit => (
+                StatusCode::BAD_REQUEST,
+                "invalid_limit",
+                "limit must be a whole number from 1 to 500".to_owned(),
+            ),
+            Self::UnknownRevision => (
+                StatusCode::NOT_FOUND,
+                "unknown_revision",
+                "no settings revision has this number".to_owned(),
+            ),
+            Self::InvalidRoute => (
+                StatusCode::BAD_REQUEST,
+                "invalid_route",
+                r#"the body is {"labels": [text], "size": "S"|"M"|"L"|null}"#.to_owned(),
+            ),
             Self::Store => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "store_error",
@@ -148,6 +180,12 @@ pub async fn serve(
         .route("/agents/{agent}/talk", post(talk).get(history))
         .route("/work/items", get(items::list))
         .route("/work/items/{id}", get(items::one))
+        .route("/reports", get(reports::list))
+        .route("/reports/{id}", get(reports::one))
+        .route("/work/settings", get(settings::current))
+        .route("/work/settings/history", get(settings::history))
+        .route("/work/settings/history/{rev}", get(settings::one))
+        .route("/work/settings/route", post(settings::route))
         .route("/events", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(

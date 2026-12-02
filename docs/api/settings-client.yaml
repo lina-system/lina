@@ -1,7 +1,9 @@
 # The work settings over the client API (lina#256): devices and caps, runners and their models, model aliases,
 # defaults per mode and fallback, routing rules; their revisions, one-step rollback, the magpie model list and the route
-# resolver. Served by hermes_cli/web_routers/lina_work_settings.py behind the dashboard auth gate (session token);
-# writes also pass the owner-device gate (hermes_cli/lina_work_settings_gate.py). The change stream's settings events
+# resolver. `lina-core serve` (crates/lina-core) serves GET /work/settings, GET /work/settings/history, GET
+# /work/settings/history/{rev} and POST /work/settings/route behind the token check of /api/lina; the writes of
+# lina#1107 are not served yet. The rest is served by hermes_cli/web_routers/lina_work_settings.py behind the dashboard
+# auth gate (session token); writes also pass the owner-device gate (hermes_cli/lina_work_settings_gate.py). The change stream's settings events
 # (SettingsChangeEvent) come on /api/lina/events (docs/api/board-client.yaml, ChangeMessage).
 # tests/hermes_cli/test_lina_work_settings_api.py validates served JSON against it, so a shape change here and in the
 # code land together.
@@ -12,7 +14,8 @@ info:
   description: >
     The work settings are keys of the LINA root's config.yaml (devices.workers, worker.default_runner,
     worker.runners, worker.models, worker.routing, worker.access). Every change is a new revision with one audit line; the ETag
-    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds.
+    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds. Errors are
+    `{error: {code, message}}`.
 servers:
   - url: /api/lina
 paths:
@@ -34,6 +37,10 @@ paths:
                 $ref: "#/components/schemas/SettingsView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
     patch:
       operationId: patchWorkSettings
       summary: Change the settings with a JSON Merge Patch (RFC 7396); null removes a key.
@@ -75,6 +82,7 @@ paths:
             default: 20
             minimum: 1
             maximum: 500
+          description: "Out of range, or not a whole number: 400 `invalid_limit`."
       responses:
         "200":
           description: The history.
@@ -82,6 +90,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HistoryView"
+        "400":
+          $ref: "#/components/responses/Refused"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /work/settings/history/{rev}:
     get:
       operationId: getWorkSettingsRevision
@@ -93,6 +107,7 @@ paths:
           schema:
             type: string
             example: r42
+          description: "`r42` or `42`; one that names no revision is 404 `unknown_revision`."
       responses:
         "200":
           description: The revision.
@@ -100,8 +115,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RevisionView"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/Refused"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /work/settings/rollback:
     post:
       operationId: rollbackWorkSettings
@@ -158,6 +177,10 @@ paths:
                 $ref: "#/components/schemas/RouteView"
         "400":
           $ref: "#/components/responses/Refused"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
 components:
   parameters:
     IfNoneMatch:
@@ -189,11 +212,23 @@ components:
           schema:
             $ref: "#/components/schemas/WriteResult"
     Refused:
-      description: Refused; nothing written.
+      description: Refused; nothing written. `invalid_limit`, `unknown_revision` and `invalid_route` are the core's.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Detail"
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: "`unauthorized`: no token, or a wrong one."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    StoreError:
+      description: "`store_error`: the store cannot be read."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     Stale:
       description: The settings changed since the ETag sent; the header carries the newest ETag.
       headers:
@@ -202,7 +237,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Detail"
+            $ref: "#/components/schemas/Error"
     Invalid:
       description: The settings would not be valid; nothing written.
       content:
@@ -210,12 +245,18 @@ components:
           schema:
             $ref: "#/components/schemas/ValidationError"
   schemas:
-    Detail:
+    Error:
       type: object
-      required: [detail]
+      required: [error]
       properties:
-        detail:
-          type: string
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
     PathError:
       type: object
       additionalProperties: false
@@ -249,6 +290,8 @@ components:
           type: string
     By:
       type: object
+      nullable: true
+      description: Null only in r0's `Revision`, which no one wrote.
       additionalProperties: false
       required: [kind, principal, device]
       properties:
@@ -286,9 +329,7 @@ components:
           type: number
           nullable: true
         by:
-          allOf:
-            - $ref: "#/components/schemas/By"
-          nullable: true
+          $ref: "#/components/schemas/By"
         base:
           type: string
           nullable: true
@@ -499,10 +540,14 @@ components:
           $ref: "#/components/schemas/Settings"
         writable:
           type: boolean
-          description: False unless this caller is the owner on one of the configured owner devices.
+          description: >
+            False: the core serves no settings write until lina#1107. (The Python route sets it true for the owner on
+            one of the configured owner devices.)
         warnings:
           type: array
-          description: What validation would refuse in the settings now (an outside edit may have left them so).
+          description: >
+            Empty: only the core's own validated writes (lina#1107) change the settings, so they are never invalid.
+            (The Python route lists what validation would refuse after an outside edit.)
           items:
             $ref: "#/components/schemas/PathError"
         errors:
