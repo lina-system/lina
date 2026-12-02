@@ -2,6 +2,7 @@
 //! the errors in the contract's `Error` shape.
 
 mod items;
+mod magpie;
 mod view;
 
 use std::collections::hash_map::Entry;
@@ -73,6 +74,7 @@ enum Refusal {
     TooLong,
     UnknownAgent(AgentId),
     InvalidFilter,
+    InvalidRange,
     UnknownItem,
     Store,
 }
@@ -112,6 +114,11 @@ impl IntoResponse for Refusal {
                 "invalid_filter",
                 "conversation must be a uuid and limit a whole number above 0".to_owned(),
             ),
+            Self::InvalidRange => (
+                StatusCode::BAD_REQUEST,
+                "invalid_range",
+                "range must be today, 7d or 30d".to_owned(),
+            ),
             Self::UnknownItem => (
                 StatusCode::NOT_FOUND,
                 "unknown_item",
@@ -148,6 +155,10 @@ pub async fn serve(
         .route("/agents/{agent}/talk", post(talk).get(history))
         .route("/work/items", get(items::list))
         .route("/work/items/{id}", get(items::one))
+        .route("/models/state", get(magpie::models_state))
+        .route("/quota", get(magpie::quota))
+        .route("/usage", get(magpie::usage))
+        .route("/work/settings/models", get(magpie::models))
         .route("/events", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(

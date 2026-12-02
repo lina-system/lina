@@ -7,6 +7,8 @@
     reason = "these tests only end turns and read one recorded header"
 )]
 mod magpie;
+#[path = "contract/magpie.rs"]
+mod magpie_reads;
 mod server;
 mod support;
 
@@ -44,15 +46,12 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: [(&str, &str, u32); 25] = [
+const NOT_YET: [(&str, &str, u32); 21] = [
     ("approval", "GET /approvals", 1093),
     ("approval", "POST /approvals/{request_id}", 1093),
     ("board", "GET /devices", 1102),
     ("board", "POST /devices/{name}/restart", 1107),
     ("board", "POST /devices/{name}/sign-in", 1107),
-    ("board", "GET /quota", 1102),
-    ("board", "GET /usage", 1102),
-    ("board", "GET /models/state", 1102),
     ("board", "POST /work/items", 1367),
     ("board", "GET /agents/{agent}/avatar", 1102),
     ("board", "GET /status/checks", 1102),
@@ -64,7 +63,6 @@ const NOT_YET: [(&str, &str, u32); 25] = [
     ("settings", "GET /work/settings/history", 1102),
     ("settings", "GET /work/settings/history/{rev}", 1102),
     ("settings", "POST /work/settings/rollback", 1107),
-    ("settings", "GET /work/settings/models", 1102),
     ("settings", "POST /work/settings/route", 1102),
     ("talk", "POST /work/items/{item_id}/talk", 1080),
     ("work", "POST /work/inbox/{id}/answer", 1367),
@@ -468,7 +466,15 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     plan(&store, goal, &[task("Book the train", None)]).await;
     wait(&store, "alpha", Some(goal), "Which day suits you?").await;
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
+    // The talk row consumes the stream; each magpie read after it takes the next reply, the model check two.
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["Hello.".into()], None),
+        magpie_reads::quotas(),
+        magpie_reads::usage(),
+        magpie_reads::models(),
+        magpie_reads::models(),
+        magpie_reads::quotas(),
+    ]);
 
     // The core's whole output goes to files, so the end of the test can search it.
     let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contract-{}", process::id()));
@@ -512,6 +518,31 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /work/items/{id}",
             succeeds: Call::to(format!("/work/items/{}", goal.0)),
             fails: Some(Call::to(format!("/work/items/{NO_ITEM}"))),
+        },
+        Row {
+            file: "board",
+            operation: "GET /quota",
+            succeeds: Call::to("/quota"),
+            // It takes no input, and an unreadable magpie is a 200.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /usage",
+            succeeds: Call::to("/usage?range=30d"),
+            fails: Some(Call::to("/usage?range=year")),
+        },
+        Row {
+            file: "board",
+            operation: "GET /models/state",
+            succeeds: Call::to("/models/state"),
+            fails: None,
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings/models",
+            succeeds: Call::to("/work/settings/models"),
+            fails: None,
         },
     ];
 

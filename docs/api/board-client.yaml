@@ -144,7 +144,10 @@ paths:
   /quota:
     get:
       operationId: getQuota
-      summary: Quota per service from this machine's magpie, with the burn rate of each window.
+      summary: Quota per service from this machine's magpie, read when asked.
+      description: >
+        Answers 200 when magpie cannot be read: `quota` and `missing` are null and `errors` holds `{source: magpie}`.
+        The core keeps no quota history, so no window has a burn rate (`ratePerHour` is null) and none warns.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -159,11 +162,20 @@ paths:
                 $ref: "#/components/schemas/QuotaView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /usage:
     get:
       operationId: getUsage
       summary: >
         Tokens, estimated cost and requests of one range from magpie, by model, provider, account and caller key (lina#232, lina#588).
+      description: >
+        Answers 200 when magpie cannot be read: every number, every `tokens` field and every `by*` list is null, and
+        `errors` holds `{source: magpie}`.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
         - name: range
@@ -185,17 +197,30 @@ paths:
                 $ref: "#/components/schemas/UsageView"
         "304":
           description: Unchanged since the ETag sent.
-        "503":
-          description: magpie could not be read.
+        "400":
+          description: "`invalid_range`: a `range` that is not today, 7d or 30d."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /models/state:
     get:
       operationId: getModelsState
       summary: The models magpie lists (lina#232, lina#588).
+      description: >
+        Answers 200 when magpie cannot be read: `enabled`, `disabled` and `enabledModels` are null, and `errors` holds
+        `{source: magpie}`.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
-          description: Models and links.
+          description: The models.
           headers:
             ETag:
               $ref: "#/components/headers/ETag"
@@ -205,8 +230,12 @@ paths:
                 $ref: "#/components/schemas/ModelsState"
         "304":
           description: Unchanged since the ETag sent.
-        "503":
-          description: magpie could not be read.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /work/items:
     post:
       operationId: addOwnerTodo
@@ -380,7 +409,7 @@ components:
       properties:
         source:
           type: string
-          enum: [work, worker, devices, metrics, quota, hermes]
+          enum: [work, worker, devices, metrics, quota, hermes, magpie]
         message:
           type: string
     Errors:
@@ -1055,10 +1084,10 @@ components:
         ratePerHour:
           type: number
           nullable: true
-          description: Percent per hour over the last three hours of this reset period; null under 30 minutes of records.
+          description: Always null. The core keeps no quota history to take a rate from.
         warn:
           type: boolean
-          description: At this rate the window reaches 100% before it resets.
+          description: Always false. With no rate, no window is known to reach 100% before it resets.
     QuotaAccount:
       type: object
       required: [id, number, plan, paused, active, state, unavailable, windows, mainWindow, warn]
@@ -1073,13 +1102,14 @@ components:
           type: string
         paused:
           type: boolean
+          description: Always false from the core.
         active:
           type: boolean
-          description: Whether the account is marked active.
+          description: Always false from the core.
         state:
           type: string
           enum: [ok, paused, reauth]
-          description: reauth when the account needs to sign in again, else paused when paused, else ok.
+          description: Always ok from the core. magpie's quota cards say nothing of a pause or a sign-in.
         unavailable:
           type: boolean
         windows:
@@ -1107,6 +1137,7 @@ components:
         ratePerHour:
           type: number
           nullable: true
+          description: Always null from the core.
         accounts:
           type: array
           items:
@@ -1156,18 +1187,21 @@ components:
           description: The caller key name the machine calls magpie with (lina#588).
     UsageView:
       type: object
-      required: [version, at, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
+      required: [version, at, errors, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
       properties:
         version:
           type: integer
         at:
           type: number
+        errors:
+          $ref: "#/components/schemas/Errors"
         range:
           type: string
           enum: [today, 7d, 30d]
         generatedAt:
           type: number
           nullable: true
+          description: Always null from the core. magpie's usage summary carries no time.
         requests:
           type: integer
           nullable: true
@@ -1178,54 +1212,50 @@ components:
           nullable: true
         byModel:
           type: array
+          nullable: true
+          description: Null when magpie could not be read.
           items:
             $ref: "#/components/schemas/UsageRow"
         byProvider:
           type: array
+          nullable: true
+          description: Null when magpie could not be read.
           items:
             $ref: "#/components/schemas/UsageRow"
         byAccount:
           type: array
+          nullable: true
+          description: Null when magpie could not be read.
           items:
             $ref: "#/components/schemas/UsageRow"
         byMachine:
           type: array
-          description: One row per caller key name from magpie's usage summary.
+          nullable: true
+          description: One row per caller key name from magpie's usage summary; null when magpie could not be read.
           items:
             $ref: "#/components/schemas/UsageRow"
-    LinkState:
-      type: object
-      required: [machine, state, reportedAt, ok]
-      properties:
-        machine:
-          type: string
-          nullable: true
-          description: The link's alias.
-        state:
-          type: string
-          nullable: true
-          description: The link state.
-        reportedAt:
-          type: number
-          nullable: true
-        ok:
-          type: boolean
-          description: Connected and reported within the last 10 minutes.
     ModelsState:
       type: object
-      required: [version, at, enabled, disabled, enabledModels, machines]
+      required: [version, at, errors, enabled, disabled, enabledModels]
       properties:
         version:
           type: integer
         at:
           type: number
+        errors:
+          $ref: "#/components/schemas/Errors"
         enabled:
           type: integer
+          nullable: true
+          description: How many models magpie lists; null when magpie could not be read.
         disabled:
           type: integer
+          nullable: true
+          description: Always 0 from the core, which has no link state to switch a model off. Null when magpie could not be read.
         enabledModels:
           type: array
-          description: The models magpie lists, by provider and model name.
+          nullable: true
+          description: The models magpie lists, by provider and model name; null when magpie could not be read.
           items:
             type: object
             required: [provider, model]
@@ -1236,10 +1266,6 @@ components:
               model:
                 type: string
                 nullable: true
-        machines:
-          type: array
-          items:
-            $ref: "#/components/schemas/LinkState"
     BoardSnapshot:
       type: object
       required: [version, at, errors, counts, cards, inbox, due, notices, machines, quota, writer]
@@ -1463,6 +1489,8 @@ components:
           $ref: "#/components/schemas/Errors"
         quota:
           type: array
+          nullable: true
+          description: Null when magpie could not be read.
           items:
             $ref: "#/components/schemas/QuotaService"
         missing:
