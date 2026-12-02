@@ -154,7 +154,7 @@ struct Server {
     timeout: Duration,
     /// How long listing its tools again may take.
     connect_timeout: Duration,
-    /// Set by the transport when the server says its tools changed; cleared when they are listed again.
+    /// Set by the transport when the server says its tools changed; cleared when its new list is taken.
     changed: Arc<AtomicBool>,
     /// The values of its env and headers, longest first, so a secret that holds another is masked whole.
     secrets: Vec<String>,
@@ -280,10 +280,15 @@ impl Servers {
         {
             let listed = future::join_all(offers.latest.iter().map(|(server, named)| async move {
                 let last = || named.iter().map(|(_, tool)| tool.clone()).collect();
-                let listed = if server.changed.swap(false, Ordering::Relaxed) {
-                    server.list_again(named).await.unwrap_or_else(last)
-                } else {
-                    last()
+                let listed = match Notice::take(&server.changed) {
+                    Some(notice) => match server.list_again(named).await {
+                        Some(listed) => {
+                            notice.done();
+                            listed
+                        }
+                        None => last(),
+                    },
+                    None => last(),
                 };
                 (Arc::clone(server), listed)
             }))
@@ -293,6 +298,41 @@ impl Servers {
         let latest = Arc::clone(&offers.latest);
         offers.held.insert(conversation, Arc::clone(&latest));
         latest
+    }
+}
+
+/// A server's list-changed notice, taken by the listing that answers it: cleared while the list is fetched, and set again
+/// when the listing fails or is dropped before its list is taken, so the next new conversation lists again. A notice
+/// that comes while the list is fetched stays set.
+struct Notice<'a> {
+    changed: &'a AtomicBool,
+    taken: bool,
+}
+
+impl<'a> Notice<'a> {
+    /// The notice, when one is set.
+    fn take(changed: &'a AtomicBool) -> Option<Self> {
+        if changed.swap(false, Ordering::Relaxed) {
+            Some(Self {
+                changed,
+                taken: false,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// The new list is taken, which spends the notice.
+    fn done(mut self) {
+        self.taken = true;
+    }
+}
+
+impl Drop for Notice<'_> {
+    fn drop(&mut self) {
+        if !self.taken {
+            self.changed.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -492,7 +532,7 @@ async fn connect(
             Arc::clone(changed),
         )?),
         (None, Some(url)) => {
-            let oauth = config
+            let sign_in = config
                 .auth
                 .as_deref()
                 .is_some_and(|auth| auth.trim().eq_ignore_ascii_case("oauth"))
@@ -501,7 +541,7 @@ async fn connect(
             Transport::Http(http::Http::new(
                 url,
                 &config.headers,
-                oauth,
+                sign_in,
                 Arc::clone(changed),
             )?)
         }
@@ -1021,6 +1061,32 @@ mod tests {
         );
         assert_eq!(reply_to(&sample).unwrap()["error"]["code"], -32601);
         assert_eq!(reply_to(&note), None);
+    }
+
+    #[test]
+    fn a_list_changed_notice_is_spent_only_when_its_list_is_taken() {
+        let changed = AtomicBool::new(true);
+
+        let failed = Notice::take(&changed).unwrap();
+        drop(failed);
+        assert!(
+            changed.load(Ordering::Relaxed),
+            "a dropped listing keeps the notice"
+        );
+
+        Notice::take(&changed).unwrap().done();
+        assert!(!changed.load(Ordering::Relaxed), "a taken list spends it");
+        assert!(Notice::take(&changed).is_none());
+        assert!(!changed.load(Ordering::Relaxed));
+
+        changed.store(true, Ordering::Relaxed);
+        let notice = Notice::take(&changed).unwrap();
+        changed.store(true, Ordering::Relaxed);
+        notice.done();
+        assert!(
+            changed.load(Ordering::Relaxed),
+            "a notice during the fetch stays set"
+        );
     }
 
     #[test]
