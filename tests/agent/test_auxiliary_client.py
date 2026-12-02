@@ -1010,8 +1010,6 @@ class TestStaleFallbackCandidateSkip:
                    return_value=(primary_client, "gpt-5.5")), \
              patch("agent.auxiliary_client._try_configured_fallback_chain",
                    return_value=(None, None, "")), \
-             patch("agent.auxiliary_client._try_main_fallback_chain",
-                   return_value=(None, None, "")), \
              patch("agent.auxiliary_client._try_payment_fallback",
                    side_effect=fb_walks) as mock_fb, \
              patch("agent.auxiliary_client._refresh_provider_credentials",
@@ -1047,8 +1045,6 @@ class TestStaleFallbackCandidateSkip:
              patch("agent.auxiliary_client._get_cached_client",
                    return_value=(primary_client, "gpt-5.5")), \
              patch("agent.auxiliary_client._try_configured_fallback_chain",
-                   return_value=(None, None, "")), \
-             patch("agent.auxiliary_client._try_main_fallback_chain",
                    return_value=(None, None, "")), \
              patch("agent.auxiliary_client._try_payment_fallback",
                    return_value=(broken_fb, "claude-haiku-4-5-20251001", "anthropic")):
@@ -2526,7 +2522,6 @@ class TestCompressionFallbackContextFilter:
 
     Layer coverage:
       L2: _try_configured_fallback_chain skips too-small candidates
-      L3: _try_main_fallback_chain skips too-small candidates
       L4: candidates with unknown context (None) are passed through
       L5: backward compat — first viable candidate still wins
     """

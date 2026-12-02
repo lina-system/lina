@@ -1,6 +1,6 @@
 """Auxiliary ``provider: auto`` fallback walk is multi-hop (#106367).
 
-When a ``fallback_providers`` candidate itself fails with a quota/rate-limit/payment/capacity
+When an ``auxiliary.<task>.fallback_chain`` candidate itself fails with a quota/rate-limit/payment/capacity
 error, the walk must advance to the next configured entry instead of letting the candidate's
 exception escape after a single hop. Every lane is attempted at most once; when the whole chain
 is exhausted the primary (narrowed) error still surfaces as a controlled failure. Sync and async
@@ -65,27 +65,26 @@ def _ok_response(text: str):
 
 
 def _walk_patches(primary, main_chain_selections):
-    """``provider: auto`` primary; per-task chain empty; main ``fallback_providers`` hands out the
-    given (client, model, label) tuples in order and then reports exhaustion; discovery is empty."""
+    """``provider: auto`` primary; the per-task chain hands out the given (client, model, label)
+    tuples in order and then reports exhaustion; discovery is empty."""
     return (
         patch("agent.auxiliary_client._resolve_task_provider_model",
               return_value=("auto", None, None, None, None)),
         patch("agent.auxiliary_client._get_cached_client", return_value=(primary, "modelA")),
-        patch("agent.auxiliary_client._try_configured_fallback_chain", return_value=(None, None, "")),
-        patch("agent.auxiliary_client._try_main_fallback_chain",
+        patch("agent.auxiliary_client._try_configured_fallback_chain",
               side_effect=list(main_chain_selections) + [(None, None, "")]),
         patch("agent.auxiliary_client._try_payment_fallback", return_value=(None, None, "")),
     )
 
 
 def test_sync_walk_advances_past_quota_limited_candidate_to_next_configured_entry():
-    """T3: primary 429 → fallback_providers[0] 429 → fallback_providers[1] serves."""
+    """T3: primary 429 → fallback_chain[0] 429 → fallback_chain[1] serves."""
     primary = _client("http://127.0.0.1:1/v1", MagicMock(side_effect=_quota_429("A")))
     lane_b = _client("http://127.0.0.1:2/v1", MagicMock(side_effect=_quota_429("B")))
     lane_c = _client("http://127.0.0.1:3/v1", MagicMock(return_value=_ok_response("OK")))
 
     patches = _walk_patches(primary, [(lane_b, "modelB", "custom"), (lane_c, "modelC", "custom")])
-    with patches[0], patches[1], patches[2], patches[3], patches[4]:
+    with patches[0], patches[1], patches[2], patches[3]:
         result = call_llm(task="title_generation", messages=[{"role": "user", "content": "Reply OK"}])
 
     assert result.choices[0].message.content == "OK"
@@ -105,7 +104,7 @@ async def test_async_walk_exhausts_every_configured_lane_once_then_raises_primar
     lane_c = _client("http://127.0.0.1:3/v1", AsyncMock(side_effect=_quota_429("C")))
 
     patches = _walk_patches(primary, [(lane_b, "modelB", "custom"), (lane_c, "modelC", "custom")])
-    with patches[0], patches[1], patches[2], patches[3] as main_chain, patches[4] as discovery, \
+    with patches[0], patches[1], patches[2] as task_chain, patches[3] as discovery, \
             patch("agent.auxiliary_client._to_async_client", side_effect=lambda c, m, **kw: (c, m)):
         with pytest.raises(Exception, match="'lane': 'A'"):
             await async_call_llm(task="compression", messages=[{"role": "user", "content": "summarize"}])
@@ -113,7 +112,7 @@ async def test_async_walk_exhausts_every_configured_lane_once_then_raises_primar
     assert lane_b.chat.completions.create.call_count == 1
     assert lane_c.chat.completions.create.call_count == 1
     # Walk stopped once the configured chain reported exhaustion — no lane was re-tried.
-    assert main_chain.call_count == 3
+    assert task_chain.call_count == 3
     # Exhaustion is controlled: discovery was consulted and found nothing, no fourth lane appended.
     assert discovery.call_count >= 1
 
@@ -129,7 +128,7 @@ def test_candidate_quarantine_ttl_is_short_for_transient_429_and_long_for_paymen
 
     patches = _walk_patches(
         primary, [(lane_b, "modelB", "custom"), (lane_c, "modelC", "custom"), (lane_d, "modelD", "custom")])
-    with patches[0], patches[1], patches[2], patches[3], patches[4]:
+    with patches[0], patches[1], patches[2], patches[3]:
         result = call_llm(task="title_generation", messages=[{"role": "user", "content": "Reply OK"}])
 
     assert result.choices[0].message.content == "OK"

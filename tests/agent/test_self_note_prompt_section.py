@@ -515,7 +515,6 @@ def test_background_review_strips_picks_only_from_paired_recall_results(home, ro
 
 def test_nonowner_alternate_requests_keep_the_note_and_leave_the_owner_cache_intact(home, core_by_home):
     from agent.chat_completion_helpers import _iteration_summary_api_messages
-    from agent.conversation_loop import _sync_failover_system_message
     from agent.turn_context import recall_tool_rows
 
     _write_note(home, NOTE_A)
@@ -527,8 +526,5 @@ def test_nonowner_alternate_requests_keep_the_note_and_leave_the_owner_cache_int
                *recall_tool_rows(agent, "Saved memory.", 1, taste_suffix=pick)]
     wire = _iteration_summary_api_messages(agent, history)
     assert "Saved memory." in wire[-1]["content"] and pick not in wire[-1]["content"]
-    failover = [{"role": "system", "content": "old model"}]
-    _sync_failover_system_message(agent, failover, "")
-    for text in (wire[0]["content"], failover[0]["content"]):
-        assert NOTE_A in text and CORE_A not in text
+    assert NOTE_A in wire[0]["content"] and CORE_A not in wire[0]["content"]
     assert CORE_A in agent._cached_system_prompt and pick in history[-1]["content"]

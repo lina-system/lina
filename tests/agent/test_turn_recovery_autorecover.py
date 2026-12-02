@@ -1,5 +1,5 @@
-"""Bounded post-exhaustion auto-recovery ladder (#85426, #107307): fallback first, transient
-outages only, visible on every surface, interrupt cancels."""
+"""Bounded post-exhaustion auto-recovery ladder (#85426, #107307): transient outages only,
+visible on every surface, interrupt cancels."""
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,8 +21,8 @@ class _Err(Exception):
 
 
 class _Agent:
-    """Real seams: fallback state, the status/wait callbacks the surfaces read, the streamed-text
-    gate and the interrupt flag; everything else the terminal path touches is a no-op."""
+    """Real seams: the status/wait callbacks the surfaces read, the streamed-text gate and the
+    interrupt flag; everything else the terminal path touches is a no-op."""
     log_prefix = ""
     verbose = False
     provider = "custom"
@@ -31,18 +31,10 @@ class _Agent:
     _interrupt_requested = False
     sleep_outcome = None  # what the (patched) interruptible wait returns
 
-    def __init__(self, *, fallback_left=False, cycles=5, platform="cli"):
-        self.statuses, self.waits, self.activated = [], [], []
-        self._fallback_left = fallback_left
+    def __init__(self, *, cycles=5, platform="cli"):
+        self.statuses, self.waits = [], []
         self._auto_recovery_cycles = cycles
         self.platform = platform
-
-    def _has_pending_fallback(self):
-        return self._fallback_left
-
-    def _try_activate_fallback(self, **kwargs):
-        self.activated.append(True)
-        return self._fallback_left
 
     def _try_recover_primary_transport(self, *a, **k):
         return False
@@ -73,7 +65,6 @@ def _settle(agent, err, retry=None):
     retry = retry or TurnRetryState(primary_recovery_attempted=True)
     classified = classify_api_error(err, provider=agent.provider)
     with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), \
-            patch("agent.conversation_loop._arm_fallback_restart", lambda a, m, s, r: s), \
             patch("agent.turn_recovery.interruptible_backoff_sleep", lambda agent, *a, **k: agent.sleep_outcome), \
             patch("agent.turn_api_error.max_retries_exhausted_result", lambda *a, **k: {"failed": True}), \
             patch("agent.turn_api_error.nonretryable_client_error_result", lambda *a, **k: {"failed": True, "nonretryable": True}):
@@ -88,8 +79,8 @@ def _settle(agent, err, retry=None):
 
 
 @pytest.mark.parametrize("status,message", [(503, "Service temporarily unavailable"), (529, "Overloaded")])
-def test_transient_exhaustion_without_fallback_enters_ladder_and_retries(status, message):
-    """No fallback left + 5xx/overloaded + nothing delivered -> one visible cycle, then retry from 0."""
+def test_transient_exhaustion_enters_ladder_and_retries(status, message):
+    """5xx/overloaded + nothing delivered -> one visible cycle, then retry from 0."""
     agent = _Agent()
     verdict, retry = _settle(agent, _Err(status, message))
     assert (verdict.action, verdict.retry_count, retry.auto_recovery_cycles_used) == ("continue", 0, 1)
@@ -98,17 +89,12 @@ def test_transient_exhaustion_without_fallback_enters_ladder_and_retries(status,
     assert "(cycle 1/5)" in line
 
 
-def test_ladder_is_bounded_and_yields_to_fallback_and_shuns_nonretryable():
+def test_ladder_is_bounded_and_shuns_nonretryable():
     agent = _Agent()
     spent = TurnRetryState(primary_recovery_attempted=True, auto_recovery_cycles_used=5)
     verdict, _ = _settle(agent, _Err(503, "down"), retry=spent)
     assert verdict.action == "return" and verdict.result == {"failed": True}
     assert any("gave up after 5 cycles" in s for s in agent.statuses)
-
-    # Fallback first: a remaining fallback engages and the ladder never runs.
-    fb = _Agent(fallback_left=True)
-    verdict, retry = _settle(fb, _Err(503, "down"))
-    assert (verdict.action, fb.activated, retry.auto_recovery_cycles_used) == ("break", [True], 0)
 
     # Non-retryable classes never enter (401 here) and delivered text is never replayed.
     auth = _Agent()

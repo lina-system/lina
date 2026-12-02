@@ -621,7 +621,7 @@ class TestInit:
 
     def test_prompt_caching_disable_survives_policy_rederivation(self):
         """The disable must survive anthropic_prompt_cache_policy() re-derivation
-        (called during /model switch and fallback activation)."""
+        (called during /model switch and a route bind)."""
         with (
             patch("model_tools.get_tool_definitions", return_value=[]),
             patch("model_tools.check_toolset_requirements", return_value={}),
@@ -644,7 +644,7 @@ class TestInit:
                 skip_memory=True,
             )
             assert a._cache_ttl is None
-            # Re-run the policy (simulates /model switch or fallback)
+            # Re-run the policy (simulates /model switch or a route bind)
             assert a._anthropic_prompt_cache_policy() is False
             assert a._use_prompt_caching is False
 
@@ -3178,75 +3178,21 @@ class TestRunConversation:
         assert request_kwargs[1]["extra_headers"]["X-Custom-Header"] == "preserved"
         assert request_kwargs[1]["extra_headers"]["X-OpenRouter-Cache"] == "false"
 
-    def test_empty_response_triggers_fallback_provider(self, agent):
-        """After 3 empty retries, fallback provider is activated and produces content."""
+    def test_empty_response_after_retries_returns_empty(self, agent):
+        """If every retry also returns empty, final response is (empty)."""
         self._setup_agent(agent)
         agent.base_url = "http://127.0.0.1:1234/v1"
-        # Configure a fallback chain
-        agent._fallback_chain = [{"provider": "openrouter", "model": "anthropic/claude-sonnet-4"}]
-        agent._fallback_index = 0
-        agent._fallback_activated = False
 
         empty_resp = _mock_response(content=None, finish_reason="stop")
-        content_resp = _mock_response(content="Fallback answer.", finish_reason="stop")
-        # 4 empty (1 orig + 3 retries), then fallback model answers
+        # 4 empty (1 + 3 retries)
         agent.client.chat.completions.create.side_effect = [
-            empty_resp, empty_resp, empty_resp, empty_resp, content_resp,
+            empty_resp, empty_resp, empty_resp, empty_resp,
         ]
-
-        fallback_called = {"called": False}
-
-        def _mock_fallback():
-            fallback_called["called"] = True
-            # Simulate what _try_activate_fallback does: just advance the
-            # index and set the flag (the client is already mocked).
-            agent._fallback_index = 1
-            agent._fallback_activated = True
-            agent.model = "anthropic/claude-sonnet-4"
-            agent.provider = "openrouter"
-            return True
 
         with (
             patch.object(agent, "_persist_session"),
             patch.object(agent, "_save_trajectory"),
             patch.object(agent, "_cleanup_task_resources"),
-            patch.object(agent, "_try_activate_fallback", side_effect=_mock_fallback),
-        ):
-            result = agent.run_conversation("answer me")
-        assert fallback_called["called"], "Fallback should have been triggered"
-        assert result["completed"] is True
-        assert result["final_response"] == "Fallback answer."
-
-    def test_empty_response_fallback_also_empty_returns_empty(self, agent):
-        """If fallback also returns empty, final response is (empty)."""
-        self._setup_agent(agent)
-        agent.base_url = "http://127.0.0.1:1234/v1"
-        agent._fallback_chain = [{"provider": "openrouter", "model": "anthropic/claude-sonnet-4"}]
-        agent._fallback_index = 0
-        agent._fallback_activated = False
-
-        empty_resp = _mock_response(content=None, finish_reason="stop")
-        # 4 empty from primary (1 + 3 retries), fallback activated,
-        # then 4 more empty from fallback (1 + 3 retries), no more fallbacks
-        agent.client.chat.completions.create.side_effect = [
-            empty_resp, empty_resp, empty_resp, empty_resp,  # primary exhausted
-            empty_resp, empty_resp, empty_resp, empty_resp,  # fallback exhausted
-        ]
-
-        def _mock_fallback():
-            if agent._fallback_index >= len(agent._fallback_chain):
-                return False
-            agent._fallback_index += 1
-            agent._fallback_activated = True
-            agent.model = "anthropic/claude-sonnet-4"
-            agent.provider = "openrouter"
-            return True
-
-        with (
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-            patch.object(agent, "_try_activate_fallback", side_effect=_mock_fallback),
         ):
             result = agent.run_conversation("answer me")
         # Empty after retries keeps the pre-existing status (not a failed turn: cron stays silent,
@@ -4372,18 +4318,10 @@ class TestRunConversation:
         assert agent.context_compressor.context_length == 200_000
 
 
-    def test_wrapped_output_cap_429_not_consumed_by_eager_fallback(self, agent):
-        """With a NON-EMPTY fallback chain, the eager rate-limit fallback must
-        NOT consume the wrapped output-cap 429 — the failure is a deterministic
-        request-shape problem the clamp fixes in one retry; switching provider
-        burns a fallback slot for nothing (#72281 ordering guard).
+    def test_wrapped_output_cap_429_is_clamped(self, agent):
+        """A wrapped output-cap 429 is a deterministic request-shape problem the
+        clamp fixes in one retry (#72281).
         """
-        self._run_wrapped_429_output_cap(
-            agent,
-            fallback_chain=[{"provider": "openrouter", "model": "anthropic/claude-sonnet-4"}],
-        )
-
-    def _run_wrapped_429_output_cap(self, agent, *, fallback_chain):
         self._setup_agent(agent)
         agent.api_mode = "chat_completions"
         agent.provider = "custom"
@@ -4391,8 +4329,6 @@ class TestRunConversation:
         agent.model = "deepseekv4flash"
         agent.max_tokens = 98_304
         agent.compression_enabled = True
-        agent._fallback_chain = fallback_chain
-        agent._fallback_index = 0
         agent.context_compressor.context_length = 200_000
         agent.context_compressor.should_compress = MagicMock(return_value=False)
 
@@ -4427,9 +4363,6 @@ class TestRunConversation:
         assert result["completed"] is True
         assert second_call["max_tokens"] <= 65_472
         assert agent.context_compressor.context_length == 200_000
-        # The clamp, not provider failover, must have recovered: no fallback
-        # slot consumed and the model unchanged.
-        assert agent._fallback_index == 0
         assert agent.model == "deepseekv4flash"
 
     def test_output_cap_retry_with_large_api_only_content(self, agent):

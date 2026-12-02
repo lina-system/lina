@@ -1,7 +1,7 @@
 """``auxiliary.*.provider: auto`` never bills a provider the user did not select.
 
 Regression for the Grok/Nous incident: main provider ``xai`` with a rejected key, Nous
-Portal still logged in from an earlier setup, no ``fallback_providers``. Every compression, title
+Portal still logged in from an earlier setup, no task ``fallback_chain``. Every compression, title
 and memory-flush call for the Grok conversation fell through to the built-in discovery chain and
 was charged to the Portal balance while the chat visibly stayed on Grok. The discovery chain is
 only for installs that have no selected main provider at all.
@@ -22,7 +22,6 @@ def nous_is_the_only_working_provider():
     aux._aux_unhealthy_until.clear()
     with patch.object(aux, "_try_main_provider_route", return_value=None), \
          patch.object(aux, "_try_configured_fallback_chain", return_value=(None, None, "")), \
-         patch.object(aux, "_try_main_fallback_chain", return_value=(None, None, "")), \
          patch.object(aux, "_try_openrouter", return_value=(None, None)), \
          patch.object(aux, "_try_nous", return_value=(MagicMock(name="nous"), "nous-model")):
         yield

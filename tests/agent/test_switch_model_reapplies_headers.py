@@ -37,7 +37,6 @@ def _make_agent(provider="copilot", base_url="https://api.githubcopilot.com") ->
         config_context_length=None,
     )
     agent.context_compressor = compressor
-    agent._primary_runtime = {}
 
     return agent
 

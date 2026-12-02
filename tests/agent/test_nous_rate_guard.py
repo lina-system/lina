@@ -308,7 +308,7 @@ class TestWelcomeRouteCopy:
         assert expected in verdict.result["final_response"]
         assert "/login" in expected
         assert "Nous Portal" not in expected
-        assert buffered == [f"⏳ {expected} Trying fallback..."]
+        assert buffered == [f"⏳ {expected}"]
 
 
 

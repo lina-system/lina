@@ -35,11 +35,6 @@ def _make_agent_openrouter():
     }
     agent.context_compressor = None
     agent._cached_system_prompt = "cached"
-    agent._primary_runtime = {}
-    agent._fallback_activated = False
-    agent._fallback_index = 0
-    agent._fallback_chain = []
-    agent._fallback_model = None
     agent._config_context_length = None
     agent.runtime_capabilities = {}
 

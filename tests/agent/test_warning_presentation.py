@@ -30,10 +30,6 @@ def test_warning_policy_at_real_presentation_boundary(tmp_path, monkeypatch, set
     assert len(printed) == (0 if setting is True else 1)
     emitter._emit_status("⚠ quoted error in ordinary progress")
     assert callbacks[-1] == ("lifecycle", "⚠ quoted error in ordinary progress")
-    emitter._pending_fallback_notice = "unrecognized fallback wording"
-    emitter._emit_pending_fallback_notice()
-    assert emitter._pending_fallback_notice is None
-    assert len(callbacks) == 3
 
 
 @pytest.mark.parametrize("platform", ["cli", "tui", "api_server", "slack", "telegram"])
@@ -144,7 +140,7 @@ def test_missing_key_banner_is_classified_without_hiding_initialization(tmp_path
     monkeypatch.setattr(agent_init, "_explicit_client_kwargs",
                         lambda *a: {"api_key": "dummy-key", "base_url": agent.base_url})
     monkeypatch.setattr(agent_init, "_apply_openai_header_policy", lambda *a: None)
-    agent_init._init_openai_client(agent, "dummy-key", agent.base_url, None, 30)
+    agent_init._init_openai_client(agent, "dummy-key", agent.base_url, 30)
     output = capsys.readouterr().out
     assert ("API key appears invalid or missing" in output) is (suppress is not True)
     assert "AI Agent initialized with model: fixture" in output

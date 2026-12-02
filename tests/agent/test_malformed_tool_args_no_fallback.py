@@ -1,4 +1,4 @@
-"""A 400 for the model's own malformed tool-call JSON must not walk the fallback chain (#12770)."""
+"""A 400 for the model's own malformed tool-call JSON is terminal (#12770)."""
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,22 +30,10 @@ def test_malformed_tool_args_400_is_terminal_without_fallback(wording):
 
 
 class _Agent:
-    """Only the fallback seam is real; every other helper the terminal path touches is a no-op."""
+    """Every helper the terminal path touches is a no-op."""
     log_prefix = ""
     verbose = False
     provider = "ollama"
-    _fallback_chain = [object()]
-    _fallback_index = 0
-
-    def __init__(self):
-        self.activated = []
-
-    def _has_pending_fallback(self):
-        return True
-
-    def _try_activate_fallback(self, **kwargs):
-        self.activated.append(True)
-        return True
 
     def _summarize_api_error(self, error):
         return str(error)
@@ -67,26 +55,9 @@ def _settle(agent, err, provider, status_code):
         )
 
 
-def test_client_error_settlement_skips_fallback_when_classifier_says_so():
+def test_client_error_settlement_is_terminal_format_error():
     agent = _Agent()
     verdict = _settle(agent, _Err("invalid tool call arguments"), "ollama", 400)
     assert verdict.action == "return"
     assert verdict.result["failure_reason"] == FailoverReason.format_error.value
-    assert agent.activated == []
 
-
-def test_fallback_free_verdict_wins_over_local_valueerror_shape():
-    """A recognised no-fallback verdict raised as a ValueError subclass (MoA preset missing,
-    #55933) must not sneak through the unclassified-local-error fallback allowance; a truly
-    unclassified ValueError keeps it."""
-    from agent.errors import MoAPresetNotFoundError
-
-    agent = _Agent()
-    verdict = _settle(agent, MoAPresetNotFoundError("MoA preset 'old' was not found"), "moa", None)
-    assert verdict.action == "return"
-    assert agent.activated == []
-
-    agent = _Agent()
-    verdict = _settle(agent, ValueError("some local bug"), "openai", None)
-    assert verdict.action == "break"
-    assert agent.activated == [True]

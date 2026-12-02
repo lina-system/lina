@@ -2,6 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+from agent.route_binding import reinstall_runtime_snapshot
 from run_agent import AIAgent
 
 
@@ -81,12 +83,12 @@ def test_moa_runtime_provider_uses_virtual_endpoint():
 
 
 def test_moa_primary_restore_rebuilds_virtual_facade(monkeypatch, tmp_path):
-    """MoA sessions must restore from fallback without constructing OpenAI().
+    """A MoA session's snapshot reinstall must not construct OpenAI().
 
-    Regression for a long-lived MoA session that failed over to a real provider:
-    the next turn restored provider/model to MoA but tried to rebuild the shared
-    client from MoA's empty client_kwargs, raising "api_key client option must be
-    set" and then "Failed to recreate closed OpenAI client".
+    Regression for a long-lived MoA session that moved to a real provider route:
+    putting MoA back tried to rebuild the shared client from MoA's empty
+    client_kwargs, raising "api_key client option must be set" and then
+    "Failed to recreate closed OpenAI client".
     """
     home = tmp_path / ".hermes"
     home.mkdir()
@@ -119,12 +121,12 @@ moa:
         max_iterations=1,
     )
     primary_client = agent.client
+    snapshot = _build_primary_runtime_snapshot(agent)
 
     def fail_openai_rebuild(*_args, **_kwargs):
         raise AssertionError("MoA restore must not build a real OpenAI client")
 
     monkeypatch.setattr(agent, "_create_openai_client", fail_openai_rebuild)
-    agent._fallback_activated = True
     agent.provider = "zai"
     agent.model = "glm-5.2"
     agent.base_url = "https://api.z.ai/api/coding/paas/v4"
@@ -132,12 +134,11 @@ moa:
     agent._client_kwargs = {"api_key": "fallback-key", "base_url": agent.base_url}
     agent.client = SimpleNamespace(close=lambda: None, _client=SimpleNamespace(is_closed=True))
 
-    assert agent._restore_primary_runtime() is True
+    reinstall_runtime_snapshot(agent, snapshot)
     assert agent.provider == "moa"
     assert agent.model == "review"
     assert agent.client is not primary_client
     assert hasattr(agent.client.chat, "completions")
-    assert agent._fallback_activated is False
 
 
 def test_moa_restored_facade_still_emits_reference_events(monkeypatch, tmp_path):
@@ -180,15 +181,15 @@ moa:
         max_iterations=1,
     )
 
-    # Simulate a fallback to a real provider, then restore.
-    agent._fallback_activated = True
+    # Simulate a route on a real provider, then restore.
+    snapshot = _build_primary_runtime_snapshot(agent)
     agent.provider = "zai"
     agent.model = "glm-5.2"
     agent.base_url = "https://api.z.ai/api/coding/paas/v4"
     agent.api_key = "fallback-key"
     agent._client_kwargs = {"api_key": "fallback-key", "base_url": agent.base_url}
     agent.client = SimpleNamespace(close=lambda: None, _client=SimpleNamespace(is_closed=True))
-    assert agent._restore_primary_runtime() is True
+    reinstall_runtime_snapshot(agent, snapshot)
 
     # The relay reads tool_progress_callback at emit time — attach a recorder
     # and fire the facade's internal _emit exactly as the fan-out does.

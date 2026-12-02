@@ -1,6 +1,6 @@
 """A provider's credential-refresh hooks run inside the API-error handler: a raising hook (a plugin bug,
-a plugin host that disconnected or timed out) answers "not refreshed" and the original API error walks
-the fallback chain, instead of escaping the handler outside the retry loop's ``try``."""
+a plugin host that disconnected or timed out) answers "not refreshed" and the original API error settles
+the turn, instead of escaping the handler outside the retry loop's ``try``."""
 
 from __future__ import annotations
 
@@ -44,25 +44,13 @@ class _Err(Exception):
 
 
 class _Agent:
-    """The real credential-refresh method; the fallback seam records activations; the rest no-ops."""
+    """The real credential-refresh method; the rest no-ops."""
     log_prefix = ""
     verbose = False
     provider = "acme-hosted"
     base_url = "https://api.acme-hosted.example/v1"
     api_key = "stale-token"
-    _fallback_chain = [object()]
-    _fallback_index = 0
     _try_refresh_provider_runtime_credentials = ClientLifecycleMixin._try_refresh_provider_runtime_credentials
-
-    def __init__(self):
-        self.activated = []
-
-    def _has_pending_fallback(self):
-        return True
-
-    def _try_activate_fallback(self, **kwargs):
-        self.activated.append(True)
-        return True
 
     def _replace_primary_openai_client(self, *, reason):
         return False  # the rebuilt client could not be made: not refreshed either
@@ -72,7 +60,7 @@ class _Agent:
 
 
 @pytest.mark.parametrize("broken", ["is_stale_credential_error", "refresh_runtime_credentials"])
-def test_a_raising_refresh_hook_keeps_the_api_error_and_walks_the_fallback_chain(broken):
+def test_a_raising_refresh_hook_keeps_the_api_error_and_settles_the_turn(broken):
     profile = _HostGone(name="acme-hosted")
     profile.broken = broken
     agent, err = _Agent(), _Err("Unsupported parameter: 'max_tokens'")
@@ -85,6 +73,5 @@ def test_a_raising_refresh_hook_keeps_the_api_error_and_walks_the_fallback_chain
             messages=[], api_messages=[], api_kwargs={}, active_system_prompt="", conversation_history=None,
             approx_tokens=10, retry_count=0, max_retries=3, compression_attempts=0, api_call_count=1,
         )
-    assert verdict.action == "break"
-    assert agent.activated == [True]
+    assert verdict.action == "return"
     assert agent.api_key == "stale-token"

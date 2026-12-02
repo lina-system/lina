@@ -50,10 +50,6 @@ def _final_response():
     )
 
 
-def _malformed_response():
-    return SimpleNamespace(choices=[], model="test/model", usage=None)
-
-
 def _tool_definition():
     return {
         "type": "function",
@@ -70,18 +66,16 @@ def _tool_definition():
 
 
 @pytest.mark.parametrize(
-    ("prompt_tokens", "expected_compactions", "provider_recovery"),
-    [(50, 1, False), (150, 1, False), (50, 2, True)],
+    ("prompt_tokens", "expected_compactions"),
+    [(50, 1), (150, 1)],
     ids=[
         "pressure-cleared-anchored-no-recompaction",
         "pressure-still-high-stays-capped",
-        "pressure-cleared-rearms-after-provider-recovery",
     ],
 )
 def test_pre_api_compression_budget_rearms_only_after_pressure_clears(
     prompt_tokens: int,
     expected_compactions: int,
-    provider_recovery: bool,
 ):
     """Only provider-confirmed headroom starts a new pressure episode.
 
@@ -90,9 +84,7 @@ def test_pre_api_compression_budget_rearms_only_after_pressure_clears(
     on that real reading plus a delta estimate of the few appended messages —
     the scripted whole-history rough estimate (200) no longer drives the
     decision, so the pressure-cleared case performs exactly ONE compaction
-    (the pre-anchor one). The budget-rearm mechanics remain covered by the
-    provider-recovery variant, whose first response carries no usage (no
-    anchor) and therefore still compacts on the rough estimate.
+    (the pre-anchor one).
     """
     with (
         patch("model_tools.get_tool_definitions", return_value=[_tool_definition()]),
@@ -113,10 +105,6 @@ def test_pre_api_compression_budget_rearms_only_after_pressure_clears(
 
     agent.client = MagicMock()
     responses = [_tool_response(prompt_tokens), _final_response()]
-    if provider_recovery:
-        responses.insert(0, _malformed_response())
-        agent._fallback_chain = [object()]
-        agent._try_activate_fallback = MagicMock(return_value=True)
     agent.client.chat.completions.create.side_effect = responses
     agent._cached_system_prompt = "You are helpful."
     agent._use_prompt_caching = False
@@ -160,8 +148,6 @@ def test_pre_api_compression_budget_rearms_only_after_pressure_clears(
         # estimates only the few messages appended since the real reading.
         if isinstance(messages, list) and len(messages) <= 4:
             return 10
-        # The provider-recovery variant re-runs the pre-API preflight after
-        # fallback activation (#84733), consuming an extra estimate reading.
         # Hold the final low-pressure value once the scripted sequence is
         # exhausted instead of raising StopIteration.
         try:

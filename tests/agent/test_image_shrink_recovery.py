@@ -153,27 +153,15 @@ class TestImageTooLargeClassification:
                 assert classify_api_error(err, provider="custom", model="x").reason == expected, str(err)[:120]
 
 
-class TestSpentShrinkFallsBack:
+class TestSpentShrinkEndsTheTurn:
     """``image_too_large`` is retryable so the shrink can run once; after the one shrink attempt was
     spent without recovering, the loop must not re-send the byte-identical oversized body
-    ``max_retries`` times — it falls back at once, as the old format_error verdict did (#112473)."""
+    ``max_retries`` times — it ends the turn at once, as the old format_error verdict did (#112473)."""
 
     class _Agent:
         log_prefix = ""
         verbose = False
         provider = "custom"
-        _fallback_chain = [object()]
-        _fallback_index = 0
-
-        def __init__(self):
-            self.activated = []
-
-        def _has_pending_fallback(self):
-            return True
-
-        def _try_activate_fallback(self, **kwargs):
-            self.activated.append(True)
-            return True
 
         def _summarize_api_error(self, error):
             return str(error)
@@ -196,8 +184,7 @@ class TestSpentShrinkFallsBack:
         classified = classify_api_error(err, provider="custom")
         assert classified.reason == FailoverReason.image_too_large
         with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), patch(
-            "agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt
-        ), patch("agent.turn_api_error.compute_error_backoff", lambda *a, **k: 0), patch(
+            "agent.turn_api_error.compute_error_backoff", lambda *a, **k: 0), patch(
             "agent.turn_api_error.interruptible_backoff_sleep", lambda *a, **k: None
         ):
             verdict = settle_unrecovered_error(
@@ -209,15 +196,13 @@ class TestSpentShrinkFallsBack:
             )
         return agent, verdict
 
-    def test_spent_shrink_falls_back_instead_of_retrying_unchanged(self):
+    def test_spent_shrink_ends_the_turn_instead_of_retrying_unchanged(self):
         agent, verdict = self._settle(shrink_attempted=True)
-        assert verdict.action == "break"
-        assert agent.activated == [True]
+        assert verdict.action == "return"
 
         # Control: before the shrink has run the verdict stays retryable (the shrink gets its shot).
         agent, verdict = self._settle(shrink_attempted=False)
         assert verdict.action == "fallthrough"
-        assert agent.activated == []
 
 
 class TestImagePatchBudgetShrink:

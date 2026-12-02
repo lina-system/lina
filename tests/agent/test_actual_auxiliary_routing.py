@@ -233,16 +233,12 @@ def test_actual_background_tasks_reach_chat_completions(
         "init",
         "auto",
         "switch",
-        "fallback",
-        "restore",
-        "init_fallback",
         "init_auto",
     ],
 )
 def test_actual_runtime_transitions_reach_chat_completions(
     tmp_path, monkeypatch, actual_endpoint, provider, hosted, entrypoint
 ):
-    from agent.error_classifier import FailoverReason
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from run_agent import AIAgent
 
@@ -274,29 +270,20 @@ def test_actual_runtime_transitions_reach_chat_completions(
     initial_base = base_url.removesuffix("/v1")
     initial_provider = provider
     initial_key = "actual-test-key"
-    if entrypoint in {"init_fallback", "init_auto"}:
+    if entrypoint == "init_auto":
         initial_base = initial_key = None
-        initial_provider = (
-            "missing-provider" if entrypoint == "init_fallback" else "auto"
-        )
+        initial_provider = "auto"
     agent = AIAgent(
         provider=initial_provider,
         base_url=initial_base,
         api_key=initial_key,
         api_mode=None if entrypoint == "auto" else "codex_responses",
-        model="primary-model" if entrypoint == "fallback" else "gpt-5.4",
+        model="gpt-5.4",
         enabled_toolsets=[],
         quiet_mode=True,
         skip_context_files=True,
         skip_memory=True,
         save_trajectories=False,
-        fallback_model={
-            "provider": provider,
-            "model": "gpt-5.4",
-            "base_url": base_url.removesuffix("/v1"),
-            "api_key": "actual-test-key",
-            "api_mode": "codex_responses",
-        },
     )
     try:
         if entrypoint == "switch":
@@ -307,12 +294,6 @@ def test_actual_runtime_transitions_reach_chat_completions(
                 base_url=base_url.removesuffix("/v1"),
                 api_mode="codex_responses",
             )
-        elif entrypoint == "fallback":
-            assert agent._try_activate_fallback(FailoverReason.rate_limit)
-        elif entrypoint == "restore":
-            agent._primary_runtime["api_mode"] = "codex_responses"
-            agent._fallback_activated = True
-            assert agent._restore_primary_runtime()
         assert agent.api_mode == "chat_completions"
         response = agent._interruptible_api_call(
             agent._build_api_kwargs([{"role": "user", "content": "Reply briefly."}], [])

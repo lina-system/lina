@@ -81,7 +81,6 @@ def _make_agent_with_compressor(config_context_length=None) -> AIAgent:
     agent.context_compressor = compressor
 
     # For switch_model
-    agent._primary_runtime = {}
 
     return agent
 

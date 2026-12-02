@@ -4,13 +4,12 @@ The breaker latches: once ``_consecutive_stale_streams`` reaches the give-up
 threshold, ``interruptible_streaming_api_call`` raises BEFORE any stream is
 attempted — so the "reset on successful stream" path can never run again on
 its own. The breaker's error message tells the user to "switch models …
-then retry", and the provider-fallback chain swaps providers on the same
-agent object, so BOTH swap paths must clear the streak or a healthy new
-provider would keep short-circuiting forever:
+then retry", and a per-turn route bind swaps providers on the same agent
+object, so both swap paths must clear the streak or a healthy new provider
+would keep short-circuiting forever:
 
 - ``switch_model()``   (user-initiated /model swap)
-- ``try_activate_fallback()``  (automatic provider fallback)
-- ``restore_primary_runtime()``  (turn-start restore back to the primary)
+- ``reinstall_runtime_snapshot()``  (putting the session route back after a per-turn route)
 
 The non-streaming sibling ``interruptible_api_call`` shares the same
 breaker (guard at entry, bump on stale_call_kill, reset on success) —
@@ -22,6 +21,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+from agent.route_binding import reinstall_runtime_snapshot
 from run_agent import AIAgent
 
 
@@ -42,19 +43,13 @@ def _make_agent_openrouter():
     }
     agent.context_compressor = None
     agent._cached_system_prompt = "cached"
-    agent._primary_runtime = {}
-    agent._fallback_activated = False
-    agent._fallback_index = 0
-    agent._fallback_chain = []
-    agent._fallback_model = None
     agent._config_context_length = None
 
     return agent
 
 
-def _make_fallback_agent(fallback_model):
-    """Full-constructor agent for the fallback path, mirroring
-    tests/agent/test_fallback_exhaustion_cooldown.py."""
+def _make_full_agent():
+    """Full-constructor agent for the route-bind and non-streaming paths."""
     with (
         patch("model_tools.get_tool_definitions", return_value=[]),
         patch("model_tools.check_toolset_requirements", return_value={}),
@@ -66,17 +61,9 @@ def _make_fallback_agent(fallback_model):
             quiet_mode=True,
             skip_context_files=True,
             skip_memory=True,
-            fallback_model=fallback_model,
         )
         agent.client = MagicMock()
         return agent
-
-
-def _mock_client(base_url="https://openrouter.ai/api/v1", api_key="fb-key"):
-    mock = MagicMock()
-    mock.base_url = base_url
-    mock.api_key = api_key
-    return mock
 
 
 def test_switch_model_resets_stale_streak():
@@ -125,34 +112,16 @@ def test_switch_model_failure_does_not_reset_streak():
     assert agent._consecutive_stale_streams == 7
 
 
-def test_fallback_activation_resets_stale_streak():
-    """Automatic provider fallback swaps to a different backend; the streak
-    measured the OLD provider and must not wedge the new one."""
-    fbs = [{"provider": "openai", "model": "gpt-4o"}]
-    agent = _make_fallback_agent(fallback_model=fbs)
+def test_snapshot_reinstall_resets_stale_streak():
+    """Putting the session route back leaves the route the streak measured;
+    it must not wedge the reinstalled one."""
+    agent = _make_full_agent()
+    snapshot = _build_primary_runtime_snapshot(agent)
     agent._consecutive_stale_streams = 7
 
-    with patch(
-        "agent.auxiliary_client.resolve_provider_client",
-        return_value=(_mock_client(), "resolved"),
-    ):
-        assert agent._try_activate_fallback() is True
+    reinstall_runtime_snapshot(agent, snapshot)
 
     assert agent._consecutive_stale_streams == 0
-
-
-def test_fallback_exhaustion_keeps_stale_streak():
-    """When the chain is exhausted (no swap happened), the streak stays
-    latched — the session is still wedged on the same provider."""
-    agent = _make_fallback_agent(fallback_model=[])
-    agent._consecutive_stale_streams = 7
-
-    assert agent._try_activate_fallback() is False
-    assert agent._consecutive_stale_streams == 7
-
-
-
-
 
 
 class TestNonStreamingSibling:
@@ -160,7 +129,7 @@ class TestNonStreamingSibling:
 
     def test_non_streaming_short_circuits_at_threshold(self, monkeypatch):
         monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "3")
-        agent = _make_fallback_agent(fallback_model=[])
+        agent = _make_full_agent()
         agent._consecutive_stale_streams = 3
 
         with pytest.raises(RuntimeError, match="unresponsive"):
@@ -172,7 +141,7 @@ class TestNonStreamingSibling:
 
     def test_non_streaming_success_resets_streak(self, monkeypatch):
         monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "3")
-        agent = _make_fallback_agent(fallback_model=[])
+        agent = _make_full_agent()
         agent._consecutive_stale_streams = 2  # below threshold
         agent.client.chat.completions.create.return_value = MagicMock(
             name="resp", choices=[MagicMock()]

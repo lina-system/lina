@@ -2,8 +2,8 @@
 
 The classifier maps the rejection to ``reasoning_mandatory``; ``recover_after_classification``
 drops the disable once; a SECOND rejection in the same turn means the configured reasoning
-controls themselves are refused, so the settle path takes the fallback chain instead of
-replaying the identical request until ``max_retries``.
+controls themselves are refused, so the settle path ends the turn instead of replaying the
+identical request until ``max_retries``.
 """
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -27,19 +27,9 @@ class _Agent:
     verbose = False
     provider = "custom"
     model = "chat-only"
-    _fallback_chain = [object()]
-    _fallback_index = 0
 
     def __init__(self):
-        self.activated = []
         self._reasoning_disable_rejected = False
-
-    def _has_pending_fallback(self):
-        return True
-
-    def _try_activate_fallback(self, **kwargs):
-        self.activated.append(True)
-        return True
 
     def _summarize_api_error(self, error):
         return str(error)
@@ -61,8 +51,7 @@ def _settle(disable_drop_attempted):
         restart_with_redirected_messages=False,
     )
     with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), patch(
-        "agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt
-    ), patch("agent.turn_api_error.compute_error_backoff", lambda *a, **k: 0), patch(
+        "agent.turn_api_error.compute_error_backoff", lambda *a, **k: 0), patch(
         "agent.turn_api_error.interruptible_backoff_sleep", lambda *a, **k: None
     ):
         verdict = settle_unrecovered_error(
@@ -75,16 +64,14 @@ def _settle(disable_drop_attempted):
     return agent, verdict
 
 
-def test_spent_disable_drop_falls_back_instead_of_replaying_the_request():
+def test_spent_disable_drop_ends_the_turn_instead_of_replaying_the_request():
     agent, verdict = _settle(disable_drop_attempted=True)
-    assert verdict.action == "break"
-    assert agent.activated == [True]
+    assert verdict.action == "return"
 
     # Control: before the drop has run the verdict stays retryable (the rung gets its shot;
     # the one-shot drop itself is pre-existing ``turn_recovery`` behaviour, not asserted here).
     agent, verdict = _settle(disable_drop_attempted=False)
     assert verdict.action == "fallthrough"
-    assert agent.activated == []
 
 
 # #100536: a Responses relay rejects an unsupported reasoning LEVEL (``reasoning.effort: max`` on

@@ -42,9 +42,9 @@ def test_main_init_shares_helper_and_no_registry_provider_gets_an_invented_env_v
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HOME", str(tmp_path))  # never adopt the host's Qwen CLI tokens
     agent = SimpleNamespace(provider="qwen-oauth", model="m", base_url=None, api_key=None,
-                            _fallback_activated=False, _explicit_provider="qwen-oauth")
+                            _explicit_provider="qwen-oauth")
     with pytest.raises(RuntimeError, match=r"hermes auth add qwen-oauth"):
-        _routed_client_kwargs(agent, None, 60)
+        _routed_client_kwargs(agent, 60)
 
     for pid, pconfig in PROVIDER_REGISTRY.items():
         invented = f"{pid.upper()}_API_KEY"

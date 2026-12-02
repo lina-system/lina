@@ -176,7 +176,7 @@ def test_explicit_provider_auth_uses_its_configured_task_fallback(monkeypatch, s
     monkeypatch.setattr(aux, "_auth_refresh_provider_for_route", lambda *args, **kwargs: "vertex")
     monkeypatch.setattr(aux, "_refresh_provider_credentials", lambda *args, **kwargs: False)
     monkeypatch.setattr(aux, "_recoverable_provider", lambda *args, **kwargs: None)
-    for name in ("_try_payment_fallback", "_try_main_fallback_chain", "_try_main_agent_model_fallback"):
+    for name in ("_try_payment_fallback", "_try_main_agent_model_fallback"):
         monkeypatch.setattr(aux, name, lambda *a, _n=name, **k: pytest.fail(f"{_n} must stay gated for explicit auth"))
 
     def configured_chain(*args, **kwargs):

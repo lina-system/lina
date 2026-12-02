@@ -488,11 +488,10 @@ def test_timeout_counts_the_fork_build(provider, issued, monkeypatch):
     assert len(provider.requests) == sent
 
 
-def test_provider_error_returns_none_without_fallback(provider, issued):
-    parent = _make_parent(fallback_model={"provider": "openrouter", "model": "fallback/model"})
+def test_provider_error_returns_none_without_a_retry(provider, issued):
+    parent = _make_parent()
     _run_parent_turn(parent, provider, tool_round=False)
-    provider.replies += [RuntimeError("upstream 500"), _response("from the fallback", usage=_usage())]
+    provider.replies += [RuntimeError("upstream 500"), _response("a second answer", usage=_usage())]
     sent = len(provider.requests)
     assert redeem_side_question(issued[-1], SIDE_PROMPT, plugin_id="next-prompt") is None
     assert len(provider.requests) == sent + 1
-    assert all(r.get("model") != "fallback/model" for r in provider.requests)

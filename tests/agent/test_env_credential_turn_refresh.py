@@ -9,9 +9,8 @@ api.openai.com → opaque 401).
 ``AIAgent._try_refresh_env_client_credentials`` re-resolves env-sourced
 credentials at the start of each conversation turn and rebuilds the client
 when the user edited them. It must react only to env *edits*, never to mere
-divergence from the agent's current values: failover legitimately moves the
-session off the env credential, and config
-``model.base_url`` has higher precedence than the env override.
+divergence from the agent's current values: config ``model.base_url`` has
+higher precedence than the env override.
 """
 
 import os
@@ -36,7 +35,6 @@ def _make_agent(*, provider="deepseek", base_url=DEFAULT_BASE, api_key="sk-old")
     agent.base_url = base_url
     agent.api_key = api_key
     agent._client_kwargs = {"base_url": base_url, "api_key": api_key}
-    agent._fallback_activated = False
     agent._replace_primary_openai_client = MagicMock(return_value=True)
     agent._reapply_route_client_config = MagicMock()
     return agent
@@ -121,14 +119,6 @@ class TestLeavesNonEnvStateAlone:
 
         assert agent._try_refresh_env_client_credentials() is False
         assert agent.base_url == "https://my-proxy.corp.example/v1"
-
-    def test_skipped_while_failed_over(self, env):
-        agent = _make_agent()
-        agent._fallback_activated = True
-        env["DEEPSEEK_API_KEY"] = "sk-old"
-        env["DEEPSEEK_BASE_URL"] = LOCAL_BASE
-
-        assert agent._try_refresh_env_client_credentials() is False
 
     def test_skipped_for_non_api_key_provider(self, env):
         agent = _make_agent(provider="nous")

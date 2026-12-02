@@ -1,7 +1,6 @@
 """``apply_retry_restarts`` bounds the refunding restarts (#106108).
 
-The redirect and rebuilt-for-fallback paths refund the iteration budget and re-issue the
-iteration; nothing else in the turn loop counts them, so a flag that keeps re-arming
+The redirect path refunds the iteration budget and re-issues the iteration; nothing else in the turn loop counts them, so a flag that keeps re-arming
 (a request cancelled on every attempt) refunded forever and held the turn lease.
 """
 
@@ -14,7 +13,7 @@ import pytest
 from agent.turn_iteration_prep import apply_retry_restarts, begin_iteration
 from agent.turn_retry_state import TurnRetryState
 
-RESTART_FLAGS = ["restart_with_redirected_messages", "restart_with_rebuilt_messages"]
+RESTART_FLAGS = ["restart_with_redirected_messages"]
 MAX_RETRIES = 3
 
 
@@ -43,13 +42,11 @@ def _agent():
 
 @pytest.mark.parametrize("flag", RESTART_FLAGS)
 def test_single_restart_still_reissues_the_iteration(flag):
-    """A lone correction / fallback activation keeps its refund-and-continue contract."""
+    """A lone correction keeps its refund-and-continue contract."""
     agent = _agent()
     verdict = _apply(agent, flag, restart_count=0)
     assert verdict.action == "continue"
     assert (agent.iteration_budget.refunds, verdict.api_call_count) == (1, 0)
-    if flag == "restart_with_rebuilt_messages":
-        assert verdict._preflight_compression_blocked is False  # still the single consumer
 
 
 @pytest.mark.parametrize("flag", RESTART_FLAGS)
@@ -65,7 +62,7 @@ def test_back_to_back_restart_refunds_are_bounded(flag):
     assert agent.iteration_budget.refunds == MAX_RETRIES
     assert verdicts[-1]._turn_exit_reason.endswith("restart_limit_exceeded")
     # The correction that tripped the redirect cap is handed back as the next user turn.
-    assert agent.steered == (["last correction"] if flag == "restart_with_redirected_messages" else [])
+    assert agent.steered == ["last correction"]
 
 
 def _interrupted_agent(tool_interrupt_reason):

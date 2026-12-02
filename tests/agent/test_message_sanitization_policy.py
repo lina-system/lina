@@ -387,15 +387,12 @@ class TestPerProviderReasoningEcho:
         assert changed == 1
         assert api_msgs[1].get("reasoning_content") == " "
 
-    def test_restore_primary_reverts_flag(self):
-        """After fallback, restore_primary_runtime reverts the flag
-        from the snapshot saved by switch_model."""
+    def test_snapshot_reinstall_reverts_flag(self):
+        """Putting a runtime snapshot back reverts the flag from the snapshot."""
         from run_agent import AIAgent
         agent = object.__new__(AIAgent)
         agent._reasoning_echo_flag = True  # primary had opt-in
-        agent._fallback_activated = True
-        agent._rate_limited_until = 0
-        agent._primary_runtime = {
+        snapshot = {
             "model": "glm-5.2",
             "provider": "custom",
             "requested_provider": "custom",
@@ -419,11 +416,11 @@ class TestPerProviderReasoningEcho:
         agent.context_compressor = None
         agent._config_context_length = None
 
-        # Simulate: fallback set the flag to False
+        # Simulate: the bound route set the flag to False
         agent._reasoning_echo_flag = False
 
-        from agent.agent_runtime_helpers import restore_primary_runtime
-        restore_primary_runtime(agent)
+        from agent.agent_runtime_helpers import _apply_primary_runtime_fields
+        _apply_primary_runtime_fields(agent, snapshot)
 
         # Flag should be restored from snapshot
         assert agent._reasoning_echo_flag is True

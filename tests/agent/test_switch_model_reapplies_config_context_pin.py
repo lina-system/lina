@@ -41,7 +41,6 @@ def _make_agent(config_context_length=None):
     agent.quiet_mode = True
     agent._config_context_length = config_context_length
     agent._custom_providers = []
-    agent._primary_runtime = {}
     agent._create_openai_client = lambda *_args, **_kwargs: MagicMock()
     agent.context_compressor = ContextCompressor(
         model="model-a", threshold_percent=0.50, base_url=OTHER_ROUTE,
