@@ -16,6 +16,14 @@ static CONTINUATION: LazyLock<Regex> = LazyLock::new(|| compile(r"\\\r?\n"));
 static ESCAPE: LazyLock<Regex> = LazyLock::new(|| compile(r"\\([^\n])"));
 static EMPTY_QUOTES: LazyLock<Regex> = LazyLock::new(|| compile(r#"''|"""#));
 static IFS: LazyLock<Regex> = LazyLock::new(|| compile(r"\$\{IFS\b[^}]*\}|\$IFS\b"));
+/// git's options before its subcommand (git(1) OPTIONS), each with its value, up to the blank before
+/// the subcommand. A value is one shell word on the same line.
+static GIT_GLOBAL_OPTIONS: LazyLock<Regex> = LazyLock::new(|| {
+    let value = r#"(?:"[^"\n]*"|'[^'\n]*'|[^\s"';|&<>()])+"#;
+    compile(&format!(
+        r"(?i)\b(git)(?:[ \t]+(?:-c[ \t]+{value}|--(?:git-dir|work-tree|namespace|config-env|attr-source|super-prefix)(?:=|[ \t]+){value}|--exec-path(?:={value})?|--list-cmds={value}|-p|--(?:paginate|no-pager|bare|no-replace-objects|no-lazy-fetch|no-optional-locks|no-advice|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|html-path|man-path|info-path)))+([ \t])"
+    ))
+});
 /// One regex per spelling of the user's home (`$HOME` and its real path), longest first. HOME is
 /// read once: the core's own HOME does not change while it runs.
 static HOME_FOLDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -79,6 +87,14 @@ pub(super) fn normalize(command: &str) -> String {
     text = ESCAPE.replace_all(&text, "${1}").into_owned();
     text = EMPTY_QUOTES.replace_all(&text, "").into_owned();
     IFS.replace_all(&text, " ").into_owned()
+}
+
+/// `text` with git's global options dropped, so `git -C dir push --force` meets the `git push` rules.
+/// Matched as an extra variant: the dropped values may hold text other rules need to see.
+pub(super) fn drop_git_global_options(text: &str) -> String {
+    GIT_GLOBAL_OPTIONS
+        .replace_all(text, "${1}${2}")
+        .into_owned()
 }
 
 /// Lowercase every word except those starting with `-`, so case-sensitive flags (`git branch -D`,
