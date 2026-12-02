@@ -66,10 +66,7 @@ fn repositories(forge: &Path, names: &[&str]) -> Git {
             &["init", "--quiet", "--bare", &format!("{name}.git")],
         );
     }
-    Git {
-        url: format!("file://{}/{{repo}}.git", forge.display()),
-        scratch: forge.join("scratch"),
-    }
+    Git::new(&format!("file://{}/{{repo}}.git", forge.display()), forge)
 }
 
 /// The commits on the default branch of a repository of the forge, newest first; none while the branch is unborn.

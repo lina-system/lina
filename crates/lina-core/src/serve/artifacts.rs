@@ -45,7 +45,7 @@ async fn one(
             let repo = forge::repo(artifact.area.as_deref());
             let path = forge::path(artifact.goal, &name);
             forge
-                .read(repo, commit, &path)
+                .read(repo, Some(commit), &path)
                 .await
                 .map_err(|error| forge_error(&error))?
         }
