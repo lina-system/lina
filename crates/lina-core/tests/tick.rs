@@ -503,3 +503,67 @@ async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
         .unwrap();
     assert_eq!(state, "on");
 }
+
+#[tokio::test]
+async fn a_schedule_set_in_a_conversation_fires_there_at_its_due_time() {
+    let database = alpha("tick_from_talk");
+    let set =
+        json!({"name": "morning", "cron": "0 8 * * *", "zone": "Asia/Seoul", "prompt": PROMPT});
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![("call_set".into(), "schedule_set".into(), set)]),
+        Reply::Stream(vec!["Every morning at 8.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let body = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Write down what changed, every morning at 8."}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("event: tool.completed"), "{body}");
+    assert!(body.contains("event: run.completed"), "{body}");
+    drop(core);
+
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let (talk, schedule, next_due): (Uuid, Uuid, SystemTime) = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            let row = transaction
+                .query_one(
+                    "SELECT t.conversation_id, s.schedule_id, s.next_due FROM memory.turns t, work.schedules s
+                    WHERE s.name = 'morning' AND s.cron = '0 8 * * *' AND s.zone = 'Asia/Seoul'
+                        AND s.prompt = $1 AND s.state = 'on'",
+                    &[&PROMPT],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2)))
+        })
+        .await
+        .unwrap();
+    let next_due = DateTime::<Utc>::from(next_due);
+
+    assert!(
+        tick(&store, next_due - TimeDelta::minutes(1))
+            .await
+            .is_empty()
+    );
+    let fired = tick(&store, next_due).await;
+    let [turn] = &fired[..] else {
+        panic!("{} turns fired", fired.len());
+    };
+    assert_eq!(turn.conversation, talk);
+    assert_eq!(
+        fires(&store).await,
+        BTreeMap::from([(schedule, vec![(next_due, 0)])])
+    );
+    assert_eq!(
+        turns(&store, talk).await.last().unwrap(),
+        &(turn.id, "queued".to_owned())
+    );
+}

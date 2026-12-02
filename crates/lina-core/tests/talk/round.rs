@@ -18,6 +18,7 @@ use super::{
 #[rustfmt::skip]
 const OFFERED: &[&str] = &[
     "read_file",
+    "schedule_set",
     "search_files",
     "terminal",
 ];
