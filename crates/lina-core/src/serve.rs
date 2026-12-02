@@ -2,6 +2,7 @@
 //! the errors in the contract's `Error` shape.
 
 mod items;
+mod view;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
