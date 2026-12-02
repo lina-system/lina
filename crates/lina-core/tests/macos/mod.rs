@@ -1,6 +1,13 @@
 //! The read_file round on macOS, whose pinned open is its own code (lina#1212).
 
-use super::*;
+use std::fs;
+
+use crate::magpie::{Magpie, Reply};
+use crate::server::Core;
+use crate::support;
+use serde_json::json;
+
+use super::{alpha, events, held, hold, owner, post, results, workdir};
 
 #[tokio::test]
 async fn a_read_file_call_on_macos_is_stored_then_read_then_answered() {
