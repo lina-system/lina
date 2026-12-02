@@ -68,7 +68,7 @@ function InboxRowView({ row }: { row: InboxRow }) {
 }
 
 /** A row's due date, red once past and orange today; with a word, the word above it. A selected row draws both in its white. */
-function DueDate({ day, word = null, current = false }: { day: string; word?: string | null; current?: boolean }) {
+export function DueDate({ day, word = null, current = false }: { day: string; word?: string | null; current?: boolean }) {
   const { model } = useApp();
   const tone = day < model.today ? " is-overdue" : day === model.today ? " is-today" : "";
   if (!word) return <span class={`trail due-date${tone}`}>{dayLabel(day)}</span>;
@@ -100,7 +100,7 @@ const STOPPED_SHOWN = 5;
  * The one fold under a capped group: `외 n개`, the rows it holds; choosing it opens them in place. While they are read
  * (`loading`), the same line says 불러오는 중, so nothing above it moves.
  */
-function MoreRow({ title, hidden, onOpen, loading = false, line: said }: { title: string; hidden: number; onOpen: (event: Event) => void; loading?: boolean; line?: string }) {
+export function MoreRow({ title, hidden, onOpen, loading = false, line: said }: { title: string; hidden: number; onOpen: (event: Event) => void; loading?: boolean; line?: string }) {
   const line = loading ? W.loading : (said ?? W.more(hidden));
   return (
     <li class="row more-row" aria-busy={loading ? "true" : undefined}>

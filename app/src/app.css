@@ -4585,3 +4585,70 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
 .token-entry > .note.is-inline {
   flex: none;
 }
+
+/* The to-do list (lina-app#295). A question's mark is the dashed circle, a goal's the dial: both give way to the card's
+   own marks (lina-app#293). */
+.todo-mark.is-question {
+  border-style: dashed;
+}
+
+/* A to-do's goal, a grey tag cut at its width. */
+.todo-goal {
+  flex: 0 1 auto;
+  max-width: 30%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--fill);
+  color: var(--label-2);
+  font-weight: 400;
+}
+
+/* A goal's status on the right of its row. */
+.goal-status {
+  flex: 0 1 auto;
+  max-width: 45%;
+}
+
+/* An agent's heading opens its chat: the head's own words, after its face. */
+.todo-agent-head > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+}
+
+/* The panel beside the list on a wide window: its head stays, its chat or detail scrolls under it. */
+.todo-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.todo-panel-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px var(--inset);
+  border-bottom: var(--line) solid var(--separator);
+}
+
+.todo-panel-head > .talk-head {
+  flex: 1;
+}
+
+.todo-panel-head h2 {
+  min-width: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.todo-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
