@@ -6,7 +6,7 @@ use super::{GoalId, Kind, RunId, event, lock, run};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
-    "INSERT INTO work.goals (goal_id, owner, conversation_id, title, direction, area)
+    "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area)
     VALUES ($1, $2, $3, $4, $5, $6)";
 
 const STOP: &str =
@@ -33,10 +33,10 @@ const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($
 const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
     WHERE goal_id = $1 AND state = 'open'";
 
-/// A new open goal of `owner` in `conversation`, a conversation of kind `goal` the caller made.
+/// A new open goal of `agent` in `conversation`, a conversation of kind `goal` the caller made.
 pub async fn goal_open(
     transaction: &Transaction<'_>,
-    owner: &AgentId,
+    agent: &AgentId,
     conversation: Uuid,
     title: &str,
     direction: &str,
@@ -49,7 +49,7 @@ pub async fn goal_open(
             OPEN,
             &[
                 &goal.0,
-                &owner.as_str(),
+                &agent.as_str(),
                 &conversation,
                 &title,
                 &direction,
@@ -105,7 +105,7 @@ pub async fn goal_done(
     Ok(true)
 }
 
-/// Counts one wake of an open goal's owner. It leaves `changed_at` alone, so three wakes in a row that changed nothing
+/// Counts one wake of an open goal's agent. It leaves `changed_at` alone, so three wakes in a row that changed nothing
 /// read as stuck.
 pub async fn goal_wake(transaction: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
     lock(transaction).await?;

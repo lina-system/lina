@@ -19,18 +19,14 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 use crate::support::Database;
 
-use super::{alpha, client, data, events, frames, owner, read, send, turns};
+use super::{alpha, client, data, events, frames, owner, read, send, turns, whole};
 
 /// What a core puts in place of a secret value of a server's `env` or `headers`.
 pub(super) const REDACTED: &str = "«redacted-secret»";
 
-/// Posts a message and reads the whole response body, within a minute.
+/// Posts a message and reads the whole response body.
 pub(super) async fn post_raw(core: &Core, agent: &str, message: &str) -> String {
-    tokio::time::timeout(Duration::from_secs(60), async {
-        send(core, agent, message).await.text().await.unwrap()
-    })
-    .await
-    .expect("the turn did not end within a minute")
+    whole(send(core, agent, message).await).await
 }
 
 /// The tool results of a request body, `(tool_call_id, content parsed)` in order.

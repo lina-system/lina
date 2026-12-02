@@ -92,7 +92,6 @@ async fn queued_task(store: &Store, kind: TaskKind, skills: &[&str]) -> (TaskId,
             brief: "ship it".to_owned(),
             skills: skills.iter().map(|&skill| skill.to_owned()).collect(),
             tool: None,
-            reviewer: None,
             after: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
@@ -224,10 +223,10 @@ async fn a_called_skill_comes_along_and_a_missing_one_stops_the_run() {
     let folder = scratch.0.join("machine");
     let _runner = lina_runner::Runner::start(&folder, &core, &token, 1, &bin, &[]);
 
-    let cause = reaches(&store, missing, "unjudged").await;
+    let cause = reaches(&store, missing, "unverified").await;
     assert!(cause.contains("nope"), "{cause}");
     // The tool ran and left no RESULT.md, which is why the core cannot judge this one.
-    reaches(&store, run, "unjudged").await;
+    reaches(&store, run, "unverified").await;
     let tasks = folder.join("tasks");
     let rendered = tasks.join(format!("{}/work/.claude/skills", task.0));
     assert!(rendered.join("lina-alpha/SKILL.md").is_file());
