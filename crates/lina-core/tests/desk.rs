@@ -11,6 +11,7 @@ mod server;
 mod support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,7 +63,7 @@ fn repositories(forge: &Path, names: &[&str]) -> String {
 }
 
 /// Commits these files to the default branch of a repository of the forge, by `author` as (name, email), through a
-/// scratch clone; the new commit.
+/// scratch clone; the new commit. A `.sh` file is committed executable.
 fn seed(
     forge: &Path,
     repo: &str,
@@ -86,7 +87,10 @@ fn seed(
     for (path, bytes) in files {
         let file = scratch.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, bytes).unwrap();
+        fs::write(&file, bytes).unwrap();
+        if path.ends_with(".sh") {
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     git(&scratch, &["add", "--all"]);
     let (name, email) = author;
@@ -283,7 +287,11 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
     let c1 = seed(
         &forge,
         "album",
-        &[(draft, v1.as_bytes()), ("cover.png", picture)],
+        &[
+            (draft, v1.as_bytes()),
+            ("cover.png", picture),
+            ("run.sh", b"#!/bin/sh\n"),
+        ],
         CORE,
         "Write the lyrics",
     );
@@ -397,6 +405,13 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
         ok_bytes(get(&core, &at(None, draft)).await).await.0,
         v1.as_bytes()
     );
+
+    // A new version of an executable file is still executable.
+    let script = "/desk/file?repo=album&path=run.sh";
+    ok_json(write(&core, Method::PUT, script, "#!/bin/sh\nexit 0\n".into()).await).await;
+    let bare = forge.join("album.git");
+    let listed = String::from_utf8(git(&bare, &["ls-tree", "HEAD", "run.sh"])).unwrap();
+    assert!(listed.starts_with("100755 "), "{listed}");
 }
 
 #[tokio::test]
