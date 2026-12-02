@@ -560,6 +560,11 @@ components:
                   items:
                     type: string
                   description: The offered answers; empty for a free-form question.
+                recommend:
+                  type: string
+                  description: >
+                    One of `choices`, when the call names one. The app shows that choice first and
+                    filled in. Absent when the call leaves it out.
     ErrorEvent:
       type: object
       required: [event, data]

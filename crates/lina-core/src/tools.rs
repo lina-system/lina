@@ -126,7 +126,7 @@ impl Tools {
             needs.workdir.clone(),
             needs.services.home.clone(),
         ));
-        checklist::register(&mut tools, needs);
+        checklist::register(&mut tools);
         clarify::register(&mut tools);
         patch::register(&mut tools, needs, &checkpoint);
         #[cfg(feature = "test-tools")]

@@ -66,6 +66,7 @@ pub enum Frame {
         request_id: String,
         question: String,
         choices: Vec<String>,
+        recommend: Option<String>,
     },
     Error {
         message: String,
@@ -146,7 +147,15 @@ impl Frame {
                 request_id,
                 question,
                 choices,
-            } => json!({"request_id": request_id, "question": question, "choices": choices}),
+                recommend,
+            } => {
+                let mut data =
+                    json!({"request_id": request_id, "question": question, "choices": choices});
+                if let Some(recommend) = recommend {
+                    data["recommend"] = json!(recommend);
+                }
+                data
+            }
             Self::Error { message } => json!({"message": message}),
             Self::Done => json!({}),
         }

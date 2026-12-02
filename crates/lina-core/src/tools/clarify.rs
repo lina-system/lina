@@ -19,13 +19,14 @@ pub fn register(tools: &mut Tools) {
 fn entry() -> Entry {
     Entry {
         description: format!(
-            "Ask the user a question when you need a decision or feedback, one question per call. Give up to {MAX_CHOICES} choices, your recommended option first, or omit choices to ask open-ended. Options go ONLY in `choices`, never enumerated inside the question text. The user may answer in their own words. Result: {{question, answer}}. Prefer deciding low-stakes questions yourself."
+            "Ask the user a question when you need a decision or feedback, one question per call. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Set `recommend` to one of the choices when you have real ground for it, and leave it out when you do not. Options go ONLY in `choices`, never enumerated inside the question text. The user may answer in their own words. Result: {{question, answer}}. Prefer deciding low-stakes questions yourself."
         ),
         parameters: json!({
             "type": "object",
             "properties": {
                 "question": {"type": "string", "description": "The question text, options excluded"},
-                "choices": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_CHOICES, "description": "The offered answers, recommended first; omit for a free-form answer"}
+                "choices": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_CHOICES, "description": "The offered answers; omit for a free-form answer"},
+                "recommend": {"type": "string", "description": "One of the choices, when there is real ground for it. Leave it out otherwise."}
             },
             "required": ["question"]
         }),
@@ -36,12 +37,16 @@ fn entry() -> Entry {
         }),
         budget: None,
         ask: Box::new(|args| {
-            let (question, choices) = parse(args).ok()?;
-            Some(Question::Clarify { question, choices })
+            let (question, choices, recommend) = parse(args).ok()?;
+            Some(Question::Clarify {
+                question,
+                choices,
+                recommend,
+            })
         }),
         body: Box::new(|args, answer, _| {
             let result = match parse(&args) {
-                Ok((question, _)) => json!({"question": question, "answer": answer}),
+                Ok((question, _, _)) => json!({"question": question, "answer": answer}),
                 Err(reason) => json!({"error": reason}),
             };
             Box::pin(future::ready(result))
@@ -56,14 +61,28 @@ fn preview(args: &Value) -> String {
     line.chars().take(PREVIEW_CHARS).collect()
 }
 
-/// The question and choices a call asks, or why it asks nobody. The ask and the body both read the arguments here,
-/// so a call that was not asked says why in its result.
-fn parse(args: &Value) -> Result<(String, Vec<String>), String> {
+/// The question, choices and recommendation a call asks, or why it asks nobody. The ask and the body both read the
+/// arguments here, so a call that was not asked says why in its result.
+fn parse(args: &Value) -> Result<(String, Vec<String>, Option<String>), String> {
     let question = args["question"].as_str().unwrap_or_default().trim();
     if question.is_empty() {
         return Err("question must be non-empty text.".to_owned());
     }
-    Ok((question.to_owned(), choices(&args["choices"])?))
+    let choices = choices(&args["choices"])?;
+    let recommend = recommend(&args["recommend"], &choices)?;
+    Ok((question.to_owned(), choices, recommend))
+}
+
+/// One of `choices`, or none when the call leaves it out. Any other value asks nobody.
+fn recommend(value: &Value, choices: &[String]) -> Result<Option<String>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let text = value.as_str().unwrap_or_default().trim();
+    match choices.iter().find(|choice| *choice == text) {
+        Some(choice) => Ok(Some(choice.clone())),
+        None => Err("recommend must be one of the choices, or be left out.".to_owned()),
+    }
 }
 
 /// The choices without their blank entries; none for a free-form question.
