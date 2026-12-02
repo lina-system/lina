@@ -24,6 +24,8 @@ mod mcp_oauth;
 mod mcp_refresh;
 #[path = "talk/parts.rs"]
 mod parts;
+#[path = "talk/question_limit.rs"]
+mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]

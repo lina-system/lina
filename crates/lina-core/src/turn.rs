@@ -16,7 +16,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::ask::Questions;
+use crate::ask::{Questions, todo};
 use crate::events;
 use crate::frames::Frame;
 use crate::mcp::Servers;
@@ -27,6 +27,7 @@ use crate::split::{Piece, Splitter};
 use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::{Needs, Shells, Tools};
+use crate::work::{self, EndedBy};
 
 /// An agent the core serves: a row with a model that is not deleted.
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty
@@ -315,7 +316,8 @@ pub async fn queue(
     })
 }
 
-/// Admits a turn of the owner's under `id`.
+/// Admits a turn of the owner's under `id`. Their words answer each question of the conversation that became their
+/// to-do, and the turn carries them.
 pub async fn admit(
     store: &Store,
     agent: &AgentId,
@@ -328,6 +330,10 @@ pub async fn admit(
                 return Ok(Admission::UnknownAgent);
             };
             let conversation = app_conversation(transaction, agent, &row).await?;
+            // Before the conversation's row lock: a work change takes the events lock first.
+            for wait in work::waits_raised(transaction, &todo::prefix(conversation)).await? {
+                work::wait_close(transaction, wait, words, EndedBy::Person).await?;
+            }
             let turn = queue(
                 transaction,
                 agent,

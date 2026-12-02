@@ -25,12 +25,13 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
-                       [--owner-login <login>] [--tailscale <command>] [--ticket-life <seconds>]
-                       [--tool-limit <seconds>]";
+                       [--owner-login <login>] [--question-limit <seconds>] [--tailscale <command>]
+                       [--ticket-life <seconds>] [--tool-limit <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
 const DEFAULT_LEASE: Duration = Duration::from_secs(90);
+const DEFAULT_QUESTION_LIMIT: Duration = Duration::from_secs(600);
 const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
 const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -82,6 +83,7 @@ struct ServeFlags<'a> {
     lease: Duration,
     listen: &'a str,
     owner: Owner,
+    question_limit: Duration,
     ticket_life: Duration,
     tool_limit: Duration,
 }
@@ -103,6 +105,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         login: String::new(),
         tailscale: "tailscale".to_owned(),
     };
+    let mut question_limit = DEFAULT_QUESTION_LIMIT;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
     for pair in flags.chunks(2) {
@@ -122,6 +125,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--owner-agents" => owner.agents = names(value),
             "--owner-devices" => owner.devices = names(value),
             "--owner-login" => value.clone_into(&mut owner.login),
+            "--question-limit" => {
+                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
+                question_limit = Duration::from_secs(seconds);
+            }
             "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
@@ -138,6 +145,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
+        question_limit,
         ticket_life,
         tool_limit,
     })
@@ -166,6 +174,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         lease: flags.lease,
         model,
         owner: flags.owner,
+        question_limit: flags.question_limit,
         servers,
         store,
         ticket_life: flags.ticket_life,

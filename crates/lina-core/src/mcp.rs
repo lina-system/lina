@@ -183,12 +183,12 @@ struct Asker {
 
 impl Asker {
     /// Asks a clarify question and waits for the answer; None when the turn's stream is closed, now or while the
-    /// question waits, since nobody can see the question then.
+    /// question waits, since nobody can see the question then, or when the question limit ran out.
     async fn ask(&self, question: String, choices: Vec<String>) -> Option<String> {
         tokio::select! {
             biased;
             () = self.frames.closed() => None,
-            answer = self.questions.clarify(self.conversation, question, choices, &self.frames) => Some(answer),
+            answer = self.questions.clarify(self.conversation, question, choices, &self.frames) => answer,
         }
     }
 }
