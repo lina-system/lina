@@ -20,10 +20,11 @@ const USAGE: &str = "usage: lina-core migrate
                                [--workdir <absolute path>]
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
-       lina-core serve --listen <addr>";
+       lina-core serve --listen <addr> [--lease <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
+const DEFAULT_LEASE: Duration = Duration::from_secs(90);
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -68,7 +69,17 @@ fn required(name: &'static str) -> Result<String, Error> {
         .ok_or(Error::Unset(name))
 }
 
-async fn serve(address: &str) -> Result<(), Error> {
+/// A positive number of seconds.
+fn lease(seconds: &str) -> Result<Duration, Error> {
+    seconds
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| *seconds > 0.0)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .ok_or(Error::Usage)
+}
+
+async fn serve(address: &str, lease: Duration) -> Result<(), Error> {
     let dsn = required("LINA_STORE_DSN")?;
     let token = required("LINA_APP_TOKEN")?;
     let key = required("MAGPIE_API_KEY")?;
@@ -85,7 +96,7 @@ async fn serve(address: &str) -> Result<(), Error> {
     let listener = TcpListener::bind(address).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);
     tokio::select! {
-        served = lina_core::serve::serve(listener, store, model, token, home) => Ok(served?),
+        served = lina_core::serve::serve(listener, store, model, token, home, lease) => Ok(served?),
         lost = lock.lost() => Err(lost.into()),
     }
 }
@@ -98,7 +109,8 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             agent::set(&mut owner_client().await?, id, &settings).await
         }
         ["schedule", "set", agent, name, flags @ ..] => schedule_set::set(agent, name, flags).await,
-        ["serve", "--listen", address] => serve(address).await,
+        ["serve", "--listen", address] => serve(address, DEFAULT_LEASE).await,
+        ["serve", "--listen", address, "--lease", seconds] => serve(address, lease(seconds)?).await,
         _ => Err(Error::Usage),
     }
 }

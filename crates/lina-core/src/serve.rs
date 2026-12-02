@@ -1,6 +1,8 @@
 //! The app's talk route and events socket: the token, the handlers, the turns that wait in each conversation, and
 //! the errors in the contract's `Error` shape.
 
+mod runner;
+
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -57,6 +59,8 @@ struct App {
     waiting: Mutex<Queues>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
+    /// How long a runner's claim holds its run without a poll.
+    lease: Duration,
 }
 
 /// A turn that waits, with the channel of its response's frames.
@@ -119,6 +123,7 @@ pub async fn serve(
     model: Magpie,
     token: String,
     home: PathBuf,
+    lease: Duration,
 ) -> io::Result<()> {
     let app = Arc::new(App {
         store,
@@ -126,6 +131,7 @@ pub async fn serve(
         token,
         waiting: Mutex::default(),
         home,
+        lease,
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
@@ -141,6 +147,7 @@ pub async fn serve(
                 require_socket_token,
             )),
         )
+        .merge(runner::routes())
         .with_state(Arc::clone(&app));
     tokio::spawn(schedules(app));
     axum::serve(listener, router).await
@@ -268,6 +275,7 @@ async fn schedules(app: Arc<App>) {
     let mut interval = tokio::time::interval(TICK);
     loop {
         interval.tick().await;
+        runner::lost(&app).await;
         let mut waiting = app.waiting.lock().await;
         for turn in tick::tick(&app.store, SystemTime::now().into()).await {
             // A fire has no client to read its frames.

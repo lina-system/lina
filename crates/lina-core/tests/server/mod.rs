@@ -22,8 +22,19 @@ impl Core {
 
     /// A core with these variables set on top of the test's own environment.
     pub fn start_with(database: &Database, magpie: &Magpie, vars: &[(&str, &str)]) -> Self {
+        Self::start_args(database, magpie, vars, &[])
+    }
+
+    /// A core with these variables, and these arguments after `serve --listen <addr>`.
+    pub fn start_args(
+        database: &Database,
+        magpie: &Magpie,
+        vars: &[(&str, &str)],
+        args: &[&str],
+    ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lina-core"))
             .args(["serve", "--listen", "127.0.0.1:0"])
+            .args(args)
             .env("LINA_STORE_DSN", database.app_dsn())
             .env("LINA_APP_TOKEN", TOKEN)
             .env("MAGPIE_API_KEY", KEY)
