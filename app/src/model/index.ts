@@ -604,6 +604,13 @@ export function chatHolding(model: Pick<Model, "agents" | "keepers">, id: string
   return model.agents.some((agent) => agent.id === keeper) ? (keeper ?? null) : null;
 }
 
+/** The title of the item a card in a chat points at (lina-app#295): an open to-do, an agent's goal or a finished row. */
+export function itemTitle(model: Pick<Model, "todoList" | "items">, id: string): string | null {
+  const { groups, agents, finished } = model.todoList;
+  const rows = [...groups.flatMap((group) => group.rows), ...agents.flatMap((each) => each.goals), ...finished.rows];
+  return rows.find((row) => row.id === id)?.title ?? model.items.get(id)?.title ?? null;
+}
+
 /** The agents as the sidebar lists them: who waits on the person first, the oldest wait first; the rest in core order. */
 export function sidebarAgents(model: Pick<Model, "agents" | "todos">): readonly Agent[] {
   const since = (agent: Agent) => model.todos.waitingSince.get(agent.id) ?? Number.MAX_SAFE_INTEGER;

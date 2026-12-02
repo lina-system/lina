@@ -1741,6 +1741,20 @@ button:disabled {
   }
 }
 
+/* The card a chat opens at from the to-do list (lina-app#295): an outline that fades. */
+.talk-turn.is-marked > .talk-bubble {
+  animation: card-mark 1.6s ease-out;
+}
+
+@keyframes card-mark {
+  from {
+    outline: 2px solid var(--accent);
+  }
+  to {
+    outline: 2px solid transparent;
+  }
+}
+
 /* The reply's markdown (src/markdown.tsx). A code block and a table scroll sideways inside the bubble, never the page. */
 .md > * + * {
   margin-top: 6px;
