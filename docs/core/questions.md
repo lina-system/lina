@@ -85,8 +85,9 @@ call left unanswered twice in one conversation is one open to-do.
   no client reads its stream. When the agent that kept the to-do is no longer served, the answer ends the to-do and
   starts no turn.
 - `approve` on an approval's to-do also lets that call, same name and same arguments in that conversation, run once
-  without asking again, so the model's repeat of it runs. This is the process's memory: after a restart the call
-  asks again. `reject` and free text start the turn only.
+  without asking again, so the model's repeat of it runs. The approval is used up when the call starts: a round
+  that skips the call, as when a later question of it is left unanswered, leaves it for the call's next repeat.
+  This is the process's memory: after a restart the call asks again. `reject` and free text start the turn only.
 - A message the person posts on the talk route that becomes a turn in that conversation ends each of its open
   question to-dos as the person's, with those words, and is the new turn's message as always. The words are neither
   a yes nor a no, so they let no call run without asking. A message a running turn takes as a steer

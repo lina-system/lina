@@ -207,6 +207,11 @@ impl Round {
             .tools
             .run(&named, steered, |index, progress| {
                 let (call, arguments, _) = &calls[runs[index]];
+                if matches!(progress, Progress::Started) {
+                    services
+                        .questions
+                        .spend(turn.conversation, &call.name, arguments);
+                }
                 let call = ToolCall {
                     call_id: call.id.clone(),
                     tool_name: call.name.clone(),

@@ -81,7 +81,7 @@ pub struct Questions {
     /// The longest a question waits for its answer.
     limit: Duration,
     /// Each approval the person gave on its to-do, by conversation and content version, until the call it was asked
-    /// for asks again.
+    /// for starts.
     granted: Mutex<HashSet<(Uuid, String)>>,
 }
 
@@ -110,7 +110,7 @@ impl Questions {
     }
 
     /// Asks the person whether the call may run and waits for their answer; None when the limit ran out first. A call
-    /// the person approved on its to-do runs without asking again.
+    /// the person approved on its to-do is approved without asking again.
     pub async fn approval(
         &self,
         turn: &Turn,
@@ -121,9 +121,10 @@ impl Questions {
         frames: &UnboundedSender<Frame>,
     ) -> Option<Verdict> {
         let content_version = todo::content_version(name, arguments);
+        // Not used up here: the round may still skip the call.
         if self
             .granted()
-            .remove(&(turn.conversation, content_version.clone()))
+            .contains(&(turn.conversation, content_version.clone()))
         {
             return Some(Verdict::Approved);
         }
@@ -182,6 +183,15 @@ impl Questions {
     /// its to-do. This process's memory, as the questions; after a restart the call asks again.
     pub fn grant(&self, conversation: Uuid, content_version: String) {
         self.granted().insert((conversation, content_version));
+    }
+
+    /// Uses up the approval given on the to-do of this call, as the call starts. A call its round skipped keeps it,
+    /// so its repeat still runs without asking.
+    pub fn spend(&self, conversation: Uuid, name: &str, arguments: &Value) {
+        let mut granted = self.granted();
+        if !granted.is_empty() {
+            granted.remove(&(conversation, todo::content_version(name, arguments)));
+        }
     }
 
     /// The pending approvals as the app is shown them, in asked order.
