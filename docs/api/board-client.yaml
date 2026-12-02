@@ -1,7 +1,8 @@
 # Board endpoints the app reads beyond docs/api/work-client.yaml (lina#112): devices and quota; the owner's own to-dos
 # (lina#693); each agent's picture (lina#738); the agents the core serves (lina#1365); the change stream's messages
 # (lina#150, a WebSocket: see ChangeMessage). Served by hermes_cli/web_routers/lina_board.py behind the dashboard auth
-# gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents behind the token check of /api/lina.
+# gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents, /devices, /status/checks, /quota,
+# /usage, /models/state and the agent avatar behind the token check of /api/lina.
 # tests/hermes_cli/test_lina_board_api.py validates served JSON against it, so a shape change here and in the code
 # land together. WorkState is the same enum as work-client.yaml.
 openapi: 3.0.3
@@ -20,9 +21,9 @@ paths:
     get:
       operationId: getDevices
       summary: >
-        The devices of devices.workers by role (lina#234): the nodes (work, files) with readiness, load, runners and,
-        with a metrics reader, usage; the person devices with their status and tool versions only; with
-        devices.metrics.power set, the hub's power equipment (lina#483, read only).
+        The work machines the record holds (lina#234, build 5): for each machine not removed, who keeps it, whether
+        it joined, when it last reported, its capacity, its running runs and its runners. The read goes to the record
+        each time, so a `work` change event of kind `machine` is followed by a read of the new state.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -34,9 +35,21 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DevicesView"
+                $ref: "#/components/schemas/MachinesView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /devices/{name}/restart:
     post:
       operationId: restartDeviceService
@@ -144,7 +157,10 @@ paths:
   /quota:
     get:
       operationId: getQuota
-      summary: Quota per service from this machine's magpie, with the burn rate of each window.
+      summary: Quota per service from this machine's magpie, read when asked.
+      description: >
+        Answers 200 when magpie cannot be read: `quota` and `missing` are null and `errors` holds `{source: magpie}`.
+        The core keeps no quota history, so no window has a burn rate (`ratePerHour` is null) and none warns.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -159,11 +175,20 @@ paths:
                 $ref: "#/components/schemas/QuotaView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /usage:
     get:
       operationId: getUsage
       summary: >
         Tokens, estimated cost and requests of one range from magpie, by model, provider, account and caller key (lina#232, lina#588).
+      description: >
+        Answers 200 when magpie cannot be read: every number, every `tokens` field and every `by*` list is null, and
+        `errors` holds `{source: magpie}`.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
         - name: range
@@ -182,31 +207,48 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/UsageView"
+                $ref: "#/components/schemas/CoreUsageView"
         "304":
           description: Unchanged since the ETag sent.
-        "503":
-          description: magpie could not be read.
+        "400":
+          description: "`invalid_range`: a `range` that is not today, 7d or 30d."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /models/state:
     get:
       operationId: getModelsState
       summary: The models magpie lists (lina#232, lina#588).
+      description: >
+        Answers 200 when magpie cannot be read: `enabled`, `disabled` and `enabledModels` are null, and `errors` holds
+        `{source: magpie}`.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
         "200":
-          description: Models and links.
+          description: The models.
           headers:
             ETag:
               $ref: "#/components/headers/ETag"
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ModelsState"
+                $ref: "#/components/schemas/CoreModelsState"
         "304":
           description: Unchanged since the ETag sent.
-        "503":
-          description: magpie could not be read.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /work/items:
     post:
       operationId: addOwnerTodo
@@ -255,9 +297,9 @@ paths:
     get:
       operationId: getAgentAvatar
       summary: >
-        One agent's picture (lina#738): its profile's stored assets/avatar.png, .jpg or .webp, at most 128 px on
-        the long side (a smaller PNG or JPEG as stored; a JPEG stays a JPEG, the rest come as PNG). Cached
-        privately for an hour; the ETag answers 304. Ask only for an agent whose Person has `avatar: true`.
+        One agent's picture (lina#738): its profile's stored assets/avatar.png or .jpg, a PNG or JPEG of at most
+        1 MB, served as stored (no resizing). Cached privately for an hour; the ETag, over the stored bytes, answers
+        304. Ask only for an agent whose Person has `avatar: true`.
       parameters:
         - name: agent
           in: path
@@ -287,16 +329,33 @@ paths:
                 format: binary
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: >
-            Not one of the record's agents, or no picture: none stored, or one that is empty, over 1 MB, not an
-            image, or a link out of the profile's assets folder.
+            `unknown_avatar`: not one of the record's agents, or no picture: none stored, or one that is empty, over
+            1 MB, not a PNG or JPEG, or a link out of the profile's assets folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /status/checks:
     get:
       operationId: getStatusChecks
       summary: >
-        The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` file, newest `at` first. A
-        missing folder is an empty list; a malformed file is one error row naming it, never a failed response.
+        The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` entry, newest `at` first. A
+        missing folder is an empty list; a file that is malformed, over 64 KB or not a regular file is one error row
+        naming it and its reason, never a failed response.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -311,6 +370,12 @@ paths:
                 $ref: "#/components/schemas/StatusChecks"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /agents:
     get:
       operationId: listAgents
@@ -380,7 +445,7 @@ components:
       properties:
         source:
           type: string
-          enum: [work, worker, devices, metrics, quota, hermes]
+          enum: [work, worker, devices, metrics, quota, hermes, magpie]
         message:
           type: string
     Errors:
@@ -779,6 +844,7 @@ components:
           description: The owner marked it read (kept by the core per owner, the same on every device).
     Machine:
       type: object
+      description: Served by the Python relay until it goes; the core serves RecordMachine.
       required: [name, role, reachable, state, why, cpu, memory, disk, temp, load, cores, running, cap, freeGb,
                  metricsAt, metricsWhy, runners, proxy]
       properties:
@@ -1018,6 +1084,36 @@ components:
           nullable: true
         metricsWhy:
           $ref: "#/components/schemas/MetricsWhy"
+    RecordMachine:
+      type: object
+      additionalProperties: false
+      required: [name, keeper, joined, seenAt, cap, running, runners]
+      properties:
+        name:
+          type: string
+        keeper:
+          type: string
+          description: The id of the agent that keeps the machine.
+        joined:
+          type: boolean
+          description: True once the machine's runner joined; false while it is only invited.
+        seenAt:
+          type: integer
+          nullable: true
+          description: When the machine last reported, Unix epoch seconds; null before its first report.
+        cap:
+          type: integer
+          minimum: 0
+          description: How many runs the machine has room for.
+        running:
+          type: integer
+          minimum: 0
+          description: How many runs are running on it now.
+        runners:
+          type: array
+          description: The runners the machine's own runner reports it has, sorted by name.
+          items:
+            type: string
     DeviceAction:
       type: object
       additionalProperties: false
@@ -1055,10 +1151,10 @@ components:
         ratePerHour:
           type: number
           nullable: true
-          description: Percent per hour over the last three hours of this reset period; null under 30 minutes of records.
+          description: Always null. The core keeps no quota history to take a rate from.
         warn:
           type: boolean
-          description: At this rate the window reaches 100% before it resets.
+          description: Always false. With no rate, no window is known to reach 100% before it resets.
     QuotaAccount:
       type: object
       required: [id, number, plan, paused, active, state, unavailable, windows, mainWindow, warn]
@@ -1073,13 +1169,14 @@ components:
           type: string
         paused:
           type: boolean
+          description: Always false from the core.
         active:
           type: boolean
-          description: Whether the account is marked active.
+          description: Always false from the core.
         state:
           type: string
           enum: [ok, paused, reauth]
-          description: reauth when the account needs to sign in again, else paused when paused, else ok.
+          description: Always ok from the core. magpie's quota cards say nothing of a pause or a sign-in.
         unavailable:
           type: boolean
         windows:
@@ -1107,6 +1204,7 @@ components:
         ratePerHour:
           type: number
           nullable: true
+          description: Always null from the core.
         accounts:
           type: array
           items:
@@ -1156,6 +1254,7 @@ components:
           description: The caller key name the machine calls magpie with (lina#588).
     UsageView:
       type: object
+      description: Served by the Python relay until it goes; the core serves CoreUsageView.
       required: [version, at, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
       properties:
         version:
@@ -1193,6 +1292,55 @@ components:
           description: One row per caller key name from magpie's usage summary.
           items:
             $ref: "#/components/schemas/UsageRow"
+    CoreUsageView:
+      type: object
+      required: [version, at, errors, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        errors:
+          $ref: "#/components/schemas/Errors"
+        range:
+          type: string
+          enum: [today, 7d, 30d]
+        generatedAt:
+          type: number
+          nullable: true
+          description: Always null from the core. magpie's usage summary carries no time.
+        requests:
+          type: integer
+          nullable: true
+        tokens:
+          $ref: "#/components/schemas/UsageTokens"
+        costUsd:
+          type: number
+          nullable: true
+        byModel:
+          type: array
+          nullable: true
+          description: Null when magpie could not be read.
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byProvider:
+          type: array
+          nullable: true
+          description: Null when magpie could not be read.
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byAccount:
+          type: array
+          nullable: true
+          description: Null when magpie could not be read.
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byMachine:
+          type: array
+          nullable: true
+          description: One row per caller key name from magpie's usage summary; null when magpie could not be read.
+          items:
+            $ref: "#/components/schemas/UsageRow"
     LinkState:
       type: object
       required: [machine, state, reportedAt, ok]
@@ -1213,6 +1361,7 @@ components:
           description: Connected and reported within the last 10 minutes.
     ModelsState:
       type: object
+      description: Served by the Python relay until it goes; the core serves CoreModelsState.
       required: [version, at, enabled, disabled, enabledModels, machines]
       properties:
         version:
@@ -1240,6 +1389,38 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/LinkState"
+    CoreModelsState:
+      type: object
+      required: [version, at, errors, enabled, disabled, enabledModels]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        errors:
+          $ref: "#/components/schemas/Errors"
+        enabled:
+          type: integer
+          nullable: true
+          description: How many models magpie lists; null when magpie could not be read.
+        disabled:
+          type: integer
+          nullable: true
+          description: Always 0 from the core, which has no link state to switch a model off. Null when magpie could not be read.
+        enabledModels:
+          type: array
+          nullable: true
+          description: The models magpie lists, by provider and model name; null when magpie could not be read.
+          items:
+            type: object
+            required: [provider, model]
+            properties:
+              provider:
+                type: string
+                nullable: true
+              model:
+                type: string
+                nullable: true
     BoardSnapshot:
       type: object
       required: [version, at, errors, counts, cards, inbox, due, notices, machines, quota, writer]
@@ -1320,6 +1501,7 @@ components:
           $ref: "#/components/schemas/DueGroups"
     DevicesView:
       type: object
+      description: Served by the Python relay until it goes; the core serves MachinesView.
       required: [version, at, errors, machines, person, monitored]
       properties:
         version:
@@ -1451,6 +1633,22 @@ components:
         stale:
           type: boolean
           description: The watch stopped, so this line is as old as its last record.
+    MachinesView:
+      type: object
+      additionalProperties: false
+      required: [version, at, machines]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        at:
+          type: number
+          description: When the record was read, Unix epoch seconds.
+        machines:
+          type: array
+          description: The work machines the record holds, none removed, by name.
+          items:
+            $ref: "#/components/schemas/RecordMachine"
     QuotaView:
       type: object
       required: [version, at, errors, quota, missing]
@@ -1463,6 +1661,8 @@ components:
           $ref: "#/components/schemas/Errors"
         quota:
           type: array
+          nullable: true
+          description: Null when magpie could not be read.
           items:
             $ref: "#/components/schemas/QuotaService"
         missing:

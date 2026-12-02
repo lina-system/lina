@@ -1,17 +1,5 @@
-//! The MCP client of `lina-core serve` (lina#1097): the real binary against a test store and a mock magpie, with a stdio
-//! MCP server (the `mcp-fixture` binary) and an HTTP one (below) as the servers named in `<LINA_HOME>/mcp.json`.
-
-#[expect(
-    dead_code,
-    reason = "these tests script calls and a final answer, and use no other reply"
-)]
-mod magpie;
-#[expect(
-    dead_code,
-    reason = "these tests start a core with their own LINA_HOME, never without"
-)]
-mod server;
-mod support;
+//! The MCP client (lina#1097): a stdio MCP server (the `mcp-fixture` binary) and an HTTP one (below) as the servers
+//! named in `<LINA_HOME>/mcp.json`, their tools called through the talk route.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -20,66 +8,21 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lina_core::store::{AgentId, Store};
-use magpie::{Magpie, Reply};
 use serde_json::{Value, json};
-use server::{Core, TOKEN};
-use support::Database;
-use tokio_postgres::{Client, NoTls};
+
+use crate::magpie::{Magpie, Reply};
+use crate::server::{Core, TOKEN};
+use crate::support;
+use crate::support::Database;
+
+use super::{alpha, client, data, events, frames, owner, read, send, turns};
 
 /// What a core puts in place of a secret value of a server's `env` or `headers`.
 const REDACTED: &str = "«redacted-secret»";
-
-#[derive(Debug)]
-struct Frame {
-    event: String,
-    data: Value,
-}
-
-fn validator() -> &'static jsonschema::Validator {
-    static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
-    VALIDATOR.get_or_init(|| {
-        let contract: Value =
-            serde_norway::from_str(include_str!("../../../docs/api/talk-client.yaml")).unwrap();
-        let schema = json!({
-            "$ref": "#/components/schemas/AgentTalkEvent",
-            "components": contract["components"],
-        });
-        jsonschema::draft7::new(&schema).unwrap()
-    })
-}
-
-fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
-}
-
-/// Posts a message and returns its accepted stream, unread.
-async fn send(core: &Core, agent: &str, message: &str) -> reqwest::Response {
-    let response = client()
-        .post(format!("{}/{agent}/talk", core.agents))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"message": message}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "text/event-stream");
-    response
-}
-
-/// Reads more of a streamed response into `body`: until it holds `until`, or to its end.
-async fn read(response: &mut reqwest::Response, body: &mut String, until: Option<&str>) {
-    while until.is_none_or(|until| !body.contains(until)) {
-        let Some(chunk) = response.chunk().await.unwrap() else {
-            break;
-        };
-        body.push_str(&String::from_utf8_lossy(&chunk));
-    }
-}
 
 /// Posts a message and reads the whole response body, within a minute.
 async fn post_raw(core: &Core, agent: &str, message: &str) -> String {
@@ -90,97 +33,8 @@ async fn post_raw(core: &Core, agent: &str, message: &str) -> String {
     .expect("the turn did not end within a minute")
 }
 
-/// The frames of a whole response body, each valid against the contract and numbered in turn.
-fn frames(body: &str) -> Vec<Frame> {
-    let frames: Vec<Frame> = body
-        .split("\n\n")
-        .filter(|block| !block.trim().is_empty() && !block.starts_with(':'))
-        .map(|block| {
-            let field = |name: &str| {
-                block
-                    .lines()
-                    .find_map(|line| line.strip_prefix(name))
-                    .unwrap_or_else(|| panic!("no {name:?} in {block:?}"))
-            };
-            Frame {
-                event: field("event: ").to_owned(),
-                data: serde_json::from_str(field("data: ")).unwrap(),
-            }
-        })
-        .collect();
-    for frame in &frames {
-        let instance = json!({"event": frame.event, "data": frame.data});
-        if let Err(error) = validator().validate(&instance) {
-            panic!("{instance} is not an AgentTalkEvent: {error}");
-        }
-    }
-    assert_eq!(frames[0].event, "talk.started");
-    for (seq, frame) in frames.iter().enumerate().skip(1) {
-        assert_eq!(frame.data["session_id"], frames[0].data["session_id"]);
-        assert_eq!(frame.data["run_id"], frames[1].data["run_id"]);
-        assert_eq!(frame.data["seq"], json!(seq));
-    }
-    frames
-}
-
-/// The event names, a run of deltas counted once.
-fn events(frames: &[Frame]) -> Vec<&str> {
-    let mut events: Vec<&str> = frames.iter().map(|frame| frame.event.as_str()).collect();
-    events.dedup_by(|next, previous| *next == "assistant.delta" && next == previous);
-    events
-}
-
-fn data<'a>(frames: &'a [Frame], event: &str) -> Vec<&'a Value> {
-    frames
-        .iter()
-        .filter(|frame| frame.event == event)
-        .map(|frame| &frame.data)
-        .collect()
-}
-
-fn alpha(database: &Database) {
-    database.lina_core(&[
-        "agent",
-        "set",
-        "alpha",
-        "--model",
-        "test-model",
-        "--display-name",
-        "Alpha",
-        "--specialty",
-        "Keeps the calendar.",
-        "--persona",
-        "Alpha answers warmly.",
-    ]);
-}
-
-/// A connection as the store's owner, which row-level security does not limit.
-async fn owner(database: &Database) -> Client {
-    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    owner
-}
-
-/// The state of each turn in `seq` order.
-async fn turns(database: &Database) -> Vec<String> {
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    store
-        .scoped(&AgentId::new("alpha"), async |transaction| {
-            Ok(transaction
-                .query("SELECT state FROM memory.turns ORDER BY seq", &[])
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect())
-        })
-        .await
-        .unwrap()
-}
-
 /// The tool results of a request body, `(tool_call_id, content parsed)` in order.
-fn results(body: &Value) -> Vec<(String, Value)> {
+fn parsed(body: &Value) -> Vec<(String, Value)> {
     body["messages"]
         .as_array()
         .unwrap()
@@ -554,7 +408,7 @@ async fn one_stdio_one_http_and_a_broken_server() {
     assert_eq!(web.calls(), ["echo"]);
     assert_eq!(web.refused(), 0);
     assert_eq!(
-        results(&sent[1].body),
+        parsed(&sent[1].body),
         [
             ("call_files".to_owned(), json!({"result": "echo: one"})),
             ("call_web".to_owned(), json!({"result": "echo: two"})),
@@ -591,7 +445,7 @@ async fn a_crash_or_a_timeout_is_an_error_result() {
 
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
-    let results = results(&sent[1].body);
+    let results = parsed(&sent[1].body);
     let ids: Vec<&str> = results.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(ids, ["call_crash", "call_hang"]);
     for ((_, result), server) in results.iter().zip(["crashy", "hangy"]) {
@@ -691,7 +545,7 @@ async fn no_secret_in_logs_events_or_rows() {
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
     assert_eq!(
-        results(&sent[1].body),
+        parsed(&sent[1].body),
         [
             ("call_env".to_owned(), json!({"result": REDACTED})),
             ("call_web".to_owned(), json!({"result": "echo: hello"})),

@@ -3,7 +3,6 @@
 # venv-style activation of the Hermes dev environment for an interactive shell.
 #
 #   source ./activate       (bash / zsh, repo root)
-#   source ./activate.fish  (fish)
 #
 # Applies the composed pm env (PATH + tool vars) to the CURRENT shell, with
 # save/restore: `deactivate` undoes exactly what activation changed.
