@@ -1,10 +1,11 @@
 //! A stdio MCP server for tests/talk/mcp.rs: newline-delimited JSON-RPC on stdin and stdout. Its first argument names a file
 //! that gets its own pid as the first line, then one `call <tool>` line for each tools/call it receives, so a test sees
 //! that it ran, how often it was called, and that it is gone. It ends when stdin does, as an MCP server ends with its
-//! client. Tools: echo, env (the value of an environment variable), crash (exits mid-call) and hang (never answers).
+//! client. Tools: echo, env (the value of an environment variable), crash (exits mid-call), hang (never answers), and
+//! sample and ping (ask the client a sampling/createMessage or ping request mid-call and return what it answered).
 
 use std::fs::OpenOptions;
-use std::io::{BufRead, Write, stdin, stdout};
+use std::io::{Write, stdin, stdout};
 use std::process::exit;
 
 use serde_json::{Value, json};
@@ -24,8 +25,8 @@ fn main() {
         "ready {}",
         std::env::var("LINA_FIXTURE_SECRET").unwrap_or_default()
     );
-    for line in stdin().lock().lines() {
-        let Ok(request) = serde_json::from_str::<Value>(&line.unwrap()) else {
+    while let Some(line) = next_line() {
+        let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         // A notification has no id and no answer.
@@ -53,6 +54,8 @@ fn main() {
                             .unwrap_or_default(),
                     ),
                     "crash" => exit(1),
+                    "sample" => ask("sampling/createMessage"),
+                    "ping" => ask("ping"),
                     // Never answers; the loop goes on reading, so the end of stdin still ends the process.
                     "hang" => continue,
                     _ => {
@@ -69,6 +72,24 @@ fn main() {
         };
         reply(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
     }
+}
+
+/// The next line of stdin, or None at its end.
+fn next_line() -> Option<String> {
+    let mut line = String::new();
+    (stdin().read_line(&mut line).unwrap() > 0).then_some(line)
+}
+
+/// Sends the client a request of this method, reads the next line as its answer, and returns the answer's error message
+/// (or its result) as the tool's text.
+fn ask(method: &str) -> Value {
+    reply(&json!({"jsonrpc": "2.0", "id": "asked-1", "method": method, "params": {}}));
+    let answer: Value = serde_json::from_str(&next_line().unwrap_or_default()).unwrap_or_default();
+    text(
+        answer["error"]["message"]
+            .as_str()
+            .map_or_else(|| answer["result"].to_string(), str::to_owned),
+    )
 }
 
 fn reply(message: &Value) {
@@ -90,5 +111,7 @@ fn tools() -> Value {
             "inputSchema": schema(json!({"name": {"type": "string"}}))},
         {"name": "crash", "description": "Ends this server mid-call.", "inputSchema": schema(json!({}))},
         {"name": "hang", "description": "Never answers.", "inputSchema": schema(json!({}))},
+        {"name": "sample", "description": "Asks the client for a sampling message.", "inputSchema": schema(json!({}))},
+        {"name": "ping", "description": "Pings the client.", "inputSchema": schema(json!({}))},
     ])
 }
