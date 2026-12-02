@@ -74,3 +74,14 @@ test("the to-do entry opens one list: a quick-add row, the person's to-dos under
     ["ag-3", ["G3", "G6"]],
   ]);
 });
+
+// lina-app#306: a task's detail in the panel is its card page, whose reports stand as cards; the panel read only the task's
+// record, so a task opened there first showed none. k-101 is finished here and holds the long report.
+test("a finished task opened in the to-do list's panel shows the report that belongs to it", async () => {
+  const view = await open("#/todos?detail=k-101", new SyntheticSource({ delegatedTodos: true, reports: true }));
+  const panel = await waitFor(() => view.getByTestId("todo-panel"));
+  await waitFor(() => expect(within(panel).getByTestId("screen-card")).not.toBeNull());
+  expect(within(panel).getAllByTestId("state")[0].textContent).toBe(STATE_WORD.done);
+  const box = await waitFor(() => within(panel).getByTestId("card-reports"));
+  await waitFor(() => expect(within(box).getByTestId("report-card").textContent).toContain("가상 릴리스 변경 정리 · 중간 보고"));
+});

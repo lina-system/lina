@@ -92,9 +92,13 @@ function wantsFor(route: Route, store: Store): Want {
     case "goal":
     case "item":
       return [["item", route.id]];
-    case "todos":
-      // A goal's detail in the to-do list's panel reads its record, as the goal's own page does (lina-app#295).
-      return route.panel?.kind === "detail" ? [["item", route.panel.id]] : [];
+    case "todos": {
+      // A detail in the to-do list's panel reads what its own page does (lina-app#295): a task's is its card page, whose
+      // reports stand as cards. The record says which it is, so a task's reports are asked once it is read.
+      if (route.panel?.kind !== "detail") return [];
+      const id = route.panel.id;
+      return store.get("item", id)?.kind === "task" ? [["item", id], ["reports", id]] : [["item", id]];
+    }
     case "card":
       // The card's own row, and the reports that belong to it stand in its detail as cards (lina-app#50).
       return [["item", route.id], ["reports", route.id]];
