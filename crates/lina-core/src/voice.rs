@@ -2,8 +2,8 @@
 //! `voice/`; this file runs them in order.
 
 mod checks;
+mod compare;
 mod guard;
-mod judge;
 mod scores;
 mod set;
 mod turns;
@@ -26,9 +26,10 @@ use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::Services;
-use judge::Judge;
-use scores::{Scored, Scores, Situation};
+use compare::Compare;
+use scores::{Long, Scored, Scores, Situation};
 use set::Set;
+use turns::Said;
 
 /// The check runs one turn at a time.
 const POOL_SIZE: usize = 2;
@@ -46,7 +47,7 @@ pub struct Run {
     pub model: Magpie,
     /// The LINA home, whose MCP servers the turns offer.
     pub home: PathBuf,
-    /// The longest a question waits; the check stops a turn that asks one, so no wait reaches it.
+    /// The longest a question waits; the check answers a question at once or stops its turn, so no wait reaches it.
     pub question_limit: Duration,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
@@ -87,7 +88,7 @@ pub enum VoiceError {
     Io(#[from] io::Error),
 }
 
-/// Runs the check of `run` and writes `<output>/<agent id>.json`. Both folders are judged before anything is read,
+/// Runs the check of `run` and writes `<output>/<agent id>.json`. Both folders are checked before anything is read,
 /// connected or written. The check is the core of its store while it runs, so its store is a scratch one or one whose
 /// core is stopped.
 pub async fn check(run: Run) -> Result<(), VoiceError> {
@@ -115,11 +116,11 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         store,
         tool_limit: run.tool_limit,
     };
-    let situations = tokio::select! {
+    let (situations, long) = tokio::select! {
         scored = score(&services, &owner, &persona, &set) => scored?,
         lost = lock.lost() => return Err(lost.into()),
     };
-    let scores = Scores::new(set.agent.id.as_str(), situations);
+    let scores = Scores::new(set.agent.id.as_str(), situations, long);
     let text = serde_json::to_string_pretty(&scores).expect("scores are numbers and plain strings");
     fs::create_dir_all(&run.output)?;
     fs::write(
@@ -129,31 +130,33 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     Ok(())
 }
 
-/// Scores every situation. The model calls come one at a time in this order, which the test's mock plays its replies
-/// in: for each situation in file order, its turn, its judge and, with a taste, the turn with the taste and the
-/// completeness judge; then each scripted turn of the long conversation; then each situation again in that
-/// conversation, its turn and its judge. A turn whose model asks for tools makes one call more for each round.
+/// Scores every situation, and counts the long conversation's compressions. The model calls come one at a time in this
+/// order, which the test's mock plays its replies in: for each situation in file order, its turn, its comparison and,
+/// with a taste, the turn with the taste and the completeness comparison; then each scripted turn of the long
+/// conversation; then each situation again in that conversation, its turn and its comparison. A turn whose model asks
+/// for tools makes one call more for each round, and a compression one more for each summary.
 async fn score<'a>(
     services: &Services,
     owner: &Client,
     persona: &str,
     set: &'a Set,
-) -> Result<Vec<Situation<'a>>, VoiceError> {
+) -> Result<(Vec<Situation<'a>>, Option<Long>), VoiceError> {
     let tag = &Uuid::new_v4().simple().to_string()[..8];
     // One conversation is one agent row, so each fresh conversation is an agent of its own.
     let agent = |label: &str| AgentId::new(format!("voice-{tag}-{label}"));
-    let judge = Judge {
+    let compare = Compare {
         model: &services.model,
         set,
-        session: format!("voice-{tag}-judge"),
+        session: format!("voice-{tag}-compare"),
     };
+    let line = set.answer_to_questions.as_deref();
     let mut situations = Vec::with_capacity(set.situations.len());
     for situation in &set.situations {
         let id = situation.id.as_str();
         let fresh = agent(&format!("fresh-{id}"));
         turns::make(owner, &fresh, &set.agent, persona, None).await?;
-        let answer = ask(services, &fresh, situation).await?;
-        let fresh_score = scored(&judge, situation, &answer).await?;
+        let answer = ask(services, &fresh, situation, line).await?;
+        let fresh_score = scored(&compare, situation, &answer).await?;
         let complete = match &situation.taste {
             None => None,
             Some(taste) => {
@@ -161,8 +164,10 @@ async fn score<'a>(
                 let tasted = agent(&format!("taste-{id}"));
                 let with_taste = format!("{}\n\n{taste}", persona.trim_end());
                 turns::make(owner, &tasted, &set.agent, &with_taste, None).await?;
-                let with = ask(services, &tasted, situation).await?;
-                let complete = judge.complete(&situation.prompt, &with, &answer).await;
+                let with = ask(services, &tasted, situation, line).await?;
+                let complete = compare
+                    .complete(&situation.prompt, &with.text, &answer.text)
+                    .await;
                 Some(complete.map_err(|why| failed(situation, why))?)
             }
         };
@@ -173,52 +178,58 @@ async fn score<'a>(
             complete,
         });
     }
-    if let Some(long) = &set.long {
-        let conversation = agent("long");
-        let window = Some(long.context_window);
-        turns::make(owner, &conversation, &set.agent, persona, window).await?;
-        for (index, words) in long.turns.iter().enumerate() {
-            turns::ask(services, &conversation, words)
-                .await
-                .map_err(|why| VoiceError::Long {
-                    turn: index + 1,
-                    why,
-                })?;
-        }
-        for (situation, entry) in set.situations.iter().zip(&mut situations) {
-            let answer = ask(services, &conversation, situation).await?;
-            entry.after = Some(scored(&judge, situation, &answer).await?);
-        }
+    let Some(long) = &set.long else {
+        return Ok((situations, None));
+    };
+    let conversation = agent("long");
+    let window = Some(long.context_window);
+    turns::make(owner, &conversation, &set.agent, persona, window).await?;
+    let mut record = Long::default();
+    for (index, words) in long.turns.iter().enumerate() {
+        turns::ask(services, &conversation, words, line)
+            .await
+            .map_err(|why| VoiceError::Long {
+                turn: index + 1,
+                why,
+            })?;
+        record.turned(turns::cut(owner, &conversation).await?);
     }
-    Ok(situations)
+    for (situation, entry) in set.situations.iter().zip(&mut situations) {
+        let answer = ask(services, &conversation, situation, line).await?;
+        record.turned(turns::cut(owner, &conversation).await?);
+        entry.after = Some(scored(&compare, situation, &answer).await?);
+    }
+    Ok((situations, Some(record)))
 }
 
-/// The agent's answer to the situation's prompt.
+/// What the agent said to the situation's prompt.
 async fn ask(
     services: &Services,
     agent: &AgentId,
     situation: &set::Situation,
-) -> Result<String, VoiceError> {
-    turns::ask(services, agent, &situation.prompt)
+    line: Option<&str>,
+) -> Result<Said, VoiceError> {
+    turns::ask(services, agent, &situation.prompt, line)
         .await
         .map_err(|why| failed(situation, why))
 }
 
-/// The fixed checks and the judge's verdict on an answer to the situation.
+/// The fixed checks and the comparing model's verdict on what the agent said to the situation.
 async fn scored(
-    judge: &Judge<'_>,
+    compare: &Compare<'_>,
     situation: &set::Situation,
-    answer: &str,
+    said: &Said,
 ) -> Result<Scored, VoiceError> {
-    let judged = judge
-        .rubric(&situation.prompt, answer, &situation.accepted)
+    let compared = compare
+        .rubric(&situation.prompt, &said.text, &situation.accepted)
         .await
         .map_err(|why| failed(situation, why))?;
     Ok(Scored::new(
-        &judge.set.checks,
-        answer,
-        judged.rubric,
-        judged.choice,
+        &compare.set.checks,
+        &said.text,
+        said.asked,
+        compared.rubric,
+        compared.choice,
     ))
 }
 

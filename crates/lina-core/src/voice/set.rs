@@ -13,12 +13,14 @@ use super::checks::Check;
 #[serde(deny_unknown_fields)]
 pub struct Set {
     pub agent: Agent,
-    pub judge: Judge,
+    pub compare: Compare,
     pub checks: Vec<Check>,
     /// Yes-or-no questions drawn from the persona.
     pub rubric: Vec<String>,
     pub situations: Vec<Situation>,
     pub long: Option<Long>,
+    /// The line that answers every question the agent asks the person; without it a turn that asks is stopped.
+    pub answer_to_questions: Option<String>,
 }
 
 /// The agent whose voice is checked: what its throwaway rows are written with.
@@ -36,7 +38,7 @@ pub struct Agent {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Judge {
+pub struct Compare {
     pub model: String,
     pub reasoning_effort: String,
 }
@@ -46,7 +48,7 @@ pub struct Judge {
 pub struct Situation {
     pub id: Slug,
     pub prompt: String,
-    /// The stored accepted answer the judge compares the new one with.
+    /// The stored accepted answer the comparing model weighs the new one against.
     pub accepted: String,
     /// A kind of work the agent dislikes, appended to the persona for the pair scored on completeness.
     pub taste: Option<String>,
