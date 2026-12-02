@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use crate::artifacts::{self, KeepError};
 use crate::judge;
-use crate::model::{Call, Message, Model, ModelError, Request};
+use crate::model::{Call, Message, Model, Request};
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Services};
 use crate::work::{self, Claimed, End};
@@ -171,7 +171,8 @@ async fn converse(
         };
         let completion = match completion {
             Ok(completion) => completion,
-            Err(ModelError::Retry { message, .. } | ModelError::Final { message }) => {
+            Err(error) => {
+                let message = error.into_message();
                 eprintln!("lina-core: subagent run {}: {message}", claimed.run.0);
                 return Ok(Some(None));
             }

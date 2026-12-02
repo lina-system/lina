@@ -42,7 +42,8 @@ METRIC_FIX = {
 # copy only scripts/code_health; tests/scripts/test_vendored_subtrees.py pins it to scripts/vendored_subtrees.py.
 PY_EXCLUDE = ("website/*", "*/node_modules/*", "node_modules/*", "services/honcho/*", "plugins/context_engine/lcm-x/*",
               "paperthin/upstream/*", "pstack/upstream/*")
-TS_EXCLUDE = PY_EXCLUDE + ("*.d.ts", "*/dist/*", "*/build/*", "*/generated/*", "*.generated.ts")
+# library/skills: a skill's scripts are its source's files; library/TABLE.md lists the few that differ.
+TS_EXCLUDE = PY_EXCLUDE + ("*.d.ts", "*/dist/*", "*/build/*", "*/generated/*", "*.generated.ts", "library/skills/*")
 TESTS = ("tests/*", "*/tests/*", "tests-js/*", "*/conftest.py")
 # One-shot processes that serve a single profile (CI/release scripts, skill scripts run as a
 # child with a scoped env, installers): the profile-scope rules don't apply to them.

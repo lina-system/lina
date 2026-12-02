@@ -13,7 +13,9 @@ mod server;
 mod support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
@@ -259,4 +261,38 @@ async fn every_tool_is_given_the_same_version_of_a_skill() {
     let claude = poll(&second, "claude").await;
     assert!(codex["version"].is_string(), "{codex}");
     assert_eq!(codex, claude);
+}
+
+#[tokio::test]
+async fn an_executable_skill_file_can_be_run_and_a_plain_one_cannot() {
+    let (database, store, magpie) = core_and_store("skills_exec").await;
+    let scratch = Scratch::new("skills-exec");
+    let home = scratch.0.join("core");
+    skill_file(&home, "alpha/SKILL.md", "---\nname: alpha\n---\n");
+    skill_file(&home, "alpha/scripts/helper", "#!/bin/sh\necho ran\n");
+    skill_file(&home, "alpha/notes.md", "plain\n");
+    let source = home.join("skills/alpha/scripts/helper");
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+    let (task, run) = queued_task(&store, TaskKind::Other { doer: None }, &["alpha"]).await;
+    let token = machine(&store, "only").await;
+    let core = core(&database, &magpie, &home);
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_runner::install(&bin, "claude", SAVES_PROMPT);
+    let folder = scratch.0.join("machine");
+    let _runner = lina_runner::Runner::start(&folder, &core, &token, 1, &bin, &[]);
+
+    reaches(&store, run, "unverified").await;
+    let rendered = folder
+        .join("tasks")
+        .join(task.0.to_string())
+        .join("work/.claude/skills/lina-alpha");
+    let helper = rendered.join("scripts/helper");
+    let ran = Command::new(&helper).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(ran.stdout, b"ran\n");
+    let plain = fs::metadata(rendered.join("notes.md"))
+        .unwrap()
+        .permissions();
+    assert_eq!(plain.mode() & 0o111, 0);
 }

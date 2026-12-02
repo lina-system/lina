@@ -118,12 +118,18 @@ pub enum ModelError {
     Final {
         message: String,
     },
+    /// Magpie refused the request as longer than the model's context window; the same request will not fit either.
+    TooLong {
+        message: String,
+    },
 }
 
 impl ModelError {
     pub fn into_message(self) -> String {
         match self {
-            Self::Retry { message, .. } | Self::Final { message } => message,
+            Self::Retry { message, .. } | Self::Final { message } | Self::TooLong { message } => {
+                message
+            }
         }
     }
 }
