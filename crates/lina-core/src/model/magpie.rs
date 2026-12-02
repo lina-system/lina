@@ -139,6 +139,8 @@ impl Magpie {
         );
         Err(if matches!(status, 408 | 429 | 500..=599) {
             ModelError::Retry { after, message }
+        } else if too_long(status, body.as_ref().unwrap_or(&Value::Null)) {
+            ModelError::TooLong { message }
         } else {
             ModelError::Final { message }
         })
@@ -247,6 +249,24 @@ async fn error_body(response: &mut Response) -> Option<Value> {
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).ok()
+}
+
+/// The words providers refuse an over-long prompt with, as magpie passes them on.
+const TOO_LONG: [&str; 5] = [
+    "context length",
+    "context window",
+    "maximum context",
+    "prompt is too long",
+    "too many tokens",
+];
+
+/// Whether magpie refused the request as longer than the model's context window.
+fn too_long(status: u16, body: &Value) -> bool {
+    let error = body.get("error").filter(|v| v.is_object()).unwrap_or(body);
+    let message = error_message(body).to_lowercase();
+    matches!(status, 400 | 413)
+        && (error["code"] == "context_length_exceeded"
+            || TOO_LONG.iter().any(|words| message.contains(words)))
 }
 
 pub(super) fn error_message(body: &Value) -> &str {

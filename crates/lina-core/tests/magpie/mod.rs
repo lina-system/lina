@@ -31,6 +31,8 @@ pub enum Reply {
     /// Each call `(id, name, arguments)` streamed as chat-completions `tool_calls` deltas: its id
     /// and name, then its arguments in two fragments; then a `tool_calls` finish and `[DONE]`.
     Calls(Vec<(String, String, Value)>),
+    /// `Calls`, then this usage event.
+    Asked(Vec<(String, String, Value)>, Value),
     /// Each chunk streamed as content, then each call as in `Calls`, its arguments sent as this
     /// text, which need not be JSON.
     Said(Vec<String>, Vec<(String, String, String)>),
@@ -191,12 +193,11 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             (200, "text/event-stream", vec![format!("data: {event}\n\n")])
         }
         Reply::Stream(chunks, usage) => (200, "text/event-stream", stream(text(&chunks, usage))),
-        Reply::Calls(calls) => {
-            let calls = calls
-                .into_iter()
-                .map(|(id, name, arguments)| (id, name, arguments.to_string()))
-                .collect();
-            (200, "text/event-stream", stream(said(Vec::new(), calls)))
+        Reply::Calls(calls) => (200, "text/event-stream", stream(asked(calls))),
+        Reply::Asked(calls, usage) => {
+            let mut events = asked(calls);
+            events.push(json!({"choices": [], "usage": usage}));
+            (200, "text/event-stream", stream(events))
         }
         Reply::Said(chunks, calls) => (200, "text/event-stream", stream(said(chunks, calls))),
     };
@@ -210,6 +211,15 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         socket.flush()?;
     }
     Ok(None)
+}
+
+/// The events of a reply that ends with these calls and says nothing.
+fn asked(calls: Vec<(String, String, Value)>) -> Vec<Value> {
+    let calls = calls
+        .into_iter()
+        .map(|(id, name, arguments)| (id, name, arguments.to_string()))
+        .collect();
+    said(Vec::new(), calls)
 }
 
 /// The events of a reply that says the chunks, then ends with the calls.
