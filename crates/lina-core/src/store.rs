@@ -45,6 +45,9 @@ pub enum StoreError {
     Pool(#[from] PoolError),
     #[error(transparent)]
     Build(#[from] BuildError),
+    /// A file written in a transaction, such as a run's staged file, so a failed write rolls back its row.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 /// Refuses any user but lina_app, which owns no table, so row-level security always applies.

@@ -2,6 +2,7 @@
 //! errors in the contract's `Error` shape. Each part is a file of `serve/` with its own routes, handlers and refusals;
 //! this file only composes them.
 
+mod artifacts;
 mod events;
 mod items;
 mod local;
@@ -138,6 +139,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     });
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
+        .merge(artifacts::routes())
         .merge(events::routes())
         .merge(items::routes())
         .merge(local::routes())
@@ -157,6 +159,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .nest("/api/lina/runner", runner::routes())
         .with_state(Arc::clone(&app));
     tokio::spawn(runner::leases(Arc::clone(&app)));
+    tokio::spawn(runner::judging(Arc::clone(&app)));
     tokio::spawn(talk::schedules(app));
     axum::serve(listener, router).await
 }

@@ -20,8 +20,11 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
   ([questions.md](questions.md))
 - `POST /api/lina/events/ticket` ([events.md](events.md))
 - the events socket ([events.md](events.md))
-- `POST /api/lina/runner/poll` and `POST /api/lina/runner/runs/{run}/end` of
-  [`docs/api/runner.yaml`](../api/runner.yaml), with a machine token ([runner.md](runner.md))
+- `POST /api/lina/runner/poll`, `POST /api/lina/runner/runs/{run}/end` and
+  `PUT /api/lina/runner/runs/{run}/artifacts/{name}` of [`docs/api/runner.yaml`](../api/runner.yaml), with a machine
+  token ([runner.md](runner.md), [judge.md](judge.md))
+- `GET /api/lina/runs/{run}/artifacts/{name}` of [`docs/api/work-client.yaml`](../api/work-client.yaml)
+  ([judge.md](judge.md))
 
 `lina-core serve` reads `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`,
 `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live
@@ -35,6 +38,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
 - [events.md](events.md): the events socket and the events the core appends
+- [judge.md](judge.md): judging an ended run, its report, the files of a run and the plain subagent
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
 - [point.md](point.md): messages that point at a work item or a report, and their writer

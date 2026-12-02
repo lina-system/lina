@@ -5,9 +5,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::routing::post;
+use axum::routing::{post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -16,6 +17,7 @@ use uuid::Uuid;
 use super::{App, Refusal};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
+use crate::{artifacts, judge, subagent};
 
 #[derive(Deserialize)]
 struct Poll {
@@ -92,7 +94,10 @@ struct Report {
     head: Option<String>,
 }
 
-/// How often the lapsed leases are looked for.
+/// How big a run's file may be.
+const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+
+/// How often the lapsed leases are looked for, and the checking runs judged.
 const TICK: Duration = Duration::from_secs(10);
 
 fn unauthorized() -> Refusal {
@@ -117,6 +122,10 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
+        .route(
+            "/runs/{run}/artifacts/{*name}",
+            put(upload).layer(DefaultBodyLimit::max(MAX_ARTIFACT_BYTES)),
+        )
 }
 
 fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
@@ -196,7 +205,82 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
+    // So the report does not wait for the tick.
+    let store = app.services.store.clone();
+    tokio::spawn(async move {
+        if let Err(error) = judge::judge(&store, RunId(run)).await {
+            turn::report(&error);
+        }
+    });
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn invalid_name() -> Refusal {
+    Refusal::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_name",
+        "the name is empty, absolute or leaves the run's folder",
+    )
+}
+
+fn hash_mismatch() -> Refusal {
+    Refusal::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "hash_mismatch",
+        "x-lina-sha256 is not the hash of the body",
+    )
+}
+
+/// A run's file under its claim. A claim that is missing or malformed holds nothing.
+async fn upload(
+    State(app): State<Arc<App>>,
+    Path((run, name)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, Refusal> {
+    let token = bearer(&headers)?;
+    let known = app
+        .services
+        .store
+        .shared(async |transaction| Ok(work::machine_by_token(transaction, token).await?.is_some()))
+        .await
+        .map_err(Refusal::store)?;
+    if !known {
+        return Err(unauthorized());
+    }
+    let run = RunId(run);
+    artifacts::path(&app.services.home, run, &name).ok_or_else(invalid_name)?;
+    let sha256 = artifacts::sha256(&body);
+    let sent = headers
+        .get("x-lina-sha256")
+        .and_then(|value| value.to_str().ok());
+    if sent.is_none_or(|sent| !sent.eq_ignore_ascii_case(&hex(&sha256))) {
+        return Err(hash_mismatch());
+    }
+    let claim = headers
+        .get("x-lina-claim")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .map(Claim)
+        .ok_or_else(stale_claim)?;
+    let added = artifacts::keep(
+        &app.services.store,
+        &app.services.home,
+        run,
+        claim,
+        &name,
+        body.into(),
+    )
+    .await
+    .map_err(Refusal::store)?;
+    if !added {
+        return Err(stale_claim());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Applies the lost-machine rule every TICK, the first one lease after the core started. The leases ran on while the
@@ -206,6 +290,20 @@ pub(super) async fn leases(app: Arc<App>) {
     loop {
         interval.tick().await;
         lost(&app).await;
+    }
+}
+
+/// Starts the queued runs of the plain subagent and judges the runs that are checking, at once and then every TICK, so
+/// a run whose judgement or report failed, or whose core went down after its end, is tried again.
+pub(super) async fn judging(app: Arc<App>) {
+    let mut interval = tokio::time::interval(TICK);
+    loop {
+        interval.tick().await;
+        for claimed in subagent::claim(&app.services.store, app.lease).await {
+            let app = Arc::clone(&app);
+            tokio::spawn(async move { subagent::run(&app.services, claimed, app.lease).await });
+        }
+        judge::drive(&app.services.store).await;
     }
 }
 

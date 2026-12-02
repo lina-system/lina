@@ -47,6 +47,9 @@ const TABLES: [&str; 12] = [
     "memory.events",
 ];
 
+/// The cause the core gives an ended run of another kind than code that left no RESULT.md, after the end's own cause.
+const UNREAD: &str = ": RESULT.md is missing or does not parse";
+
 /// A scripted runner: one machine's token against the core's runner paths.
 struct Runner {
     client: reqwest::Client,
@@ -321,10 +324,11 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         loser.end(next_run, next_claim, "shipped").await,
         StatusCode::NO_CONTENT
     );
-    let (state, cause, _, _, memo) = run(&store, next).await;
+    // The memo is not a RESULT.md the core can read, so it judges the run unjudged at once.
+    let (cause, _, memo, _) = reaches(&store, RunId(next), "unjudged").await;
     assert_eq!(
-        (state.as_str(), cause.as_str(), memo.as_deref()),
-        ("checking", "exit", Some("shipped"))
+        (cause.as_str(), memo.as_deref()),
+        (format!("exit{UNREAD}").as_str(), Some("shipped"))
     );
 }
 
@@ -558,8 +562,9 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
         &bin,
         &["--wall", "1"],
     );
-    let ending = reaches(&store, timed, "checking").await;
-    assert_eq!(ending, ("timeout".to_owned(), None, None, None));
+    // The core judges an ended run of this kind at once; with no RESULT.md it is unjudged, its end's cause kept.
+    let ending = reaches(&store, timed, "unjudged").await;
+    assert_eq!(ending, (format!("timeout{UNREAD}"), None, None, None));
     let work = scratch.0.join(format!("timed/tasks/{}/work", timed_task.0));
     assert!(work.is_dir() && !work.join(".git").exists());
     drop(timed_runner);
@@ -665,8 +670,38 @@ async fn a_slow_end_report_holds_back_no_poll_and_an_ended_tool_leaves_nothing_r
     assert_eq!(second_attempt(&store, task).await, None);
 
     gate.open();
-    let (cause, exit_code, _, _) = reaches(&store, run_id, "checking").await;
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    let (cause, exit_code, _, _) = reaches(&store, run_id, "unjudged").await;
+    assert_eq!((cause, exit_code), (format!("exit{UNREAD}"), Some(0)));
+}
+
+/// Writes two files, one in a folder, and a RESULT.md that names both.
+const WITH_FILES: &str = "mkdir out; echo notes > notes.md; echo '1,2' > out/data.csv
+printf 'result: done\\nstands: It is written.\\nartifacts: notes.md, out/data.csv\\n\\nSee the files.\\n' > RESULT.md
+";
+
+#[tokio::test]
+async fn a_runner_uploads_the_files_its_memo_names_before_the_end_report() {
+    let (database, store, magpie) = core_and_store("runner_artifacts").await;
+    let scratch = Scratch::new("artifacts");
+    let (_, task, run_id) = queued_task(&store, TaskKind::Other { doer: None }, WITH_FILES).await;
+    let (_, token) = machine(&store, "uploader").await;
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner =
+        lina_runner::Runner::start(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
+
+    // The run is proven only when both files reached the core before its end report.
+    reaches(&store, run_id, "proven").await;
+    let work = scratch.0.join(format!("machine/tasks/{}/work", task.0));
+    for name in ["notes.md", "out/data.csv"] {
+        let bytes = fs::read(work.join(name)).unwrap();
+        let stored = shared(&store, async |transaction| {
+            work::artifact(transaction, run_id, name).await
+        })
+        .await;
+        let sha256 = lina_core::artifacts::sha256(&bytes).to_vec();
+        assert_eq!(stored, Some((sha256, i64::try_from(bytes.len()).unwrap())));
+    }
 }
 
 #[tokio::test]
