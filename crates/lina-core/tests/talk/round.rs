@@ -10,13 +10,9 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, data, events, held, history, hold, owner, post, results, said, states, turns,
-    workdir,
+    alpha, call, client, data, events, held, history, hold, owner, post, results, said, states,
+    turns, workdir,
 };
-
-fn call(id: &str, name: &str, arguments: &str) -> (String, String, String) {
-    (id.to_owned(), name.to_owned(), arguments.to_owned())
-}
 
 #[tokio::test]
 async fn a_read_file_call_is_stored_then_read_then_answered() {
@@ -105,10 +101,19 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
 
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
-    let offered = sent[0].body["tools"].as_array().unwrap();
-    assert_eq!(offered.len(), 1);
-    assert_eq!(offered[0]["type"], "function");
-    assert_eq!(offered[0]["function"]["name"], "read_file");
+    let offered: Vec<(&Value, &Value)> = sent[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| (&tool["type"], &tool["function"]["name"]))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            (&json!("function"), &json!("read_file")),
+            (&json!("function"), &json!("search_files"))
+        ]
+    );
     let messages = sent[1].body["messages"].as_array().unwrap();
     let [.., call, _, _] = &messages[..] else {
         panic!("{messages:?}");
@@ -127,7 +132,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
     let refused: Value = serde_json::from_str(&results[0].1).unwrap();
     assert_eq!(
         refused["error"],
-        "Tool 'write_file' does not exist. Available tools: read_file"
+        "Tool 'write_file' does not exist. Available tools: read_file, search_files"
     );
     let read = &results[1].1;
     assert!(read.contains("second text, after the call row"), "{read}");
