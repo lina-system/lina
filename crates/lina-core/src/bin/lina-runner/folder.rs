@@ -12,6 +12,8 @@ use tokio::process::{Child, Command};
 use uuid::Uuid;
 
 use crate::protocol::Given;
+use crate::skills;
+use crate::tools::Tool;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
@@ -40,6 +42,8 @@ pub struct Prepared {
     /// An earlier run of the task left work/, and this run continues there as it is.
     pub continued: bool,
     pub checkout: Option<Checkout>,
+    /// The brief as brief.md holds it: the core's, and the note on the run's skills.
+    pub brief: String,
 }
 
 /// Appends one line of the runner's own to log.txt.
@@ -141,9 +145,9 @@ impl Folder {
         self.root.join("brief.md")
     }
 
-    /// Makes work/ ready for the run and writes its brief. A RESULT.md an earlier run left is removed, so a stale memo
-    /// is never reported.
-    pub async fn prepare(&self, given: &Given) -> Result<Prepared, SetUp> {
+    /// Makes work/ ready for the run, renders its skills for the tool and writes its brief. A RESULT.md an earlier run
+    /// left is removed, so a stale memo is never reported.
+    pub async fn prepare(&self, given: &Given, tool: &Tool) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
@@ -185,10 +189,20 @@ impl Folder {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        fs::write(self.brief(), &given.brief)?;
+        let mut brief = given.brief.clone();
+        if let Some(skills) = &given.skills {
+            brief.push_str(&skills::render(
+                &self.work,
+                tool,
+                skills,
+                checkout.is_some(),
+            )?);
+        }
+        fs::write(self.brief(), &brief)?;
         Ok(Prepared {
             continued,
             checkout,
+            brief,
         })
     }
 }

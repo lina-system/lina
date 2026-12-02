@@ -52,6 +52,9 @@ pub struct Given {
     pub brief: String,
     pub repo: Option<String>,
     pub base: Option<String>,
+    /// The files of the skills the run needs.
+    #[serde(default)]
+    pub skills: Option<lina_core::run_skills::Skills>,
 }
 
 #[derive(Clone, Copy, Serialize)]

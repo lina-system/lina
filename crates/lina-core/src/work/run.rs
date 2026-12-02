@@ -32,7 +32,8 @@ const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, 
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
-    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base";
+    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
+        task.skills";
 
 /// The oldest queued run of the plain subagent, which the core runs itself: it has no machine.
 const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_random_uuid(),
@@ -45,7 +46,8 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
-    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base";
+    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
+        task.skills";
 
 /// Only under the claim that holds the run; a renewal moves no state, so it appends no event.
 const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
@@ -137,6 +139,8 @@ pub struct Claimed {
     /// The task's repository and base branch, for a task of kind code.
     pub repo: Option<String>,
     pub base: Option<String>,
+    /// The task's skills.
+    pub skills: Vec<String>,
 }
 
 /// A running run whose lease ran out, with what queues its task's next attempt.
@@ -324,6 +328,7 @@ async fn granted(
         tool: row.get(4),
         repo: row.get(6),
         base: row.get(7),
+        skills: row.get(8),
     };
     event(transaction, Kind::Run, claimed.run.0).await?;
     touch(transaction, GoalId(row.get(5))).await?;
@@ -371,6 +376,23 @@ pub async fn run_end(
         claim: Some(claim),
         end: Some(&end),
         ..Move::new(&[State::Running], State::Checking)
+    };
+    Ok(move_run(transaction, run, change).await?.is_some())
+}
+
+/// A run the core could not give its skills, only under `claim`; it waits for the owner, as everything the core did
+/// not prove does.
+pub async fn run_unstarted(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    cause: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let change = Move {
+        cause: Some(cause),
+        claim: Some(claim),
+        ..Move::new(&[State::Running], State::Unjudged)
     };
     Ok(move_run(transaction, run, change).await?.is_some())
 }
