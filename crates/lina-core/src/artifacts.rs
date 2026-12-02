@@ -1,47 +1,63 @@
-//! Where the files of a run are staged: `<home>/artifacts/<run>/<name>`. A run names its files itself, so
-//! [`path`] is the one place that keeps a name inside its run's folder.
+//! Where the files of a run are staged: `<home>/artifacts/<run>/<sha256>`, addressed by content. A file's bytes are
+//! written before the row that names them, and the same bytes always have the same path, so a write never changes bytes
+//! another row points at, and a rolled back or refused upload leaves only a file nothing names.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
 
 use crate::store::{Store, StoreError};
 use crate::work::{self, Claim, RunId};
 
-/// The file's path, or None when the name could leave the run's folder: empty, absolute, a `.` or `..` component, or a
-/// NUL.
-pub fn path(home: &Path, run: RunId, name: &str) -> Option<PathBuf> {
-    let safe = name
-        .split('/')
-        .all(|part| !matches!(part, "" | "." | "..") && !part.contains('\0'));
-    safe.then(|| home.join("artifacts").join(run.0.to_string()).join(name))
+/// Why a file was not kept.
+#[derive(Debug, thiserror::Error)]
+pub enum KeepError {
+    #[error("the file could not be staged: {0}")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Whether a run's own name for a file stays inside the run: not empty, not absolute, no `.` or `..` component, no NUL.
+pub fn valid(name: &str) -> bool {
+    name.split('/')
+        .all(|part| !matches!(part, "" | "." | "..") && !part.contains('\0'))
 }
 
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// Writes the file under its run's folder. The name must be one [`path`] accepts.
-async fn stage(home: &Path, run: RunId, name: &str, bytes: Vec<u8>) -> io::Result<()> {
-    let path = path(home, run, name)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the name leaves the folder"))?;
+/// Where the bytes with this sha256 are staged for the run.
+pub fn blob(home: &Path, run: RunId, sha256: &[u8]) -> PathBuf {
+    let name: String = sha256.iter().map(|byte| format!("{byte:02x}")).collect();
+    home.join("artifacts").join(run.0.to_string()).join(name)
+}
+
+/// Writes the bytes to their [`blob`] through a temporary file of the same folder, synced before its rename, so neither
+/// a crash nor a power loss leaves a torn file under the name of its hash once its row is committed.
+async fn stage(path: PathBuf, bytes: Vec<u8>) -> io::Result<()> {
     // A file write may be slow, so it leaves the async threads alone.
     tokio::task::spawn_blocking(move || {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&path, &bytes)
+        let folder = path.parent().expect("a blob is in its run's folder");
+        fs::create_dir_all(folder)?;
+        let temporary = folder.join(format!(".{}.tmp", Uuid::new_v4()));
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
     })
     .await
     .map_err(io::Error::other)?
 }
 
-/// Keeps a file of a running run under `claim`: its row, then the file in the same transaction. The events lock the row
-/// write takes keeps the run from ending until the commit, so a claim that no longer holds the run never replaces a
-/// file, and a write that fails leaves no row. False when the claim does not hold the run. The name must be one
-/// [`path`] accepts.
+/// Keeps a file of a running run under `claim`: the bytes first, then its row under the claim. False when the claim does
+/// not hold the run; the bytes are then staged but no row names them. The name must be one [`valid`] accepts.
 pub async fn keep(
     store: &Store,
     home: &Path,
@@ -49,33 +65,25 @@ pub async fn keep(
     claim: Claim,
     name: &str,
     bytes: Vec<u8>,
-) -> Result<bool, StoreError> {
+) -> Result<bool, KeepError> {
     let sha256 = sha256(&bytes);
     let size = i64::try_from(bytes.len()).expect("a file is smaller than i64");
-    store
+    stage(blob(home, run, &sha256), bytes).await?;
+    Ok(store
         .shared(async |transaction| {
-            if !work::artifact_add(transaction, run, Some(claim), name, &sha256, size).await? {
-                return Ok(false);
-            }
-            stage(home, run, name, bytes).await?;
-            Ok(true)
+            work::artifact_add(transaction, run, Some(claim), name, &sha256, size).await
         })
-        .await
+        .await?)
 }
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
     use super::*;
 
     #[test]
     fn a_name_stays_inside_its_runs_folder() {
-        let run = RunId(Uuid::nil());
-        let home = Path::new("/home");
-        let folder = home.join("artifacts").join(run.0.to_string());
-        assert_eq!(path(home, run, "a.md"), Some(folder.join("a.md")));
-        assert_eq!(path(home, run, "dir/b.md"), Some(folder.join("dir/b.md")));
+        assert!(valid("a.md"));
+        assert!(valid("dir/b.md"));
         for name in [
             "",
             "/etc/passwd",
@@ -86,7 +94,7 @@ mod tests {
             "a//b",
             "a\0b",
         ] {
-            assert_eq!(path(home, run, name), None, "{name:?}");
+            assert!(!valid(name), "{name:?}");
         }
     }
 }

@@ -6,12 +6,14 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
+use crate::artifacts::{self, KeepError};
+use crate::judge;
 use crate::model::{Call, Message, Model, ModelError, Request};
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Services};
 use crate::work::{self, Claimed, End};
-use crate::{artifacts, judge};
 
 const OWNER: &str =
     "SELECT g.owner FROM work.tasks t JOIN work.goals g USING (goal_id) WHERE t.task_id = $1";
@@ -139,11 +141,31 @@ async fn converse(
             messages: &messages,
             tools: &tools,
         };
-        // Nobody reads the text as it comes: the final reply is stored whole.
-        let (text, mut deltas) = mpsc::channel(32);
-        let (completion, ()) = tokio::join!(services.model.complete(request, text), async {
-            while deltas.recv().await.is_some() {}
-        });
+        // Nobody reads the text as it comes: the final reply is stored whole. A reply slower than the lease keeps the
+        // run by renewing while it is pending; a claim that no longer holds the run drops the request, which cancels it.
+        let completion = {
+            let reply = async {
+                let (text, mut deltas) = mpsc::channel(32);
+                let (completion, ()) =
+                    tokio::join!(services.model.complete(request, text), async {
+                        while deltas.recv().await.is_some() {}
+                    });
+                completion
+            };
+            tokio::pin!(reply);
+            let third = lease / 3;
+            let mut tick = tokio::time::interval_at(Instant::now() + third, third);
+            loop {
+                tokio::select! {
+                    completion = &mut reply => break completion,
+                    _ = tick.tick() => {
+                        if !renew(services, claimed, lease).await? {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+        };
         let completion = match completion {
             Ok(completion) => completion,
             Err(ModelError::Retry { message, .. } | ModelError::Final { message }) => {
@@ -151,14 +173,8 @@ async fn converse(
                 return Ok(Some(None));
             }
         };
-        // So a slow subagent is not lost.
-        let held = services
-            .store
-            .shared(async |transaction| {
-                work::run_renew(transaction, claimed.run, claimed.claim, lease).await
-            })
-            .await?;
-        if !held {
+        // So a subagent of many short replies is not lost either.
+        if !renew(services, claimed, lease).await? {
             return Ok(None);
         }
         if completion.calls.is_empty() {
@@ -182,6 +198,20 @@ async fn converse(
     Ok(Some(None))
 }
 
+/// Renews the lease of the run under its claim; false when the claim no longer holds the run.
+async fn renew(
+    services: &Services,
+    claimed: &Claimed,
+    lease: Duration,
+) -> Result<bool, StoreError> {
+    services
+        .store
+        .shared(async |transaction| {
+            work::run_renew(transaction, claimed.run, claimed.claim, lease).await
+        })
+        .await
+}
+
 /// The `artifact` tool: keeps the file under the run's claim. What went wrong is the model's result,
 /// so it may try again.
 async fn save(services: &Services, claimed: &Claimed, call: &Call) -> Result<String, StoreError> {
@@ -189,10 +219,10 @@ async fn save(services: &Services, claimed: &Claimed, call: &Call) -> Result<Str
         return Ok("the arguments are not {name, text}".to_owned());
     };
     let run = claimed.run;
-    if artifacts::path(&services.home, run, &file.name).is_none() {
+    if !artifacts::valid(&file.name) {
         return Ok("the name is empty, absolute or leaves the run's folder".to_owned());
     }
-    let added = artifacts::keep(
+    let kept = artifacts::keep(
         &services.store,
         &services.home,
         run,
@@ -200,10 +230,11 @@ async fn save(services: &Services, claimed: &Claimed, call: &Call) -> Result<Str
         &file.name,
         file.text.into_bytes(),
     )
-    .await?;
-    Ok(if added {
-        format!("saved {}", file.name)
-    } else {
-        "the run is no longer running".to_owned()
+    .await;
+    Ok(match kept {
+        Ok(true) => format!("saved {}", file.name),
+        Ok(false) => "the run is no longer running".to_owned(),
+        Err(KeepError::Store(error)) => return Err(error),
+        Err(KeepError::Io(error)) => format!("the file could not be saved: {error}"),
     })
 }

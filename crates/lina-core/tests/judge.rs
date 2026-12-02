@@ -355,7 +355,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = connect(&db).await;
     let (machine, token) = machine(&store).await;
-    let (core, _) = start(&db, "artifacts");
+    let (core, home) = start(&db, "artifacts");
     let client = reqwest::Client::new();
     let put = async |run: RunId, name: &str, claim: &str, sha: &str, body: &'static [u8]| {
         client
@@ -439,6 +439,17 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
     assert_eq!(read.headers()["content-type"], "application/octet-stream");
     assert_eq!(read.bytes().await.unwrap(), bytes);
 
+    // The same name again with other bytes, under the held claim, replaces the file for readers, and the first bytes stay
+    // staged at their own path: a replacement never rewrites bytes a committed row pointed at.
+    let other: &'static [u8] = b"other bytes";
+    let replaced = put(run, "notes.md", &claim_token, &sha256(other), other).await;
+    assert_eq!(replaced.status(), StatusCode::NO_CONTENT);
+    assert_eq!(get(run, "notes.md").await.bytes().await.unwrap(), other);
+    for kept in [bytes, other] {
+        let staged = lina_core::artifacts::blob(&home, run, &lina_core::artifacts::sha256(kept));
+        assert_eq!(fs::read(staged).unwrap(), kept);
+    }
+
     // Its memo names the file it uploaded, so the run is proven, and its report lists the file.
     end(&store, &claimed, named).await;
     until("the run is not proven", async || {
@@ -509,4 +520,52 @@ async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_judge
     })
     .await;
     assert_eq!(pointing(&store, "report").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_subagent_reply_slower_than_the_lease_keeps_its_run() {
+    let db = support::database("judge_slow_reply");
+    db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = connect(&db).await;
+    let (_, task, run) = queued_with(&store, Some("subagent")).await;
+    // The reply is held past one lease and the core's first lost-run check, which is one lease after it started, then
+    // the next tick of 10 seconds.
+    let (gate, held) = std::sync::mpsc::channel();
+    let magpie = Magpie::start(vec![Reply::Gated(
+        vec!["result: done\nstands: Looked up.\n\nSlowly.".to_owned()],
+        held,
+    )]);
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("judge-slow-reply");
+    fs::create_dir_all(&home).unwrap();
+    let _core = Core::launch(
+        &db,
+        &magpie,
+        &[("LINA_HOME", home.to_str().unwrap())],
+        &["--lease", "3"],
+    );
+    until("the run is not running", async || {
+        states(&store, run).await.0 == "running"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    gate.send(()).unwrap();
+    until("the run is not proven", async || {
+        states(&store, run).await.0 == "proven"
+    })
+    .await;
+    assert_eq!(
+        states(&store, run).await,
+        ("proven".to_owned(), "done".to_owned())
+    );
+    let runs: i64 = shared(&store, async |transaction| {
+        Ok(transaction
+            .query_one(
+                "SELECT count(*) FROM work.runs WHERE task_id = $1",
+                &[&task.0],
+            )
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(runs, 1);
 }

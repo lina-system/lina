@@ -36,9 +36,8 @@ async fn one(
         .shared(async |transaction| work::artifact(transaction, run, &name).await)
         .await
         .map_err(Refusal::store)?;
-    let path = row
-        .and(artifacts::path(&app.services.home, run, &name))
-        .ok_or_else(unknown_artifact)?;
+    let (sha256, _) = row.ok_or_else(unknown_artifact)?;
+    let path = artifacts::blob(&app.services.home, run, &sha256);
     // A file read may be slow, so it leaves the async threads alone.
     let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
         .await
