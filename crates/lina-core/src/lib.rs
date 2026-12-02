@@ -12,6 +12,7 @@ mod redact;
 mod references;
 mod refine;
 mod round;
+pub mod run_skills;
 pub mod schedule;
 pub mod serve;
 pub mod skills;
