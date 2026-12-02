@@ -105,7 +105,8 @@ impl Core {
         Self::launch(database, magpie, &[], args)
     }
 
-    /// A core with these variables set and these arguments after `serve --listen`.
+    /// A core with both these variables and these arguments.
+    #[allow(dead_code, reason = "not every test binary sets both")]
     pub fn launch(
         database: &Database,
         magpie: &Magpie,

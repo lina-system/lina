@@ -65,7 +65,11 @@ fn ask(args: &Value) -> Option<Question> {
                 .collect()
         })
         .unwrap_or_default();
-    Some(Question::Clarify { question, choices })
+    Some(Question::Clarify {
+        question,
+        choices,
+        recommend: None,
+    })
 }
 
 async fn run(args: Value, answer: Option<String>) -> Value {

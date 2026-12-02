@@ -24,7 +24,8 @@ that turn, or waits behind it when the owner marks it 'after this' ([A message w
 runs](#a-message-while-a-turn-runs)). The owner's message is written when the turn is queued and stays
 when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
-its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
+its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
+`GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)).
 
 ## A message while a turn runs
 
@@ -106,8 +107,10 @@ before it.
 ## The stop path
 
 `POST /api/lina/agents/{agent}/talk/stop` ends the agent's running turn, and every turn that waits behind it, as
-`interrupted`; it answers 204 at once, whether or not a turn was running. The handler takes no lock and makes no
-store call: it tells the turns of that agent, and each ends itself. A stopped turn is dropped where it waits, on the
+`interrupted`; it answers 204 at once, whether or not a turn was running. A stop sent while a message is still
+fetching a reference is kept. The turn that message opens ends as interrupted before the model is called, and its
+stream has no `run.started`. The handler takes no lock and makes no store call: it tells the turns of that
+agent, and each ends itself. A stopped turn is dropped where it waits, on the
 model's stream, on a running tool or on a store statement, so a tool it was running ends with it. A connection
 whose transaction did not end is closed and never used again, and the statement it left on the server is cancelled,
 so the locks of that transaction go at once. A schedule's turn is a turn of the same conversation and ends the same
@@ -116,6 +119,11 @@ become `unknown`, and each of them that may have had an effect gets a tool row w
 every later request tells the model that the call may have run. A call whose question to the person (an approval or
 a clarify question) was open gets a tool row that says the person stopped the turn, so the question is withdrawn and
 the call did not run; the question is no longer pending, and an answer to it finds nothing. Any other staged call that
-only reads gets no row and so leaves later requests. Rows the turn had already stored stay, and later requests carry
-them: the owner's message, and each finished round with its calls and results. The text of a reply that was still streaming is not stored. The
+only reads gets no row and so leaves later requests. A core killed while a turn runs leaves the same `outcome_unknown`
+rows: at the next start `memory.recover_turns()` (migration `0064_core_recover_outcome.sql`) ends the turn as
+`interrupted`, sets its staged calls to `unknown`, and writes that row for each of them that may have had an effect,
+a call that asked counting once the person let it run; a call that only reads, or whose question was still open,
+gets none (see [lock.md](lock.md)). Rows the turn had already stored stay, and later requests carry them: the
+owner's message, and each finished round with its calls and results. The text of a reply that was still streaming is
+not stored. The
 turn's stream ends with `run.cancelled`, naming the last message of the turn that is stored, then `done`.

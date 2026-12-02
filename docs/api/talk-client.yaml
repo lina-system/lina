@@ -126,7 +126,9 @@ paths:
             `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
             `done`; a failed turn ends with `error` and `done`. A turn the owner stopped
             (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it
-            waited has no `run.started`.
+            waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report
+            is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it
+            is stored when it is written, so it stays when the turn fails or is stopped.
           content:
             text/event-stream:
               schema:
@@ -165,7 +167,8 @@ paths:
         "200":
           description: >
             The owner's and the agent's messages in the order they were said; none (and no session) before the first
-            turn. The core answers the stored rows of the conversation's turns, a stopped turn's included; the relay
+            turn. The core answers the stored rows of the conversation's turns, a stopped turn's included, and the
+            messages that point (`ref`), each after the reply that was last stored when it was written; the relay
             answers every page of the
             gateway's, the turns a compaction archived included.
           content:
@@ -196,7 +199,9 @@ paths:
       summary: Stop the agent's turns in the owner's app window. The core only.
       description: >
         Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as
-        interrupted. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays:
+        interrupted. A stop sent while a message is still fetching a reference is kept, and the turn that message
+        opens ends as interrupted before the model is called. The stream of each ends with `run.cancelled` and
+        `done`. What a stopped turn had stored stays:
         the owner's message, and each tool call with its result. The text of a reply that was still streaming is not
         stored. A tool that was running is ended; a call that may have had an effect is stored with an
         `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests.
@@ -205,8 +210,9 @@ paths:
       responses:
         "204":
           description: >
-            The stop was taken, whether or not a turn was running; with none running or waiting it changes nothing.
-            It does not wait for the turn to end: the turn's own stream says so with `run.cancelled`.
+            The stop was taken, whether or not a turn was running. With none running, none waiting, and no message
+            still fetching a reference, it changes nothing. It does not wait for the turn to end. The turn's own
+            stream says so with `run.cancelled`.
         "401":
           description: The session token is missing or wrong (`unauthorized`).
           content:
@@ -382,10 +388,32 @@ components:
                 enum: [user, assistant]
               content:
                 type: string
-                description: As stored; the owner's turns start with the app's first line.
+                description: As stored; the owner's turns start with the app's first line. Empty for a card.
               timestamp:
                 type: number
                 nullable: true
+              ref:
+                $ref: "#/components/schemas/MessageRef"
+    MessageRef:
+      type: object
+      required: [kind, id]
+      additionalProperties: false
+      description: >
+        What a message points at: one item of the work view or one report. Only the core writes it, and a message
+        that points at nothing has no `ref`. A card is an assistant message with empty `content` and a `ref` to an
+        item. The core writes it, never an agent, at most once for each item in a conversation, and the app draws
+        the card from the item it reads, so a change of the item writes no message. A report in the chat is an
+        assistant message with a `ref` to a report: the app shows the report's `summary` and `title`
+        (GET /reports/{id}, `docs/api/work-client.yaml` CoreReport), and `content` holds only the agent's line on what
+        the person must do. A message the core writes with a `ref` belongs to no turn, and no model request
+        includes it.
+      properties:
+        kind:
+          type: string
+          enum: [item, report]
+        id:
+          type: string
+          description: The item's id, or the report's (rep_ and 12 hex digits).
     TalkCarriedEvent:
       type: object
       required: [event, data]
@@ -458,6 +486,8 @@ components:
                     role:
                       type: string
                       enum: [assistant]
+                    ref:
+                      $ref: "#/components/schemas/MessageRef"
     AssistantDeltaEvent:
       type: object
       required: [event, data]
@@ -557,6 +587,11 @@ components:
                   items:
                     type: string
                   description: The offered answers; empty for a free-form question.
+                recommend:
+                  type: string
+                  description: >
+                    One of `choices`, when the call names one. The app shows that choice first and
+                    filled in. Absent when the call leaves it out.
     ErrorEvent:
       type: object
       required: [event, data]

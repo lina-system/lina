@@ -24,19 +24,19 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
-fn home(name: &str) -> PathBuf {
+pub(super) fn home(name: &str) -> PathBuf {
     let home = scratch(&format!("{name}-home"));
     fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
     home
 }
 
 /// A core with its LINA_HOME at `home`.
-fn core_at(database: &support::Database, magpie: &Magpie, home: &Path) -> Core {
+pub(super) fn core_at(database: &support::Database, magpie: &Magpie, home: &Path) -> Core {
     Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
 }
 
 /// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
-fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
+pub(super) fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
     let mut folders = fs::read_dir(home.join("scratch")).ok()?;
     Some(folders.next()?.unwrap().path().join(name))
 }

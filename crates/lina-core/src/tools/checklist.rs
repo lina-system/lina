@@ -1,5 +1,5 @@
-//! checklist: the conversation's task list. Its only lasting form is the result each call stores, so the first call of
-//! a turn reads the newest one back, and the list survives a restart of the core.
+//! checklist: the list of one turn. It lives in memory for that turn and starts empty. Nothing rebuilds it from the
+//! transcript, so the next turn and a restart both start from none. Each call's result stays in the transcript.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -8,21 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use super::{Entry, Needs, Sharing, Tools};
-use crate::store::{AgentId, Store, StoreError};
-use crate::turn::{STORE_FAILED, report};
+use super::{Entry, Sharing, Tools};
 
 /// The caps keep the list, which every call returns whole, small enough for the model to read.
 const MAX_ITEMS: usize = 100;
 const MAX_CHARS: usize = 500;
 const CUT: &str = "… [truncated]";
-
-/// Newest first, the result of each call id's first row only: a call id the model repeats is answered with its old
-/// result, stored again as a newer row, which would otherwise roll the list back to that call.
-const RESULTS: &str = "SELECT content FROM (
-        SELECT DISTINCT ON (tool_call_id) message_id, content FROM memory.messages
-        WHERE conversation_id = $1 AND role = 'tool' AND tool_name = 'checklist' ORDER BY tool_call_id, message_id
-    ) AS first ORDER BY message_id DESC";
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,22 +34,15 @@ struct Item {
 
 /// The list as one turn sees it.
 struct Checklist {
-    store: Store,
-    agent: AgentId,
-    conversation: String,
-    /// None until a call of the turn has read the transcript. Held for a whole call, so the calls of one reply run in
-    /// order.
-    items: Mutex<Option<Vec<Item>>>,
+    /// Held for a whole call, so the calls of one reply run in order.
+    items: Mutex<Vec<Item>>,
 }
 
-pub fn register(tools: &mut Tools, needs: &Needs) {
+pub fn register(tools: &mut Tools) {
     tools.register(
         "checklist",
         entry(Checklist {
-            store: needs.services.store.clone(),
-            agent: needs.turn.agent.clone(),
-            conversation: needs.conversation.to_string(),
-            items: Mutex::new(None),
+            items: Mutex::new(Vec::new()),
         }),
     );
 }
@@ -67,7 +51,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 fn entry(list: Checklist) -> Entry {
     let list = Arc::new(list);
     Entry {
-        description: "Track a checklist for multi-step work (3+ steps). Use for complex tasks with 3+ steps or when the user provides multiple tasks. For 'all N items' tasks, enumerate every instance as its own checklist item so none are silently dropped. Call with no parameters to read the current list.\nList order is priority. Only ONE item in_progress at a time. Mark an item completed only after the work is verified done, never based on intent. If something fails, cancel it and add a revised item. Always returns the full current list.".into(),
+        description: "Track the checklist of this turn (3+ steps). Use for complex tasks with 3+ steps or when the user provides multiple tasks. For 'all N items' tasks, enumerate every instance as its own checklist item so none are silently dropped. The list starts empty each turn and is not carried to the next turn or across a restart. Work that will not finish in this turn is a goal, opened with goal_open. Call with no parameters to read the current list.\nList order is priority. Only ONE item in_progress at a time. Mark an item completed only after the work is verified done, never based on intent. If something fails, cancel it and add a revised item. Always returns the full current list.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -108,41 +92,14 @@ fn entry(list: Checklist) -> Entry {
 
 impl Checklist {
     async fn call(&self, args: &Value) -> Value {
-        let mut held = self.items.lock().await;
-        let items = match &mut *held {
-            Some(items) => items,
-            unread => match self.stored().await {
-                Ok(items) => unread.insert(items),
-                Err(error) => {
-                    report(&error);
-                    return json!({"error": STORE_FAILED});
-                }
-            },
-        };
+        let mut items = self.items.lock().await;
         if !args["items"].is_null() {
-            match write(items, &args["items"], args["merge"] == true) {
+            match write(&items, &args["items"], args["merge"] == true) {
                 Ok(written) => *items = written,
                 Err(refusal) => return json!({"error": refusal}),
             }
         }
-        result(items)
-    }
-
-    /// The list of the conversation's newest result that holds one; a refusal holds none.
-    async fn stored(&self) -> Result<Vec<Item>, StoreError> {
-        self.store
-            .scoped(&self.agent, async |transaction| {
-                Ok(transaction
-                    .query(RESULTS, &[&self.conversation])
-                    .await?
-                    .iter()
-                    .find_map(|row| {
-                        let mut result: Value = serde_json::from_str(row.get(0)).ok()?;
-                        serde_json::from_value(result["items"].take()).ok()
-                    })
-                    .unwrap_or_default())
-            })
-            .await
+        result(&items)
     }
 }
 
