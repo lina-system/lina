@@ -494,9 +494,6 @@ class ProviderProfile:
         The default implementation sends Bearer auth when api_key is given
         and forwards self.default_headers. Override to customise auth, path,
         response shape, or to return None for providers with no REST catalog.
-
-        Callers must always fall back to the static _PROVIDER_MODELS list
-        when this returns None.
         """
         if not self.supports_model_listing:
             return None

@@ -826,7 +826,6 @@ DEFAULT_CONFIG = {
         # truncated stream, pending tool result, iteration/budget limit) instead of the bare
         # "(empty)" sentinel.
         "turn_completion_explainer": True,
-        "show_cost": False,       # $ cost in the status bar
         "battery": False,         # battery read-out first in status bar; no-op w/o battery
         # Focus view (/focus): display-only. Pins tool_progress to "off", reports per-turn
         # hidden-line count, pins a "focus" status segment. focus_saved_tool_progress holds the mode
@@ -1603,9 +1602,6 @@ DEFAULT_CONFIG = {
         # dials them instead of rejecting them as private. Empty = normal private-address verdict.
         "fake_ip_ranges": [],
         "redact_secrets": True,
-        # Persisted acknowledgement for unattended model overrides whose tier lets the vendor train
-        # on prompts. The startup guard still warns every run; cost guards are unaffected.
-        "allow_data_training_tiers_noninteractive": False,
         # Human-approval presentation transport. "builtin" = CLI/TUI/gateway/ACP surfaces; a plugin
         # transport is used only when named explicitly. Transport timeout/error/invalid response
         # DENIES unless transport_fallback is "builtin". Presentation only: plugins cannot detect,
@@ -1869,41 +1865,6 @@ DEFAULT_CONFIG = {
         "max_size_mb": 5,      # max size per log file before rotation
         "backup_count": 3,     # rotated backups to keep
     },
-    # Remote model-catalog manifest: curated OpenRouter / Nous Portal model lists fetched from this
-    # URL (falls back to the in-repo snapshot on network failure), so picker lists update without a
-    # release. Default URL is served by the docs-site GitHub Pages deploy.
-    "model_catalog": {
-        "enabled": True,
-        "url": "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
-        # Disk cache TTL in minutes. The gateway refreshes in the background on this cadence; the
-        # CLI refetches on the next /model or `hermes model` once the cache is older. Network
-        # failures silently use the stale cache. Legacy `ttl_hours` is honoured if set.
-        "ttl_minutes": 20,
-        # Per-provider override URLs for self-hosted curation lists using the same schema, e.g.
-        # providers: {openrouter: {url: https://example.com/my-curation.json}}.
-        "providers": {},
-    },
-    # Per-model metadata overrides. Fields: context_window, supports_tools,
-    # supports_vision, supports_reasoning, model_family. <provider>.<model_id> wins over
-    # models.dev/OpenRouter/hardcoded defaults for the fields it sets (chain order in
-    # agent/model_metadata.py). <provider>._default and top-level _default fill gaps ONLY for models
-    # the catalog does not know, so they never clamp known models. Unknown ids start from safe
-    # defaults (200K context, tools on) and get patched; supports_vision / supports_reasoning stay
-    # UNKNOWN (fail-open) unless the override sets them — a context_window-only entry must not turn
-    # into "text-only" and hide vision_analyze / reasoning controls (#112649). Provider keys: Hermes
-    # or models.dev id; model ids match case-insensitively. Example: {"custom:my-local-vllm":
-    # {"my-llava-model": {"context_window": 8192}}}
-    # Semantics: 1. NOTE: an explicit model.context_length (global) and a custom_providers per-model
-    # context_length are user settings at other layers and are consulted in the resolution chain order
-    # documented in agent/model_metadata.py. 2. See #84482, #8731.
-    "model_overrides": {},
-    # models.dev registry (context windows, capabilities, pricing, modalities): fetched on startup,
-    # served from cache, refreshed by a background daemon with ETag conditional GET. Override `url`
-    # to point at a mirror (e.g. behind a corporate proxy).
-    "models_dev": {
-        "url": "",  # empty = default https://models.dev/api.json
-    },
-
     "network": {
         # Force IPv4. With broken/unreachable IPv6, Python tries AAAA first and hangs for the full
         # TCP timeout before falling back. True skips IPv6 entirely.

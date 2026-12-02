@@ -14,9 +14,6 @@ def _no_live_builtin_provider_probes(monkeypatch):
     """Keep picker tests offline: builtin-provider catalog fetches hit the network."""
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        "hermes_cli.models.cached_provider_model_ids", lambda *_a, **_kw: []
-    )
-    monkeypatch.setattr(
         "hermes_cli.models.provider_model_ids", lambda *_a, **_kw: []
     )
 
@@ -111,12 +108,8 @@ def _run_user_provider_override_case(
     }
 
     with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
-         patch("hermes_cli.model_switch.list_provider_models", return_value=[]), \
-         patch("hermes_cli.model_switch.normalize_model_for_provider", side_effect=lambda model, provider: model), \
+         patch("hermes_cli.models.provider_model_ids", return_value=[]), \
          patch("hermes_cli.models_validate.validate_requested_model", return_value=_REJECTED_VALIDATION), \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_info", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value={"api_key": "***", "base_url": base_url, "api_mode": "plugin_dialect"}):
         return switch_model(
             raw_input=raw_input,
@@ -132,26 +125,3 @@ def _run_user_provider_override_case(
 # Section 3 no-auth live discovery (PR #29575)
 # =============================================================================
 
-def test_cli_picker_provider_select_reads_the_disk_cached_catalog(monkeypatch):
-    """Selecting a provider row with no curated models in the classic CLI picker must read the
-    disk-cached live catalog (like the gateway pickers), not the blocking ``provider_model_ids``
-    probe, which can walk several slow fallbacks (#27989)."""
-    from types import SimpleNamespace
-    import cli as cli_mod
-
-    seen = []
-    monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids",
-                        lambda slug, *_a, **_k: seen.append(slug) or ["gpt-5.4"])
-    monkeypatch.setattr("hermes_cli.models.provider_model_ids",
-                        lambda *_a, **_k: pytest.fail("provider select must not run the live probe inline"))
-    self_ = SimpleNamespace(
-        _model_picker_state={"stage": "provider", "selected": 0,
-                             "providers": [{"slug": "example", "name": "Example", "models": []}]},
-        _invalidate=lambda **_k: None,
-        _close_model_picker=lambda: pytest.fail("picker closed"),
-    )
-    cli_mod.HermesCLI._handle_model_picker_selection.__get__(self_, SimpleNamespace)(persist_global=True)
-
-    assert seen == ["example"]
-    assert self_._model_picker_state["stage"] == "model"
-    assert self_._model_picker_state["model_list"] == ["gpt-5.4"]

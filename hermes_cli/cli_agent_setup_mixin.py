@@ -290,20 +290,6 @@ class CLIAgentSetupMixin:
             not self.model or self.model == self.provider or self.model == runtime.get("name")):
             self.model = runtime_model
 
-        # Still empty (e.g. `hermes auth add` without `hermes model`): fall back to the
-        # provider's first catalog model so the API doesn't reject an empty model.
-        if not self.model and resolved_provider:
-            try:
-                from hermes_cli.models import get_default_model_for_provider
-                _default = get_default_model_for_provider(resolved_provider)
-                if _default:
-                    self.model = _default
-                    logger.info(
-                        "No model configured — defaulting to %s for provider %s",
-                        _default, resolved_provider)
-            except Exception:
-                pass
-
         # Normalize model for the resolved provider. Fixes #651.
         model_changed = self._normalize_model_for_provider(resolved_provider)
 

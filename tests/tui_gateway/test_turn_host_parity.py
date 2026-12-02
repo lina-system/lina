@@ -300,7 +300,6 @@ def _observe(
     home.mkdir()
     try:
         # A cold catalog triggers a models.dev refresh during session.create.
-        (home / "models_dev_cache.json").write_text(json.dumps({"parity": {"models": {}}}), encoding="utf-8")
         _config(home, workspace, model.url, impl, max_turns=TURN_CAP if case == "turn_cap" else None)
         with (
             guarded_arm(network_guard, home, gate.env if gate else {}) as env,

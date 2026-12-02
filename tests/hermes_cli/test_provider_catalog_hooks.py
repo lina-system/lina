@@ -1,6 +1,5 @@
-"""Provider-owned catalog seams, exercised through a fake non-Copilot profile: a profile's
-``picker_catalog`` / ``static_models`` / ``probe_models`` / ``invalidate_catalog_cache`` /
-``catalog_credential_files`` drive core's model catalog the way a built-in provider row does."""
+"""A provider profile's ``probe_models`` hook answers ``/models`` probes of its own endpoint, exercised
+through a fake profile."""
 
 from __future__ import annotations
 
@@ -8,22 +7,16 @@ import pytest
 
 import providers
 from hermes_cli import models
-from hermes_cli import models_catalog_static as static
 from providers.base import ProviderProfile
 
 
 class _AcmeProfile(ProviderProfile):
     """Answers ``/models`` probes of its ``/inference`` route from its own catalog."""
 
-    invalidated = 0
-
     def probe_models(self, *, base_url, api_key=None, timeout=5.0):
         if "/inference" not in base_url:
             return None
         return ["acme-owned"], "https://catalog.acme.test/models", "https://catalog.acme.test"
-
-    def invalidate_catalog_cache(self):
-        type(self).invalidated += 1
 
 
 def _acme(**fields) -> _AcmeProfile:
@@ -39,29 +32,6 @@ def only_acme(monkeypatch):
         monkeypatch.setattr(providers, "profile_for_host", lambda url, metadata=False: profile if "acme.test" in url else None)
         return profile
     return install
-
-
-def test_picker_catalog_hook_is_the_providers_live_catalog(only_acme):
-    calls = []
-    only_acme(_acme(picker_catalog=lambda force_refresh: calls.append(force_refresh) or ["acme-live"]))
-
-    assert models.provider_model_ids("acme-cat", force_refresh=True) == ["acme-live"]
-    assert calls == [True]
-
-
-def test_picker_catalog_none_falls_through_to_the_profile_fallback(only_acme):
-    only_acme(_acme(picker_catalog=lambda force_refresh: None, fallback_models=("acme-fallback",)))
-
-    assert models.provider_model_ids("acme-cat") == ["acme-fallback"]
-
-
-def test_static_models_act_as_the_providers_static_catalog_row(only_acme):
-    only_acme(_acme(static_models=("acme-small", "acme-large")))
-
-    assert models.static_catalog("acme-cat") == ["acme-small", "acme-large"]
-    assert models.get_default_model_for_provider("acme-cat") == "acme-small"
-    assert "acme-cat" in models.static_catalog_providers()
-    assert "acme-cat" not in static._PROVIDER_MODELS  # resolved per lookup, never copied into the shared table
 
 
 def test_probe_models_hook_answers_its_endpoint_and_declines_others(only_acme, monkeypatch):
@@ -82,22 +52,3 @@ def test_probe_models_hook_answers_its_endpoint_and_declines_others(only_acme, m
     generic = models.probe_api_models("k", "https://api.acme.test/v1")
     assert generic["models"] == ["generic-model"]
     assert fetched == ["https://api.acme.test/v1/models"]
-
-
-def test_refresh_drops_provider_owned_catalog_memos(only_acme):
-    _AcmeProfile.invalidated = 0
-    only_acme(_acme())
-
-    models.clear_provider_models_cache()
-
-    assert _AcmeProfile.invalidated == 1
-
-
-def test_catalog_credential_files_rekey_cached_catalogs(only_acme, tmp_path):
-    cred = tmp_path / "acme-credentials.json"
-    only_acme(_acme(catalog_credential_files=(str(cred),)))
-    before = models._credential_fingerprint("openrouter")
-
-    cred.write_text("{}", encoding="utf-8")
-
-    assert models._credential_fingerprint("openrouter") != before

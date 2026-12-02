@@ -93,10 +93,6 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'threshold_tokens': 12000,
                         'threshold': 0.5, 'in_place': False, 'tail_mode': 'legacy', 'target_ratio': 0.2},
         'platform_toolsets': {'cli': []}}))
-    (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
-        name: {'id': name, 'name': name, 'limit': {'context': 64000 if name == 'original' else 1000000,
-                                                 'output': 1000}}
-        for name in ('original', 'summary')}}}))
     env = child_env() | dict(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                              PYTHONPATH=str(root), OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url,
                              PYTHONUNBUFFERED='1')

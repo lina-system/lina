@@ -2551,8 +2551,8 @@ class TestFastModelTier:
             "~openai/gpt-mini-latest": {},
             "stepfun/step-3.7-flash:free": {},
         }
-        with patch("hermes_cli.models_pricing.fetch_models_with_pricing", return_value=catalog):
-            assert ac._fast_model_from_catalog("nous") == "~openai/gpt-mini-latest"
+        with patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=catalog):
+            assert ac._fast_model_from_catalog("magpie") == "~openai/gpt-mini-latest"
 
     def test_catalog_match_skips_reasoning_batch_and_embedding_lookalikes(self):
         """Substring matching must not pick a thinker, a queue, or an encoder."""
@@ -2564,8 +2564,8 @@ class TestFastModelTier:
             "sentence-transformers/all-minilm-l6-v2": {},
             "google/gemini-3.6-flash": {},
         }
-        with patch("hermes_cli.models_pricing.fetch_models_with_pricing", return_value=catalog):
-            assert ac._fast_model_from_catalog("nous") == "google/gemini-3.6-flash"
+        with patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=catalog):
+            assert ac._fast_model_from_catalog("magpie") == "google/gemini-3.6-flash"
 
     def test_catalog_match_skips_the_non_chat_siblings_of_a_chat_model(self):
         """A provider names its speech and image endpoints after the chat model
@@ -2578,8 +2578,8 @@ class TestFastModelTier:
             "openai/gpt-4o-mini-search-preview": {},
             "openai/gpt-4o-mini": {},
         }
-        with patch("hermes_cli.models_pricing.fetch_models_with_pricing", return_value=catalog):
-            assert ac._fast_model_from_catalog("nous") == "openai/gpt-4o-mini"
+        with patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=catalog):
+            assert ac._fast_model_from_catalog("magpie") == "openai/gpt-4o-mini"
 
     def test_catalog_match_takes_the_newest_of_a_family(self):
         """The bare family rungs must land on the current generation.
@@ -2595,8 +2595,8 @@ class TestFastModelTier:
             "openai/gpt-9-mini": {},
             "openai/gpt-10-mini": {},
         }
-        with patch("hermes_cli.models_pricing.fetch_models_with_pricing", return_value=catalog):
-            assert ac._fast_model_from_catalog("nous") == "openai/gpt-10-mini"
+        with patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=catalog):
+            assert ac._fast_model_from_catalog("magpie") == "openai/gpt-10-mini"
 
     def test_catalog_fetch_is_authenticated(self):
         """Most /v1/models endpoints need a key; anonymously they 401.
@@ -2610,12 +2610,12 @@ class TestFastModelTier:
             "hermes_cli.auth.resolve_api_key_provider_credentials",
             return_value={"api_key": "sk-test", "base_url": "https://api.example.com/v1"},
         ), patch(
-            "hermes_cli.models_pricing.fetch_models_with_pricing", return_value={}
+            "agent.model_metadata.fetch_endpoint_model_metadata", return_value={}
         ) as fetch:
             ac._fast_model_from_catalog("openai")
 
         assert fetch.call_args.kwargs["api_key"] == "sk-test"
-        assert fetch.call_args.kwargs["base_url"] == "https://api.example.com"
+        assert fetch.call_args.args[0] == "https://api.example.com/v1"
 
     def test_falls_back_to_curated_default_when_catalog_unavailable(self):
         """An offline catalog degrades to the provider's pinned default."""

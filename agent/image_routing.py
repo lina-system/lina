@@ -19,7 +19,7 @@ import re
 from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -191,29 +191,6 @@ def _explicit_aux_vision_override(cfg: Optional[dict[str, Any]]) -> bool:
     )
 
 
-def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
-    """models.dev catalog verdict. ``allow_network=True`` on purpose: this runs only
-    when an image needs routing, and the text-only-main guard depends on catalog
-    data — a cold cache returning "unknown" would reintroduce attempting the call.
-    The fetch is cached (4h TTL) and backoff-limited."""
-    from agent.models_dev import get_model_capabilities
-
-    # allow_network=True on purpose: vision-capability lookup runs when an image actually needs routing (not
-    # per turn), and the #31179 text-only-main guard depends on catalog data — a cold cache returning
-    # "unknown" would fall back to attempting the call and reintroduce the bug. This preserves the
-    # historical network-on-cold-cache behavior for this one path; the fetch is cached (4h TTL) and
-    # backoff-limited after failures.
-    caps = get_model_capabilities(provider, model, allow_network=True)
-    return None if caps is None else caps.supports_vision
-
-
-# Capability probes after the config override, in priority order; each returns
-# True/False or None (unknown → next probe). Exceptions are logged and treated as None.
-_VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
-    ("caps lookup", _probe_models_dev),
-)
-
-
 def _lookup_supports_vision(
     provider: str,
     model: str,
@@ -223,10 +200,8 @@ def _lookup_supports_vision(
 ) -> Optional[bool]:
     """Return True/False if vision capability can be resolved, None if unknown.
 
-    Order: config ``supports_vision`` override → :data:`_VISION_PROBES`
-    (models.dev catalog). A plugin's
-    per-model ``ProviderProfile.model_capabilities`` reaches this through the
-    catalog probe. The provider-wide ``ProviderProfile.supports_vision`` flag is
+    Only the config ``supports_vision`` override decides; LINA keeps no model catalog.
+    The provider-wide ``ProviderProfile.supports_vision`` flag is
     deliberately NOT consulted: it declares that tool-result messages may carry
     images (``tools.vision_tools``), not that every model on the provider can see
     user attachments — relays such as ``router`` set it for mixed catalogs.
@@ -242,21 +217,7 @@ def _lookup_supports_vision(
     ):
         requested_provider = _runtime_main("requested_provider")
 
-    override = _supports_vision_override(cfg, provider, model, requested_provider=requested_provider)
-    if override is not None:
-        return override
-    if not provider or not model:
-        return None
-
-    for label, probe in _VISION_PROBES:
-        try:
-            verdict = probe(provider, model, cfg)
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.debug("image_routing: %s failed for %s:%s — %s", label, provider, model, exc)
-            continue
-        if verdict is not None:
-            return verdict
-    return None
+    return _supports_vision_override(cfg, provider, model, requested_provider=requested_provider)
 
 
 def decide_image_input_mode(

@@ -1966,8 +1966,8 @@ display:
 # =============================================================================
 # Map short aliases to exact (model, provider, base_url) tuples.
 # Used by /model tab completion and resolve_alias().
-# Aliases are checked BEFORE the models.dev catalog, so they can route
-# to endpoints not in the catalog (e.g. Ollama Cloud, local servers).
+# Aliases are checked before the provider's model list, so they can route
+# to endpoints that list does not cover (e.g. local servers).
 #
 # An alias pointing at its own endpoint can carry that endpoint's
 # credential with `api_key` (a literal, or a "${VAR}" reference) or

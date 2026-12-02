@@ -266,12 +266,6 @@ class GatewayAgentCacheMixin:
             )
         else:
             model = _resolve_gateway_model()
-        # Vendor prefix stripped on native providers, else the cached agent is evicted every turn,
-        # destroying prompt caching.
-        with suppress(Exception):
-            from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
-            if provider and provider not in _AGGREGATOR_PROVIDERS:
-                model = normalize_model_for_provider(model, provider)
         return model
 
     def _release_running_agent_state(

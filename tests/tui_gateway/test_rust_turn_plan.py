@@ -99,7 +99,6 @@ def turn(tmp_path, monkeypatch):
         agent._context_engine = None
 
     monkeypatch.setattr(agent_init, "_build_context_engine", context_engine)
-    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata", lambda *args, **kwargs: {})
     agent = AIAgent(
         model="test-model", provider="custom", api_mode="chat_completions",
         api_key="scoped-test-key", base_url="https://model.example/v1",

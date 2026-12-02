@@ -344,8 +344,7 @@ def _authenticated_provider_names() -> list:
     from hermes_cli.model_switch import list_authenticated_providers
     pick = load_picker_context()
     return [row["name"] for row in list_authenticated_providers(
-        user_providers=pick.user_providers, custom_providers=pick.custom_providers,
-        excluded_providers=pick.excluded_providers, max_models=0, non_blocking_catalogs=True,
+        user_providers=pick.user_providers, custom_providers=pick.custom_providers, max_models=0, non_blocking_catalogs=True,
         probe_custom_providers=False)]
 
 

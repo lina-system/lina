@@ -646,22 +646,6 @@ class TestClassifyApiError:
         assert result.retryable is True
         assert result.should_fallback is False
 
-    def test_404_bare_model_id_missing_prefix_is_model_not_found(self):
-        """A bare id the provider only serves as ``vendor/id`` is malformed.
-
-        Regression for #78796: NVIDIA NIM answers a prefix-less
-        ``nemotron-3-ultra-550b-a55b`` with a naked ``404 page not found``.
-        Without the catalogue check this fell into the generic branch and
-        burned three retries on a deterministic failure, reporting what
-        looked like an outage.
-        """
-        e = MockAPIError("404 page not found", status_code=404)
-        result = classify_api_error(
-            e, provider="nvidia", model="nemotron-3-ultra-550b-a55b"
-        )
-        assert result.reason == FailoverReason.model_not_found
-        assert result.retryable is False
-
     def test_404_correctly_prefixed_model_stays_generic(self):
         """A properly prefixed id hitting a 404 is a real endpoint problem —
         it must keep the retryable generic classification."""
@@ -1909,11 +1893,10 @@ class TestAuthErrorNamesOffRouteEndpoint:
         assert result.reason == FailoverReason.auth
         assert result.message == "API keys are not supported by this endpoint. (endpoint: chatgpt.com)"
 
-    def test_stock_endpoint_and_no_base_url_keep_plain_message(self):
+    def test_no_base_url_keeps_plain_message(self):
         e = MockAPIError("Unauthorized", status_code=401, body=self._BODY)
-        for base_url in ("", "https://api.deepseek.com/v1"):
-            result = classify_api_error(e, provider="deepseek", model="deepseek-chat", base_url=base_url)
-            assert result.message == "API keys are not supported by this endpoint.", base_url
+        result = classify_api_error(e, provider="deepseek", model="deepseek-chat", base_url="")
+        assert result.message == "API keys are not supported by this endpoint."
 
 
 class TestBodyCarriedStatus:

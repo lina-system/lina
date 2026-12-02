@@ -22,7 +22,6 @@ from agent.model_metadata_cache import _write_context_cache, locked_context_cach
 
 from utils import atomic_json_write, base_url_host_matches
 
-from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 
 logger = logging.getLogger(__name__)
@@ -61,9 +60,6 @@ def _strip_provider_prefix(model: str) -> str:
     return model
 
 
-_model_metadata_cache: dict[str, dict[str, Any]] = {}
-_model_metadata_cache_time: float = 0
-_MODEL_CACHE_TTL = 3600
 # In-memory memo keyed by (base_url, api-key fingerprint): per-key gateways return a per-key catalog, and
 # in a multiplexed process two profiles may share a URL with different keys. The disk memo stays per URL.
 _endpoint_model_metadata_cache: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
@@ -198,38 +194,6 @@ def _local_probe_disk_put(kind: str, key: str, value: Any) -> None:
     _ttl_memo_put(_local_probe_disk_cache_path(), f"{kind}:{key}", value, _LOCAL_PROBE_DISK_TTL_SECONDS, ts_key="ts", value_key="value", what="local probe disk cache")
 
 
-def _get_model_metadata_cache_path() -> Path:
-    """Path to the OpenRouter model metadata disk cache."""
-    return _cache_file("openrouter_model_metadata.json")
-
-
-def _model_metadata_disk_cache_age_seconds() -> Optional[float]:
-    """Disk-cache age in seconds, or None if freshness is unknown."""
-    try:
-        age = time.time() - _get_model_metadata_cache_path().stat().st_mtime
-        return age if age >= 0 else None
-    except Exception:
-        return None
-
-
-def _load_model_metadata_disk_cache() -> dict[str, dict[str, Any]]:
-    """Processed OpenRouter metadata cache from disk ({} on any failure)."""
-    try:
-        with _get_model_metadata_cache_path().open("r", encoding="utf-8-sig") as f:
-            data = json.load(f)
-        return {str(key): value for key, value in data.items() if isinstance(value, dict)} if isinstance(data, dict) else {}
-    except Exception as e:
-        logger.debug("Failed to load OpenRouter model metadata disk cache: %s", e)
-        return {}
-
-
-def _save_model_metadata_disk_cache(data: dict[str, dict[str, Any]]) -> None:
-    try:
-        atomic_json_write(_get_model_metadata_cache_path(), data, indent=0, separators=(",", ":"))
-    except Exception as e:
-        logger.debug("Failed to save OpenRouter model metadata disk cache: %s", e)
-
-
 def _get_endpoint_metadata_cache_path() -> Path:
     """On-disk memo of remote ``/models`` probes (see ``_endpoint_disk_cache_get``)."""
     return _cache_file("endpoint_model_metadata.json")
@@ -352,34 +316,6 @@ DEFAULT_CONTEXT_LENGTHS = {
     "mimo-v2-pro": 1048576, "mimo-v2.5-pro": 1048576, "mimo-v2.5": 1048576, "mimo-v2-omni": 262144, "mimo-v2-flash": 262144,
     "zai-org/GLM-5": 202752,
 }
-# xAI Grok models that ACCEPT `reasoning.effort` (verified live against
-# /v1/responses). Unlisted Grok models still reason natively but 400 on the
-# parameter, so callers must send no `reasoning` key rather than a default `medium`.
-# grok-4.5/4.6 accept low/medium/high (default high) but REJECT "none", unlike grok-4.3.
-_GROK_EFFORT_CAPABLE_PREFIXES = ("grok-3-mini", "grok-4.20-multi-agent", "grok-4.3", "grok-4.5", "grok-4.6")
-
-
-def grok_supports_reasoning_effort(model: str) -> bool:
-    """Allowlist check (aggregator prefixes like ``x-ai/`` stripped); unknown Grok models get no effort dial."""
-    name = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return bool(name) and any(name.startswith(prefix) for prefix in _GROK_EFFORT_CAPABLE_PREFIXES)
-
-
-# OpenAI chat-era families served on api.openai.com that 400 on ANY ``reasoning`` field
-# ("Unsupported parameter: 'reasoning.effort' is not supported with this model"): gpt-3.5,
-# gpt-4 / gpt-4-turbo / gpt-4o / gpt-4.1 / gpt-4.5 and the chatgpt-* snapshots. A denylist so
-# an unknown future OpenAI model keeps its effort dial (fail-open); ``ft:`` fine-tune ids are
-# ``ft:<base>:<org>::<id>`` and inherit the base model's contract.
-_OPENAI_NON_REASONING_RE = re.compile(r"^(?:ft:)?(?:gpt-3\.5|gpt-4(?![0-9])|chatgpt-)")
-
-
-def openai_model_rejects_reasoning(model: str) -> bool:
-    """True for an OpenAI model id (aggregator ``openai/`` prefix stripped) that rejects the
-    Responses ``reasoning`` parameter outright, so callers send no ``reasoning`` key at all."""
-    name = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return bool(_OPENAI_NON_REASONING_RE.match(name))
-
-
 def is_grok_46_family(model: str) -> bool:
     """Whether *model* is a Grok 4.6 family identifier."""
     name = (model or "").strip().lower().replace("_", "-").rsplit("/", 1)[-1]
@@ -411,89 +347,15 @@ def _is_custom_endpoint(base_url: str) -> bool:
     return bool(normalized) and not base_url_host_matches(normalized, "openrouter.ai")
 
 
-# Host substring -> provider. Profiles claim further hosts through ``hostnames`` /
-# ``metadata_hostnames`` (``providers.profile_for_host``), resolved per home at lookup time.
-_URL_TO_PROVIDER: dict[str, str] = {
-    "api.openai.com": "openai",
-    "api.z.ai": "zai", "open.bigmodel.cn": "zai",
-    "api.moonshot.ai": "kimi-coding", "api.moonshot.cn": "kimi-coding-cn", "api.kimi.com": "kimi-coding",
-    "api.stepfun.ai": "stepfun", "api.stepfun.com": "stepfun", "api.arcee.ai": "arcee", "api.minimax": "minimax",
-    "dashscope.aliyuncs.com": "alibaba", "dashscope-intl.aliyuncs.com": "alibaba", "portal.qwen.ai": "qwen-oauth",
-    "openrouter.ai": "openrouter", "generativelanguage.googleapis.com": "gemini",
-    "inference-api.nousresearch.com": "nous", "api.deepseek.com": "deepseek",
-    "api.fireworks.ai": "fireworks", "opencode.ai": "opencode-go", "api.x.ai": "xai",
-    "integrate.api.nvidia.com": "nvidia", "api.xiaomimimo.com": "xiaomi", "xiaomimimo.com": "xiaomi",
-    "api.gmi-serving.com": "gmi", "api.novita.ai": "novita",
-    "tokenhub.tencentmaas.com": "tencent-tokenhub",
-    "ollama.com": "ollama-cloud",
-}
-
-# Auto-extend with provider-profile hostnames not already mapped.
-try:
-    for _pp in _list_providers():
-        _host = _pp.get_hostname()
-        if _host and _host not in _URL_TO_PROVIDER:
-            _URL_TO_PROVIDER[_host] = _pp.name
-except Exception:
-    pass
-
-
 def _infer_provider_from_url(base_url: str) -> Optional[str]:
-    """models.dev provider name for a base URL (custom endpoints need no explicit provider)."""
+    """Provider whose profile claims a base URL's host (``providers.profile_for_host``), or None."""
     parsed = _parse_base_url(base_url, "https")
     if parsed is None:
         return None
     host = parsed.netloc.lower() or parsed.path.lower()
     from providers import profile_for_host
-    if (profile := profile_for_host(host, metadata=True)) is not None:  # exact claims beat substring rows
-        return profile.name
-    for url_part, provider in _URL_TO_PROVIDER.items():
-        if url_part in host:
-            return provider
-    return None
-
-
-def _strip_openrouter_routing_variant(
-    model: str, base_url: str = "", provider: str = ""
-) -> str:
-    """Strip an OpenRouter routing-variant suffix for catalog lookup.
-
-    ``:nitro`` / ``:floor`` / ``:exacto`` / ``:online`` are request-time
-    routing modifiers, NOT catalog entries — OpenRouter's ``/models`` lists
-    only the base id, and a variant shares the base model's context window.
-    Without this, every lookup below misses and the resolver falls through to
-    a generic family default (``x-ai/grok-4.6:nitro`` → the 131K ``grok``
-    catch-all instead of its real 2M window).
-
-    Only the id used for LOOKUP is rewritten. The suffixed id the caller holds
-    stays on the wire, so the routing opt-in is preserved — the same rule
-    :func:`hermes_cli.models.validate_requested_model` applies. Sharing the
-    base's cache key is intentional: the window is identical, so a variant and
-    its base must never disagree.
-
-    Narrow by design: only applied when the request actually routes through
-    OpenRouter, so a local ``model:tag`` that happens to end in one of these
-    words is untouched.
-    """
-    if not model:
-        return model
-    is_openrouter = (provider or "").strip().lower() == "openrouter" or (
-        bool(base_url) and _infer_provider_from_url(base_url) == "openrouter"
-    )
-    if not is_openrouter:
-        return model
-    base = openrouter_variant_base(model)
-    if base is None:
-        return model
-    logger.debug(
-        "Resolving context length for OpenRouter routing variant %r via base id %r",
-        model, base,
-    )
-    return base
-
-
-def _is_known_provider_base_url(base_url: str) -> bool:
-    return _infer_provider_from_url(base_url) is not None
+    profile = profile_for_host(host, metadata=True)
+    return profile.name if profile is not None else None
 
 
 def _server_root(base_url: str) -> str:
@@ -755,123 +617,15 @@ def _context_length_from_model_payload(payload: dict[str, Any]) -> Optional[int]
     return int(raw) if isinstance(raw, (int, float)) and int(raw) > 0 else None
 
 
-# Generic ``/models`` pricing: an explicit ``unit`` beside the rates wins; without one, a token rate
-# at or above $0.001/token ($1,000/MTok — no real model charges that) can only be a per-million quote.
-_PRICING_UNIT_DIVISORS = {
-    "per_token": 1, "per_1k_tokens": 1_000, "per_thousand_tokens": 1_000,
-    "per_1m_tokens": 1_000_000, "per_million_tokens": 1_000_000,
-}
-_PER_MILLION_QUOTE_MIN = 0.001
-_TOKEN_RATE_FIELDS = ("prompt", "completion", "cache_read", "cache_write")
-
-
-def _normalize_token_rates(pricing: dict[str, Any], unit: Any) -> dict[str, Any]:
-    """Rescale the generic path's token rates to per-token strings (the contract usage_pricing
-    multiplies by 1e6), the way the Novita/DeepInfra branches already do for their known units."""
-    rates: dict[str, float] = {}
-    for key in _TOKEN_RATE_FIELDS:
-        try:
-            rates[key] = float(pricing[key])
-        except (KeyError, TypeError, ValueError):
-            continue
-    divisor = _PRICING_UNIT_DIVISORS.get(str(unit or "").strip().lower())
-    if divisor is None:
-        divisor = 1_000_000 if any(v >= _PER_MILLION_QUOTE_MIN for v in rates.values()) else 1
-    if divisor != 1:
-        pricing.update({key: str(value / divisor) for key, value in rates.items()})
-    return pricing
-
-
-def _extract_pricing(payload: dict[str, Any]) -> dict[str, Any]:
-    def _per_token(source: dict[str, Any], fields: dict[str, str], scale) -> dict[str, Any]:
-        # Provider $/MTok (or Novita's 1/10_000-$ per M) -> per-token strings, the same path usage_pricing uses for OpenRouter.
-        return {target: str(scale(float(source[key]))) for target, key in fields.items() if source.get(key) is not None}
-    novita_fields = {"prompt": "input_token_price_per_m", "completion": "output_token_price_per_m"}
-    if any(payload.get(k) is not None for k in novita_fields.values()):
-        return _per_token(payload, novita_fields, lambda v: v / 10_000 / 1_000_000)
-    # DeepInfra ships pricing under ``metadata.pricing`` in $/MTok.
-    metadata = payload.get("metadata")
-    deepinfra_pricing = metadata.get("pricing") if isinstance(metadata, dict) else None
-    deepinfra_fields = {"prompt": "input_tokens", "completion": "output_tokens", "cache_read": "cache_read_tokens"}
-    if isinstance(deepinfra_pricing, dict) and any(k in deepinfra_pricing for k in deepinfra_fields.values()):
-        return _per_token(deepinfra_pricing, deepinfra_fields, lambda v: v / 1_000_000)
-    alias_map = {
-        "prompt": ("prompt", "input", "input_cost_per_token", "prompt_token_cost"),
-        "completion": ("completion", "output", "output_cost_per_token", "completion_token_cost"),
-        "request": ("request", "request_cost"),
-        "cache_read": ("cache_read", "cached_prompt", "input_cache_read", "cache_read_cost_per_token"),
-        "cache_write": ("cache_write", "cache_creation", "input_cache_write", "cache_write_cost_per_token"),
-    }
-    for mapping in _iter_nested_dicts(payload):
-        normalized = {str(key).lower(): value for key, value in mapping.items()}
-        pricing: dict[str, Any] = {}
-        for target, aliases in alias_map.items():
-            for alias in aliases:
-                if alias in normalized and normalized[alias] not in {None, ""}:
-                    pricing[target] = normalized[alias]
-                    break
-        if pricing:
-            return _normalize_token_rates(pricing, normalized.get("unit"))
-    return {}
-
-
 def _add_model_aliases(cache: dict[str, dict[str, Any]], model_id: str, entry: dict[str, Any]) -> None:
     cache[model_id] = entry
     if "/" in model_id:
         cache.setdefault(model_id.split("/", 1)[1], entry)
 
 
-def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    """Fetch model metadata from OpenRouter (cached for 1 hour)."""
-    global _model_metadata_cache, _model_metadata_cache_time
-    if not force_refresh:
-        if _model_metadata_cache and (time.time() - _model_metadata_cache_time) < _MODEL_CACHE_TTL:
-            return _model_metadata_cache
-        disk_age = _model_metadata_disk_cache_age_seconds()
-        if disk_age is not None and disk_age < _MODEL_CACHE_TTL:
-            disk_cache = _load_model_metadata_disk_cache()
-            if disk_cache:
-                _model_metadata_cache = disk_cache
-                _model_metadata_cache_time = time.time() - disk_age
-                return _model_metadata_cache
-    try:
-        # (connect, read) tuple: a flat timeout lets urllib3 block per retry stage through proxies that 403 CONNECT.
-        # See #46620.
-        response = model_metadata_http.get(OPENROUTER_MODELS_URL, timeout=(5, 10), verify=model_metadata_http.resolve_verify())
-        response.raise_for_status()
-        cache = {}
-        for model in response.json().get("data", []):
-            model_id = model.get("id", "")
-            entry = {
-                "context_length": model.get("context_length", 128000),
-                "max_completion_tokens": model.get("top_provider", {}).get("max_completion_tokens", 4096),
-                "name": model.get("name", model_id), "pricing": model.get("pricing", {}),
-            }
-            canonical = model.get("canonical_slug", "")
-            for alias in ((model_id, canonical) if canonical and canonical != model_id else (model_id,)):
-                _add_model_aliases(cache, alias, entry)
-        _model_metadata_cache = cache
-        _model_metadata_cache_time = time.time()
-        _save_model_metadata_disk_cache(cache)
-        logger.debug("Fetched metadata for %s models from OpenRouter", len(cache))
-        return cache
-    except Exception as e:
-        logger.warning("Failed to fetch model metadata from OpenRouter: %s", e)
-        if _model_metadata_cache:
-            return _model_metadata_cache
-        disk_cache = _load_model_metadata_disk_cache()
-        if disk_cache:
-            _model_metadata_cache = disk_cache
-            disk_age = _model_metadata_disk_cache_age_seconds()
-            stale_by = min(disk_age, _MODEL_CACHE_TTL) if disk_age is not None else _MODEL_CACHE_TTL - 1
-            _model_metadata_cache_time = time.time() - stale_by
-            return _model_metadata_cache
-        return {}
-
-
 def _endpoint_model_entry(model: dict[str, Any], model_id: str, context_length: Optional[int]) -> dict[str, Any]:
     """Cache entry for one ``/models`` item; optional keys are set only when known."""
-    optional = (("context_length", context_length), ("max_completion_tokens", _extract_first_int(model, _MAX_COMPLETION_KEYS)), ("pricing", _extract_pricing(model) or None))
+    optional = (("context_length", context_length), ("max_completion_tokens", _extract_first_int(model, _MAX_COMPLETION_KEYS)))
     return {"name": model.get("name", model_id), **{k: v for k, v in optional if v is not None}}
 
 
@@ -1278,58 +1032,6 @@ def _query_ollama_api_show_uncached(model: str, base_url: str, api_key: str = ""
     return _ollama_show_context(data, minimum=1024) if data is not None else None
 
 
-def _model_name_suggests_kimi(model: str) -> bool:
-    """Kimi family (``kimi-*``, ``moonshotai/*``) — guard against stale 32K underreports."""
-    lower = model.lower()
-    return lower.startswith("kimi") or "moonshot" in lower
-
-
-def _model_name_suggests_minimax_m3(model: str) -> bool:
-    """MiniMax M3 on any surface — models.dev underreport guard and agent_runtime_helpers cache-control gating."""
-    return "minimax-m3" in model.lower()
-
-
-# Catalog keys added AFTER the model was reachable via a shorter catch-all (or the
-# 256K fallback): older builds persisted that smaller value and the step-1 cache hit
-# would pin it forever. Only list keys whose catalog value is STRICTLY ABOVE every
-# shorter matching key and the 256K fallback — the threshold is inferred from them.
-_PRE_CATALOG_STALE_KEYS = frozenset({
-    "minimax-m3",  # 1M; "minimax" catch-all persisted 204,800
-    "muse-spark-1.3", "muse-spark",  # 1M; pre-entry builds fell through to the 256K fallback
-    "grok-4.3", "grok-4.6",  # 1M / 500K; "grok-4" catch-all persisted 256,000
-    "grok-4-fast", "grok-4.20",  # 2M; fell through to the 256K fallback
-    "qwen3.6-plus",  # 1M; "qwen" catch-all persisted 131,072
-    # V4 / V4.1 Flash: 1M. Pre-entry builds matched the family catch-all and persisted 128K.
-    "deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-v4-pro",
-    "deepseek-chat", "deepseek-reasoner",
-})
-
-
-def _stale_pre_catalog_cache_entry(model: str, cached: int) -> bool:
-    """True when a persisted window is a pre-catalog leftover: the model resolves (longest-key-first) to a
-    _PRE_CATALOG_STALE_KEYS key and the cached value is <= the largest shorter matching catch-all (or 256K)."""
-    model_lower = model.lower()
-    matches = [(key, value) for key, value in DEFAULT_CONTEXT_LENGTHS.items() if _catalog_key_matches(key, model_lower)]
-    if not matches:
-        return False
-    specific_key, specific_value = max(matches, key=lambda kv: len(kv[0]))
-    if specific_key not in _PRE_CATALOG_STALE_KEYS or cached >= specific_value:
-        return False
-    shorter_values = [v for k, v in matches if len(k) < len(specific_key)]
-    return cached <= max(shorter_values, default=DEFAULT_FALLBACK_CONTEXT)
-
-
-def _model_name_suggests_minimax(model: str) -> bool:
-    """MiniMax family (``minimax*``, ``minimaxai/*``) — guard against stale 32K underreports (real: 204.8K)."""
-    lower = model.lower()
-    return lower.startswith("minimax") or "minimaxai/" in lower
-
-
-def _model_name_suggests_stale_32k_underreport(model: str) -> bool:
-    """Model families known to be wrongly underreported as 32K."""
-    return _model_name_suggests_kimi(model) or _model_name_suggests_minimax(model)
-
-
 def _query_local_context_length(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Local-server context probe, short-TTL cached (see _LOCAL_CTX_PROBE_CACHE)."""
     return _memo_local_probe((_strip_provider_prefix(model), base_url.rstrip("/")), lambda: _query_local_context_length_uncached(model, base_url, api_key=api_key))
@@ -1390,67 +1092,17 @@ def _query_local_context_length_uncached(model: str, base_url: str, api_key: str
 
 
 def _normalize_model_version(model: str) -> str:
-    """Dots -> dashes so Nous ids (claude-opus-4-6) compare with OpenRouter's (claude-opus-4.6)."""
+    """Dots -> dashes so ``claude-opus-4.6`` and ``claude-opus-4-6`` compare equal."""
     return model.replace(".", "-")
-
-
-def _resolve_nous_context_length(model: str, base_url: str = "", api_key: str = "") -> tuple[Optional[int], str]:
-    """``(context_length, source)`` for a Nous Portal model: portal /v1/models is authoritative
-    ("portal"). Fallback matches OR's prefixed ids against the bare Nous id with dot/dash
-    normalisation ("openrouter" — callers must NOT persist it, or a portal blip freezes the wrong value)."""
-    if base_url:
-        portal_ctx = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
-        if portal_ctx is not None:
-            return portal_ctx, "portal"
-    metadata = fetch_model_metadata()
-    def _safe_ctx(or_id: str, entry: dict) -> Optional[int]:
-        """Context length minus the known stale 32K underreports (same guard as step 6)."""
-        ctx = entry.get("context_length")
-        if ctx is not None and ctx <= 32768 and _model_name_suggests_stale_32k_underreport(or_id):
-            logger.info("Rejecting OpenRouter metadata context=%s for %r (known 32K underreport, Nous path); falling through to hardcoded defaults", ctx, or_id)
-            return None
-        return ctx
-    model_lower, normalized = model.lower(), _normalize_model_version(model).lower()
-    def _pairs(or_id: str):
-        bare = or_id.split("/", 1)[1] if "/" in or_id else or_id
-        return ((bare.lower(), model_lower), (_normalize_model_version(bare).lower(), normalized))
-    def _exact(or_id: str) -> bool:
-        return any(candidate == query for candidate, query in _pairs(or_id))
-    def _prefix(or_id: str) -> bool:
-        return any(candidate.startswith(query) and (len(candidate) == len(query) or candidate[len(query)] in "-:.") for candidate, query in _pairs(or_id))
-    # Direct id, then exact bare-id match (with dot/dash normalisation), then prefix match on a
-    # separator boundary — separate passes so any exact hit beats every prefix hit.
-    for matcher in (lambda or_id: or_id == model, _exact, _prefix):
-        for or_id, entry in metadata.items():
-            ctx = _safe_ctx(or_id, entry) if matcher(or_id) else None
-            if ctx is not None:
-                return ctx, "openrouter"
-    return None, ""
 
 
 def _validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:
     """Step 1 of get_model_context_length: accept, repair, or drop a persisted entry. Returns the
-    value to use, or None to fall through to live resolution. Order matters: a value must be
-    rejected as bogus before any provider-specific handling."""
-    # Drop rules: (predicate, log level, message, shown value). 0/negative is always a bug (`0 is not
-    # None` would hand the compressor a zero window); Kimi/MiniMax are underreported as 32K by stale
-    # third-party metadata; pre-catalog leftovers persisted a shorter catch-all (see _PRE_CATALOG_STALE_KEYS).
-    drop_rules = (
-        (cached <= 0, logger.warning, "Dropping non-positive cache entry %s@%s -> %s; re-resolving", cached),
-        (cached <= 32768 and _model_name_suggests_stale_32k_underreport(model), logger.info,
-         "Dropping stale cached context entry %s@%s -> %s (known 32K underreport); re-resolving via hardcoded defaults", f"{cached:,}"),
-        (_stale_pre_catalog_cache_entry(model, cached), logger.info,
-         "Dropping stale pre-catalog cache entry %s@%s -> %s; re-resolving via hardcoded defaults", f"{cached:,}"),
-    )
-    for hit, log, msg, shown in drop_rules:
-        if hit:
-            log(msg, model, base_url, shown)
-            _invalidate_cached_context_length(model, base_url)
-            return None
-    # Nous Portal: /v1/models is authoritative. Bypass (don't drop) the cache so step
-    # 5b reconciles OR-seeded entries without touching disk when the portal is down.
-    if _infer_provider_from_url(base_url) == "nous":
-        logger.debug("Bypassing persistent cache for %s@%s (Nous portal authoritative)", model, base_url)
+    value to use, or None to fall through to live resolution."""
+    # 0/negative is always a bug (`0 is not None` would hand the compressor a zero window).
+    if cached <= 0:
+        logger.warning("Dropping non-positive cache entry %s@%s -> %s; re-resolving", model, base_url, cached)
+        _invalidate_cached_context_length(model, base_url)
         return None
 
     # Local endpoints: a live probe reconciles a server restarted with a different window (#63122).
@@ -1509,18 +1161,9 @@ def _resolve_moa_context_length(model: str, custom_providers: list | None) -> Op
 
 
 def _config_override_context_length(model: str, base_url: str, provider: str, custom_providers: list | None) -> Optional[int]:
-    """Steps 0b-0c: config-only overrides (never touch the network). 0b: EXPLICIT model_overrides
-    only — fill-gap _default entries apply inside lookup_models_dev_context once the catalog has
-    missed, so a _default can never preempt custom_providers or live probes. 0c: custom_providers."""
-    # This is the supported self-unblock path for models with wrong context in models.dev (#84482) and for
-    # custom/local models (#8731).
-    if provider and model:
-        with contextlib.suppress(Exception):  # fall through to other resolution paths
-            from agent.models_dev import _override_context_window
-            mo_ctx = _override_context_window(provider, model)
-            if mo_ctx is not None and mo_ctx > 0:
-                return mo_ctx
-    # 0c. custom_providers per-model override — check before any probe. This closes the gap where /model
+    """Step 0b: config-only overrides (never touch the network): custom_providers per-model
+    ``context_length``, the supported self-unblock path for custom/local models (#8731)."""
+    # custom_providers per-model override — check before any probe. This closes the gap where /model
     # switch and display paths used to fall back to 128K despite the user having a per-model context_length
     # set. See #15779.
     # Not gated on custom_providers: callers that never load the route list pass None and the
@@ -1534,67 +1177,14 @@ def _config_override_context_length(model: str, base_url: str, provider: str, cu
     return None
 
 
-def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: str, provider: str, effective_provider: str) -> Optional[int]:
-    """Step 5: provider-specific sources, tried in order; None when all miss."""
-    # 5a. The profile's live, credentialed catalog: account-specific models absent from models.dev.
-    from providers import get_provider_profile
-    profile = get_provider_profile(effective_provider) if effective_provider else None
-    with contextlib.suppress(Exception):  # fall through to models.dev
-        if profile is not None and (ctx := profile.live_context_length(model, api_key=api_key or "", base_url=base_url or "")):
-            return ctx
-    # 5b/5c. Nous portal (lower limits than the direct API for the same slug; its own /models is
-    # authoritative). Persist ONLY the authoritative source ("portal"): an OR-fallback value cached
-    # on a blip would be frozen in by step 1 forever.
-    sourced = {
-        "nous": lambda: _resolve_nous_context_length(model, base_url=base_url or "", api_key=api_key or "") + ("portal",),
-    }.get(effective_provider)
-    if sourced is not None:
-        ctx, source, persist_on = sourced()
-        if ctx:
-            if base_url and source == persist_on:
-                save_context_length(model, base_url, ctx)
-            return ctx
-    if effective_provider in {"gmi", "commandcode", "commandcode-anthropic"} and base_url:
-        # GMI and CommandCode expose authoritative context_length via /models (e.g. muse-spark 1M) but are
-        # not in models.dev, and as known providers they skip step 2's probe — else they fell to 256K.
-        ctx = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
-        if ctx is not None:
-            return ctx
-    # 5e. Ollama Cloud native /api/show.
-    if base_url and _infer_provider_from_url(base_url) == "ollama-cloud":
-        ctx = _query_ollama_api_show(model, base_url, api_key=api_key)
-        if ctx is not None:
-            save_context_length(model, base_url, ctx)
-            return ctx
-    # 5f. OpenRouter live /models — authoritative for OR-routed models, so it must win over models.dev
-    # and the family catch-all (a brand-new slug would otherwise fall to the generic "claude": 200K).
-    if effective_provider == "openrouter":
-        or_ctx = (fetch_model_metadata().get(model) or {}).get("context_length")
-        # Guard against the known OpenRouter Kimi-family 32k underreport.
-        if isinstance(or_ctx, int) and or_ctx > 0 and not (or_ctx == 32768 and _model_name_suggests_kimi(model)):
-            return or_ctx
-    if effective_provider:
-        from agent.models_dev import lookup_models_dev_context
-        ctx = lookup_models_dev_context(effective_provider, model)
-        if ctx:
-            # MiniMax M3: models.dev reports 512K but actual context is 1M — prefer the hardcoded catalog.
-            catalog = DEFAULT_CONTEXT_LENGTHS.get("minimax-m3") if _model_name_suggests_minimax_m3(model) else None
-            if catalog and ctx < catalog:
-                logger.info("Rejecting models.dev context=%s for %r (MiniMax-M3 underreport); using hardcoded default %s", ctx, model, f"{catalog:,}")
-                ctx = catalog
-            return ctx
-    return None
-
-
 def get_model_context_length(
     model: str, base_url: str = "", api_key: str = "", config_context_length: int | None = None,
     provider: str = "", custom_providers: list | None = None,
 ) -> int:
     """Context length for a model. Resolution order: 0 config override / MoA aggregator /
-    model_overrides / custom_providers / endpoint-scoped; 1 persistent cache (Nous bypasses
-    it); 2-3 custom endpoints (/models, local probe); 4 Anthropic /v1/models (API keys only);
-    5 provider-aware (profile live catalog, Nous, GMI, Ollama Cloud, OpenRouter live, models.dev); 6 OpenRouter for
-    unknown providers; 7 local server; 8 hardcoded defaults; 9 256K fallback."""
+    custom_providers / endpoint-scoped / profile bound; 1 persistent cache; 2-3 the endpoint's
+    /models (every base_url, magpie included), local probe, hardcoded family table, 256K
+    fallback; without a base_url: 8 hardcoded family table, 9 256K fallback."""
     # 0. Explicit config override — user knows best
     if isinstance(config_context_length, int) and config_context_length > 0:
         return config_context_length
@@ -1618,14 +1208,6 @@ def get_model_context_length(
         logger.info("No model id provided for context length resolution — defaulting to %s tokens.", f"{DEFAULT_FALLBACK_CONTEXT:,}")
         return DEFAULT_FALLBACK_CONTEXT
     model = _strip_provider_prefix(model)  # "local:x" -> "x"; Ollama "model:tag" colons preserved
-    # OpenRouter routing variants (":nitro", ":floor", ...) are request-time
-    # modifiers, not catalog entries — resolve the window from the BASE id.
-    # Deliberately placed AFTER the explicit config overrides above (0b/0c) so
-    # a user who pinned the fully-suffixed id keeps winning, and BEFORE every
-    # cache/catalog lookup below so the base's real window is found instead of
-    # a generic family default. Mirrors the validation path's base/suffix split
-    # in hermes_cli.models.validate_requested_model.
-    model = _strip_openrouter_routing_variant(model, base_url=base_url, provider=provider)
     # Endpoint-scoped metadata goes AHEAD of the persistent cache so a value learned on a
     # multiplexed provider's other endpoint cannot override it.
     endpoint_context = _endpoint_scoped_context_length(model, base_url)
@@ -1643,39 +1225,9 @@ def get_model_context_length(
     validated = _validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
     if validated is not None:
         return validated
-    if provider == "novita" or (base_url and base_url_host_matches(base_url, "api.novita.ai")):
-        ctx = _resolve_endpoint_context_length(model, base_url or "https://api.novita.ai/openai/v1", api_key=api_key)
-        if ctx is not None:
-            if base_url:
-                save_context_length(model, base_url, ctx)
-            return ctx
-    # 2. Live /models for truly custom endpoints. Known providers skip this: their /models may
-    # report a provider-imposed limit (e.g. 128k) rather than the window.
-    if _is_custom_endpoint(base_url) and not _is_known_provider_base_url(base_url):
+    # 2. The endpoint's own /models (magpie reports context_length for the ids it knows).
+    if _is_custom_endpoint(base_url):
         return _resolve_custom_endpoint_context_length(model, base_url, api_key, provider)
-    # 5. Provider-aware lookups — before the generic OR cache, since the same model has
-    # different limits per provider. Generic providers are inferred from the URL.
-    effective_provider = provider
-    if base_url and (not effective_provider or effective_provider in {"openrouter", "custom"}):
-        effective_provider = _infer_provider_from_url(base_url) or effective_provider
-    ctx = _resolve_provider_aware_context_length(model, base_url, api_key, provider, effective_provider)
-    if ctx is not None:
-        return ctx
-    # 6. OpenRouter metadata, provider-unaware fallback — only when the provider is unknown (OR
-    # data is community-maintained); 32K underreport guard.
-    if not effective_provider:
-        metadata = fetch_model_metadata()
-        if model in metadata:
-            or_ctx = metadata[model].get("context_length", DEFAULT_FALLBACK_CONTEXT)
-            if or_ctx == 32768 and _model_name_suggests_stale_32k_underreport(model):
-                logger.info("Rejecting OpenRouter metadata context=%s for %r (known 32K underreport); falling through to hardcoded defaults", or_ctx, model)
-            else:
-                return or_ctx
-    # 7. Local server before hardcoded defaults — ``Hermes-3-Llama-3.1-70B`` matches ``llama``
-    # (131072) even when vLLM runs at a lower ``--max-model-len``.
-    local_ctx = _probe_local_context_length(model, base_url, api_key) if base_url and is_local_endpoint(base_url) else None
-    if local_ctx:
-        return local_ctx
     # 8. Hardcoded defaults: `key in model` only — the reverse would let "claude-sonnet-4" match "claude-sonnet-4-6" and return 1M.
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
     if hit:

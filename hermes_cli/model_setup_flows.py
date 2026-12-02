@@ -94,9 +94,8 @@ def _plugin_flow_live_rows(profile, api_key: str, base_url: str) -> list[str] | 
 
 def _model_flow_plugin_provider(config, provider_id, current_model=""):
     """Generic ``hermes model`` flow for a registered plugin profile: credential step by auth_type,
-    catalog via ``merge_profile_catalog`` (live ``fetch_models()`` ⊕ ``fallback_models``), persist."""
+    catalog from the live ``fetch_models()``, persist."""
     from hermes_cli.auth_plugin_providers import plugin_profile
-    from hermes_cli.models import merge_profile_catalog
     del config
     profile = plugin_profile(provider_id)
     creds = _PLUGIN_FLOW_CREDENTIALS[profile.auth_type](provider_id, profile)
@@ -104,7 +103,7 @@ def _model_flow_plugin_provider(config, provider_id, current_model=""):
         return
     base_url, api_key = creds
     live = _plugin_flow_live_rows(profile, api_key, base_url)
-    model_list = merge_profile_catalog(provider_id, profile, live) or []
+    model_list = live or []
     selected = _pick_model_or_prompt(
         model_list, "Model name: ", current_model=current_model, confirm_provider=provider_id,
         confirm_base_url=base_url, confirm_api_key=api_key)

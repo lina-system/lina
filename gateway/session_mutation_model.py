@@ -337,7 +337,7 @@ def _persisted_selection_context(authority, snapshot, current):
 
 
 async def _selection_guard_refusal(authority, live, payload, snapshot, current, result):
-    """The shared selection-guard registry (cost, data-policy, large-context switch) runs before the
+    """The shared selection-guard registry (large-context switch) runs before the
     commit. A flagged target is refused with ``status: confirmation_required`` and a ``confirm``
     token bound to the resolved target, the selection it replaces and the session revision; nothing
     is written. Only that exact token in ``payload['confirm']`` applies it: a stale or foreign

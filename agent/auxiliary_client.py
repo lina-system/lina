@@ -634,14 +634,14 @@ def _model_recency_key(model_id: str) -> tuple:
 
 
 def _fast_model_from_catalog(provider_id: str) -> str:
-    """Newest ``_FAST_MODEL_FAMILIES`` match from the provider's live (cached) catalog.
+    """Newest ``_FAST_MODEL_FAMILIES`` match from the provider's live ``/models`` listing.
 
     "" when the catalog is unavailable or holds no small model (caller falls through to the
-    curated default). Never raises; the fetch is memory+disk cached.
+    curated default). Never raises; ``fetch_endpoint_model_metadata`` memoizes the listing.
     """
     try:
+        from agent.model_metadata import fetch_endpoint_model_metadata
         from hermes_cli.auth import resolve_api_key_provider_credentials
-        from hermes_cli.models_pricing import fetch_models_with_pricing
         from providers import get_provider_profile
         # Most /v1/models endpoints are authenticated; an anonymous 401 would read as "no small
         # model" and pin the curated default forever.
@@ -658,8 +658,7 @@ def _fast_model_from_catalog(provider_id: str) -> str:
         base_url = base_url.rstrip("/")
         if not base_url:
             return ""
-        base_url = base_url.removesuffix("/v1")
-        catalog = fetch_models_with_pricing(api_key=api_key or None, base_url=base_url, timeout=3.0) or {}
+        catalog = fetch_endpoint_model_metadata(base_url, api_key=api_key)
     except Exception:
         logger.debug("Fast-model catalog lookup failed for %s", provider_id, exc_info=True)
         return ""
@@ -2821,17 +2820,6 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     return AsyncOpenAI(**async_kwargs), model
 
 
-def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
-    """Normalize a resolved model for the provider that will receive it."""
-    if not model_name:
-        return model_name
-    try:
-        from hermes_cli.model_normalize import normalize_model_for_provider
-        return normalize_model_for_provider(model_name, provider)
-    except Exception:
-        return model_name
-
-
 def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_base: str) -> Any:
     """Credential for a named custom provider: inline api_key → key_env → key_cmd → placeholder.
     Aux resolves named custom providers here, not via _resolve_named_custom_runtime, so key_cmd must be
@@ -2890,7 +2878,7 @@ def _route_or_warn(req: _ResolveRequest, client: Any, default: Optional[str], un
     if client is None:
         logger.warning(unavailable_msg, *args)
         return None, None
-    return _route_client(req, client, _normalize_resolved_model(req.model or default, req.provider))
+    return _route_client(req, client, req.model or default)
 
 
 def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
@@ -2952,9 +2940,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         if _main_base and _main_key:
             custom_base, custom_key = _main_base, _main_key
     if custom_base and custom_key:
-        final_model = _normalize_resolved_model(
-            model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini", provider,
-        )
+        final_model = model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini"
         _clean_base, _dq = _extract_url_query_params(custom_base)
         extra = {"default_query": _dq} if _dq else {}
         from hermes_cli.config import get_custom_provider_extra_headers  # this endpoint's entry, as agent_init
@@ -2966,7 +2952,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         return _route_client(req, client, final_model)
     client, default = _try_custom_endpoint()
     if client is not None:
-        return _route_client(req, client, _normalize_resolved_model(model or default, provider))
+        return _route_client(req, client, model or default)
     logger.warning("resolve_provider_client: custom/main requested but no endpoint credentials found")
     return None, None
 
@@ -3015,13 +3001,12 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         return None, None
     from hermes_cli.config import normalize_extra_headers
     entry_headers = normalize_extra_headers(custom_entry.get("extra_headers"))
-    final_model = _normalize_resolved_model(
+    final_model = (
         req.model
         or custom_entry.get("model")
         or (req.main_runtime.get("model") if req.main_runtime else None)
         or _read_main_model_for_aux()
-        or "gpt-4o-mini",
-        provider,
+        or "gpt-4o-mini"
     )
     # An OpenCode-family entry (``opencode-go-bridge``, #85589) persisted the api_mode of whichever
     # model was selected at save time; the relay picks the wire per model (#98799).
@@ -3078,7 +3063,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     # Explicit base_url override: a fallback_model/custom_providers entry pointing a built-in name elsewhere.
     if req.explicit_base_url:
         base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
-    final_model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
+    final_model = req.model or _get_aux_model_for_provider(provider)
     # Consulted before the built-in OpenAI client so a registered native transport wins (#112384).
     profile_client = _api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url)
     if profile_client is not None:

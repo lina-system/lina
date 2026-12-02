@@ -448,11 +448,6 @@ def recover_after_classification(
         # drop (a floor would 400 the same way).
         from agent.error_classifier import is_reasoning_required_rejection
         agent._reasoning_floor_required = is_reasoning_required_rejection(str(api_error))
-        try:
-            from hermes_cli.models_reasoning_caps import refresh_reasoning_caps_async
-            refresh_reasoning_caps_async(agent.provider)
-        except Exception:
-            pass
         if agent._reasoning_floor_required:
             from agent.auxiliary_reasoning_floor import REASONING_FLOOR_EFFORT
             _vlines(agent, f"⚠️  {agent.model} cannot disable reasoning — using effort={REASONING_FLOOR_EFFORT} for this session, retrying...")
@@ -579,18 +574,6 @@ _NONRETRYABLE_LABELS = {
 }
 
 
-def _missing_vendor_prefix_suggestion(api_error: Exception, provider: Any, model: Any) -> Optional[str]:
-    """Prefixed catalogue id when a bare 404 most likely means ``vendor/model`` lost its prefix."""
-    if getattr(api_error, "status_code", None) != 404:
-        return None
-    try:
-        from hermes_cli.model_normalize import suggest_prefixed_model_id
-
-        return suggest_prefixed_model_id(str(provider or ""), str(model or ""))
-    except Exception:
-        return None
-
-
 def nonretryable_client_error_result(
     agent: Any, api_error: Exception, classified: Any, *, status_code: Optional[int],
     api_kwargs: Any, api_messages: Any, messages: list[dict[str, Any]], conversation_history: Any,
@@ -622,7 +605,6 @@ def nonretryable_client_error_result(
             f"   🔌 Provider: {provider}  Model: {model}  (HTTP {status_code})",
             f"   🌐 Endpoint: {base_url}",
         )
-    _prefix_suggestion = _missing_vendor_prefix_suggestion(api_error, provider, model)
     from hermes_cli.left_core_migration import host_install_hint
     if _moved_hint := host_install_hint(base_url):  # a host whose provider left core: say so
         _vlines(agent, f"   💡 {_moved_hint}")
@@ -632,8 +614,6 @@ def nonretryable_client_error_result(
         )
     elif classified.reason == FailoverReason.model_not_found:
         _vlines(agent, f"   💡 Model '{model}' isn't available on {_plabel}. Pick another with /model.")
-        if _prefix_suggestion:
-            _vlines(agent, f"      Did you mean '{_prefix_suggestion}'? It looks like the vendor prefix is missing.")
     elif classified.reason not in _NONRETRYABLE_LABELS:
         _vlines(agent, f"   💡 Fix: pick another model (/model), or check `{display_hermes_home()}/logs/agent.log`.")
     # A WAF/CDN block (#53099, #70566): the key never reached the provider; the usual cause
@@ -692,7 +672,6 @@ def nonretryable_client_error_result(
     # Every surface reads final_response; the CLI hint lines above never reach chat.
     _final_response = nonretryable_copy(
         classified, provider=provider, model=model, summary=_nonretryable_summary,
-        prefix_suggestion=_prefix_suggestion,
     )
     # Same verdict fields as the max-retries path: without them the UI descriptor
     # (agent/error_surface.py) reads a rejected OAuth token as a retryable
@@ -895,16 +874,6 @@ def log_api_error_attempt(
                 "      Try removing the restriction or adding providers that support tools for this model.",
             )
         _blines(agent, f"      Check which providers support tools: https://openrouter.ai/models/{_model}")
-
-    # Bare 404 on a ``vendor/model`` catalogue usually means the id lost its prefix; the
-    # provider never names the model, so we do.
-    _suggestion = _missing_vendor_prefix_suggestion(api_error, _provider, _model)
-    if _suggestion:
-        _blines(
-            agent,
-            f"   💡 Model '{_model}' is not a valid id for provider {_provider} — it is missing its vendor prefix.",
-            f"      Did you mean '{_suggestion}'?  Re-pick it with /model.",
-        )
     return error_type, error_msg, _provider, _base, _model
 
 

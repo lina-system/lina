@@ -121,9 +121,6 @@ def _routed_frame(tmp_path, monkeypatch, model, block, launch_url=None, api_key=
 
 def _constructed_agent(frame, monkeypatch):
     from run_agent import AIAgent
-    prewarmed = threading.Event()
-    prewarmed.set()
-    monkeypatch.setattr('run_agent._openrouter_prewarm_done', prewarmed)
     made = []
 
     class Recorded(AIAgent):

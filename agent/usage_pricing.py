@@ -1,38 +1,26 @@
+"""Token-usage normalization and cost labels for turn accounting.
+
+LINA keeps no price tables: real cost comes from magpie's usage API (``lina models usage``), so a
+turn's cost is whatever the provider profile reports (``ProviderProfile.get_usage_cost``) and
+"unknown" otherwise.
+"""
+
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass, fields, replace
-from datetime import datetime, timezone, UTC
+from datetime import datetime
 from decimal import Decimal
-from typing import Any, Dict, Literal, Optional
-
-from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata
-from utils import base_url_host_matches, base_url_hostname, base_url_origin
+from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
 
 _ZERO = Decimal(0)
-_ONE_MILLION = Decimal(1000000)
-_NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
-# Pay-per-token first-party APIs whose models.dev rate card is the vendor's own
-# list price, keyed by billing-route provider -> API domain. A model missing from
-# the snapshot below is priced from models.dev only on HTTPS:443 to that domain
-# (or with no base URL, i.e. the provider default): a proxy, relay or custom
-# endpoint serving the same model id may bill differently.
-_MODELS_DEV_DIRECT_HOSTS = {
-    "openai": "openai.com", "xai": "x.ai", "anthropic": "anthropic.com", "google": "googleapis.com",
-    "deepseek": "deepseek.com", "xiaomi": "xiaomimimo.com",
-}
 
 # Below $0.01, render at 4 dp so cheap-model costs never display as $0.00.
 # Sub-cent cost threshold: below $0.01, render at 4 decimal places so the display is non-zero (e.g. $0.0046
 # instead of $0.00). See #79220.
 _SUBCENT_THRESHOLD = Decimal("0.01")
-
-# Attached to every CostResult with status="included" so consumers can
-# distinguish "free because subscription" from "free because $0 pricing".
-_INCLUDED_NOTE = "subscription-included; no provider invoice for usage"
 
 
 def format_cost_label(amount: Decimal) -> str:
@@ -92,36 +80,6 @@ class CanonicalUsage:
 
 
 @dataclass(frozen=True)
-class BillingRoute:
-    provider: str
-    model: str
-    base_url: str = ""
-    billing_mode: str = "unknown"
-
-
-@dataclass(frozen=True)
-class PricingEntry:
-    input_cost_per_million: Optional[Decimal] = None
-    output_cost_per_million: Optional[Decimal] = None
-    cache_read_cost_per_million: Optional[Decimal] = None
-    cache_write_cost_per_million: Optional[Decimal] = None
-    request_cost: Optional[Decimal] = None
-    source: CostSource = "none"
-    source_url: Optional[str] = None
-    pricing_version: Optional[str] = None
-    fetched_at: Optional[datetime] = None
-    # Context-tiered pricing (e.g. Gemini Pro above 200k prompt tokens): when
-    # ``usage.prompt_tokens`` exceeds ``tier_threshold_tokens`` the ``*_above``
-    # rates replace the base rates for the WHOLE request (Google's semantics,
-    # not marginal brackets). A None ``*_above`` falls back to its base rate.
-    tier_threshold_tokens: Optional[int] = None
-    input_cost_per_million_above: Optional[Decimal] = None
-    output_cost_per_million_above: Optional[Decimal] = None
-    cache_read_cost_per_million_above: Optional[Decimal] = None
-    cache_write_cost_per_million_above: Optional[Decimal] = None
-
-
-@dataclass(frozen=True)
 class CostResult:
     amount_usd: Optional[Decimal]
     status: CostStatus
@@ -130,214 +88,6 @@ class CostResult:
     fetched_at: Optional[datetime] = None
     pricing_version: Optional[str] = None
     notes: tuple[str, ...] = ()
-
-
-_UTC_NOW = lambda: datetime.now(UTC)
-
-
-def _snap(
-    inp: str, out: str, cache_read: Optional[str] = None, cache_write: Optional[str] = None, *,
-    version: str, url: Optional[str] = None, **tiers: Any,
-) -> PricingEntry:
-    """Build an official-docs snapshot entry from per-million USD rate strings."""
-    return PricingEntry(
-        input_cost_per_million=Decimal(inp), output_cost_per_million=Decimal(out),
-        cache_read_cost_per_million=Decimal(cache_read) if cache_read is not None else None,
-        cache_write_cost_per_million=Decimal(cache_write) if cache_write is not None else None,
-        source="official_docs_snapshot", source_url=url, pricing_version=version, **tiers,
-    )
-
-
-# Official docs snapshot: models whose published pricing and cache semantics are
-# stable enough to encode exactly. Each snapshot is (provider, source_url,
-# pricing_version, {model-or-models: per-1M rates (input, output[, cache_read[,
-# cache_write]])}); a tuple key shares one rate row across several model ids.
-_ANTHROPIC_URL = "https://platform.claude.com/docs/en/about-claude/pricing"
-_GOOGLE_URL = "https://ai.google.dev/pricing"
-_OPUS = ("5.00", "25.00", "0.50", "6.25")
-_SONNET = ("3.00", "15.00", "0.30", "3.75")
-_OPUS_5_5 = ("4.00", "20.00", "0.20", "5.00")
-_SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
-    # OpenAI GPT-5.6 (Sol/Terra/Luna). Cache write = 1.25x input, cache read =
-    # 0.10x input. "-pro" high-effort modes bill at the same per-token rates
-    # (aliased below); "Sol Fast mode" is a separate tier, not covered.
-    ("openai", "https://openai.com/index/previewing-gpt-5-6-sol/", "openai-gpt-5.6-2026-07", {
-        "gpt-5.6-sol": ("5.00", "30.00", "0.50", "6.25"), "gpt-5.6-terra": ("2.50", "15.00", "0.25", "3.125"),
-        "gpt-5.6-luna": ("1.00", "6.00", "0.10", "1.25"),
-    }),
-    # Claude 4.5/4.6/4.7/4.8 Opus share $5/$25 (new tokenizer, up to 35% more tokens).
-    ("anthropic", _ANTHROPIC_URL, "anthropic-pricing-2026-05", {
-        ("claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-7-20250507", "claude-opus-4-6",
-         "claude-opus-4-6-20250414", "claude-opus-4-5"): _OPUS,
-        ("claude-sonnet-4-6", "claude-sonnet-4-6-20250414", "claude-sonnet-4-5", "claude-sonnet-4-20250514",
-         "claude-3-5-sonnet-20241022"): _SONNET,
-        "claude-haiku-4-5": ("1.00", "5.00", "0.10", "1.25"),
-        ("claude-opus-4-20250514", "claude-3-opus-20240229"): ("15.00", "75.00", "1.50", "18.75"),
-        "claude-3-5-haiku-20241022": ("0.80", "4.00", "0.08", "1.00"),
-        "claude-3-haiku-20240307": ("0.25", "1.25", "0.03", "0.30"),
-    }),
-    # Fast mode is a separate model id at a 2x premium.
-    ("anthropic", "https://openrouter.ai/anthropic/claude-opus-4.8-fast", "anthropic-pricing-2026-05", {
-        "claude-opus-4-8-fast": ("10.00", "50.00", "1.00", "12.50"),
-    }),
-    # Claude Sonnet 5: introductory $2/$10 through 2026-08-31, then $3/$15
-    # (matching Sonnet 4.6). Update this entry when the intro window closes.
-    ("anthropic", _ANTHROPIC_URL, "anthropic-pricing-2026-06-intro", {
-        "claude-sonnet-5": ("2.00", "10.00", "0.20", "2.50"),
-    }),
-    # Opus 5.5 cache hits are 0.05x input (every other Opus: 0.1x).
-    ("anthropic", _ANTHROPIC_URL, "anthropic-pricing-2026-09", {
-        "claude-opus-5": _OPUS,
-        "claude-opus-5-5": _OPUS_5_5,
-    }),
-    ("openai", "https://openai.com/api/pricing/", "openai-pricing-2026-03-16", {
-        "gpt-4o": ("2.50", "10.00", "1.25"), "gpt-4o-mini": ("0.15", "0.60", "0.075"),
-        "gpt-4.1": ("2.00", "8.00", "0.50"), "gpt-4.1-mini": ("0.40", "1.60", "0.10"),
-        "gpt-4.1-nano": ("0.10", "0.40", "0.025"), "o3": ("10.00", "40.00", "2.50"),
-        "o3-mini": ("1.10", "4.40", "0.55"),
-    }),
-    # Off-peak USD rates (peak = 2x, Mon-Fri 01-04 + 06-10 UTC). ``deepseek-v4-flash`` and the
-    # retired deepseek-chat / deepseek-reasoner aliases are served by V4.1-Flash at the Flash price.
-    ("deepseek", "https://api-docs.deepseek.com/quick_start/pricing", "deepseek-pricing-2026-09-10", {
-        ("deepseek-flash", "deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"): ("0.15", "0.60", "0.003"),
-        "deepseek-v4-pro": ("0.66", "1.98", "0.022"),
-    }),
-    # Introductory rates through 2026-11-30; from 2026-12-01 they double ($4 / $20 / $0.20).
-    ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-10-13", {
-        "gemini-4-argon": ("2.00", "10.00", "0.10"),
-    }),
-    ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-09-02", {
-        ("gemini-3.8-flash", "gemini-3.7-flash"): ("0.75", "3.75", "0.075"),
-    }),
-    ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-07-28", {
-        "gemini-3.6-flash": ("1.50", "7.50", "0.15"), "gemini-3.5-flash-lite": ("0.30", "2.50", "0.03"),
-    }),
-    ("google", _GOOGLE_URL, "google-pricing-2026-07-07", {
-        "gemini-3.5-flash": ("1.50", "9.00", "0.15"), "gemini-3.1-flash-lite": ("0.25", "1.50", "0.025"),
-        "gemini-3-pro-preview": ("2.00", "12.00", "0.20"), "gemini-3-flash-preview": ("0.50", "3.00", "0.05"),
-        "gemini-2.5-flash": ("0.15", "0.60", "0.015"), "gemini-2.0-flash": ("0.10", "0.40", "0.01"),
-    }),
-    ("minimax", None, "minimax-pricing-2026-04", {"minimax-m2.7": ("0.30", "1.20")}),
-    ("minimax-cn", None, "minimax-pricing-2026-04", {"minimax-m2.7": ("0.30", "1.20")}),
-    # Fireworks AI serverless (Standard tier) publishes a per-model cached_input
-    # rate (→ cache_read) but no separate cache_write rate. Fast/turbo tiers are
-    # exposed as accounts/fireworks/routers/<name>, so rsplit("/", 1) yields
-    # these distinct ids with their own (higher) rates.
-    ("fireworks", "https://docs.fireworks.ai/serverless/pricing", "fireworks-pricing-2026-07", {
-        "kimi-k2p6": ("0.95", "4.00", "0.16"), "kimi-k2p7-code": ("0.95", "4.00", "0.19"),
-        "glm-5p2": ("1.40", "4.40", "0.14"), "deepseek-v4-pro": ("1.74", "3.48", "0.145"),
-        "deepseek-v4-flash": ("0.14", "0.28", "0.028"), "qwen3p7-plus": ("0.40", "1.60", "0.08"),
-        "minimax-m3": ("0.30", "1.20", "0.06"), "gpt-oss-120b": ("0.15", "0.60", "0.015"),
-        "gpt-oss-20b": ("0.07", "0.30", "0.035"), "glm-5p1": ("1.40", "4.40", "0.26"),
-        "minimax-m2p7": ("0.30", "1.20", "0.06"),
-        ("kimi-k2p6-fast", "kimi-k2p6-turbo"): ("2.00", "8.00", "0.30"),
-        "kimi-k2p7-code-fast": ("1.90", "8.00", "0.38"), "glm-5p2-fast": ("2.10", "6.60", "0.21"),
-        "glm-5p1-fast": ("2.80", "8.80", "0.52"),
-    }),
-)
-
-_OFFICIAL_DOCS_PRICING: dict[tuple[str, str], PricingEntry] = {}
-for _provider, _url, _version, _rows in _SNAPSHOTS:
-    for _models, _rates in _rows.items():
-        _entry = _snap(*_rates, version=_version, url=_url)
-        for _model in ((_models,) if isinstance(_models, str) else _models):
-            _OFFICIAL_DOCS_PRICING[(_provider, _model)] = _entry
-del _SNAPSHOTS, _provider, _url, _version, _rows, _models, _rates, _entry, _model
-
-# GPT-6 Astra uses whole-request pricing above the 272K prompt tier.  Keep this
-# account-gated model out of generic static catalogs, but retain published billing
-# metadata for an explicitly selected route.
-_OFFICIAL_DOCS_PRICING[("openai", "gpt-6-astra")] = _snap(
-    "10.00", "50.00", "1.00", "12.50",
-    url="https://developers.openai.com/api/docs/models/gpt-6-astra",
-    version="openai-gpt-6-astra-2026-09",
-    tier_threshold_tokens=272_000,
-    input_cost_per_million_above=Decimal("20.00"),
-    output_cost_per_million_above=Decimal("75.00"),
-    cache_read_cost_per_million_above=Decimal("2.00"),
-    cache_write_cost_per_million_above=Decimal("25.00"),
-)
-
-# GPT-6 Sol / Luna (the 5.6 Sol/Luna successors): same 272K whole-request tier as Astra
-# (2x input + cache, 1.5x output). Cache write = 1.25x input, cache read = 0.10x input.
-# Terra has no published model page yet, so it deliberately has no row.
-for _slug, _inp, _out, _read, _write, _inp_above, _out_above, _read_above, _write_above in (
-    ("gpt-6-sol", "2.00", "10.00", "0.20", "2.50", "4.00", "15.00", "0.40", "5.00"),
-    # 6.1 Sol: same input/output as 6 Sol, but cached input is 0.05x input (not 0.10x).
-    ("gpt-6.1-sol", "2.00", "10.00", "0.10", "2.50", "4.00", "15.00", "0.20", "5.00"),
-    ("gpt-6-luna", "0.10", "0.50", "0.01", "0.125", "0.20", "0.75", "0.02", "0.25"),
-):
-    _OFFICIAL_DOCS_PRICING[("openai", _slug)] = _snap(
-        _inp, _out, _read, _write,
-        url=f"https://developers.openai.com/api/docs/models/{_slug}",
-        version="openai-gpt-6-tiers-2026-09",
-        tier_threshold_tokens=272_000,
-        input_cost_per_million_above=Decimal(_inp_above),
-        output_cost_per_million_above=Decimal(_out_above),
-        cache_read_cost_per_million_above=Decimal(_read_above),
-        cache_write_cost_per_million_above=Decimal(_write_above),
-    )
-del _slug, _inp, _out, _read, _write, _inp_above, _out_above, _read_above, _write_above
-
-# OpenAI Ultrafast (``service_tier: "ultrafast"``): 6x Standard on every bucket, same 272K
-# whole-request tier. Selected by the tier the response reports it was SERVED at (a request asking
-# for Ultrafast can be served at ``default``, and is then billed at Standard).
-_OPENAI_ULTRAFAST_PRICING: dict[str, PricingEntry] = {
-    "gpt-6-astra": _snap(
-        "60.00", "300.00", "6.00", "75.00",
-        url="https://developers.openai.com/api/docs/pricing?latest-pricing=ultrafast",
-        version="openai-ultrafast-2026-09",
-        tier_threshold_tokens=272_000,
-        input_cost_per_million_above=Decimal("120.00"),
-        output_cost_per_million_above=Decimal("450.00"),
-        cache_read_cost_per_million_above=Decimal("12.00"),
-        cache_write_cost_per_million_above=Decimal("150.00"),
-    ),
-    "gpt-6.1-sol": _snap(
-        "12.00", "60.00", "0.60", "15.00",
-        url="https://developers.openai.com/api/docs/pricing?latest-pricing=ultrafast",
-        version="openai-ultrafast-2026-10-08",
-        tier_threshold_tokens=272_000,
-        input_cost_per_million_above=Decimal("24.00"),
-        output_cost_per_million_above=Decimal("90.00"),
-        cache_read_cost_per_million_above=Decimal("1.20"),
-        cache_write_cost_per_million_above=Decimal("30.00"),
-    ),
-}
-
-# Context-tiered Gemini Pro: above 200k prompt tokens the *_above rates apply to
-# the whole request (see PricingEntry).
-_OFFICIAL_DOCS_PRICING[("google", "gemini-3.1-pro")] = _snap(
-    "2.00", "12.00", "0.20", url=_GOOGLE_URL, version="google-pricing-2026-07-07",
-    tier_threshold_tokens=200_000, input_cost_per_million_above=Decimal("4.00"),
-    output_cost_per_million_above=Decimal("18.00"), cache_read_cost_per_million_above=Decimal("0.40"),
-)
-_OFFICIAL_DOCS_PRICING[("google", "gemini-2.5-pro")] = _snap(
-    "1.25", "10.00", "0.125", url=_GOOGLE_URL, version="google-pricing-2026-07-07",
-    tier_threshold_tokens=200_000, input_cost_per_million_above=Decimal("2.50"),
-    output_cost_per_million_above=Decimal("15.00"),
-)
-del _ANTHROPIC_URL, _GOOGLE_URL, _OPUS, _SONNET, _OPUS_5_5
-
-# GPT-5.6 / GPT-6 tier "-pro" high-effort variants bill at the base tier's per-token
-# rates (more tokens per task, not a higher rate).
-# The direct Gemini provider emits preview IDs for two models; key the snapshot
-# by both the documented stable name and the emitted ID.
-for _provider, _alias, _canonical in (
-    *(("openai", f"{m}-pro", m)
-       for m in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol")),
-    ("google", "gemini-3.1-pro-preview", "gemini-3.1-pro"),
-    ("google", "gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite"),
-):
-    _OFFICIAL_DOCS_PRICING[(_provider, _alias)] = _OFFICIAL_DOCS_PRICING[(_provider, _canonical)]
-del _provider, _alias, _canonical
-
-
-def _to_decimal(value: Any) -> Optional[Decimal]:
-    try:
-        return None if value is None else Decimal(str(value))
-    except Exception:
-        return None
 
 
 def _usage_field(obj: Any, *path: str) -> int:
@@ -360,173 +110,13 @@ def _first_nonzero(obj: Any, *paths: tuple[str, ...]) -> int:
     return next((v for v in (_usage_field(obj, *path) for path in paths) if v), 0)
 
 
-# Picker slugs → snapshot provider key. Google and Fireworks are matched by name OR host below.
-_SNAPSHOT_PROVIDER_ALIASES = {
-    "anthropic": "anthropic", "openai": "openai", "minimax": "minimax", "minimax-cn": "minimax-cn",
-}
-# AI Studio and Vertex host the same Gemini models (the Vertex "google/" vendor
-# prefix is stripped with the rest of the path).
-_GOOGLE_PROVIDER_NAMES = {"google", "gemini", "google-gemini", "google-ai-studio"}
-
-
-def resolve_billing_route(
-    model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None
-) -> BillingRoute:
-    provider_name = (provider or "").strip().lower()
-    base = (base_url or "").strip().lower()
-    model = (model_name or "").strip()
-    if not provider_name and "/" in model:
-        inferred_provider, bare_model = model.split("/", 1)
-        if inferred_provider in {"anthropic", "openai", "google"}:
-            provider_name = inferred_provider
-            model = bare_model
-
-    url = base_url or ""
-    # Fireworks ids look like accounts/fireworks/models/<name>; keys use <name>.
-    # Every other snapshot provider keys on the last path segment as well.
-    bare = model.split("/")[-1]
-
-    def host(name: str) -> bool:
-        return base_url_host_matches(url, name)
-
-    if provider_name == "openrouter" or host("openrouter.ai"):
-        return BillingRoute(provider="openrouter", model=model, base_url=url, billing_mode="official_models_api")
-    if provider_name == "nous" or host("inference-api.nousresearch.com"):
-        return BillingRoute(provider="nous", model=model, base_url=base_url or _NOUS_DEFAULT_BASE_URL, billing_mode="official_models_api")
-    snapshot_provider = _SNAPSHOT_PROVIDER_ALIASES.get(provider_name)
-    if snapshot_provider is None:
-        if (
-            provider_name in _GOOGLE_PROVIDER_NAMES
-            or host("aiplatform.googleapis.com") or host("generativelanguage.googleapis.com")
-        ):
-            snapshot_provider = "google"
-        elif provider_name == "fireworks" or host("api.fireworks.ai"):
-            snapshot_provider = "fireworks"
-    if snapshot_provider:
-        return BillingRoute(provider=snapshot_provider, model=bare, base_url=url, billing_mode="official_docs_snapshot")
-    if provider_name in {"custom", "local"} or (base and base_url_hostname(base) in ("localhost", "127.0.0.1")):
-        return BillingRoute(provider=provider_name or "custom", model=model, base_url=url, billing_mode="unknown")
-    return BillingRoute(provider=provider_name or "unknown", model=bare if model else "", base_url=url, billing_mode="unknown")
-
-
-def _strip_prefix(name: str, prefixes: tuple[str, ...]) -> str:
-    """Drop the first matching prefix (at most one), else return ``name`` unchanged."""
-    return next((name[len(p):] for p in prefixes if name.startswith(p)), name)
-
-
-def _normalize_anthropic_model_name(model: str) -> str:
-    """Strip an ``anthropic/`` prefix and map dotted versions (4.7 → 4-7)."""
-    return re.sub(r"(\d+)\.(\d+)", r"\1-\2", _strip_prefix(model.lower().strip(), ("anthropic/",)))
-
-
-# Anthropic dot-notation (opus-4.7) needs normalizing before a second lookup.
-_MODEL_NORMALIZERS = {"anthropic": _normalize_anthropic_model_name}
-
-
-def _lookup_official_docs_pricing(route: BillingRoute) -> Optional[PricingEntry]:
-    model = route.model.lower()
-    entry = _OFFICIAL_DOCS_PRICING.get((route.provider, model))
-    if entry:
-        return entry
-    normalize = _MODEL_NORMALIZERS.get(route.provider)
-    normalized = normalize(model) if normalize else model
-    return _OFFICIAL_DOCS_PRICING.get((route.provider, normalized)) if normalized != model else None
-
-
 def with_served_service_tier(usage: CanonicalUsage, response: Any) -> CanonicalUsage:
     """``usage`` with the response's served ``service_tier`` folded into ``raw_usage``. OpenAI reports
-    the tier on the response, not inside ``usage``, and pricing reads it from ``raw_usage``."""
+    the tier on the response, not inside ``usage``."""
     tier = getattr(response, "service_tier", None)
     if not isinstance(tier, str) or not tier.strip():
         return usage
     return replace(usage, raw_usage={**(usage.raw_usage or {}), "service_tier": tier.strip().lower()})
-
-
-def _served_openai_tier(usage: CanonicalUsage) -> Optional[str]:
-    return usage.raw_usage.get("service_tier") if isinstance(usage.raw_usage, dict) else None
-
-
-def _openrouter_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
-    return _pricing_entry_from_metadata(
-        fetch_model_metadata(), route.model,
-        source_url="https://openrouter.ai/docs/api/api-reference/models/get-models",
-        pricing_version="openrouter-models-api",
-    )
-
-
-def _pricing_entry_from_metadata(
-    metadata: dict[str, dict[str, Any]], model_id: str, *, source_url: str, pricing_version: str
-) -> Optional[PricingEntry]:
-    if model_id not in metadata:
-        return None
-    pricing = metadata[model_id].get("pricing") or {}
-
-    def per_million(key: str, *aliases: str) -> Optional[Decimal]:
-        raw = pricing.get(key)
-        for alias in aliases:  # alias chain is truthiness-based (``a or b or c``)
-            raw = raw or pricing.get(alias)
-        value = _to_decimal(raw)
-        return None if value is None else value * _ONE_MILLION
-
-    prompt = per_million("prompt")
-    completion = per_million("completion")
-    request = _to_decimal(pricing.get("request"))
-    if prompt is None and completion is None and request is None:
-        return None
-    return PricingEntry(
-        input_cost_per_million=prompt, output_cost_per_million=completion,
-        cache_read_cost_per_million=per_million("cache_read", "cached_prompt", "input_cache_read"),
-        cache_write_cost_per_million=per_million("cache_write", "cache_creation", "input_cache_write"),
-        request_cost=request, source="provider_models_api", source_url=source_url,
-        pricing_version=pricing_version, fetched_at=_UTC_NOW(),
-    )
-
-
-
-def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
-    """models.dev list price for a direct first-party route (see ``_MODELS_DEV_DIRECT_HOSTS``)."""
-    domain = _MODELS_DEV_DIRECT_HOSTS.get(route.provider)
-    if not domain or not route.model:
-        return None
-    if route.base_url:
-        scheme, host, port = base_url_origin(route.base_url)
-        if (scheme, port) != ("https", 443) or not (host == domain or host.endswith("." + domain)):
-            return None
-    from agent.models_dev import get_model_info
-
-    model_info = get_model_info(route.provider, route.model)
-    if model_info is None or not model_info.has_cost_data():
-        return None
-    return PricingEntry(
-        input_cost_per_million=_to_decimal(model_info.cost_input),
-        output_cost_per_million=_to_decimal(model_info.cost_output),
-        cache_read_cost_per_million=_to_decimal(model_info.cost_cache_read),
-        cache_write_cost_per_million=_to_decimal(model_info.cost_cache_write),
-        source="provider_models_api", source_url="https://models.dev", pricing_version="models.dev",
-        fetched_at=_UTC_NOW(),
-    )
-
-
-def get_pricing_entry(
-    model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
-) -> Optional[PricingEntry]:
-    route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    if route.provider == "openrouter":
-        return _openrouter_pricing_entry(route)
-
-    bundled_entry = _lookup_official_docs_pricing(route)
-    if bundled_entry:
-        return bundled_entry
-    if route.base_url:
-        entry = _pricing_entry_from_metadata(
-            fetch_endpoint_model_metadata(route.base_url, api_key=api_key or ""), route.model,
-            source_url=f"{route.base_url.rstrip('/')}/models",
-            pricing_version="openai-compatible-models-api",
-        )
-        if entry:
-            return entry
-    return _models_dev_pricing_entry(route)
 
 
 # Usage-field candidate paths: (input/prompt total, output, cache read, cache
@@ -588,62 +178,7 @@ def estimate_usage_cost(
     from providers import get_provider_profile
     profile = get_provider_profile(provider or '')
     reported = profile.get_usage_cost(model_name, usage) if profile else None
-    if reported is not None:
-        return reported
-    route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
-    if route.provider == "openai" and _served_openai_tier(usage) == "ultrafast":
-        entry = _OPENAI_ULTRAFAST_PRICING.get(route.model)
-        if not entry:
-            return _unknown_cost("official_docs_snapshot", "ultrafast pricing unavailable for model")
-    if not entry:
-        return _unknown_cost("none")
-
-    # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
-    # threshold the *_above rates apply to the entire request; None falls back.
-    above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
-    amount = _ZERO
-    for tokens, rate, rate_above, note in (
-        (usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
-        (usage.output_tokens, entry.output_cost_per_million, entry.output_cost_per_million_above, ()),
-        (usage.cache_read_tokens, entry.cache_read_cost_per_million, entry.cache_read_cost_per_million_above,
-         ("cache-read pricing unavailable for route",)),
-        (usage.cache_write_tokens, entry.cache_write_cost_per_million, entry.cache_write_cost_per_million_above,
-         ("cache-write pricing unavailable for route",)),
-    ):
-        if above and rate_above is not None:
-            rate = rate_above
-        if rate is None:
-            if tokens:
-                return _unknown_cost(entry.source, *note)
-            continue
-        amount += Decimal(tokens) * rate / _ONE_MILLION
-    if entry.request_cost is not None and usage.request_count:
-        amount += Decimal(usage.request_count) * entry.request_cost
-
-    notes: list[str] = []
-    status: CostStatus = "estimated"
-    label = format_cost_label(amount)
-    if entry.source == "none" and amount == _ZERO:
-        status = "included"
-        label = "included"
-        notes.append(_INCLUDED_NOTE)
-
-    if route.provider == "openrouter":
-        notes.append("OpenRouter cost is estimated from the models API until reconciled.")
-
-    return CostResult(
-        amount_usd=amount, status=status, source=entry.source, label=label,
-        fetched_at=entry.fetched_at, pricing_version=entry.pricing_version, notes=tuple(notes),
-    )
-
-
-def has_known_pricing(
-    model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
-) -> bool:
-    """True if pricing data exists for this model+route (direct lookup, no dummy usage)."""
-    return get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key) is not None
+    return reported if reported is not None else _unknown_cost("none")
 
 
 def format_duration_compact(seconds: float) -> str:
