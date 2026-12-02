@@ -84,7 +84,8 @@ pub struct Needs<'a> {
 pub struct Tools {
     /// The LINA home, where a result too large to read whole is saved.
     home: PathBuf,
-    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it.
+    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it;
+    /// the wait for a form an MCP server sends during its call is.
     limit: Duration,
     /// Ordered by name, so the definitions are the same on every request of a conversation.
     entries: BTreeMap<String, Entry>,

@@ -51,7 +51,8 @@ the count. The count is the core's memory: a restart sets it to zero. A rejected
 A request the server sends while one of its tools runs is answered by that call. The call's `timeout` is extended
 by the time each answer took, so the time the person takes does not count; the time the server takes always does. The
 round's limit ([tools.md](tools.md#the-tool-round)) is not extended and counts the person's time too: a form not
-answered before it ends the call as timed out, and its question is withdrawn.
+answered before it ends the call as timed out, and its question is withdrawn. A call that the limit or a stop ends
+sends the server no answer to a request it left open.
 
 - `elicitation/create` with a form puts one clarify question to the person for each property of `requestedSchema`,
   in the schema's order: the server's `message`, then the property's `title` or name and its `description`. An `enum`
