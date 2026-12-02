@@ -1034,6 +1034,7 @@ dependencies = [
  "eventsource-stream",
  "futures-util",
  "jsonschema",
+ "lina-core",
  "p256",
  "regex",
  "reqwest",

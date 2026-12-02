@@ -37,6 +37,9 @@ pub enum Frame {
         message_id: String,
         usage: Option<Value>,
     },
+    RunCancelled {
+        message_id: String,
+    },
     ToolStarted(ToolCall),
     /// `failed` when the tool's result is a refusal or an error.
     ToolEnded {
@@ -58,6 +61,7 @@ impl Frame {
             Self::AssistantDelta { .. } => "assistant.delta",
             Self::AssistantCompleted { .. } => "assistant.completed",
             Self::RunCompleted { .. } => "run.completed",
+            Self::RunCancelled { .. } => "run.cancelled",
             Self::ToolStarted(_) => "tool.started",
             Self::ToolEnded { failed: false, .. } => "tool.completed",
             Self::ToolEnded { failed: true, .. } => "tool.failed",
@@ -91,7 +95,8 @@ impl Frame {
             Self::RunCompleted {
                 message_id,
                 usage: None,
-            } => json!({"message_id": message_id}),
+            }
+            | Self::RunCancelled { message_id } => json!({"message_id": message_id}),
             Self::ToolStarted(call) | Self::ToolEnded { call, .. } => json!({
                 "call_id": call.call_id,
                 "tool_name": call.tool_name,
