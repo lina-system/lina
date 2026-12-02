@@ -555,14 +555,14 @@ class TestRoomPlumbingRuntimeOverrides:
             "title": "Analyze business idea gaps",
             "hidden": 0,
             "model": "glm-5.1",
-            "billing_provider": "ollama-cloud",
+            "billing_provider": "magpie",
             "model_config": json.dumps(
-                {"model": "glm-5.1", "provider": "ollama-cloud", "service_tier": "normal"}
+                {"model": "glm-5.1", "provider": "magpie", "service_tier": "normal"}
             ),
         }
         overrides = _stored_session_runtime_overrides(row)
         assert overrides["model_override"]["model"] == "glm-5.1"
-        assert overrides["model_override"]["provider"] == "ollama-cloud"
+        assert overrides["model_override"]["provider"] == "magpie"
 
     def test_hidden_normal_chat_untouched_by_legacy_shape(self):
         """A hidden NON-room chat (hidden without a "Group:" title) keeps the
@@ -674,7 +674,7 @@ class TestFollowProfileConfigRuntimeOverrides:
         launch, secondary = tmp_path / "a", tmp_path / "b"
         for home, model in ((launch, "launch/model"), (secondary, "profile/default")):
             home.mkdir()
-            (home / "config.yaml").write_text(f"model:\n  default: {model}\n  provider: nous\n")
+            (home / "config.yaml").write_text(f"model:\n  default: {model}\n  provider: magpie\n")
             (home / ".env").write_text("")
         monkeypatch.setenv("HERMES_HOME", str(launch))
         monkeypatch.setattr(server, "_hermes_home", str(launch))
@@ -686,11 +686,11 @@ class TestFollowProfileConfigRuntimeOverrides:
         known = set(server._sessions)
         try:
             resp = server.handle_request({"id": "1", "method": "session.create", "params": {
-                "cols": 80, "source": "desktop", "profile": "b", "model": "zai/glm-5.1", "provider": "zai",
+                "cols": 80, "source": "desktop", "profile": "b", "model": "glm-5.1", "provider": "magpie",
                 "follow_profile_config": True}})
             assert "error" not in resp, resp
             session = server._sessions[resp["result"]["session_id"]]
-            assert session["composer_override_profile"] == {"model": "profile/default", "provider": "nous"}
+            assert session["composer_override_profile"] == {"model": "profile/default", "provider": "magpie"}
             assert server._ensure_session_db_row(session)
             db = SessionDB(db_path=secondary / "state.db")
             try:
@@ -699,7 +699,7 @@ class TestFollowProfileConfigRuntimeOverrides:
                 db.close()
             with server._profile_build_scope(secondary):
                 restored = server._stored_session_runtime_overrides(row)["model_override"]
-            assert (restored["model"], restored["provider"]) == ("zai/glm-5.1", "zai")
+            assert (restored["model"], restored["provider"]) == ("glm-5.1", "magpie")
         finally:
             with server._sessions_lock:
                 for sid in [s for s in server._sessions if s not in known]:
@@ -936,15 +936,15 @@ class TestRuntimeModelConfigDropsStaleKeys:
         row = {
             "model": "deepseek/deepseek-v4-flash-0731",
             "model_config": json.dumps(config),
-            "billing_provider": "nous",
+            "billing_provider": "magpie",
         }
         overrides = _stored_session_runtime_overrides(row)
 
         assert overrides["model_override"]["model"] == "deepseek/deepseek-v4-flash-0731"
         # The stale endpoint identity is gone; resume routes through the
         # billing fallback to the profile's real provider.
-        assert overrides["model_override"]["provider"] == "nous"
-        assert overrides["provider_override"] == "nous"
+        assert overrides["model_override"]["provider"] == "magpie"
+        assert overrides["provider_override"] == "magpie"
 
 
     def test_existing_none_returns_only_agent_identity(self):

@@ -167,7 +167,6 @@ def observe(home, workspace, model, sizes, guard, binary, store, calls, arm):
     impl, temperature = arm["host"], arm["temperature"]
     stats = arm["metrics"]
     _config(home, workspace, model.url, "python")
-    (home / "models_dev_cache.json").write_text('{"parity":{"models":{}}}')
     arm["profile_sha256"] = digest({
         str(p.relative_to(home)): p.read_bytes().hex() for p in home.rglob("*") if p.is_file()
     })

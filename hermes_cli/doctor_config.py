@@ -207,7 +207,7 @@ def _known_provider_ids(cfg: dict) -> tuple[set, list, object, object, object]:
     custom_providers: list = []
     with warn_on_error(""):
         from hermes_cli.auth import PROVIDER_REGISTRY, resolve_provider as resolve_auth
-        known = set(PROVIDER_REGISTRY.keys()) | {"openrouter", "custom", "auto", "moa"}
+        known = set(PROVIDER_REGISTRY.keys()) | {"custom", "auto", "moa"}
     with warn_on_error(""):
         from hermes_cli.config import get_compatible_custom_providers
         from hermes_cli.providers import custom_provider_aliases as aliases, normalize_provider as normalize, resolve_provider_full as resolve_full
@@ -225,20 +225,13 @@ def _known_provider_ids(cfg: dict) -> tuple[set, list, object, object, object]:
     return known, custom_providers, resolve_auth, normalize, resolve_full
 
 
-# Vendor/model slugs are valid on aggregators and any custom provider; Fireworks' native IDs are slash-form
-# (accounts/fireworks/models/...) and DeepInfra's catalog is exclusively vendor/model.
-_VENDOR_SLUG_PROVIDERS = {
-    "openrouter", "auto", "ai-gateway", "kilocode", "opencode-zen", "huggingface", "nous", "nvidia",
-    "fireworks", "deepinfra",
-}
+# Vendor/model slugs are valid on magpie (its ids are ``<provider>/<model>``) and any custom provider.
+_VENDOR_SLUG_PROVIDERS = {"magpie", "auto"}
 
 
 def _provider_has_credentials(runtime_provider: str) -> bool:
     """Only API-key providers in PROVIDER_REGISTRY are checked — OAuth/SDK/custom providers have their own
     checks elsewhere, and get_auth_status() returns a bare {logged_in: False} for anything it doesn't dispatch."""
-    if runtime_provider == "openrouter":
-        from hermes_cli.config import get_env_value
-        return any(str(get_env_value(k) or "").strip() for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY"))
     from hermes_cli.auth import PROVIDER_REGISTRY, get_auth_status
     pconfig = PROVIDER_REGISTRY.get(runtime_provider)
     if pconfig and getattr(pconfig, "auth_type", "") == "api_key":
@@ -285,9 +278,9 @@ def _validate_model_config(config_path, issues: list) -> None:
     accepts_vendor_slug = policy_id in _VENDOR_SLUG_PROVIDERS or policy_id == "custom" or policy_id.startswith("custom:")
     if default_model and "/" in default_model and policy_id and not accepts_vendor_slug:
         check_warn(f"model.default '{default_model}' uses a vendor/model slug but provider is '{provider_raw}'",
-                   "(vendor-prefixed slugs belong to aggregators like openrouter)")
+                   "(vendor-prefixed slugs belong to magpie)")
         issues.append(f"model.default '{default_model}' is vendor-prefixed but model.provider is '{provider_raw}'. "
-                      "Either set model.provider to 'openrouter', or drop the vendor prefix.")
+                      "Either set model.provider to 'magpie', or drop the vendor prefix.")
     if runtime_provider and runtime_provider not in ("auto", "custom"):
         from hermes_cli.doctor import _DHH
         with warn_on_error(""):
@@ -557,20 +550,6 @@ def _check_config_drift(should_fix: bool, f: Finding) -> None:
     # Stale per-install update-channel records (update.installs.<sha16>):
     # report-don't-delete, same posture as the state sweep.
     _check_channel_record_hygiene()
-
-
-@doctor_check("xAI retirement check skipped", "({e})")
-def _check_xai_retirement(should_fix: bool, f: Finding) -> None:
-    from hermes_cli.config import load_config
-    from hermes_cli.xai_retirement import MIGRATION_GUIDE_URL, find_retired_xai_refs, format_issue
-    retired_refs = find_retired_xai_refs(load_config())
-    if not retired_refs:
-        check_ok("No retired xAI models in config")
-        return
-    for ref in retired_refs:
-        check_warn(format_issue(ref))
-    check_info(f"Migration guide: {MIGRATION_GUIDE_URL}")
-    f.manual_issues.append(f"Update {len(retired_refs)} retired xAI model reference(s) in config.yaml — see {MIGRATION_GUIDE_URL}")
 
 
 @doctor_check("Session reset check skipped", "({e})")

@@ -1,4 +1,4 @@
-"""Shared skeleton for the ``_model_flow_*`` wizards: banner, credentials, model list, picker,
+"""Shared skeleton for the ``hermes model`` flow: banner, credentials, model list, picker,
 persist, confirmation — one copy of each step. Prompt strings and the config keys written (and
 their insertion order = config.yaml key order) are behavior; keep them byte-identical.
 
@@ -8,21 +8,12 @@ cycle) and tests patch ``hermes_cli.config.load_config`` etc. at call time.
 
 from __future__ import annotations
 
-import contextlib
 import subprocess
-from urllib.parse import urlparse
 
 from hermes_cli.cli_output import line_input
 from hermes_cli.config import clear_model_endpoint_credentials
 
 _HTTP = ("http://", "https://")
-
-
-def _note_setup_failure(failure_class: str) -> None:
-    """Why a flow returns without a pick, for the provider-setup metric (no-op outside a tracked flow)."""
-    from hermes_cli.observability.shared_metrics_setup import note_provider_setup_failure
-
-    note_provider_setup_failure(failure_class)
 
 
 def _say(*lines: str) -> None:
@@ -53,17 +44,14 @@ def _existing_api_key_for_model_flow(provider_id: str, pconfig) -> tuple[str, st
     return _resolve_api_key_provider_secret(provider_id, pconfig)
 
 
-def _ensure_flow_api_key(provider_id: str, pconfig, *, missing_hint=()) -> tuple[str, str, bool]:
-    """Resolve the stored key, print *missing_hint* lines when none exists, then run
-    ``_prompt_api_key`` (users can replace a stale key in-flow via K/R/C).
+def _ensure_flow_api_key(provider_id: str, pconfig) -> tuple[str, str, bool]:
+    """Resolve the stored key, then run ``_prompt_api_key`` (users can replace a stale key
+    in-flow via K/R/C).
 
     Returns ``(existing_key, resolved_key, abort)``.
     """
     from hermes_cli.main_provider_setup import _prompt_api_key
     existing_key, _source = _existing_api_key_for_model_flow(provider_id, pconfig)
-    if not existing_key:
-        for line in missing_hint:
-            print(line)
     resolved, abort = _prompt_api_key(pconfig, existing_key, provider_id=provider_id)
     return existing_key, resolved, abort
 
@@ -132,29 +120,6 @@ def _finish_model(selected, provider: str, done: str, *, no_change: str = "No ch
     return model
 
 
-def _activate_provider_model(selected, provider_id: str, base_url: str, done: str,
-                             no_change: str | None = "No change.") -> None:
-    """OAuth-provider persist: model choice + ``_update_config_for_provider`` (which owns
-    the auth-state bookkeeping), then *done*; *no_change* (``None`` = silent) otherwise."""
-    from hermes_cli.auth import _save_model_choice, _update_config_for_provider
-    if not selected:
-        if no_change is not None:
-            print(no_change)
-        return
-    _save_model_choice(selected)
-    _update_config_for_provider(provider_id, base_url)
-    print(done)
-
-
-def _ensure_dict_section(cfg: dict, key: str) -> dict:
-    """Return ``cfg[key]`` as a dict, replacing a missing/non-dict value."""
-    section = cfg.get(key)
-    if not isinstance(section, dict):
-        section = {}
-    cfg[key] = section
-    return section
-
-
 def _pick_model_or_prompt(model_list, prompt: str, **kwargs):
     """Radio picker when *model_list* is non-empty, else a free-text ``line_input``
     (None on Ctrl-C/EOF)."""
@@ -162,85 +127,6 @@ def _pick_model_or_prompt(model_list, prompt: str, **kwargs):
     if model_list:
         return _prompt_model_selection(model_list, **kwargs)
     return _ask(prompt, cancel_msg=None)
-
-
-def _login_retry_context(args) -> tuple[str, str]:
-    """(retry_command, service_host) for a login helper's failure copy, from the ``ProviderConfig``
-    among its positional args. Nous keeps ``hermes portal``; every other OAuth provider is retried
-    with ``hermes auth add <provider>`` and named by its own portal host (``hermes login`` no longer
-    exists). Falls back to ``hermes model`` when no provider config is in play."""
-    pconfig = next((a for a in args if hasattr(a, "id") and hasattr(a, "portal_base_url")), None)
-    if pconfig is None:
-        return "hermes model", "the sign-in service"
-    provider_id = str(getattr(pconfig, "id", "") or "")
-    host = urlparse(str(getattr(pconfig, "portal_base_url", "") or "")).hostname or "the sign-in service"
-    if provider_id == "nous":
-        return "hermes portal", host
-    return (f"hermes auth add {provider_id}" if provider_id else "hermes model"), host
-
-
-def _run_login(login_fn, *args, **kwargs) -> bool:
-    """Run an OAuth login helper; print plain failure copy (what happened + retry command) and
-    return False on SystemExit / any exception. The retry command and service host come from the
-    provider config passed to the helper, so a MiniMax failure never says ``hermes portal`` /
-    ``portal.nousresearch.com``. Helpers that print their own copy raise ``SystemExit(1)`` with no
-    message, which stays silent; a SystemExit that carries a message (or a non-cancel code from a
-    helper that printed nothing) gets a one-line explanation so the user is never left with no
-    output."""
-    from hermes_cli.auth_error_copy import sign_in_failure_lines
-    retry_command, service_host = _login_retry_context(args)
-    try:
-        login_fn(*args, **kwargs)
-    except SystemExit as exc:
-        if exc.code in (130, None, 0):
-            print("Sign-in was cancelled.")
-        elif isinstance(exc.code, str) and exc.code.strip():
-            print(f"Sign-in did not complete: {exc.code.strip()}")
-            print(f"Run `{retry_command}` to try again.")
-        else:
-            print(f"Sign-in did not complete; run `{retry_command}` to try again.")
-        return False
-    except Exception as exc:
-        for line in sign_in_failure_lines(exc, service_host=service_host, retry_command=retry_command):
-            print(line)
-        return False
-    return True
-
-
-def _models_dev_merged(provider_id: str, curated) -> list:
-    """Curated ids first (our agentic picks lead, and models.dev lag can't hide new ones), then
-    models.dev agentic models not yet listed (case-insensitive; models.dev's spelling wins since
-    it comes from the provider). Live-first providers keep
-    models.dev order ahead of curated, matching ``_profile_live_catalog``. Empty list when
-    models.dev has nothing / is unavailable."""
-    from hermes_cli.models_catalog_static import _LIVE_FIRST_PICKER_PROVIDERS
-    mdev_models: list = []
-    with contextlib.suppress(Exception):
-        from agent.models_dev import list_agentic_models
-        mdev_models = list_agentic_models(provider_id)
-    if not mdev_models:
-        return []
-    primary, secondary = (mdev_models, curated) if provider_id in _LIVE_FIRST_PICKER_PROVIDERS else (curated, mdev_models)
-    canonical = {m.lower(): m for m in mdev_models}
-    merged: dict = {}
-    for m in [*primary, *secondary]:
-        merged.setdefault(m.lower(), canonical.get(m.lower(), m))
-    return list(merged.values())
-
-
-def _show_curated(model_list) -> None:
-    if model_list:
-        print(f'  Showing {len(model_list)} curated models — use "Enter custom model name" for others.')
-
-
-def _curses_choice(title: str, rows: list, default_idx: int):
-    """``_curses_prompt_choice`` index, or None when curses is unavailable (piped stdin,
-    non-TTY) so the caller can fall back to a numbered prompt."""
-    try:
-        from hermes_cli.setup import _curses_prompt_choice
-        return _curses_prompt_choice(title, rows, default_idx)
-    except Exception:
-        return None
 
 
 def _radiolist(title: str, items: list, default_idx: int = 0, **kw):
@@ -251,10 +137,3 @@ def _radiolist(title: str, items: list, default_idx: int = 0, **kw):
         return curses_radiolist(title, items, selected=default_idx, cancel_returns=-1, **kw)
     except (ImportError, NotImplementedError, OSError, subprocess.SubprocessError):
         return None
-
-
-def _print_numbered(title: str, rows: list, default_idx: int) -> None:
-    print(title)
-    for i, row in enumerate(rows, 1):
-        marker = "→" if (i - 1) == default_idx else " "
-        print(f"  {marker} {i}. {row}")

@@ -16,7 +16,7 @@ const HITS: &str = "SELECT ref, kind, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "search",
-        entry(needs.agent.clone(), needs.services.store.clone()),
+        entry(needs.turn.agent.clone(), needs.services.store.clone()),
     );
 }
 

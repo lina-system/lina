@@ -13,7 +13,6 @@ import argparse
 
 
 from hermes_cli.subcommands.config import build_config_parser
-from hermes_cli.subcommands.login import build_login_parser
 
 
 
@@ -46,34 +45,3 @@ def test_config_get_unset_subcommands_parse():
     assert ns.config_command == "unset"
     assert ns.key == "terminal.backend"
 
-
-
-
-# ── deprecated `hermes login` fails gracefully, not with argparse error ────
-#
-# `hermes login` is a removed command; its handler (`login_command` in
-# `hermes_cli/auth.py`) prints a deprecation notice pointing at `hermes auth` /
-# `hermes model` and exits 0.  Two behavior contracts guard the UX:
-#   1. ANY `--provider <value>` (including ones the user actually wants, like
-#      `anthropic`) must parse and reach the handler — never crash in argparse
-#      with `invalid choice` before the friendly redirect is printed (#24756).
-#   2. The subcommand must not advertise itself in the parser help row.
-
-
-
-
-
-
-def test_login_subparser_help_is_suppressed():
-    """The deprecated `login` row must not appear in `hermes --help`.
-
-    Must hold without leaking argparse's literal `==SUPPRESS==` placeholder,
-    which `help=argparse.SUPPRESS` emits for a top-level subparser on 3.12+.
-    The fix omits the `help=` kwarg entirely instead.
-    """
-    parser = argparse.ArgumentParser(prog="hermes")
-    sub = parser.add_subparsers(dest="command")
-    build_login_parser(sub, cmd_login=_h("login"))
-    help_text = parser.format_help()
-    # No leaked SUPPRESS placeholder row.
-    assert "==SUPPRESS==" not in help_text

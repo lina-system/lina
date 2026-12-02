@@ -57,7 +57,7 @@ _BUNDLED_PLUGINS_DIR = (
 
 
 def _sync_auth_registry() -> None:
-    """Mirror profiles into the ``hermes_cli`` snapshots (auth registry, picker catalog) that are loaded.
+    """Mirror profiles into the ``hermes_cli`` snapshots (auth registry, provider env) that are loaded.
 
     ``hermes_cli.auth`` takes its own snapshot of ``list_providers()`` when it is imported. If a
     plugin's imports pull that module in while :func:`_discover_providers` is still running, the
@@ -69,7 +69,6 @@ def _sync_auth_registry() -> None:
     """
     for module, attr in (
         ("hermes_cli.auth", "sync_plugin_provider_registry"),
-        ("hermes_cli.models_catalog_static", "sync_plugin_provider_catalog"),
         ("hermes_cli.config_provider_env", "sync_registered_providers"),
     ):
         sync = getattr(sys.modules.get(module), attr, None)

@@ -83,7 +83,7 @@ def _register_self_hosted_client(
             detail = ""
         if exc.code == 401:
             message = ("Nous Portal rejected the access token (401). "
-                       "Try `hermes auth add nous` to re-authenticate.")
+                       "Try `hermes auth upgrade` to re-authenticate.")
         elif exc.code == 403:
             message = detail or "Your account is not permitted to register a self-hosted dashboard."
         else:
@@ -175,7 +175,7 @@ def cmd_dashboard_register(args) -> None:
     except Exception as exc:
         if isinstance(exc, AuthError) and getattr(exc, "relogin_required", False):
             print("✗ You're not logged into Nous Portal.\n"
-                  "  Run `hermes setup` (or `hermes auth add nous`) first, then retry.")
+                  "  Run `hermes setup` (or `hermes auth upgrade`) first, then retry.")
         else:
             print(f"✗ Could not resolve a Nous Portal access token: {exc}")
         sys.exit(1)

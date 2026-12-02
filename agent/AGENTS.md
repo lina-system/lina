@@ -95,7 +95,7 @@ cache break — keep it the only one. Full detail:
 
 - Runtime provider/model resolution and its precedence: `website/docs/developer-guide/provider-runtime.md`.
   Provider profiles are plugins (`plugins/model-providers/<name>/`, see `plugins/AGENTS.md`);
-  `agent/model_metadata.py` holds context lengths and capabilities.
+  `agent/model_metadata.py` holds context lengths.
 - **Auxiliary (side-LLM) work** — curator, vision, embedding, title generation, session_search,
   compression — resolves through `agent/auxiliary_client.py::_resolve_auto_route`; each task can pin
   its own `provider/model/base_url/reasoning_effort` under `auxiliary:` in config.yaml.

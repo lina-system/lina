@@ -37,7 +37,7 @@ def _entitlement_error(model: str) -> SimpleNamespace:
 
 
 def test_marker_fires_only_on_single_credential_entitlement_400_and_fallback_walk_skips_it():
-    agent = _make_agent(fallback_model={"provider": "zai", "model": "zai/glm-5.2"})
+    agent = _make_agent(fallback_model={"provider": "zai", "model": "glm-5.2"})
     agent.provider, agent.model = "zai", "glm-5.2"
     for err in (
         SimpleNamespace(status_code=500, message="server error"),
@@ -48,7 +48,7 @@ def test_marker_fires_only_on_single_credential_entitlement_400_and_fallback_wal
         assert _mark_entitlement_rejected_model(agent, err) is False
     assert _mark_entitlement_rejected_model(agent, _entitlement_error("glm-5.2")) is True
     assert agent._entitlement_rejected_models == {("zai", "glm-5.2")}
-    # The fallback entry names the same slug in vendor-prefixed form: skipped, chain exhausts.
+    # The fallback entry names the same slug: skipped, chain exhausts.
     with patch("agent.auxiliary_client.resolve_provider_client") as resolve:
         assert agent._try_activate_fallback() is False
         resolve.assert_not_called()

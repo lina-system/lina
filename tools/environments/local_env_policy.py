@@ -37,6 +37,17 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = frozenset({
     # registry mirrors env_vars only for api_key profiles, and discovering the provider plugins
     # from here, at import, would re-mirror them over a plugin's own registry entry.
     "NOUS_API_KEY", "QWEN_API_KEY",
+    # Keys and endpoints of the provider accounts #1284 removed (only magpie remains): the registry
+    # no longer names them, but a user's .env may still hold them.
+    "GEMINI_API_KEY", "GEMINI_BASE_URL", "GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY", "GLM_BASE_URL",
+    "KIMI_API_KEY", "KIMI_CODING_API_KEY", "KIMI_BASE_URL", "KIMI_CN_API_KEY", "STEPFUN_API_KEY",
+    "STEPFUN_BASE_URL", "ARCEEAI_API_KEY", "ARCEE_BASE_URL", "GMI_API_KEY", "GMI_BASE_URL", "ACTUAL_API_KEY",
+    "ACTUAL_BASE_URL", "MINIMAX_API_KEY", "MINIMAX_BASE_URL", "MINIMAX_CN_API_KEY", "MINIMAX_CN_BASE_URL",
+    "DASHSCOPE_API_KEY", "DASHSCOPE_BASE_URL", "ALIBABA_CODING_PLAN_API_KEY", "ALIBABA_CODING_PLAN_BASE_URL",
+    "DEEPSEEK_BASE_URL", "XAI_BASE_URL", "NVIDIA_API_KEY", "NVIDIA_BASE_URL", "AI_GATEWAY_API_KEY",
+    "AI_GATEWAY_BASE_URL", "OPENCODE_ZEN_API_KEY", "OPENCODE_ZEN_BASE_URL", "OPENCODE_GO_API_KEY",
+    "OPENCODE_GO_BASE_URL", "KILOCODE_API_KEY", "KILOCODE_BASE_URL", "HF_TOKEN", "HF_BASE_URL", "XIAOMI_API_KEY",
+    "XIAOMI_BASE_URL", "TOKENHUB_API_KEY", "TOKENHUB_BASE_URL", "OLLAMA_API_KEY", "OLLAMA_BASE_URL",
     # Hermes' own secrets read in code: the anonymous-inference secret, dashboard auth
     # (basic, OIDC, drain) and the Google Meet realtime key.
     "HERMES_ANON_API_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",

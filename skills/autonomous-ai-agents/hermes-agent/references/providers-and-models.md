@@ -2,7 +2,7 @@
 
 LINA model calls use the magpie provider, registered by `plugins/model-providers/magpie/__init__.py`. magpie routes each `<provider>/<model>` identifier to its upstream; do not copy a vendor-provider table from another distribution.
 
-1. Use `lina model` or `lina setup` to inspect selection. Keep the selected provider as `magpie` and choose a model magpie actually exposes.
+1. `lina model` (or the model step of `lina setup`) asks for magpie's URL and key and lists the models magpie exposes; pick one.
 2. Inspect `model.provider`, `model.default`, and `model.base_url` with `lina config get <key>`. Use the magpie endpoint configured for this installation, not an inferred vendor endpoint.
 3. Keep `MAGPIE_API_KEY` secret. The provider also recognizes `MAGPIE_BASE_URL`; preserve the installation's routing configuration.
 4. Verify with `lina chat --oneshot -q "Reply with ready."`.

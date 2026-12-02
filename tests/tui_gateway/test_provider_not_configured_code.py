@@ -89,10 +89,11 @@ class TestAgentInitRaisesTheNamedError:
         from agent.agent_init import _routed_client_kwargs
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        agent = SimpleNamespace(provider="qwen-oauth", model="m", base_url=None, api_key=None,
-                                _fallback_activated=False, _explicit_provider="qwen-oauth")
+        monkeypatch.delenv("MAGPIE_API_KEY", raising=False)
+        agent = SimpleNamespace(provider="magpie", model="m", base_url=None, api_key=None,
+                                _fallback_activated=False, _explicit_provider="magpie")
 
-        with pytest.raises(ProviderNotConfiguredError, match=r"hermes auth add qwen-oauth"):
+        with pytest.raises(ProviderNotConfiguredError, match=r"MAGPIE_API_KEY"):
             _routed_client_kwargs(agent, None, 60)
 
     def test_the_type_is_a_runtime_error(self):

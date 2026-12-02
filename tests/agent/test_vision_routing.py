@@ -165,17 +165,19 @@ class TestTextOnlyMainSkippedForVision:
     """Vision auto-detect must not return a text-only main-provider client."""
 
     def test_text_only_main_skipped_when_no_aggregator(self, isolated_home, monkeypatch):
-        """DeepSeek main + no aggregator credentials → no client built.
+        """Text-only main + no aggregator credentials → no client built.
 
-        Pre-fix this silently returned the deepseek client with model
+        Pre-fix this silently returned the main client with model
         substitution, producing ``unknown variant 'image_url'`` at call time.
         """
         _write_config(isolated_home, """
 model:
-  provider: deepseek
-  default: deepseek-v4-pro
+  provider: magpie
+  default: text-only-model
+  base_url: http://127.0.0.1:9/v1
+  supports_vision: false
 """)
-        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+        monkeypatch.setenv("MAGPIE_API_KEY", "sk-test")
         _fresh_modules()
 
         from agent.auxiliary_client import resolve_vision_provider_client
@@ -190,16 +192,18 @@ model:
         """Vision-capable main provider should be returned by auto chain."""
         _write_config(isolated_home, """
 model:
-  provider: openrouter
-  default: anthropic/claude-sonnet-4.6
+  provider: magpie
+  default: vision-model
+  base_url: http://127.0.0.1:9/v1
+  supports_vision: true
 """)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        monkeypatch.setenv("MAGPIE_API_KEY", "sk-test")
         _fresh_modules()
 
         from agent.auxiliary_client import resolve_vision_provider_client
         provider, client, _model = resolve_vision_provider_client(provider="auto")
         assert client is not None
-        assert provider == "openrouter"
+        assert provider == "magpie"
 
     def test_unknown_capability_does_not_block(self, isolated_home, monkeypatch):
         """When models.dev has no entry, fall back to permissive (attempt the call).
@@ -241,14 +245,14 @@ auxiliary:
 
 
     def test_native_vision_main_advertises_image_tools_but_not_video(self, isolated_home, monkeypatch):
-        """A vision-capable main model on a provider the aux resolver cannot serve (OAuth, local vLLM)
+        """A vision-capable main model on a provider the aux resolver cannot serve (a custom route with no endpoint)
         still gets vision_analyze — its handler attaches pixels natively — while
         video_analyze, whose handler has no native path, stays hidden (#47149)."""
         from unittest.mock import patch
 
         _write_config(isolated_home, """
 model:
-  provider: qwen-oauth
+  provider: custom
   default: grok-4
   supports_vision: true
 """)

@@ -189,7 +189,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
 }
 
 # Small categories fold into a bigger tab to avoid one-field orphan tabs. Several sources
-# (models_dev, onboarding, mcp, computer_use, telemetry, plugins, doctor, runtime, session,
+# (onboarding, mcp, computer_use, telemetry, plugins, doctor, runtime, session,
 # nous, telegram) currently surface a single schema field each.
 _CATEGORY_MERGE: dict[str, str] = {
     "privacy": "security",
@@ -197,7 +197,6 @@ _CATEGORY_MERGE: dict[str, str] = {
     "skills": "agent",
     "cron": "agent",
     "network": "agent",
-    "models_dev": "agent",
     "checkpoints": "agent",
     "approvals": "security",
     "human_delay": "display",
@@ -407,25 +406,16 @@ def _normalize_main_model_assignment(provider: str, model: str) -> tuple[str, st
 
     The per-card "Use as → Main model" menu can send the model's VENDOR prefix as the
     provider (analytics rows with no ``billing_provider``), producing e.g.
-    ``provider: anthropic`` + ``default: anthropic/claude-opus-4.6`` — an aggregator slug on
-    the native provider, which 400s. Two repairs at this single chokepoint:
-
-    1. Vendor-name → Hermes-provider: when the provider is not a known provider/alias but the
-       model is a vendor-prefixed slug, keep the user's CURRENT aggregator if on one, else
-       openrouter. User-declared ``providers:``/``custom_providers:`` entries resolve first,
-       and durable named-custom slugs (``custom`` / ``custom:<name>``) are excluded —
-       ``_KNOWN_PROVIDER_NAMES`` lists only the bare ``custom`` bucket, so without this a
-       LiteLLM proxy serving ``ollama/glm-5.2`` would be silently reassigned to openrouter.
-       Matching only that syntax (not ``startswith("custom")``) avoids swallowing
-       unconfigured vendors like ``customproxy``.
-    2. Model-format normalization for the resolved provider via
-       ``normalize_model_for_provider`` (custom/user providers keep the model verbatim).
+    ``provider: anthropic`` + ``default: anthropic/claude-opus-4.6``. User-declared
+    ``providers:``/``custom_providers:`` entries resolve first; otherwise, when the provider is
+    not a known provider/alias but the model is a vendor-prefixed slug, keep the user's CURRENT
+    aggregator. Durable named-custom slugs (``custom`` / ``custom:<name>``) are excluded so a
+    LiteLLM proxy serving ``ollama/glm-5.2`` keeps its provider.
     """
     from hermes_cli.config import load_config
     from hermes_cli.config import get_compatible_custom_providers
-    from hermes_cli.models import _AGGREGATOR_PROVIDERS, _KNOWN_PROVIDER_NAMES, normalize_provider
-    from hermes_cli.model_normalize import normalize_model_for_provider
-    from hermes_cli.providers import resolve_custom_provider, resolve_user_provider
+    from hermes_cli.models import _known_provider_names, normalize_provider
+    from hermes_cli.providers import is_aggregator, resolve_custom_provider, resolve_user_provider
 
     prov_in = (provider or "").strip()
     model_in = (model or "").strip()
@@ -445,30 +435,13 @@ def _normalize_main_model_assignment(provider: str, model: str) -> tuple[str, st
         return declared.id, model_in
 
     is_custom_provider_slug = canonical == "custom" or canonical.startswith("custom:")
-    if canonical not in _KNOWN_PROVIDER_NAMES and not is_custom_provider_slug and "/" in model_in:
-        try:
-            cur_cfg = cfg.get("model", {})
-            cur_provider = (
-                str(cur_cfg.get("provider", "") or "").strip().lower() if isinstance(cur_cfg, dict) else ""
-            )
-        except Exception:
-            cur_provider = ""
-        if cur_provider and normalize_provider(cur_provider) in _AGGREGATOR_PROVIDERS:
-            canonical = normalize_provider(cur_provider)
+    if canonical not in _known_provider_names() and not is_custom_provider_slug and "/" in model_in:
+        cur_cfg = cfg.get("model", {})
+        cur_provider = (
+            str(cur_cfg.get("provider", "") or "").strip().lower() if isinstance(cur_cfg, dict) else ""
+        )
+        if cur_provider and is_aggregator(normalize_provider(cur_provider)):
             prov_in = cur_provider
-        else:
-            from hermes_cli.models_detect import provider_has_credentials
-
-            # Only guess OpenRouter when the user actually holds a key for it; otherwise keep the
-            # pair as sent rather than persisting a provider they never selected.
-            if provider_has_credentials("openrouter"):
-                canonical = prov_in = "openrouter"
-
-    if canonical in _KNOWN_PROVIDER_NAMES and not canonical.startswith("custom"):
-        try:
-            model_in = normalize_model_for_provider(model_in, canonical) or model_in
-        except Exception:
-            _log.debug("model normalization failed for %s/%s", prov_in, model_in, exc_info=True)
 
     return prov_in, model_in
 
@@ -477,7 +450,7 @@ _BARE_CUSTOM_SELECTORS = frozenset({"custom", "local"})
 
 
 def _same_endpoint(a: Any, b: Any) -> bool:
-    """Trailing-slash and case insensitive URL equality (``_save_custom_provider`` dedups the same way)."""
+    """Trailing-slash and case insensitive URL equality."""
     return str(a or "").strip().rstrip("/").lower() == str(b or "").strip().rstrip("/").lower()
 
 
@@ -623,8 +596,8 @@ def _plugin_aux_tasks() -> list[dict[str, Any]]:
 
 def _aux_task_slots() -> tuple[str, ...]:
     """Every auxiliary slot the dashboard may read or assign: built-ins first (UI order), then
-    plugin-registered keys. The picker in ``hermes model`` (``main_provider_setup._all_aux_tasks``)
-    folds plugin tasks in the same way; the dashboard must not disagree with it."""
+    plugin-registered keys. ``main_provider_setup._all_aux_tasks`` folds plugin tasks in the same
+    way; the dashboard must not disagree with it."""
     return _AUX_TASK_SLOTS + tuple(entry["key"] for entry in _plugin_aux_tasks())
 
 
@@ -711,49 +684,6 @@ def _apply_nous_gateway_defaults(cfg: dict) -> list:
         return []
 
 
-def _endpoint_known_to_config(cfg: dict, base_url: str) -> bool:
-    """True when *base_url* is already an endpoint fact in *cfg*: the inline ``model.base_url``,
-    a ``providers.<slug>`` entry, or a ``custom_providers`` row. Comparison is trailing-slash
-    and case insensitive (``_save_custom_provider`` dedups the same way)."""
-    wanted = str(base_url or "").strip().rstrip("/").lower()
-    if not wanted:
-        return False
-
-    def _matches(value: Any) -> bool:
-        return str(value or "").strip().rstrip("/").lower() == wanted
-
-    model_cfg = cfg.get("model")
-    if isinstance(model_cfg, dict) and _matches(model_cfg.get("base_url")):
-        return True
-    for section_key in ("providers", "custom_providers"):
-        section = cfg.get(section_key)
-        entries: Any = section if isinstance(section, list) else (
-            list(section.values()) if isinstance(section, dict) else [])
-        for entry in entries:
-            if isinstance(entry, dict) and _matches(entry.get("base_url") or entry.get("url") or entry.get("api")):
-                return True
-    return False
-
-
-def _register_custom_endpoint(base_url: str, api_key: str, model: str) -> None:
-    """Register a named ``custom_providers`` entry for a custom/local endpoint (mirrors the
-    ``hermes model`` custom flow) so the picker gets a proper ready row instead of a "needs
-    setup" dead-end. Dedups by base_url; never blocks the already-persisted assignment.
-
-    SKIPPED when the endpoint is already a fact in the config (#76324): the CLI gateway setup
-    writes ``provider: custom`` with an inline ``base_url`` + ``api_mode``, and re-registering
-    that same endpoint as a named ``custom:<slug>`` row on every dashboard re-save is what let
-    the picker rewrite the CLI's shape into ``custom:<slug>`` + ``base_url: ''``. Only a
-    GENUINELY new endpoint gets a named row.
-    """
-    try:
-        from hermes_cli.main_provider_setup import _auto_provider_name, _save_custom_provider
-
-        _save_custom_provider(base_url, api_key, model, name=_auto_provider_name(base_url))
-    except Exception:
-        _log.debug("custom_providers registration skipped", exc_info=True)
-
-
 def _stale_aux_pins(cfg: dict, new_provider: str) -> list:
     """Aux slots still pinned to a *different* provider than the new main one.
 
@@ -818,13 +748,6 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
     base_url, result = prepared or _prepare_main_assignment(cfg, provider, model, base_url, api_key)
     provider, model = result.target_provider, result.new_model
     provider_entry = _provider_entry(cfg, provider)
-    # Snapshot BEFORE the new assignment overwrites cfg["model"]: this is the state the user
-    # (CLI setup, a prior dashboard save) already had on disk, and it decides whether the
-    # endpoint is genuinely NEW (register a named custom_providers row) or already known
-    # (keep the existing shape — #76324).
-    provider_lc = provider.strip().lower()
-    endpoint_already_known = (
-        provider_lc in {"custom", "local"} and bool(base_url) and _endpoint_known_to_config(cfg, base_url))
     model_cfg = _apply_main_model_assignment(cfg.get("model", {}), result, api_key)
     if not (explicit_endpoint and _entry_points_elsewhere(provider_entry, base_url)):
         # A submitted endpoint carries its own key (or none); a ``providers.custom`` block for
@@ -839,8 +762,6 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
     # above, or on its CAS retry) refuses the whole save instead of being omitted from it.
     with refusing_locked_omissions("model"):
         save_config(cfg)
-    if new_provider in {"custom", "local"} and base_url and not endpoint_already_known:
-        _register_custom_endpoint(base_url, api_key, model)
     # The serve process's boot record may still say "nothing configured"; the chat gates on it.
     reconcile_record()
 
@@ -852,8 +773,6 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
         "base_url": model_cfg.get("base_url", ""),
         "gateway_tools": gateway_tools,
         "stale_aux": _stale_aux_pins(cfg, new_provider),
-        # Window plans, Large model: the warning (never a confirm). Absent for everyone else.
-        **({"notice": result.usage_notice} if getattr(result, "usage_notice", "") else {}),
     }
 
 
@@ -971,52 +890,11 @@ def _apply_model_assignment_sync(
     return _apply_aux_assignment_sync(cfg, provider, model, task, base_url, api_key, reasoning_effort)
 
 
-def _infer_provider_on_model_change(model_val: str, prev_provider: str) -> tuple[str, str]:
-    """Infer which provider serves ``model_val`` when the flat Config-page Model field changes.
-
-    Returns ``(provider, model)``; ``provider`` is empty when no switch is warranted. Signals,
-    in order: curated-catalog detection (``detect_provider_for_model``), then the vendor-slug
-    heuristic — a ``vendor/model`` slug cannot belong to a non-aggregator provider (e.g.
-    ``ollama-local``), so return the sentinel ``"openrouter"``; the caller's
-    ``_normalize_main_model_assignment`` resolves the real aggregator (keeps the current one).
-    """
-    name = (model_val or "").strip()
-    if not name:
-        return "", name
-    try:
-        from hermes_cli.models import _AGGREGATOR_PROVIDERS, detect_provider_for_model, normalize_provider
-    except Exception:
-        return "", name
-
-    try:
-        detected = detect_provider_for_model(name, prev_provider)
-    except Exception:
-        detected = None
-    if detected:
-        return detected[0], detected[1]
-
-    if "/" in name:
-        try:
-            from hermes_cli.models_detect import provider_has_credentials
-
-            cur_is_aggregator = normalize_provider(prev_provider) in _AGGREGATOR_PROVIDERS
-            # A vendor slug on a native provider is a guess at an aggregator; never guess one the
-            # user has no key for — that silently writes a metered provider into config.yaml.
-            if not cur_is_aggregator and provider_has_credentials("openrouter"):
-                return "openrouter", name
-        except Exception:
-            pass
-    return "", name
-
-
 def _denormalize_config_from_web(config: dict[str, Any]) -> dict[str, Any]:
     """Reverse ``_normalize_config_for_web`` before saving.
 
     Reconstructs ``model`` as a dict from the on-disk config to recover subkeys (provider,
-    base_url, api_mode, ...) the GET response stripped. When the model name actually changed,
-    re-detects the serving provider and routes through the assignment chokepoints (a user
-    picking an OpenRouter model while on ``ollama-local`` would otherwise keep the stale
-    provider and 404); saving unrelated fields never overwrites an explicit provider.
+    base_url, api_mode, ...) the GET response stripped; saving never overwrites an explicit provider.
 
     ``model_context_length`` is written back as ``context_length`` (0 = auto-detect, key
     removed). A partial update (Settings autosave diff) that OMITS the key means "unchanged"
@@ -1048,15 +926,6 @@ def _denormalize_config_from_web(config: dict[str, Any]) -> dict[str, Any]:
     disk_model = disk_cfg.get("model")
     if isinstance(disk_model, dict):
         if has_model:
-            prev_default = str(disk_model.get("default") or "").strip()
-            prev_provider = str(disk_model.get("provider") or "").strip()
-            if model_val != prev_default and prev_provider:
-                new_provider, resolved_model = _infer_provider_on_model_change(model_val, prev_provider)
-                if new_provider and new_provider.strip().lower() != prev_provider.lower():
-                    norm_provider, norm_model = _normalize_main_model_assignment(new_provider, resolved_model)
-                    result = _validated_main_model_selection(disk_cfg, norm_provider, norm_model)
-                    disk_model = _apply_main_model_assignment(disk_model, result)
-                    model_val = result.new_model
             disk_model["default"] = model_val
         if ctx_sent:
             if ctx_override > 0:

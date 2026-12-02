@@ -35,14 +35,14 @@ layer reads from it:
   placed after `registry_after` when set (skipping `kimi-coding`,
   `kimi-coding-cn`, `zai`, `openrouter`, `custom` — those need bespoke token
   resolution).
-- `hermes_cli/models.py` extends `CANONICAL_PROVIDERS` and calls
-  `profile.fetch_models()` inside `provider_model_ids()`.
+- `hermes_cli/models.py` calls `profile.fetch_models()` inside
+  `provider_model_ids()`.
 - `hermes_cli/doctor.py` adds a `/models` health check for each
   `auth_type="api_key"` profile.
 - `hermes_cli/config.py` injects every `env_var` into
   `OPTIONAL_ENV_VARS` so the setup wizard knows about it.
 - `agent/model_metadata.py` maps hostname → provider via
-  `profile.get_hostname()`.
+  `providers.profile_for_host()`.
 - `agent/auxiliary_client.py` reads `profile.default_aux_model` first
   before falling back to the legacy hardcoded dict.
 - `agent/transports/chat_completions.py::_build_kwargs_from_profile()`

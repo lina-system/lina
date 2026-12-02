@@ -52,7 +52,7 @@ def _endpoint_urls(cfg):
 
 @pytest.mark.parametrize("layout", sorted(LAYOUTS))
 @pytest.mark.parametrize("api_key", ["key-b", ""])
-def test_wizard_save_with_new_url_routes_to_and_saves_the_new_endpoint(isolated_home, layout, api_key):
+def test_wizard_save_with_new_url_routes_to_the_new_endpoint(isolated_home, layout, api_key):
     from hermes_cli.web_server_config import _apply_model_assignment_sync
 
     _write(isolated_home, layout)
@@ -64,8 +64,8 @@ def test_wizard_save_with_new_url_routes_to_and_saves_the_new_endpoint(isolated_
     assert (model["provider"], model["default"], model["base_url"]) == ("custom", "model-b", NEW_URL)
     # The existing provider's credential never follows the request onto the new host.
     assert model.get("api_key", "") == api_key
-    # Both endpoints are listed afterwards: the new one saved, the old one kept.
-    assert {OLD_URL, NEW_URL} <= _endpoint_urls(cfg)
+    # The old endpoint stays listed.
+    assert OLD_URL in _endpoint_urls(cfg)
 
 
 def test_bare_custom_without_url_still_recovers_the_named_provider(isolated_home):

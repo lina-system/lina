@@ -26,7 +26,7 @@ def test_first_cli_message_in_a_fresh_home_reaches_the_model_unchanged(tmp_path)
     with FakeLLMServer([Text("done")]) as srv:
         write_hermes_home(
             home, srv.base_url,
-            extra_config="updates:\n  check: false\nmodels_dev:\n  url: http://127.0.0.1:9/api.json\n",
+            extra_config="updates:\n  check: false\n",
         )
         env = {**os.environ, "HERMES_HOME": str(home), "PYTHONUTF8": "1"}
         env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")

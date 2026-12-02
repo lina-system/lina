@@ -852,8 +852,7 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     agent.provider = rt["provider"]
     agent.requested_provider = rt.get("requested_provider", agent.provider)
     agent.base_url = rt["base_url"]           # setter updates _base_url_lower
-    from hermes_cli.providers import is_actual_route
-    agent.api_mode = "chat_completions" if is_actual_route(agent.provider, agent.base_url) else rt["api_mode"]
+    agent.api_mode = rt["api_mode"]
     agent.api_key = rt["api_key"]
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
@@ -1594,18 +1593,9 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
 
 def _resolve_switch_destination(agent, new_provider, base_url, old_norm, new_norm):
     """Resolve ``(api_mode, base_url)`` for the switch target; chat completions is the only transport."""
-    from hermes_cli.providers import is_actual_route
     if not base_url and new_norm == "openai":
         # An omitted URL means the provider's canonical direct endpoint.
         base_url = "https://api.openai.com/v1"
-    # Same-provider switches may omit base_url (e.g. credential refresh); resolve the route from
-    # the endpoint the normalization below retains.
-    effective_base_url = base_url
-    if not effective_base_url and old_norm == new_norm:
-        effective_base_url = getattr(agent, "base_url", "")
-    if is_actual_route(new_provider, effective_base_url) and effective_base_url:
-        from hermes_cli.auth import normalize_actual_base_url
-        base_url = normalize_actual_base_url(effective_base_url)
     return "chat_completions", base_url
 
 

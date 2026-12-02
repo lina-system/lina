@@ -168,17 +168,17 @@ def test_override_never_runs_on_the_default_providers_endpoint(store_factory, ov
     route: the override's own provider when it resolves, else the whole default route with a notice."""
     store = store_factory()
     session_key = store.get_or_create_session(_make_source()).session_key
-    store.set_model_override(session_key, {"model": "deepseek-v4-900k", "provider": "deepseek",
+    store.set_model_override(session_key, {"model": "deepseek-v4-900k", "provider": "magpie",
                                            "base_url": "https://inference-api.nousresearch.com/v1"})
     runner = _make_runner(store_factory())
-    own = {"provider": "deepseek", "api_key": "ds-key", "api_mode": "chat_completions",
-           "base_url": "https://api.deepseek.com/v1"}
+    own = {"provider": "magpie", "api_key": "ds-key", "api_mode": "chat_completions",
+           "base_url": "http://127.0.0.1:3425/v1"}
     nous = {"provider": "nous", "api_key": "nous-key", "api_mode": "chat_completions",
             "base_url": "https://inference-api.nousresearch.com/v1"}
     calls = iter([RuntimeError("refresh blip"), own if override_on_turn == "recovers" else RuntimeError("gone")])
 
     def _for_provider(provider, target_model=None):
-        assert provider == "deepseek"
+        assert provider == "magpie"
         nxt = next(calls)
         if isinstance(nxt, Exception):
             raise nxt

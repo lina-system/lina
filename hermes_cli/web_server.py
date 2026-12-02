@@ -880,11 +880,11 @@ def start_server(
     import uvicorn
 
     try:
-        from hermes_cli.nous_auth_keepalive import start_nous_auth_keepalive
+        from hermes_cli.guest_handoff import start_worker
 
-        start_nous_auth_keepalive()
+        start_worker()
     except Exception as exc:
-        _log.debug("Nous auth keepalive did not start: %s", exc)
+        _log.debug("Guest handoff worker did not start: %s", exc)
 
     _configure_auth_gate(host, allow_public, ssh_session_token, ssh_owner_nonce)
 
@@ -917,7 +917,7 @@ def start_server(
     # for any of them via ``?profile=``, so the decision is made here instead of on the first such
     # request — activation is one-way, and everything the backend had already done by then
     # (idle-reaper flushes, hosted rooms, cron) stayed on single-profile assumptions. It runs after
-    # the keepalive / auth gate / uvicorn build because activation FREEZES ``os.environ`` as the
+    # the guest handoff worker / auth gate / uvicorn build because activation FREEZES ``os.environ`` as the
     # launch profile's credentials, and that snapshot is the only source for launch keys with no
     # ``.env`` to rebuild from (systemd ``Environment=``, ``op run``, Compose): anything injected or
     # rotated by a later boot step would otherwise be invisible for the process lifetime. No-op on a

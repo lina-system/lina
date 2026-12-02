@@ -19,9 +19,6 @@ class EnvVarUpdate(BaseModel):
     # Bearer for the OPENAI_BASE_URL connectivity probe (auth-gated /v1/models otherwise looks
     # "reachable but empty"); ignored by plain PUT /api/env.
     api_key: str = ""
-    # Sent by the Desktop's provider-connection forms: a key a tool panel also asks for (Gemini,
-    # xAI...) then still counts as a provider setup in shared metrics.
-    provider_setup: bool = False
 
 class EnvVarDelete(BaseModel):
     key: str
@@ -35,28 +32,6 @@ class MemoryProviderConfigUpdate(BaseModel):
 
 class MemoryProviderSetupRequest(BaseModel):
     values: dict[str, Any] = {}
-
-class CustomEndpointModelDetail(BaseModel):
-    """One ``/v1/models`` row with the routing metadata a gateway may advertise on a
-    reasoning alias (``gpt-5.6-sol-high`` → ``gpt-5.6-sol`` @ ``high``). See #93622."""
-    id: str
-    canonical_model: Optional[str] = None
-    reasoning_effort: Optional[str] = None
-
-class CustomEndpointUpdate(BaseModel):
-    id: str = ""
-    name: str
-    base_url: str
-    model: str
-    api_key: Optional[str] = None
-    # Same choices as the CLI's custom-provider setup; "" = auto-detect at runtime.
-    # None (older UI payload) leaves a hand-written api_mode alone.
-    api_mode: Optional[Literal["", "chat_completions"]] = None
-    context_length: Optional[int] = None
-    discover_models: bool = True
-    make_default: bool = False
-    models: Optional[list[str]] = None
-    model_details: Optional[list[CustomEndpointModelDetail]] = None
 
 class MessagingPlatformUpdate(BaseModel):
     enabled: Optional[bool] = None
@@ -98,26 +73,6 @@ class FileTicketRequest(BaseModel):
     path: str
     profile: Optional[str] = None
     session_id: Optional[str] = None
-
-class ModelAssignment(BaseModel):
-    """POST /api/model/set — assign a provider/model to a slot.
-
-    scope="main" → model.provider + model.default; scope="auxiliary" → auxiliary.<task>.*
-    (task="" = every auxiliary slot, task="__reset__" = reset every slot to provider="auto").
-    """
-    scope: str
-    provider: str
-    model: str
-    task: str = ""
-    # Auxiliary only. Omitted → the task's override is left alone; explicit null → cleared
-    # (inherit the main agent's effort); a level → set. ``model_fields_set`` tells the two apart.
-    reasoning_effort: Optional[str] = None
-    # Custom/local endpoint URL + key, honored on main AND auxiliary slots: the runtime resolvers
-    # read model.base_url / auxiliary.<task>.base_url (+ .api_key) and ignore OPENAI_BASE_URL.
-    base_url: str = ""
-    api_key: str = ""
-    confirm_expensive_model: bool = False
-    profile: Optional[str] = None
 
 class MoaModelSlot(BaseModel):
     provider: str = ""
@@ -251,10 +206,6 @@ class STTLeaseRequest(BaseModel):
     STT model, False releases. Unlike TTS, release never unloads (shared engine)."""
     lease: str
     active: bool = True
-
-class OAuthSubmitBody(BaseModel):
-    session_id: str
-    code: str
 
 class BulkDeleteSessions(BaseModel):
     ids: list[str]

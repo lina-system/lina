@@ -1,11 +1,11 @@
 """Has this OS user already used Hermes on this computer?
 
-The desktop's welcome trial goes only to a first install, once per OS user, so ``onboarding.start``
-asks this before it claims one. The answer is about the OS user, not the active profile: it looks at
+First-run onboarding opens only on a first install, once per OS user, so ``onboarding.run`` defaults
+to this answer. The answer is about the OS user, not the active profile: it looks at
 every Hermes root the machine names (default roots, channel and package roots, the roots gateway
 services and the ``hermes`` launcher point at) and at a marker file no Hermes setting can move.
 
-This is product gating, not security: the inference API's limits stop abuse. So it reads only small
+This is product gating, not security. So it reads only small
 known files, never scans the disk, never writes into a Hermes root, and treats doubt as "used".
 """
 
@@ -18,7 +18,6 @@ import os
 import re
 import sqlite3
 import sys
-import threading
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache, cached_property
@@ -102,48 +101,9 @@ def probe() -> InstallState:
     return InstallState(())
 
 
-def existing_install() -> bool:
-    return probe().existing
-
-
 def mark_machine_used() -> None:
-    """Record that this OS user has a used install, or just claimed the trial. Atomic, idempotent.
-    Overwrites a reservation (:func:`reserve_trial`): a claim consumes it."""
+    """Record that this OS user has a used install. Atomic, idempotent."""
     _write_marker({})
-
-
-_TRIAL_RESERVED = {"trial": "reserved"}
-# Covers a claim's checks, its mint (bounded by its own auth lock and HTTP timeouts) and the marker write.
-CLAIM_LOCK_TIMEOUT_SECONDS = 30.0
-_claim_lock_holder = threading.local()
-
-
-@contextlib.contextmanager
-def claim_lock() -> Iterator[None]:
-    """One welcome-trial claim at a time for this OS user, whichever Hermes data root it runs from
-    (stable and canary started together hold different auth locks). Beside the marker it guards, and
-    taken before any auth lock."""
-    places = machine_places()
-    if not places.markers:
-        yield
-        return
-    from hermes_cli.auth import _file_lock
-
-    lock_path = places.markers[0].with_name(places.markers[0].name + ".lock")
-    with _file_lock(lock_path, _claim_lock_holder, CLAIM_LOCK_TIMEOUT_SECONDS,
-                    f"Timed out waiting for the welcome-trial claim lock ({lock_path})"):
-        yield
-
-
-def reserve_trial() -> None:
-    """The first desktop boot found a fresh install: keep the trial for it, so a later use (a chat
-    before onboarding ran, a key added) does not take it away. The marker also makes the probe read
-    "used" from now on; :func:`trial_reserved` is what the claim checks instead."""
-    _write_marker(_TRIAL_RESERVED)
-
-
-def trial_reserved() -> bool:
-    return any(_read_marker(marker) == _TRIAL_RESERVED for marker in machine_places().markers)
 
 
 def _write_marker(content: dict[str, str], *, answer_moved: bool = True) -> None:

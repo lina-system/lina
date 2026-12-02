@@ -80,7 +80,6 @@ def provider_names() -> frozenset[str]:
     picker labels): ``$HERMES_HOME`` and pip provider plugins add their user-chosen names there."""
     import providers
     from hermes_cli.auth import _PROVIDER_ALIASES, BUILTIN_PROVIDER_IDS
-    from hermes_cli.models_catalog_static import _PROVIDER_ALIASES as _CATALOG_ALIASES
     from hermes_cli.providers import ALIASES, HERMES_OVERLAYS
 
     providers.list_providers()  # runs discovery; bundled profiles land in the process-wide layer
@@ -89,7 +88,7 @@ def provider_names() -> frozenset[str]:
         for alias in (name, *profile.aliases)
     }
     return BUILTIN_PROVIDER_IDS.union(
-        HERMES_OVERLAYS, ALIASES, _PROVIDER_ALIASES, _CATALOG_ALIASES, bundled, ("openrouter", CUSTOM)
+        HERMES_OVERLAYS, ALIASES, _PROVIDER_ALIASES, bundled, ("openrouter", CUSTOM)
     )
 
 
@@ -214,24 +213,13 @@ def provider_metric_name(raw: object) -> str:
         return name
     if name.startswith(CUSTOM) or name in _safe(custom_provider_aliases):
         return CUSTOM
-    return name if name in _safe(provider_names) or _models_dev_provider(name) else CUSTOM
-
-
-@functools.lru_cache(maxsize=256)
-def _models_dev_provider(name: str) -> bool:
-    """A public models.dev provider id, from the local cache only (never a network call)."""
-    try:
-        from agent.models_dev import get_provider_info
-
-        return get_provider_info(name, allow_network=False) is not None
-    except Exception:
-        return False
+    return name if name in _safe(provider_names) else CUSTOM
 
 
 def model_metric_name(raw: object, provider: str, *, max_length: int) -> str:
     """The model id for a shipped remote provider; ``custom`` when the user names it (custom
-    endpoint, loopback server), the provider is unknown (nothing proves the id is public), or it
-    looks like a filesystem path or URL."""
+    endpoint, loopback server, Azure deployment), the provider is unknown (nothing proves the id is
+    public), or it looks like a filesystem path or URL."""
     from .shared_metrics_contract import _metric_identifier
 
     if provider in _safe(user_named_model_providers):
@@ -241,25 +229,10 @@ def model_metric_name(raw: object, provider: str, *, max_length: int) -> str:
         return model
     if provider == "unknown" or _LOCATION_MODEL.match(model):
         return CUSTOM
-    # Azure calls a deployment by the name its owner chose (``acme-legal-prod``): only a public model id passes.
-    if provider.startswith("azure") and model not in _safe(public_model_ids):
+    # Azure calls a deployment by the name its owner chose (``acme-legal-prod``).
+    if provider.startswith("azure"):
         return CUSTOM
     return model
-
-
-@functools.cache
-def public_model_ids() -> frozenset[str]:
-    """Model ids Hermes ships in its static catalogs plus every id in the local models.dev cache
-    (never a network call), with and without a ``vendor/`` prefix."""
-    from agent.models_dev import fetch_models_dev
-    from hermes_cli.models_catalog_static import _PROVIDER_MODELS
-
-    ids = {model for models in _PROVIDER_MODELS.values() for model in models}
-    for entry in fetch_models_dev(allow_network=False).values():
-        if isinstance(entry, dict) and isinstance(entry.get("models"), dict):
-            ids.update(entry["models"])
-    return frozenset(form.lower() for model in ids if isinstance(model, str)
-                     for form in (model, model.rsplit("/", 1)[-1]))
 
 
 # The user's own server or account, never a public model id: a URL or path (``:/``), a weight file,

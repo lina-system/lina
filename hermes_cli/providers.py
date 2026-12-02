@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from utils import base_url_host_matches, base_url_hostname
+from utils import base_url_host_matches
 
 logger = logging.getLogger(__name__)
 
@@ -27,47 +27,6 @@ class HermesOverlay:
 
 HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "moa": HermesOverlay(auth_type="virtual", base_url_override="moa://local"),
-    "openrouter": HermesOverlay(is_aggregator=True, extra_env_vars=("OPENROUTER_API_KEY",), base_url_env_var="OPENROUTER_BASE_URL"),
-    "nous": HermesOverlay(auth_type="oauth_device_code", base_url_override="https://inference-api.nousresearch.com/v1"),
-    "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
-                                base_url_env_var="HERMES_QWEN_BASE_URL"),
-    "zai": HermesOverlay(extra_env_vars=("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), base_url_env_var="GLM_BASE_URL"),
-    "kimi-for-coding": HermesOverlay(base_url_env_var="KIMI_BASE_URL"),
-    "stepfun": HermesOverlay(extra_env_vars=("STEPFUN_API_KEY",),
-                             base_url_override="https://api.stepfun.ai/step_plan/v1",
-                             base_url_env_var="STEPFUN_BASE_URL"),
-    "minimax": HermesOverlay(base_url_env_var="MINIMAX_BASE_URL"),
-    "minimax-cn": HermesOverlay(base_url_env_var="MINIMAX_CN_BASE_URL"),
-    "deepseek": HermesOverlay(base_url_env_var="DEEPSEEK_BASE_URL"),
-    "alibaba": HermesOverlay(base_url_env_var="DASHSCOPE_BASE_URL"),
-    "alibaba-coding-plan": HermesOverlay(base_url_env_var="ALIBABA_CODING_PLAN_BASE_URL"),
-    "vercel": HermesOverlay(is_aggregator=True),
-    "opencode": HermesOverlay(is_aggregator=True, base_url_env_var="OPENCODE_ZEN_BASE_URL"),
-    "opencode-go": HermesOverlay(is_aggregator=True, base_url_env_var="OPENCODE_GO_BASE_URL"),
-    "kilo": HermesOverlay(is_aggregator=True, base_url_env_var="KILOCODE_BASE_URL"),
-    "huggingface": HermesOverlay(is_aggregator=True, base_url_env_var="HF_BASE_URL"),
-    "novita": HermesOverlay(is_aggregator=True, base_url_env_var="NOVITA_BASE_URL"),
-    "xai": HermesOverlay(base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
-    "nvidia": HermesOverlay(base_url_override="https://integrate.api.nvidia.com/v1", base_url_env_var="NVIDIA_BASE_URL"),
-    "xiaomi": HermesOverlay(base_url_env_var="XIAOMI_BASE_URL"),
-    "tencent-tokenhub": HermesOverlay(base_url_env_var="TOKENHUB_BASE_URL"),
-    "arcee": HermesOverlay(base_url_override="https://api.arcee.ai/api/v1", base_url_env_var="ARCEE_BASE_URL"),
-    # models.dev lists CommandCode under CMD_API_KEY; the plugin profile and docs use COMMANDCODE_API_KEY.
-    "commandcode": HermesOverlay(extra_env_vars=("COMMANDCODE_API_KEY",),
-                                 base_url_override="https://api.commandcode.ai/provider/v1",
-                                 base_url_env_var="COMMANDCODE_BASE_URL"),
-    "gmi": HermesOverlay(extra_env_vars=("GMI_API_KEY",), base_url_override="https://api.gmi-serving.com/v1",
-                         base_url_env_var="GMI_BASE_URL"),
-    "fireworks": HermesOverlay(extra_env_vars=("FIREWORKS_API_KEY",),
-                               base_url_override="https://api.fireworks.ai/inference/v1"),
-    "actual": HermesOverlay(transport="chat_completions", extra_env_vars=("ACTUAL_API_KEY",),
-                            base_url_override="https://api.actual.inc/v1", base_url_env_var="ACTUAL_BASE_URL"),
-    "upstage": HermesOverlay(extra_env_vars=("UPSTAGE_API_KEY",), base_url_override="https://api.upstage.ai/v1",
-                             base_url_env_var="UPSTAGE_BASE_URL"),
-    "nebius-token-factory": HermesOverlay(extra_env_vars=("NEBIUS_API_KEY", "NEBIUS_TOKEN_FACTORY_API_KEY"),
-                                          base_url_override="https://api.tokenfactory.nebius.com/v1",
-                                          base_url_env_var="NEBIUS_BASE_URL"),
-    "ollama-cloud": HermesOverlay(base_url_override="https://ollama.com/v1", base_url_env_var="OLLAMA_BASE_URL"),
 }
 
 
@@ -92,20 +51,6 @@ class ProviderDef:
 # -- Aliases: human-friendly / legacy names grouped by canonical (models.dev where possible) id;
 # ``ALIASES`` is the inverted lookup table. ---------------------------------------------------
 _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
-    "openrouter": ("openai",), "zai": ("glm", "z-ai", "z.ai", "zhipu"), "xai": ("x-ai", "x.ai", "grok"),
-    "nvidia": ("nim", "nvidia-nim", "build-nvidia", "nemotron"),
-    "kimi-for-coding": ("kimi", "kimi-coding", "kimi-coding-cn", "moonshot"),
-    "stepfun": ("step", "stepfun-coding-plan"), "minimax-cn": ("minimax-china", "minimax_cn"),
-    "vercel": ("ai-gateway", "aigateway", "vercel-ai-gateway"),
-    "opencode": ("opencode-zen", "zen"), "opencode-go": ("go", "opencode-go-sub"), "kilo": ("kilocode", "kilo-code", "kilo-gateway"),
-    "deepseek": ("deep-seek",), "alibaba": ("dashscope", "aliyun", "qwen", "alibaba-cloud"),
-    "alibaba-coding-plan": ("alibaba_coding", "alibaba-coding", "alibaba_coding_plan"),
-    "huggingface": ("hf", "hugging-face", "huggingface-hub"), "novita": ("novita-ai", "novitaai"),
-    "xiaomi": ("mimo", "xiaomi-mimo"), "tencent-tokenhub": ("tencent", "tokenhub", "tencent-cloud", "tencentmaas"),
-    "arcee": ("arcee-ai", "arceeai"),
-    "gmi": ("gmi-cloud", "gmicloud"), "fireworks": ("fireworks-ai", "fw"), "upstage": ("solar",),
-    "actual": ("actual-computer", "actualcomputer", "aci"),
-    "nebius-token-factory": ("nebius", "nebius-tokenfactory", "nebius-tf", "token-factory", "tokenfactory"),
     # Local OpenAI-compatible servers route through the generic "custom" provider,
     # matching hermes_cli.auth and hermes_cli.models so every layer agrees. Issue #62213.
     "custom": ("local", "vllm"),
@@ -115,13 +60,7 @@ ALIASES: dict[str, str] = {alias: canon for canon, aliases in _ALIAS_GROUPS.item
 
 # -- Display labels for providers not in the models.dev catalog ---------------
 
-_LABEL_OVERRIDES: dict[str, str] = {
-    "moa": "Mixture of Agents", "nous": "Nous Portal",
-    "stepfun": "StepFun Step Plan", "xiaomi": "Xiaomi MiMo", "gmi": "GMI Cloud",
-    "upstage": "Upstage Solar", "actual": "Actual Computer", "tencent-tokenhub": "Tencent TokenHub",
-    "nebius-token-factory": "Nebius Token Factory",
-    "custom": "Custom endpoint", "ollama-cloud": "Ollama Cloud",
-}
+_LABEL_OVERRIDES: dict[str, str] = {"moa": "Mixture of Agents", "nous": "Nous Portal", "custom": "Custom endpoint"}
 
 
 # -- Helper functions ---------------------------------------------------------
@@ -197,22 +136,6 @@ def _get_overlay(canonical: str) -> tuple[Optional[HermesOverlay], str]:
     return HermesOverlay(**prof.provider_overlay), _LABEL_OVERRIDES.get(canonical, prof.display_name or canonical)
 
 
-def is_actual_route(provider: str = "", base_url: str = "") -> bool:
-    """Identify Actual by provider/alias or its hosted endpoint, including custom routes."""
-    return (
-        normalize_provider(provider or "") == "actual"
-        or base_url_hostname(base_url) == "api.actual.inc"
-    )
-
-
-def _models_dev_info(canonical: str, allow_network: bool = True):
-    """models.dev entry or None. Single-arg call on the default path: test sites monkeypatch
-    ``get_provider_info`` with single-arg lambdas."""
-    try:
-        from agent.models_dev import get_provider_info as _mdev_provider
-        return _mdev_provider(canonical) if allow_network else _mdev_provider(canonical, allow_network=False)
-    except Exception:
-        return None
 
 
 def _overlay_pdef(canonical, ov: HermesOverlay, name, env_vars, base_url, doc, source) -> ProviderDef:
@@ -245,22 +168,13 @@ def _plugin_alias_owner(canonical: str) -> str:
 
 
 def get_provider(name: str, *, allow_network: bool = True) -> Optional[ProviderDef]:
-    """Look up a built-in provider by id or alias: models.dev catalog merged with the Hermes overlay;
-    Hermes-only overlay (nous, qwen-oauth, …); plugin provider profiles with a concrete endpoint."""
+    """Look up a built-in provider by id or alias: Hermes overlay (moa); plugin provider profiles with a
+    concrete endpoint. ``allow_network`` is accepted for callers' sake; the lookup is offline."""
     canonical = _plugin_alias_owner(normalize_provider(name))
     from hermes_cli.left_core_migration import provider_left_core
-    if provider_left_core(canonical):  # its plugin is not loaded: models.dev must not stand in for it
+    if provider_left_core(canonical):  # its plugin is not loaded
         return None
-    mdev_info = _models_dev_info(canonical, allow_network)
     overlay, overlay_label = _get_overlay(canonical)
-    if mdev_info is not None:
-        ov = overlay or HermesOverlay()
-        env_vars = list(mdev_info.env)
-        for ev in ov.extra_env_vars:
-            if ev not in env_vars:
-                env_vars.append(ev)
-        return _overlay_pdef(canonical, ov, mdev_info.name, tuple(env_vars), ov.base_url_override or mdev_info.api,
-                             mdev_info.doc, "models.dev")
     if overlay is not None:
         return _overlay_pdef(canonical, overlay, overlay_label, overlay.extra_env_vars,
                              overlay.base_url_override, "", "hermes")
@@ -303,7 +217,7 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
 
 
 def get_label(provider_id: str) -> str:
-    """Human-readable display name: label override, else models.dev name, else the id."""
+    """Human-readable display name: label override, else the provider's name, else the id."""
     canonical = normalize_provider(provider_id)
     if canonical in _LABEL_OVERRIDES:
         return _LABEL_OVERRIDES[canonical]
@@ -320,23 +234,10 @@ def is_aggregator(provider: str) -> bool:
     return pdef.is_aggregator if pdef else False
 
 
-# Flat-namespace resellers (opencode-go, opencode-zen) are flagged ``is_aggregator=True`` because
-# their live ``/v1/models`` returns bare model IDs ("deepseek-v4-flash") rather than
-# ``vendor/model`` routing slugs — model_switch searches their flat catalog on that flag. But they
-# are NOT routing aggregators: every listed model is first-party under their own subscription, so
-# picker dedup (build_models_payload) must not strip a reseller's "minimax-m3" just because a
-# user's custom proxy serves a same-named model. Normalized ids: "opencode-zen" -> "opencode".
-_FLAT_NAMESPACE_RESELLERS: frozenset[str] = frozenset({"opencode-go", "opencode"})
-
-
 def is_routing_aggregator(provider: str) -> bool:
-    """True only for TRUE routing aggregators (OpenRouter, named ``custom:*`` proxies) — excludes
-    flat-namespace resellers whose catalog is first-party. Use for "would selecting this model
+    """True for routing aggregators (named ``custom:*`` proxies). Use for "would selecting this model
     silently re-route away from the intended provider?" (picker dedup)."""
-    provider_norm = normalize_provider(provider or "")
-    if provider_norm in _FLAT_NAMESPACE_RESELLERS:
-        return False
-    return is_aggregator(provider_norm)
+    return is_aggregator(normalize_provider(provider or ""))
 
 
 def is_official_openai_host(base_url: str) -> bool:
@@ -436,36 +337,11 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
     return None
 
 
-def _lossy_alias_registry_pdef(raw: str, canonical: str) -> Optional[ProviderDef]:
-    """Exact Hermes registry ids win over LOSSY alias collapsing (kimi-coding-cn must stay distinct
-    from kimi-coding instead of collapsing through the shared models.dev alias "kimi-for-coding").
-    A collapse is lossy only when MULTIPLE registry providers normalize to the same canonical name;
-    single-entry rewrites (a Hermes id -> its models.dev id) are correct routing and keep resolving
-    through the built-in chain so overlay transports apply."""
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY as _AUTH_PROVIDER_REGISTRY
-        _pcfg = _AUTH_PROVIDER_REGISTRY.get(raw)
-        if _pcfg is None:
-            return None
-        overlays = _overlay_profiles()
-        _rows = [_row for _rid, _row in _AUTH_PROVIDER_REGISTRY.items() if normalize_provider(_rid, overlays) == canonical]
-        # A profile-declared overlay routes its own mirrored alias keys through the built-in chain.
-        if all(_row is _pcfg for _row in _rows) and _overlay_profile(canonical, overlays) is not None:
-            return None
-        if len(_rows) > 1:
-            return ProviderDef(id=_pcfg.id, name=_pcfg.name, transport="openai_chat",
-                               api_key_env_vars=tuple(_pcfg.api_key_env_vars or ()), base_url=_pcfg.inference_base_url or "",
-                               source="hermes-auth-registry")
-    except Exception:
-        pass
-    return None
-
-
 def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = None,
                           custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[ProviderDef]:
     """Full resolution chain: user ``providers.<raw name>`` -> lossy-alias registry id -> built-in
-    (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
-    models.dev directly. User-defined ``providers.<name>`` is tried FIRST on
+    (overlays, plugin profiles) -> user providers (canonical, then raw) -> ``custom_providers``.
+    User-defined ``providers.<name>`` is tried FIRST on
     the raw (pre-alias) name: a configured ``providers.openai`` pointing at api.openai.com must not
     be hijacked by the legacy "openai" -> "openrouter" alias."""
     canonical = normalize_provider(name)
@@ -474,10 +350,6 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
         user_pdef = resolve_user_provider(raw, user_providers)
         if user_pdef is not None:
             return user_pdef
-    if canonical != raw:
-        pdef = _lossy_alias_registry_pdef(raw, canonical)
-        if pdef is not None:
-            return pdef
     pdef = get_provider(canonical)
     if pdef is not None:
         if pdef.source == "plugin-profile" and user_providers:
@@ -493,13 +365,6 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
     custom_pdef = resolve_custom_provider(name, custom_providers)
     if custom_pdef is not None:
         return custom_pdef
-    try:
-        mdev_info = _models_dev_info(canonical)
-        if mdev_info is not None:
-            return ProviderDef(id=canonical, name=mdev_info.name, transport="openai_chat", api_key_env_vars=mdev_info.env,
-                               base_url=mdev_info.api, source="models.dev")
-    except Exception:
-        pass
     # Plugin profiles whose endpoint is minted at runtime (empty base_url, e.g. a token exchange
     # that also returns the host) are still real providers: /model --provider, the model picker
     # and `hermes model` must not reject them as unknown. Last rung, so every user-configured
