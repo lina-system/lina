@@ -8,10 +8,12 @@ mod goal;
 mod line;
 mod machine;
 mod plan;
+mod push;
 mod read;
 mod run;
 mod schedule;
 mod settings;
+mod settings_check;
 mod wait;
 
 use uuid::Uuid;
@@ -21,8 +23,14 @@ use crate::store::{StoreError, Transaction};
 
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
 pub use line::line_set;
-pub use machine::{machine_by_token, machine_invite, machine_join, machine_remove, machine_seen};
+pub use machine::{
+    Ask, Asked, FailingTool, machine_ask, machine_ask_end, machine_by_token, machine_invite,
+    machine_join, machine_remove, machine_seen, machine_tools,
+};
 pub use plan::{NewTask, TaskKind, plan_change};
+pub use push::{
+    Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
+};
 pub use read::{
     Agent, Filter, Item, Machine, PersonWait, Reading, Stand, agent_served, agents, item, items,
     machines, person_waits, stand,
@@ -32,7 +40,10 @@ pub use run::{
     run_lost, run_queue, run_renew, run_verdict, runs_lapsed,
 };
 pub use schedule::{Due, Fire, ScheduleChange, schedule_fire, schedule_set, schedules_due};
-pub use settings::{SettingsRevision, settings_history, settings_revision};
+pub use settings::{
+    SettingsEdit, SettingsRevision, SettingsWrite, settings_history, settings_revision,
+    settings_write,
+};
 pub use wait::{
     Answer, Answered, EndedBy, NewWait, Revision, wait_answer, wait_close, wait_open, wait_revise,
 };

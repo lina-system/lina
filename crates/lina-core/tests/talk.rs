@@ -12,14 +12,26 @@ mod support;
 mod checklist;
 #[path = "talk/clarify.rs"]
 mod clarify;
+#[path = "talk/images.rs"]
+mod images;
 #[path = "talk/mcp.rs"]
 mod mcp;
+#[path = "talk/mcp_elicit.rs"]
+mod mcp_elicit;
+#[path = "talk/mcp_gate.rs"]
+mod mcp_gate;
+#[path = "talk/mcp_oauth.rs"]
+mod mcp_oauth;
+#[path = "talk/mcp_refresh.rs"]
+mod mcp_refresh;
 #[path = "talk/parts.rs"]
 mod parts;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]
 mod read_file;
+#[path = "talk/references.rs"]
+mod references;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/search_files.rs"]

@@ -32,7 +32,7 @@ use magpie::{Magpie, Reply};
 use reqwest::header::HeaderMap;
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Map, Value, json};
-use server::{Core, KEY, TOKEN};
+use server::{Core, KEY, OWNER_ADDRESS, TOKEN};
 use support::Database;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -58,15 +58,10 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: &[(&str, &str, u32)] = &[
-    ("board", "POST /devices/{name}/restart", 1107),
-    ("board", "POST /devices/{name}/sign-in", 1107),
-    ("push", "POST /push/subscriptions", 1107),
-    ("push", "POST /push/subscriptions/remove", 1107),
-    ("settings", "PATCH /work/settings", 1107),
-    ("settings", "POST /work/settings/rollback", 1107),
-    ("talk", "POST /work/items/{item_id}/talk", 1080),
-];
+const NOT_YET: &[(&str, &str, u32)] = &[("talk", "POST /work/items/{item_id}/talk", 1080)];
+
+/// A VAPID private key no core uses: 32 bytes of 1 as base64url.
+const PUSH_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 
 /// A uuid no row has.
 const NO_ITEM: &str = "00000000-0000-4000-8000-000000000000";
@@ -467,6 +462,8 @@ fn first_line(path: &Path) -> String {
 struct Call {
     path: String,
     body: Option<Value>,
+    /// It carries the ETag of the settings as they are when it is sent, as `If-Match`.
+    on_newest: bool,
 }
 
 impl Call {
@@ -474,6 +471,7 @@ impl Call {
         Self {
             path: path.into(),
             body: None,
+            on_newest: false,
         }
     }
 
@@ -481,12 +479,21 @@ impl Call {
         Self {
             path: path.into(),
             body: Some(body),
+            on_newest: false,
         }
+    }
+
+    fn on_newest(mut self) -> Self {
+        self.on_newest = true;
+        self
     }
 
     fn request(&self, core: &Core, method: &str) -> RequestBuilder {
         let method = Method::from_bytes(method.as_bytes()).unwrap();
-        let request = client().request(method, url(core, &self.path));
+        // The owner's phone: the gate judges the settings and device writes by it, and no other path reads it.
+        let request = client()
+            .request(method, url(core, &self.path))
+            .header("x-forwarded-for", OWNER_ADDRESS);
         match &self.body {
             Some(body) => request.json(body),
             None => request,
@@ -527,7 +534,17 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     store
         .shared(async |transaction| {
             let keeper = AgentId::new("alpha");
-            work::machine_invite(transaction, "box", &keeper, "code", Duration::from_secs(60)).await
+            work::machine_invite(transaction, "box", &keeper, "code", Duration::from_secs(60))
+                .await?;
+            // The machine has not polled, so the test writes the runner the sign-in row names, as its poll would.
+            let tools = json!({"claude": {}});
+            transaction
+                .execute(
+                    "UPDATE work.machines SET tools = $1 WHERE name = 'box'",
+                    &[&tools],
+                )
+                .await?;
+            Ok(())
         })
         .await
         .unwrap();
@@ -578,8 +595,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         stream(),
     ]);
     let child = server::command(&database, &magpie)
+        .args(server::owner_args(&output))
         .env("LINA_CORE_PROBE", "1")
         .env("LINA_HOME", &home)
+        .env("LINA_PUSH_VAPID_PRIVATE_KEY", PUSH_KEY)
         .stdout(File::create(&stdout).unwrap())
         .stderr(File::create(&stderr).unwrap())
         .spawn()
@@ -589,6 +608,18 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let decision = json!({"decision": "approve", "content_version": approval["content_version"]});
     let clarify = asked(&core, "gamma", "clarify.request").await;
     let answer = json!({"answer": "Friday"});
+    // A device's key is any P-256 point, and the core's own public key is one.
+    let push_key = get(&core, "push", "GET /push/key", "/push/key")
+        .await
+        .json();
+    let endpoint = "https://fcm.googleapis.com/fcm/send/synthetic";
+    let subscription = |endpoint: &str| {
+        json!({
+            "endpoint": endpoint,
+            "keys": {"p256dh": push_key["publicKey"], "auth": "AAAAAAAAAAAAAAAAAAAAAA"},
+        })
+    };
+    let runner = json!({"worker": {"runners": {"codex": {"type": "command", "argv": ["codex"]}}}});
 
     let rows = [
         Row {
@@ -749,6 +780,54 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             fails: None,
         },
         Row {
+            file: "settings",
+            operation: "PATCH /work/settings",
+            succeeds: Call::with("/work/settings", runner.clone()).on_newest(),
+            // No If-Match.
+            fails: Some(Call::with("/work/settings", runner)),
+        },
+        Row {
+            file: "settings",
+            operation: "POST /work/settings/rollback",
+            succeeds: Call::to("/work/settings/rollback").on_newest(),
+            // No If-Match.
+            fails: Some(Call::to("/work/settings/rollback")),
+        },
+        // The device is removed by the next row, before any wait changes, so the sender has nothing to send it.
+        Row {
+            file: "push",
+            operation: "POST /push/subscriptions",
+            succeeds: Call::with("/push/subscriptions", subscription(endpoint)),
+            fails: Some(Call::with(
+                "/push/subscriptions",
+                subscription("https://push.example.com/synthetic"),
+            )),
+        },
+        Row {
+            file: "push",
+            operation: "POST /push/subscriptions/remove",
+            succeeds: Call::with("/push/subscriptions/remove", json!({"endpoint": endpoint})),
+            fails: Some(Call::with("/push/subscriptions/remove", json!({}))),
+        },
+        Row {
+            file: "board",
+            operation: "POST /devices/{name}/restart",
+            succeeds: Call::with("/devices/box/restart", json!({"service": "worker"})),
+            fails: Some(Call::with(
+                "/devices/nowhere/restart",
+                json!({"service": "worker"}),
+            )),
+        },
+        Row {
+            file: "board",
+            operation: "POST /devices/{name}/sign-in",
+            succeeds: Call::with("/devices/box/sign-in", json!({"runner": "claude"})),
+            fails: Some(Call::with(
+                "/devices/box/sign-in",
+                json!({"runner": "nothing"}),
+            )),
+        },
+        Row {
             file: "approval",
             operation: "GET /approvals",
             succeeds: Call::to("/approvals"),
@@ -799,11 +878,17 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             assert_eq!(refused.status, 401, "{} {}", row.operation, call.path);
             answers.push(refused);
 
-            let answer = send(
-                call.request(&core, method)
-                    .header("x-hermes-session-token", TOKEN),
-            )
-            .await;
+            let mut request = call
+                .request(&core, method)
+                .header("x-hermes-session-token", TOKEN);
+            if call.on_newest {
+                // Read as the owner's phone reads: only a caller that may write is given the tag to write on.
+                let read = Call::to("/work/settings")
+                    .request(&core, "GET")
+                    .header("x-hermes-session-token", TOKEN);
+                request = request.header("if-match", &send(read).await.headers["etag"]);
+            }
+            let answer = send(request).await;
             answer.conforms(row.file, row.operation);
             let class = if succeeds { 200..300 } else { 400..500 };
             assert!(
@@ -830,7 +915,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         }
     }
 
-    // A2: the core held the key, since it called the model with it, yet no output, event or answer shows either secret.
+    // A2: the core held the key, since it called the model with it, and the push key, yet no output, event or answer
+    // shows a secret.
     assert!(
         magpie
             .requests()
@@ -857,11 +943,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         .chain(events)
         .chain(answers.iter().map(Answer::text));
     for text in searched {
-        for secret in [TOKEN, KEY] {
+        for secret in [TOKEN, KEY, PUSH_KEY] {
             // A fixed message, so a failure does not print the secret it found.
             assert!(
                 !text.contains(secret),
-                "the token or the model key is in the core's output, an event or an answer"
+                "the token, the model key or the push key is in the core's output, an event or an answer"
             );
         }
     }

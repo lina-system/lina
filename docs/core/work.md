@@ -16,6 +16,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.retros` | what worked and what failed, written when a goal is done |
 | `work.schedules` | one scheduled prompt of an agent: cron, time zone, state `on` or `off` and the next time it is due |
 | `work.fires` | one time a schedule fired, and the turn it started |
+| `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
 
 Rows change only through the functions of `crates/lina-core/src/work.rs`. Each takes the caller's transaction, so a
 caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
