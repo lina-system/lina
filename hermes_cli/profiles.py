@@ -1609,7 +1609,7 @@ def _maybe_register_gateway_service(profile_name: str) -> None:
     try:
         mgr.register_profile_gateway(profile_name, start_now=False)
     except ValueError:
-        pass  # already registered (e.g. the container-boot reconciler brought up a stale slot)
+        pass  # already registered (a stale slot)
     except Exception as exc:
         print(f"⚠ Could not register s6 gateway service: {exc}")
 

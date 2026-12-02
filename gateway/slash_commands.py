@@ -264,25 +264,11 @@ class GatewaySlashCommandsMixin(
             self._evict_cached_agent(session_key)
         return _set_approval
 
-    async def _deliver_approval_confirmation(self, event: MessageEvent, confirmation_text: str, verb: str):
-        """Return *confirmation_text* for normal delivery, or push it on native-streaming adapters
-        (WeCom msgtype:"stream"), which need it sent directly with control-lane metadata (reliable
-        proactive send, not the finalized reply stream). ``is not True``: mocks auto-create attrs."""
+    def _resume_typing_after_approval(self, event: MessageEvent) -> None:
         source = event.source
         adapter = self._delivery_adapter_for(source)  # the receiving bot, not the default profile's
         if adapter:
             adapter.resume_typing_for_chat(source.chat_id)  # agent is about to continue
-        if getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False) is not True:
-            return confirmation_text
-        if adapter:
-            try:
-                await adapter.send(
-                    source.chat_id, confirmation_text, reply_to=event.message_id,
-                    metadata={"is_approval_prompt": True, "force_proactive_send": True})
-            except Exception as exc:
-                logger.warning("Failed to send /%s confirmation to %s: %s", verb, source.chat_id,
-                               exc, exc_info=True)
-        return None
 
     def _typed_command_prefix_for(self, platform) -> str:
         """The prefix users can always type to reach Hermes commands (adapter ``typed_command_prefix``,
@@ -1188,7 +1174,8 @@ class GatewaySlashCommandsMixin(
             return t("gateway.approve.no_pending")
         confirmation_text = t(f"gateway.approve.{choice}_{'plural' if count > 1 else 'singular'}", count=count)
         logger.info("User approved %d dangerous command(s) via /approve (%s)", count, choice)
-        return await self._deliver_approval_confirmation(event, confirmation_text, "approve")
+        self._resume_typing_after_approval(event)
+        return confirmation_text
 
     async def _handle_deny_command(self, event: MessageEvent) -> str:
         """Handle /deny — reject pending dangerous command(s) with a definitive BLOCKED result, as in
@@ -1215,7 +1202,8 @@ class GatewaySlashCommandsMixin(
                     " (with reason)" if reason else "")
         key = "gateway.deny.denied" + ("_reason" if reason else "") + ("_plural" if count > 1 else "_singular")
         confirmation_text = t(key, count=count, reason=reason)
-        return await self._deliver_approval_confirmation(event, confirmation_text, "deny")
+        self._resume_typing_after_approval(event)
+        return confirmation_text
 
     async def _handle_curator_command(self, event: MessageEvent) -> str:
         """Handle /curator — the ``hermes curator`` handler set (status by default), as main's CLI ran

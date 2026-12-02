@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 
 from agent.memory_context import sanitize_context
 from agent.message_content import flatten_message_text
-from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -153,10 +153,6 @@ class StreamDeliveryMixin:
         as-is, so a truncated prefix must fall through to a full-text resend (#88954)."""
         visible, streamed = self._interim_visible_and_streamed(content)
         return bool(visible) and visible == streamed
-
-    def _visible_commentary(self, text: str) -> str:
-        """Think-stripped, redacted commentary text ("" when nothing visible remains)."""
-        return visible_commentary(text, strip_thinking=self._strip_think_blocks)
 
     def _interim_assistant_visible_text(self, assistant_msg: dict[str, Any]) -> str:
         """Assistant text eligible for interim delivery: top-level content (may be a parts list)."""

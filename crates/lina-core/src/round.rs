@@ -11,10 +11,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::ask::{Question, Questions};
 use crate::frames::{Frame, ToolCall};
 use crate::model::Call;
-use crate::store::{Store, StoreError, Transaction};
+use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
-use crate::turn::{Reply, Turn, insert_reply, send, stored, uid};
+use crate::turn::{Reply, Services, Turn, insert_reply, send, stored, uid};
 
 const STAGE: &str =
     "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state)
@@ -80,8 +80,7 @@ impl Round {
     /// those that may have had an effect, for a stop that drops the round there.
     pub async fn take(
         &mut self,
-        store: &Store,
-        questions: &Questions,
+        services: &Services,
         turn: &Turn,
         reply: &mut Reply,
         frames: &UnboundedSender<Frame>,
@@ -125,7 +124,8 @@ impl Round {
 
         let reply = &*reply;
         let conversation = turn.conversation.to_string();
-        let earlier = store
+        let earlier = services
+            .store
             .scoped(&turn.agent, async |transaction| {
                 insert_reply(transaction, turn, reply).await?;
                 let mut earlier = Vec::with_capacity(reply.calls.len());
@@ -162,7 +162,9 @@ impl Round {
         }
 
         // Asked while `open` is empty: nothing runs while a question waits, so a stop there stores no outcome_unknown row.
-        let mut replies = self.ask(questions, turn, frames, &mut calls).await;
+        let mut replies = self
+            .ask(&services.questions, turn, frames, &mut calls)
+            .await;
         let runs: Vec<usize> = (0..calls.len())
             .filter(|index| calls[*index].2.is_none())
             .collect();
@@ -220,7 +222,8 @@ impl Round {
             texts.push((call.name.as_str(), text));
         }
         let texts = self.tools.fit(texts);
-        store
+        services
+            .store
             .scoped(&turn.agent, async |transaction| {
                 for ((call, text), staged) in reply.calls.iter().zip(&texts).zip(&staged) {
                     transaction
