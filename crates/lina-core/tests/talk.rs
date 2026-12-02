@@ -44,6 +44,8 @@ mod refine;
 mod round;
 #[path = "talk/search_files.rs"]
 mod search_files;
+#[path = "talk/skills.rs"]
+mod skills;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]
