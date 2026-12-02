@@ -38,6 +38,8 @@ mod queue;
 mod read_file;
 #[path = "talk/references.rs"]
 mod references;
+#[path = "talk/refine.rs"]
+mod refine;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/search_files.rs"]
