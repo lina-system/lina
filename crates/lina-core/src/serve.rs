@@ -1,5 +1,5 @@
-//! The app's talk route and events socket: the token, the handlers, the turns that wait in each conversation, and
-//! the errors in the contract's `Error` shape.
+//! The app's talk route, its report read and its events socket: the token, the handlers, the turns that wait in each
+//! conversation, and the errors in the contract's `Error` shape.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -32,6 +32,7 @@ use uuid::Uuid;
 use crate::events;
 use crate::frames::{Envelope, Frame};
 use crate::model::Magpie;
+use crate::point::{self, Report};
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Admission, History, Turn};
 
@@ -64,6 +65,7 @@ enum Refusal {
     Empty,
     TooLong,
     UnknownAgent(AgentId),
+    UnknownReport(String),
     Store,
 }
 
@@ -97,6 +99,11 @@ impl IntoResponse for Refusal {
                 "unknown_agent",
                 format!("no agent {}", agent.as_str()),
             ),
+            Self::UnknownReport(id) => (
+                StatusCode::NOT_FOUND,
+                "unknown_report",
+                format!("no report {id}"),
+            ),
             Self::Store => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "store_error",
@@ -124,6 +131,7 @@ pub async fn serve(
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
+        .route("/api/lina/reports/{id}", get(report))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&app),
@@ -277,6 +285,19 @@ async fn history(
     {
         Some(history) => Ok(Json(history)),
         None => Err(Refusal::UnknownAgent(agent)),
+    }
+}
+
+async fn report(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Report>, Refusal> {
+    match point::report(&app.store, &id)
+        .await
+        .map_err(Refusal::store)?
+    {
+        Some(report) => Ok(Json(report)),
+        None => Err(Refusal::UnknownReport(id)),
     }
 }
 

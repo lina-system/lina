@@ -153,8 +153,9 @@ the command connects with the store owner's connection string in `LINA_STORE_OWN
 ## Agents, conversations and turns (`lina-core`)
 
 `crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`,
-`0038_agent_workdir.sql` and `0040_core_tool_calls.sql` add what the core stores. No Python code reads or writes
-these columns and tables, except that two Python paths read `memory.messages.turn_id` to leave the rows of a core turn alone (below).
+`0038_agent_workdir.sql`, `0040_core_tool_calls.sql` and `0041_pointing_messages.sql` add what the core stores. No
+Python code reads or writes these columns and tables, except that two Python paths read `memory.messages.turn_id` to
+leave the rows of a core turn alone (below).
 
 | Table | What it holds |
 | --- | --- |
@@ -185,7 +186,8 @@ on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
 ### Serving the app's talk route
 
 `lina-core serve --listen <addr>` serves `POST` and `GET /api/lina/agents/{agent}/talk` of
-[`docs/api/talk-client.yaml`](api/talk-client.yaml) and the events socket below, nothing else. It reads
+[`docs/api/talk-client.yaml`](api/talk-client.yaml), `GET /api/lina/reports/{id}` of
+[`docs/api/work-client.yaml`](api/work-client.yaml) and the events socket below, nothing else. It reads
 `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL` (default
 `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live (default `~/.lina`); a missing
 or empty one of the first three stops it with a message that names the variable. Every request to the talk paths
@@ -206,7 +208,8 @@ last `seq`, and the stream goes on from there. After that a socket gets a batch 
 most every 300 ms, and an empty batch at its cursor after 3 s with nothing to send.
 
 The core appends one event to `memory.events` (migration `0037_core_events.sql`) in the transaction that ends a turn
-as `complete` or `failed`: `{source: "talk", kind: "message", id: <agent>}`. It serves talk changes only. The table
+as `complete` or `failed`, and in the one that writes a pointing message: `{source: "talk", kind: "message", id:
+<agent>}`. A report adds `{source: "reports", kind: "created", id: <the report>}` (below). The table
 has no `agent_id`, because the owner's app reads every agent's changes; `lina_app` can read and add rows but not
 change or remove them.
 
@@ -270,7 +273,8 @@ when the turn fails, so the next request carries it. A reply splits into message
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
 
-Each request offers the core's own tools; today that is `read_file`. A reply that ends with tool calls is a round. A
+Each request offers the core's own tools: `read_file` and `report` (title, summary, body, line; below). A reply that
+ends with tool calls is a round. A
 reply whose arguments are not all JSON (empty arguments count as `{}`) is neither stored nor run, and the model is asked
 again; the third such reply in a row is stored with `{}` in place of each invalid call's arguments, and each call gets
 an error result without running. Of identical calls, same name and same arguments in any key order, the first is kept.
@@ -292,6 +296,20 @@ assistant rows with text of complete turns, never a tool row.
 with the reason and without reading, an environment file such as `.env`, a credential store under `LINA_HOME`
 (and under each of its profiles), and a device file. What it does read has secrets masked before the model sees it.
 A private key block is masked on every line it touches, whichever part of it a page holds.
+
+### Messages that point
+
+A message can point at one item of the work view or one report: `memory.messages.native` holds `ref` as `{kind:
+item|report, id}`. A pointing message has no `turn_id`, so no model request includes it, and the history shows it
+after the reply last stored when it was written. A card is an assistant row with empty content and a `ref` to an
+item; the unique index `messages_one_card` (migration `0041_pointing_messages.sql`) allows one for each item in a
+conversation.
+
+Two functions of `crates/lina-core/src/point.rs` write them. `card(conversation, item)` inserts the card once.
+`report_save`, which the `report` tool calls, writes in one transaction the `reports.report` row, its
+`reports.report_version` row, the pointing message, one `reports` event of kind `created` and one `talk` event. The
+report rows carry the agent policy, so the core asks the function `reports.author` (same migration) who wrote a
+report and reads it with that agent's rights; that is how it serves `GET /api/lina/reports/{id}`.
 
 ### One core for each store
 
@@ -1091,8 +1109,8 @@ cluster or the container is removed when the test process ends.
 
 Migration `0025_report.sql` adds schema `reports` (lina#263): a long report an agent sends as one chat line and a
 link, instead of a long message. `hermes_state_reports.py` reads and writes it; the `report` tool
-(`tools/report_tool.py`) is the agents' one writer, and `hermes_cli/web_routers/lina_reports.py` serves it to the
-client API (`docs/api/work-client.yaml` "Reports").
+(`tools/report_tool.py`) is the gateway agents' writer, the core has its own ([above](#messages-that-point)), and
+`hermes_cli/web_routers/lina_reports.py` serves it to the client API (`docs/api/work-client.yaml` "Reports").
 
 | Table | One row per | Columns |
 | --- | --- | --- |
