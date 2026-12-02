@@ -212,10 +212,7 @@ impl Round {
         let texts = self.tools.fit(texts);
         store
             .scoped(&turn.agent, async |transaction| {
-                // Every row before any call is done: a stopped turn drops this transaction where it waits, and the
-                // stop's own transaction updates the same tool_calls rows, so the round holds no lock on them while it
-                // can still wait on an insert.
-                for (call, text) in reply.calls.iter().zip(&texts) {
+                for ((call, text), staged) in reply.calls.iter().zip(&texts).zip(&staged) {
                     transaction
                         .execute(
                             TOOL_MESSAGE,
@@ -230,8 +227,6 @@ impl Round {
                             ],
                         )
                         .await?;
-                }
-                for (call, staged) in reply.calls.iter().zip(&staged) {
                     if *staged {
                         transaction
                             .execute(DONE, &[&turn.conversation, &call.id])
