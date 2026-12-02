@@ -1,5 +1,5 @@
-//! The app's talk route and events socket: the token, the handlers, the turns that wait in each conversation, and
-//! the errors in the contract's `Error` shape.
+//! The app's talk route and events socket: the token, the one-time ticket, the handlers, the turns that wait in each
+//! conversation, and the errors in the contract's `Error` shape.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -7,7 +7,7 @@ use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
@@ -57,6 +57,56 @@ struct App {
     waiting: Mutex<Queues>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
+    /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
+    tickets: Tickets,
+}
+
+/// 32 random bytes, hex-encoded, each kept with the instant it stops working.
+struct Tickets {
+    life: Duration,
+    open: Mutex<HashMap<String, Instant>>,
+}
+
+#[derive(Serialize)]
+struct IssuedTicket {
+    ticket: String,
+    expires_in: u64,
+}
+
+impl Tickets {
+    fn new(life: Duration) -> Self {
+        Self {
+            life,
+            open: Mutex::default(),
+        }
+    }
+
+    async fn issue(&self) -> IssuedTicket {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("the system random source");
+        let mut ticket = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            ticket.push_str(&format!("{byte:02x}"));
+        }
+        self.open
+            .lock()
+            .await
+            .insert(ticket.clone(), Instant::now() + self.life);
+        IssuedTicket {
+            ticket,
+            expires_in: self.life.as_secs(),
+        }
+    }
+
+    async fn redeem(&self, ticket: Option<&str>) -> bool {
+        let Some(ticket) = ticket else {
+            return false;
+        };
+        matches!(
+            self.open.lock().await.remove(ticket),
+            Some(end) if Instant::now() < end
+        )
+    }
 }
 
 /// A turn that waits, with the channel of its response's frames.
@@ -119,6 +169,7 @@ pub async fn serve(
     model: Magpie,
     token: String,
     home: PathBuf,
+    ticket_life: Duration,
 ) -> io::Result<()> {
     let app = Arc::new(App {
         store,
@@ -126,9 +177,11 @@ pub async fn serve(
         token,
         waiting: Mutex::default(),
         home,
+        tickets: Tickets::new(ticket_life),
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
+        .route("/api/lina/events/ticket", post(issue_ticket))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&app),
@@ -172,21 +225,24 @@ async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next
     }
 }
 
-/// A browser cannot set a header on a WebSocket, so the socket also takes the token as `?token=`. It runs before the
-/// upgrade, so a request without the token is answered 401 whether or not it asks for one.
+/// A browser cannot set a header on a WebSocket, so the socket also takes a one-time ticket as `?ticket=`. The token
+/// in the address is not a credential. This runs before the upgrade, so a request with neither the header nor a live
+/// ticket is answered 401.
 async fn require_socket_token(
     State(app): State<Arc<App>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let token = query(request.uri(), "token");
-    if holds_token(&app, header_token(&request))
-        || holds_token(&app, token.as_deref().map(str::as_bytes))
-    {
+    let ticket = query(request.uri(), "ticket");
+    if holds_token(&app, header_token(&request)) || app.tickets.redeem(ticket.as_deref()).await {
         next.run(request).await
     } else {
         Refusal::Unauthorized.into_response()
     }
+}
+
+async fn issue_ticket(State(app): State<Arc<App>>) -> Json<IssuedTicket> {
+    Json(app.tickets.issue().await)
 }
 
 async fn talk(

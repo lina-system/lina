@@ -191,8 +191,9 @@ on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
 
 ### Serving the app's talk route
 
-`lina-core serve --listen <addr>` serves `POST` and `GET /api/lina/agents/{agent}/talk` of
-[`docs/api/talk-client.yaml`](api/talk-client.yaml) and the events socket below, nothing else. It reads
+`lina-core serve --listen <addr> [--ticket-life <seconds>]` serves `POST` and `GET
+/api/lina/agents/{agent}/talk` of [`docs/api/talk-client.yaml`](api/talk-client.yaml), `POST /api/lina/events/ticket`
+and the events socket below, nothing else. It reads
 `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL` (default
 `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live (default `~/.lina`); a missing
 or empty one of the first three stops it with a message that names the variable. Every request to the talk paths
@@ -202,9 +203,11 @@ of a talk request runs in `Store::scoped` for the agent in the path, so a turn s
 ### The events socket
 
 `GET /api/lina/events` is the WebSocket of `ChangeMessage` in [`docs/api/board-client.yaml`](api/board-client.yaml).
-It takes the token in `X-Hermes-Session-Token` or as `?token=`, because a browser cannot set a header on a
-WebSocket; without it the request is answered `401 unauthorized` before the upgrade. The talk paths do not take
-`?token=`.
+It takes the token in `X-Hermes-Session-Token`, or a one-time ticket as `?ticket=`. A browser cannot set a header
+on a WebSocket, so it calls `POST /api/lina/events/ticket` with the token and gets `{ticket, expires_in}`. The
+ticket is 32 random bytes. It works once and lasts 30 seconds, or the number of seconds `--ticket-life` names. A used,
+expired or unknown ticket, a missing credential, or `?token=` is answered `401 unauthorized` before the upgrade.
+The talk paths do not take `?ticket=` or `?token=`.
 
 The cursor is the `seq` of the last event the socket was sent, in decimal. With no `since`, the first message is a
 batch at the last `seq` with no events. With a `since` the core can read, it is the events after it, in order. Any
