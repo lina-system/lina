@@ -10,6 +10,7 @@ import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, li
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, RunningScreen, StatusScreen, TodayScreen } from "./screens/lists";
+import { PinnedBar } from "./screens/pinned-bar";
 import { AgentCard, AgentTalk, TalkHead, TalkNameLine, TalkPreview, talkRowName } from "./screens/talk";
 import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
@@ -155,6 +156,7 @@ function Screen({ route }: { route: Route }) {
           {/* Pinned under the bar while the conversation scrolls, so the strip is never out of reach (lina-app#206). */}
           <div class="talk-strip">
             <AgentCard agent={route.id} folded />
+            <PinnedBar agent={route.id} />
           </div>
         </AgentTalk>
       );

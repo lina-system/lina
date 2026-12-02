@@ -13,6 +13,7 @@ import { ItemCard } from "../ui/card";
 import { AgentMark, agentName, Box, Disclosure, ErrorLine, Link, ListSection, useApp } from "../ui/parts";
 import { SEP, STATE_WORD, W } from "../words";
 import { GoalLine, goalProgress } from "./lists";
+import { PinnedBar } from "./pinned-bar";
 
 /**
  * One agent message of a turn. `message.started` opens it under `id`. The relay sends no `message.started`, so its
@@ -1002,7 +1003,7 @@ export function TalkHead({ agent }: { agent: string }) {
  * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295).
  */
 export function AgentTalk({ agent, card, children }: { agent: string; card?: string; children?: ComponentChildren }) {
-  const { model, store } = useApp();
+  const { model, store, wide } = useApp();
   /** The core's history as last read; null until the first read lands. This page's own turns are drawn after it (`withTurns`). */
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
   const [historyError, setHistoryError] = useState(false);
@@ -1231,6 +1232,7 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
       {children}
       <div class="agent-talk-turns">
+        {wide ? <PinnedBar agent={agent} /> : null}
         {lines === null ? (
           <p class="empty" data-testid="talk-loading">
             {W.loading}
