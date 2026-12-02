@@ -73,7 +73,7 @@ What it reuses (no second store of message text):
 
 - **Kanban comments** are the message record for card places: a comment already has an author, a body, an id, a
   `commented` event with the writing run's id (`hermes_cli/kanban_db.py:1515-1564`) and a source stamp
-  (`plugins/kanban/dashboard/work_api.py:451-452`).
+  (`hermes_cli/web_routers/kanban_work.py:839-840`).
 - **Record comments** (`hermes_cli/work/cmd_comments.py:40-56`) are the message record for goal and to-do places: `cid`,
   `by`, `via`, `kind: answer`, and replies linked to the comment they answer.
 - **Conversation events** (the session transcript rows) are the record for agent chat; the gateway's queue
@@ -120,8 +120,8 @@ note on an open place) is stored and read at the next wake for another reason.
 (`hermes_cli/worker/hub.py:553-570`), a record decision (`decide_cid`, `hermes_cli/work/cmd_comments.py:66-71`). An answer
 carries `reply_to` that id. The core closes that question only, and unblocks the card only when its block is that
 question and no other question on the card is open. Today both card paths release everything: any comment by someone
-other than the assignee clears every pending question (`plugins/kanban/dashboard/work_api.py:266-276`), and an answer
-unblocks any `needs_input` block whatever it answered (`plugins/kanban/dashboard/work_api.py:453-454`). An answer with no
+other than the assignee clears every pending question (`hermes_cli/web_routers/kanban_work.py:425-435`), and an answer
+unblocks any `needs_input` block whatever it answered (`hermes_cli/web_routers/kanban_work.py:841-842`). An answer with no
 `reply_to` on a card with two open questions is not guessed: the app asks which one, the same rule as lina#299.
 
 **An inbox decision is a message to the waiting session.** The inbox lists questions; answering one posts a message with

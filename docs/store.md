@@ -152,9 +152,9 @@ the command connects with the store owner's connection string in `LINA_STORE_OWN
 
 ## Agents, conversations and turns (`lina-core`)
 
-`crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql`, `0035_agent_roster.sql` and
-`0038_agent_workdir.sql` add what the core stores. No Python code reads or writes these columns and tables, except
-that two Python paths read `memory.messages.turn_id` to leave the rows of a core turn alone (below).
+`crates/lina-core` is the Rust core. Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`,
+`0038_agent_workdir.sql` and `0040_core_tool_calls.sql` add what the core stores. No Python code reads or writes
+these columns and tables, except that two Python paths read `memory.messages.turn_id` to leave the rows of a core turn alone (below).
 
 | Table | What it holds |
 | --- | --- |
@@ -162,6 +162,7 @@ that two Python paths read `memory.messages.turn_id` to leave the rows of a core
 | `memory.conversations` | one conversation of an agent, with the system prompt it was created with; `kind` is `app` (the owner's conversation with the agent), `goal` (the conversation of one goal) or `part` (an agent's conversation in a goal it does not own). The partial unique index `conversations_one_app` allows one `app` conversation for each agent |
 | `memory.turns` | one turn of a conversation and its state: `queued`, `running`, `complete`, `failed` or `interrupted`. A unique index allows one `running` turn for each conversation |
 | `memory.messages.turn_id` | the turn that a message written by the core belongs to; NULL on every other row |
+| `memory.tool_calls` | one tool call of a round, by conversation and call id, with its turn and state: `staged`, `done` or `unknown`. Its result is the call's tool row in `memory.messages` |
 
 `lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]
 [--display-name <text>] [--specialty <text>] [--workdir <absolute path>]` writes or updates one agent row with the
@@ -178,13 +179,22 @@ lina-core agent set alpha --model <model> --display-name Alpha --specialty "rese
 Adding an agent is adding its row: a running core serves it on the next request, with no restart and no code
 change.
 
+`lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>] [--state on|off]` creates
+or changes the agent's schedule `name` in the agent's app conversation, made when the agent has none. It connects
+with `LINA_STORE_DSN` (the `lina_app` role), because the work module is the only writer of `work.schedules`. A flag
+that is not given keeps the stored value. A new schedule needs `--cron` (five fields), `--zone` (an IANA name) and
+`--prompt`, and is `on` unless `--state off` is given. Every set computes the next due time from now, so a resumed
+schedule does not fire for the slots it was off.
+
 Rust code reaches an agent's rows only through `Store::scoped` (`crates/lina-core/src/store.rs`): one transaction
 on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
 
 ### Serving the app's talk route
 
-`lina-core serve --listen <addr>` serves `POST` and `GET /api/lina/agents/{agent}/talk` of
-[`docs/api/talk-client.yaml`](api/talk-client.yaml) and the events socket below, nothing else. It reads
+`lina-core serve --listen <addr> [--ticket-life <seconds>]` serves `POST` and `GET
+/api/lina/agents/{agent}/talk` and `POST /api/lina/agents/{agent}/talk/stop` of
+[`docs/api/talk-client.yaml`](api/talk-client.yaml), `POST /api/lina/events/ticket` and the events socket below,
+nothing else. It reads
 `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL` (default
 `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live (default `~/.lina`); a missing
 or empty one of the first three stops it with a message that names the variable. Every request to the talk paths
@@ -194,9 +204,11 @@ of a talk request runs in `Store::scoped` for the agent in the path, so a turn s
 ### The events socket
 
 `GET /api/lina/events` is the WebSocket of `ChangeMessage` in [`docs/api/board-client.yaml`](api/board-client.yaml).
-It takes the token in `X-Hermes-Session-Token` or as `?token=`, because a browser cannot set a header on a
-WebSocket; without it the request is answered `401 unauthorized` before the upgrade. The talk paths do not take
-`?token=`.
+It takes the token in `X-Hermes-Session-Token`, or a one-time ticket as `?ticket=`. A browser cannot set a header
+on a WebSocket, so it calls `POST /api/lina/events/ticket` with the token and gets `{ticket, expires_in}`. The
+ticket is 32 random bytes. It works once and lasts 30 seconds, or the number of seconds `--ticket-life` names. A used,
+expired or unknown ticket, a missing credential, or `?token=` is answered `401 unauthorized` before the upgrade.
+The talk paths do not take `?ticket=` or `?token=`.
 
 The cursor is the `seq` of the last event the socket was sent, in decimal. With no `since`, the first message is a
 batch at the last `seq` with no events. With a `since` the core can read, it is the events after it, in order. Any
@@ -205,7 +217,7 @@ last `seq`, and the stream goes on from there. After that a socket gets a batch 
 most every 300 ms, and an empty batch at its cursor after 3 s with nothing to send.
 
 The core appends one event to `memory.events` (migration `0037_core_events.sql`) in the transaction that ends a turn
-as `complete` or `failed`: `{source: "talk", kind: "message", id: <agent>}`. It serves talk changes only. The table
+as `complete` or `failed`, or as `interrupted` by a stop: `{source: "talk", kind: "message", id: <agent>}`. It serves talk changes only. The table
 has no `agent_id`, because the owner's app reads every agent's changes; `lina_app` can read and add rows but not
 change or remove them.
 
@@ -232,12 +244,21 @@ Rows change only through the functions of `crates/lina-core/src/work.rs`. Each t
 caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
 then leaves one state for another with one guarded `UPDATE` (or a guarded `INSERT`); from the wrong state it changes
 no row and returns false or None. For each row it inserts or moves it appends one event to `memory.events` in the
-same transaction: `{source: "work", kind: goal|task|run|wait|machine, id: <the row's uuid>}`. A change to a goal or
-to one of its tasks, runs or waits also sets the goal's `changed_at` and resets `wake_tries` to 0. The store holds
-only the sha256 of a machine's join code and token.
+same transaction: `{source: "work", kind: goal|task|run|wait|machine|schedule, id: <the row's uuid>}`; a fire's
+event has its schedule's id. A change to a goal or to one of its tasks, runs or waits also sets the goal's
+`changed_at` and resets `wake_tries` to 0. The store holds only the sha256 of a machine's join code and token.
 
 The work functions run in `Store::shared`: one transaction on a `lina_app` connection with no `lina.agent_id` set.
 It commits and rolls back as `Store::scoped` does; every table with the agent policy shows no row in it.
+
+`lina-core serve` runs the scheduler's tick every 10 seconds, the first at start. Each schedule that is `on` and due
+fires in one transaction of its keeper: the guarded move of `next_due` to the first slot after now, the fire row of
+the latest due slot with the earlier due slots counted in `missed`, and the queued turn in the schedule's
+conversation. So downtime is caught up with one fire. Of two ticks that race, one fires; the primary key of
+`work.fires` also refuses a second fire of a slot. The turn's first message is `[LINA schedule]`, the time in the
+agent's zone, a blank line and the prompt, with speaker `gateway`; the turn then runs in the conversation's queue as
+a talk turn does. A fire whose turn a restart cut off is not run again: the turn ends `interrupted`, and the schedule
+stays `on` and fires at its next slot.
 
 Three views read the record; `lina_app` can select from each:
 
@@ -253,30 +274,67 @@ Three views read the record; `lina_app` can select from each:
   dropped task).
 
 `lina_app` can read, add and change these rows but not delete them. The older singular tables (`work.goal`,
-`work.run`, ...) are untouched; they go with the Python work module. `work.schedules`, `work.fires`,
-`work.artifacts`, `work.corrections` and `work.parts` have no writer yet.
+`work.run`, ...) are untouched; they go with the Python work module. `work.artifacts`, `work.corrections` and
+`work.parts` have no writer yet.
+
+Migration `0042_work_items.sql` adds the item read of the work view (lina#1365, design on lina#1099). Goals, tasks
+and waits gain `line`, the one sentence an agent writes for an item's state; goals and waits gain a `due` date; waits
+gain `options`, the answers they offer, and the check `waits_recommend_is_an_option` refuses a `recommend` outside a
+non-empty `options`. Nothing writes `line` or `options` yet. Two views serve `lina-core serve`'s reads:
+
+- `work.items` gives one row for each goal, task and wait: its kind, title, state, detail, `since`, line, owner,
+  doer, `on_person` (an open wait), its goal, task and conversation, and `due`. A goal's state is its
+  `work.goal_stand` reading; a planned task is `waiting` while an open wait names it, with one `detail` line for
+  each such wait, `running` once it had a run and `not_started` before; a wait is `waiting` or `done`.
+  `GET /api/lina/work/items` filters and orders it.
+- `work.agents` gives the id, name (the display name, else the id), specialty and reviewer flag of each agent with a
+  model that is not deleted. `memory.agents` forces row-level security, so this view runs with the rights of the
+  role that ran migrate, as `memory.recover_turns()` does, and shows those four facts only.
 
 ### How a turn is stored
 
 The system prompt is assembled when the conversation is created and never changes after: the base text
 (`crates/lina-core/src/base.md`), then the agent's name, its field and its persona. Each request to magpie is that
 prompt plus the stored messages of the conversation up to the turn's own, in order: every owner's message, every row
-of a complete turn, and every row of the turn that is running. The message of a turn that waits behind it is not in
+of a complete or interrupted turn, and every row of the turn that is running. A call with no stored result is left
+out of the request, and so is a row that then holds neither text nor a call. The message of a turn that waits behind it is not in
 the request. A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn
-before it has ended, and ends `complete` or `failed`. A message that arrives while a turn runs is answered
+before it has ended, and ends `complete`, `failed` or `interrupted`. A message that arrives while a turn runs is answered
 `talk.started` at once, and its turn runs next. The owner's message is written when the turn is queued and stays
 when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn.
 
-Each request offers the core's own tools; today that is `read_file`. A reply that ends with tool calls is a round.
-One transaction stores its messages as assistant rows, with the calls in the last one's `tool_calls` (an empty row
-carries them when the reply said nothing); this call row is stored before any tool runs. Each call then runs in
-order, and one transaction stores every result as a row with role `tool`, its `tool_call_id`, `tool_name` and the
-result's JSON as content. The next request is read from the store again, so it carries both. The final answer, a
-reply with no calls, completes the turn as above, and the turn's usage is that of its last call. A turn that fails
-or is interrupted mid-round keeps its rows, but no later request carries them; the history shows the owner's
-messages and the assistant rows with text of complete turns, never a tool row.
+Each request offers the core's own tools; today that is `read_file`. A reply that ends with tool calls is a round. A
+reply whose arguments are not all JSON (empty arguments count as `{}`) is neither stored nor run, and the model is asked
+again; the third such reply in a row is stored with `{}` in place of each invalid call's arguments, and each call gets
+an error result without running. Of identical calls, same name and same arguments in any key order, the first is kept.
+One transaction then stores the reply's messages as assistant rows, with the kept calls in the last one's `tool_calls`
+(an empty row carries them when the reply said nothing), and stages each call in `memory.tool_calls`; this happens
+before any tool runs. A call id the conversation already has is not run again: one that is `done` gets its stored
+result, any other gets an `outcome_unknown` error. The other calls run, together unless one writes a path another
+touches, and one transaction stores every result as a row with role `tool`, its `tool_call_id`, `tool_name` and the
+result's JSON as content, in the order of the reply, and sets each staged call `done`. The next request is read from the
+store again, so it carries both. A result over its tool's budget, or the largest results of a round over 200,000
+characters, are saved under `LINA_HOME/tool-results` and the model reads a preview with the saved path. When the same
+call, same tool and arguments, fails or gives the same result five times in a row, the turn ends with a plain reply that
+says so, stored and streamed as its final answer. The final answer, a reply with no calls, completes the turn as above,
+and the turn's usage is that of its last call. A turn that fails mid-round keeps its rows, but no
+later request carries them, and its staged calls become `unknown`; the history shows the owner's messages and the
+assistant rows with text of complete and interrupted turns, never a tool row.
+
+`POST /api/lina/agents/{agent}/talk/stop` ends the agent's running turn, and every turn that waits behind it, as
+`interrupted`; it answers 204 at once, whether or not a turn was running. The handler takes no lock and makes no
+store call: it tells the turns of that agent, and each ends itself. A stopped turn is dropped where it waits, on the
+model's stream, on a running tool or on a store statement, so a tool it was running ends with it. A connection
+whose transaction did not end is closed and never used again, and the statement it left on the server is cancelled,
+so the locks of that transaction go at once. A schedule's turn is a turn of the same conversation and ends the same
+way. One transaction then ends the turn: its staged calls
+become `unknown`, and each of them that may have had an effect gets a tool row with the `outcome_unknown` error, so
+every later request tells the model that the call may have run. A staged call that only reads gets no row and so
+leaves later requests. Rows the turn had already stored stay, and later requests carry them: the owner's message,
+and each finished round with its calls and results. The text of a reply that was still streaming is not stored. The
+turn's stream ends with `run.cancelled`, naming the last message of the turn that is stored, then `done`.
 
 `read_file` resolves a relative path against the agent's `workdir`, never the core's own directory. It refuses,
 with the reason and without reading, an environment file such as `.env`, a credential store under `LINA_HOME`
@@ -288,9 +346,10 @@ A private key block is masked on every line it touches, whichever part of it a p
 At start `lina-core serve` takes the session-level advisory lock `hashtextextended('lina.core', 0)` on a connection
 of its own, outside the pool. If another core holds it, the core exits with `another core holds this store`; when
 that connection ends, the core exits too. A core that holds the lock then calls `memory.recover_turns()` (migration
-`0036_core_recovery.sql`), which ends every turn left `queued` or `running` as `interrupted`: those turns belong to a
-core that died, and their replies died with it. An interrupted turn keeps the owner's message and has no assistant
-row, so the next request carries that message. The function runs with the rights of the role that ran `migrate`,
+`0036_core_recovery.sql`, replaced in `0040_core_tool_calls.sql`), which ends every turn left `queued` or `running` as
+`interrupted` and sets every tool call left `staged` to `unknown`: those belong to a core that died, and their replies
+died with it. An interrupted turn keeps the owner's message and every round it had finished, so the next request
+carries them; a call left without a result is not in it. The function runs with the rights of the role that ran `migrate`,
 which must bypass row-level security to see every agent's turns, as the store's superuser does.
 
 Two Python paths leave these rows alone. `lina store gc` (`collect_unreferenced`) never collects a row that has a

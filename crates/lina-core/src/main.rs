@@ -1,5 +1,6 @@
 mod agent;
 mod migrate;
+mod schedule_set;
 
 use std::error::Error as _;
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use std::{env, iter};
 
 use lina_core::model::Magpie;
+use lina_core::schedule::ScheduleError;
 use lina_core::store::{CoreLock, Store, StoreError};
 use tokio::net::TcpListener;
 use tokio_postgres::{Client, Config, NoTls};
@@ -16,10 +18,13 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>]
-       lina-core serve --listen <addr>";
+       lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
+                                             [--state on|off]
+       lina-core serve --listen <addr> [--ticket-life <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
+const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -39,6 +44,8 @@ enum Error {
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Schedule(#[from] ScheduleError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -62,7 +69,28 @@ fn required(name: &'static str) -> Result<String, Error> {
         .ok_or(Error::Unset(name))
 }
 
-async fn serve(address: &str) -> Result<(), Error> {
+fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<(&'a str, Duration), Error> {
+    let mut address = None;
+    let mut ticket_life = DEFAULT_TICKET_LIFE;
+    for pair in flags.chunks(2) {
+        let &[flag, value] = pair else {
+            return Err(Error::Usage);
+        };
+        match flag {
+            "--listen" => address = Some(value),
+            "--ticket-life" => {
+                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
+                ticket_life = Duration::from_secs(seconds);
+            }
+            _ => return Err(Error::Usage),
+        }
+    }
+    address
+        .map(|address| (address, ticket_life))
+        .ok_or(Error::Usage)
+}
+
+async fn serve(address: &str, ticket_life: Duration) -> Result<(), Error> {
     let dsn = required("LINA_STORE_DSN")?;
     let token = required("LINA_APP_TOKEN")?;
     let key = required("MAGPIE_API_KEY")?;
@@ -79,7 +107,9 @@ async fn serve(address: &str) -> Result<(), Error> {
     let listener = TcpListener::bind(address).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);
     tokio::select! {
-        served = lina_core::serve::serve(listener, store, model, token, home) => Ok(served?),
+        served = lina_core::serve::serve(listener, store, model, token, home, ticket_life) => {
+            Ok(served?)
+        }
         lost = lock.lost() => Err(lost.into()),
     }
 }
@@ -91,7 +121,11 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             let settings = agent::Settings::parse(flags)?;
             agent::set(&mut owner_client().await?, id, &settings).await
         }
-        ["serve", "--listen", address] => serve(address).await,
+        ["schedule", "set", agent, name, flags @ ..] => schedule_set::set(agent, name, flags).await,
+        ["serve", flags @ ..] => {
+            let (address, ticket_life) = serve_flags(flags)?;
+            serve(address, ticket_life).await
+        }
         _ => Err(Error::Usage),
     }
 }

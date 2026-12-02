@@ -1,0 +1,284 @@
+//! One round: a reply that ends with tool calls. Its calls are checked and its identical calls dropped, each call is
+//! staged with its call row before any body starts, the rest run together where they may, and their results are
+//! stored in reply order. A call id the conversation already staged never runs again.
+
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::frames::{Frame, ToolCall};
+use crate::model::Call;
+use crate::store::{Store, StoreError, Transaction};
+use crate::tools::guard::{Guard, canonical};
+use crate::tools::{Progress, Tools};
+use crate::turn::{Reply, Turn, insert_reply, send, stored, uid};
+
+const STAGE: &str =
+    "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state)
+    VALUES ($1, $2, $3, $4, 'staged') ON CONFLICT DO NOTHING";
+
+/// A call staged before: its state, and the result of its first tool row.
+const STAGED: &str = "SELECT state, (SELECT content FROM memory.messages
+            WHERE conversation_id = $3 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id LIMIT 1)
+    FROM memory.tool_calls WHERE conversation_id = $1 AND call_id = $2";
+
+const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                                 role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+    VALUES ($1, 'agent', $2, $3, $3, $4, 'tool', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
+            $6, $7)";
+
+const DONE: &str =
+    "UPDATE memory.tool_calls SET state = 'done' WHERE conversation_id = $1 AND call_id = $2";
+
+/// A turn that fails or is stopped between running its calls and storing their results leaves no result for them.
+pub const UNKNOWN: &str =
+    "UPDATE memory.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'
+    RETURNING call_id";
+
+const OUTCOME_UNKNOWN: &str = r#"{"code":"outcome_unknown","error":"No result was recorded for this call before its turn ended, so it may or may not have run. It is not run again. Check the current state before you call the tool again."}"#;
+
+const SKIPPED: &str = r#"{"error":"Skipped: other tool call in this response had invalid JSON."}"#;
+
+/// The replies in a row with arguments that are not JSON; the last of them is stored with error results, so a model
+/// that keeps sending them still moves on.
+const INVALID: u32 = 3;
+
+/// What became of a reply with calls.
+pub enum Outcome {
+    /// The reply and its results are stored.
+    Stored,
+    /// Nothing was stored; the same request goes again.
+    Dropped,
+    /// The reply and its results are stored, and the turn ends with this reply.
+    Halted(String),
+}
+
+/// The rounds of one turn.
+pub struct Round {
+    pub tools: Tools,
+    guard: Guard,
+    /// Replies in a row whose arguments were not all JSON.
+    invalid: u32,
+}
+
+impl Round {
+    pub fn new(tools: Tools) -> Self {
+        Self {
+            tools,
+            guard: Guard::default(),
+            invalid: 0,
+        }
+    }
+
+    /// Takes a reply that ends with calls. The calls of a reply that is stored are the ones that were kept, with the
+    /// arguments the model reads from then on. While its calls run and until their results are stored, `open` holds
+    /// those that may have had an effect, for a stop that drops the round there.
+    pub async fn take(
+        &mut self,
+        store: &Store,
+        turn: &Turn,
+        reply: &mut Reply,
+        frames: &UnboundedSender<Frame>,
+        open: &mut Vec<Call>,
+    ) -> Result<Outcome, String> {
+        let parsed: Vec<Result<Value, serde_json::Error>> = reply
+            .calls
+            .iter()
+            .map(|call| parse(&call.arguments))
+            .collect();
+        let invalid = parsed.iter().any(Result::is_err);
+        if invalid {
+            self.invalid += 1;
+            if self.invalid < INVALID {
+                return Ok(Outcome::Dropped);
+            }
+        }
+        self.invalid = 0;
+        // Each call with its arguments and, when it does not run, its result.
+        let mut calls: Vec<_> = reply
+            .calls
+            .drain(..)
+            .zip(parsed)
+            .map(|(mut call, parsed)| {
+                if call.arguments.trim().is_empty() || parsed.is_err() {
+                    call.arguments = "{}".to_owned();
+                }
+                let answer = invalid.then(|| match &parsed {
+                    Err(error) => json!({"error": format!(
+                        "Invalid JSON arguments. {error}. For tools with no required parameters, use an empty object: {{}}. Please retry with valid JSON."
+                    )})
+                    .to_string(),
+                    Ok(_) => SKIPPED.to_owned(),
+                });
+                (call, parsed.unwrap_or_else(|_| json!({})), answer)
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        calls.retain(|(call, arguments, _)| seen.insert((call.name.clone(), canonical(arguments))));
+        reply.calls = calls.iter().map(|(call, ..)| call.clone()).collect();
+
+        let reply = &*reply;
+        let conversation = turn.conversation.to_string();
+        let earlier = store
+            .scoped(&turn.agent, async |transaction| {
+                insert_reply(transaction, turn, reply).await?;
+                let mut earlier = Vec::with_capacity(reply.calls.len());
+                for call in &reply.calls {
+                    let staged = transaction
+                        .execute(
+                            STAGE,
+                            &[&turn.conversation, &call.id, &turn.agent.as_str(), &turn.id],
+                        )
+                        .await?;
+                    if staged == 1 {
+                        earlier.push(None);
+                        continue;
+                    }
+                    let row = transaction
+                        .query_one(STAGED, &[&turn.conversation, &call.id, &conversation])
+                        .await?;
+                    earlier.push(Some(
+                        match (row.get::<_, &str>(0), row.get::<_, Option<String>>(1)) {
+                            ("done", Some(result)) => result,
+                            _ => OUTCOME_UNKNOWN.to_owned(),
+                        },
+                    ));
+                }
+                Ok(earlier)
+            })
+            .await
+            .map_err(stored)?;
+        let staged: Vec<bool> = earlier.iter().map(Option::is_none).collect();
+        for ((.., answer), earlier) in calls.iter_mut().zip(earlier) {
+            if earlier.is_some() {
+                *answer = earlier;
+            }
+        }
+
+        let runs: Vec<usize> = (0..calls.len())
+            .filter(|index| calls[*index].2.is_none())
+            .collect();
+        let named: Vec<(&str, &Value)> = runs
+            .iter()
+            .map(|index| (calls[*index].0.name.as_str(), &calls[*index].1))
+            .collect();
+        *open = runs
+            .iter()
+            .map(|index| &calls[*index])
+            .filter(|(call, arguments, _)| self.tools.writes(&call.name, arguments))
+            .map(|(call, ..)| call.clone())
+            .collect();
+        let results = self
+            .tools
+            .run(&named, |index, progress| {
+                let (call, arguments, _) = &calls[runs[index]];
+                let call = ToolCall {
+                    call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    preview: self.tools.preview(&call.name, arguments),
+                };
+                send(
+                    frames,
+                    match progress {
+                        Progress::Started => Frame::ToolStarted(call),
+                        Progress::Ended { failed } => Frame::ToolEnded { call, failed },
+                    },
+                );
+            })
+            .await;
+        // The guard hears every call, the ones the core answered too, so a call id the model repeats or arguments
+        // that are never JSON still end the turn. A stored text that is not JSON is a shortened result.
+        let mut results = results.into_iter();
+        let mut halt = None;
+        let mut texts = Vec::with_capacity(calls.len());
+        for (call, arguments, answer) in &calls {
+            let (result, text) = match answer {
+                Some(text) => (
+                    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone())),
+                    text.clone(),
+                ),
+                None => {
+                    let result = results
+                        .next()
+                        .expect("the registry answers each call it runs");
+                    let text = result.to_string();
+                    (result, text)
+                }
+            };
+            halt = halt.or(self.guard.after(&call.name, arguments, &result));
+            texts.push((call.name.as_str(), text));
+        }
+        let texts = self.tools.fit(texts);
+        store
+            .scoped(&turn.agent, async |transaction| {
+                for ((call, text), staged) in reply.calls.iter().zip(&texts).zip(&staged) {
+                    transaction
+                        .execute(
+                            TOOL_MESSAGE,
+                            &[
+                                &uid(&turn.agent),
+                                &turn.agent.as_str(),
+                                &conversation,
+                                &turn.id,
+                                text,
+                                &call.id,
+                                &call.name,
+                            ],
+                        )
+                        .await?;
+                    if *staged {
+                        transaction
+                            .execute(DONE, &[&turn.conversation, &call.id])
+                            .await?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .map_err(stored)?;
+        open.clear();
+        Ok(halt.map_or(Outcome::Stored, |halt| Outcome::Halted(halt.reply())))
+    }
+}
+
+/// The staged calls of a stopped turn become unknown, and each of `open` among them gets the outcome_unknown row, so
+/// every later request tells the model it may have run. A staged call that only reads gets no row.
+pub async fn interrupted(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+    open: &[Call],
+) -> Result<(), StoreError> {
+    let unknown: Vec<String> = transaction
+        .query(UNKNOWN, &[&turn.id])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let conversation = turn.conversation.to_string();
+    for call in open.iter().filter(|call| unknown.contains(&call.id)) {
+        transaction
+            .execute(
+                TOOL_MESSAGE,
+                &[
+                    &uid(&turn.agent),
+                    &turn.agent.as_str(),
+                    &conversation,
+                    &turn.id,
+                    &OUTCOME_UNKNOWN,
+                    &call.id,
+                    &call.name,
+                ],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Empty arguments are the empty object, which a tool with no required parameter takes.
+fn parse(arguments: &str) -> Result<Value, serde_json::Error> {
+    if arguments.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_str(arguments)
+}
