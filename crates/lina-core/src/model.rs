@@ -1,9 +1,11 @@
 mod magpie;
+mod parts;
 mod stream;
 
 use std::time::Duration;
 
 pub use magpie::Magpie;
+pub use parts::{Image, Part, summary};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -69,10 +71,12 @@ pub enum Message {
         content: String,
         calls: Vec<Call>,
     },
-    /// `call` is the id of the call this result answers.
+    /// `call` is the id of the call this result answers. A model that takes images reads `parts` in place of
+    /// `content`, which is then their summary; a plain text result has none.
     Tool {
         call: String,
         content: String,
+        parts: Vec<Part>,
     },
 }
 

@@ -3,8 +3,9 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{self, Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -64,11 +65,24 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     command
         .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("LINA_HOME", home())
         .env("LINA_STORE_DSN", database.app_dsn())
         .env("LINA_APP_TOKEN", TOKEN)
         .env("MAGPIE_API_KEY", KEY)
         .env("MAGPIE_BASE_URL", magpie.base_url());
     command
+}
+
+/// A fresh LINA_HOME with no MCP server: a home without an mcp.json would get one that reaches the internet.
+fn home() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let home =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("core-home-{}-{next}", process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    home
 }
 
 impl Core {

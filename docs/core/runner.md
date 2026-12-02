@@ -1,8 +1,14 @@
 # The runner protocol
 
 A work machine's runner asks the core for work over [`docs/api/runner.yaml`](../api/runner.yaml), under
-`/api/lina/runner`. Every request carries the machine token as `Authorization: Bearer <token>`, not the app's session
-token. The token of a machine that is removed or never joined is answered `401 unauthorized`.
+`/api/lina/runner`. Every request but the join carries the machine token as `Authorization: Bearer <token>`, not the
+app's session token. The token of a machine that is removed or never joined is answered `401 unauthorized`.
+
+To join a machine, `lina-core machine invite <name> --keeper <agent> --core <url>`, run with `LINA_STORE_DSN`, prints
+the command to run on it: `lina-runner join <url> <code>`. The code is valid for 10 minutes and works once; `POST /join`
+trades it for the machine token and records the machine's room, its slot count. A code that is unknown, used or past
+its time is answered `401 bad_code`. The core keeps only the sha256 of the code and of the token. Each poll records the
+tools the machine names and the time it was seen.
 
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has room and names a tool, it hands out at most one queued run under a new claim. A renewal
@@ -20,3 +26,9 @@ the core was down, so a runner gets a whole lease to poll again.
 coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
 beside the polls. The memo is the first 64 KiB of `work/RESULT.md`. A later run of a task in a folder the machine
 already has first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
+
+`lina-runner join <url> <code> [--room <n>] [--folder <path>]` is the one command on a new machine. It trades the code
+for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by default, and goes on as
+`lina-runner run` on that folder in the foreground. The machine drives 2 runs at once unless `--room` says otherwise.
+A machine whose slots are all taken asks for no run, and a machine whose runner is stopped asks for nothing, so
+neither is offered one. After a restart, `lina-runner run ~/.lina-runner` picks up where it was.

@@ -136,7 +136,7 @@ async fn machine(database: &Database, store: &Store) -> MachineId {
                 Duration::from_secs(60),
             )
             .await?;
-            // A machine's `tools` has no writer yet, so the test writes it.
+            // The machine has not polled, so the test writes the `tools` its poll would report.
             transaction
                 .execute(
                     "UPDATE work.machines SET tools = '{\"codex\": {}, \"claude\": {}}'
