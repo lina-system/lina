@@ -13,46 +13,13 @@ build or a target-native runtime.
 
 | Layer | Owns | Examples |
 |---|---|---|
-| Dependency provider | Tools, locked dependencies, native libraries and build environments | `node-deps.mjs`, PM Python operations, Nix `importNpmLock`/uv2nix, Termux wheelhouse |
-| Product builder | Compilation or application assembly from prepared inputs | `tui.mjs`, `web.mjs`, `desktop.mjs`, `agent.py`, `../generate_icons.py` |
-| Distribution adapter | Product selection, target preparation, package layout, signing and publication | `../bundles/`, `../../Dockerfile`, `../../nix/`, `../termux/` |
+| Dependency provider | Tools, locked dependencies, native libraries and build environments | `node-deps.mjs`, PM Python operations, Nix `importNpmLock`/uv2nix |
+| Product builder | Compilation or application assembly from prepared inputs | `tui.mjs`, `web.mjs`, `agent.py`, `../generate_icons.py` |
+| Distribution adapter | Product selection, target preparation, package layout, signing and publication | `../bundles/`, `../../Dockerfile`, `../../nix/` |
 
 `node-deps.mjs` and `pm.build_environment` prepare dependencies. Unlike the product
 builders, they can access package registries. There is no universal installer,
 all-products dispatcher, or cross-platform Python environment.
-
-## Complete desktop preparation
-
-`../bundles/desktop.py` composes these providers for local and CI packaging:
-
-```sh
-python scripts/bundles/desktop.py --tag vX.Y.Z --variant bundled --prepare-only \
-  --work "$PWD/.build/desktop-job" --cache "$PWD/.cache/desktop-inputs"
-python scripts/bundles/desktop.py --prepared "$PWD/.build/desktop-job/prepared.json"
-```
-
-Start from a clean checkout at that tag (or use `--commit FULL_SHA`). A host
-Python and Git bootstrap preparation; PM selects the pinned tools. Native
-compiler/SDK prerequisites are still platform-specific. Omitting `--prepare-only`
-runs both phases. Defaults use the same `.build/desktop-job` and
-`.cache/desktop-inputs` roots. Do not pre-create the work directory: preparation
-claims it and publishes its job-local path selection only after success.
-
-Preparation covers the exact workspace union, icon Python environment, runtime
-and independent PM dependencies, Electron-native bindings, Electron archive and
-selected packaging utilities. Light omits the runtime and TUI/web union.
-Compilation and packaging consume those inputs, refusing missing/stale inputs
-rather than acquiring replacements. The result is tied to this source revision,
-target and absolute paths; it must not be restored as an authoritative CI cache.
-Stable bundled/Store variants can share it. Product compilation still reruns.
-
-The desktop cache action derives reusable paths from provider declarations and
-saves them after preparation, before compilation/signing. It excludes job-local
-environments and products. Native wheel reuse additionally depends on measured
-compiler/SDK inputs. Signing-result caches remain separate. Strict dependency
-consumption is not offline signing: timestamps, notarization and publication can
-still require network access. Native unsigned network-denied packaging and final
-signed launch acceptance are distinct verification gates.
 
 ## Prepared JavaScript workspace
 
@@ -101,21 +68,16 @@ can mutate it, and before unrelated build/signing failures can discard it.
 node scripts/build/tui.mjs --source /work/source --out /work/products/tui
 node scripts/build/web.mjs --source /work/source \
   --icons /work/products/icons --out /work/products/web
-node scripts/build/desktop.mjs --source /work/source \
-  --icons /work/products/icons --stamp /work/install-stamp.json \
-  --native-deps /work/native-deps --out /work/products/desktop
 ```
 
 | Builder | Required CLI arguments | Additional CLI arguments | Product contents |
 |---|---|---|---|
 | `tui.mjs` | `--source`, `--out` | None | `dist/entry.js`, gateway/clipboard Python helpers in `dist/scripts/`, and `package.json` with `type: module` |
 | `web.mjs` | `--source`, `--out`, `--icons` | None | `index.html`, Vite assets, and public assets |
-| `desktop.mjs` | `--source`, `--out`, `--icons`, `--stamp`, `--native-deps` | `--typecheck`, `--platform` | Renderer assets, `electron-main.mjs`, `electron-preload.js`, and native `node_modules` |
 
-Each output is the product directory itself. The desktop output is a `dist`
-directory, not an application package. The exported functions are `buildTui`,
-`buildWeb`, and `buildDesktop`. They return output paths and publish the build-input
-receipt described below.
+Each output is the product directory itself. The exported functions are `buildTui`
+and `buildWeb`. They return output paths and publish the build-input receipt
+described below.
 
 Each compiler publishes `hermes-build.json` inside its output (inside `dist/`
 for TUI). `freshness.mjs` owns this receipt and all source input selection.
@@ -176,8 +138,6 @@ even when they live beneath a generated destination.
 
 `--icons` names the generator's output root, not a directory of loose icons.
 The web builder reads `web/public/` beneath it and requires `favicon.ico`.
-The desktop builder reads `apps/desktop/public/` beneath it and requires
-`apple-touch-icon.png`.
 
 Run the generator with a Hermes runtime Python (Pillow and resvg-py are core
 dependencies):
@@ -205,16 +165,7 @@ Both icon commands accept `--check`. Without explicit paths, they use the
 source checkout as the output root. Builders without a runtime environment
 prepare one with `scripts/build/icon_environment.py`.
 
-The desktop native tree contains prepared packages, including `node-pty` with
-its compiled binding. macOS also requires `get-windows/main`. The provider owns
-the architecture and Electron ABI match. `--platform` defaults to the running
-Node platform and controls native-file checks. It does not cross-compile a
-binding. `--typecheck` enables the desktop renderer TypeScript check and defaults
-to false. The web builder always runs its TypeScript project check.
-
-The supplied install stamp controls the desktop main/preload build identity.
-The compiler does not create an install stamp, build the dashboard, package
-Electron, or sign native files.
+The web builder always runs its TypeScript project check.
 
 ### Source-development entrypoints
 
@@ -239,8 +190,8 @@ prepares its own icons. Source desktop launch runs the already-prepared Electron
 binary directly; `--skip-build` does not provision Node, npm, or Electron.
 
 TUI and web scripts support a no-argument development mode. Explicit product
-mode requires the arguments in the earlier table. The desktop product script
-has no no-argument mode. The Node product parsers expose no `--help` flag.
+mode requires the arguments in the earlier table. The Node product parsers
+expose no `--help` flag.
 
 ## Python dependency provider
 
@@ -272,10 +223,8 @@ PM owns pinned installer acquisition, environment creation, frozen workspace
 sync, dependency checks, and failure cleanup. Callers never resolve or pass a uv
 executable. It preserves project policy, uses the supplied interpreter, and
 disables interpreter downloads. It does not discover user plugins or publish a
-live PM selection. Nix retains its declarative dependency provider. Termux builds
-native wheels separately, then uses PM's requirements-environment operation with
-an explicit bionic interpreter and an offline wheelhouse. The build cache remains
-available after this call.
+live PM selection. Nix retains its declarative dependency provider. The build
+cache remains available after this call.
 
 Other build adapters use the same command with `--requirements FILE` (or repeated
 `--requirement SPEC`) for a caller-owned dependency list, `--manager-runtime` for
@@ -291,24 +240,6 @@ provider's `UV_CACHE_DIR`; otherwise it uses the output parent's `.uv-cache`.
 The PM runtime and application dependency builds receive this same cache.
 General PM staging uses `setup-pm`, which restores and saves it automatically on
 success. The packaged `uv-cache/` is a copy, not the writable build cache.
-
-### Windows ARM64 build prerequisites
-
-`scripts/windows-build-deps.ps1` owns Visual Studio ARM64, Clang, Rust, and
-static OpenSSL preparation. PM calls it through `pm/native_build.py` before any
-dependency build from a checkout, so every source install path gets it. Native
-build adapters use the same `scripts/build/windows-deps.ps1` entrypoint through
-`pm.native_build`, before
-isolating HOME or compiling Node/Python dependencies.
-The product compilers and assembler do not install these prerequisites.
-
-The PowerShell entrypoint accepts `-StateRoot` for persistent build-tool state
-and `-EnvironmentFile` for its prepared environment. The Python adapter passes
-that environment only to build children. Rust's original toolchain homes stay
-explicit, so temporary HOME isolation cannot hide an initialized toolchain.
-General CI setup exports that compiler environment to later steps. Desktop
-preparation keeps it child-scoped and records native cache identity there.
-Warm OpenSSL reuse validates both static libraries and its development header.
 
 ## Runnable agent assembly
 
@@ -331,7 +262,7 @@ All supplied filesystem input paths must be absolute and exist. `repo` and
 | `code` | Yes | Prepared source tree, or installed code root for reference placement |
 | `repo` | Yes | Code/resource location beneath `OUT`, such as `hermes-agent`, `.`, or `share/hermes-agent` |
 | `placement` | Yes | `contained`, `fixed`, or `references` |
-| `target` | Yes | `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`, `win32-arm64`, or `linux-arm64-bionic` |
+| `target` | Yes | `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`, or `win32-arm64` |
 | `python` | Yes | Prepared target interpreter file |
 | `site_packages` | Yes | Prepared application dependency directory |
 | `environment` | Yes | Prepared application environment root |
@@ -363,7 +294,7 @@ match the supplied PM runtime. The assembler does not create that environment.
   frontends, and calls the portable link helper.
 - **`fixed`:** The provider owns final-prefix preparation. Assembly copies or
   reuses source/resources and generates launchers without portable relocation.
-  Docker and Termux use this placement.
+  Docker uses this placement.
 - **`references`:** Assembly references installed code and commands without
   copying Python code or replacing wheel metadata. It links explicit resources
   and frontends, then emits `command-map.json`. Nix creates its native wrappers
@@ -375,9 +306,8 @@ code path. Source-layout placement therefore requires an output-owned dependency
 directory, including in `fixed` mode. Reference placement does not write this file.
 
 Commands derive from `[project.scripts]`, not a second command
-list. POSIX launchers use the supplied runtime paths. Windows launcher minting
-runs the target interpreter and therefore needs a runnable native environment.
-A target label alone does not prove ABI compatibility.
+list. POSIX launchers use the supplied runtime paths. A target label alone does
+not prove ABI compatibility.
 
 For copied frontends, the assembler places TUI files at
 `OUT/repo/hermes_cli/tui_dist/` and web files at
@@ -405,12 +335,11 @@ These locations define the interfaces described here:
 | Frontend arguments and publication | `frontend-common.mjs:31–79` |
 | TUI product and development output | `tui.mjs:25–103` |
 | Web inputs and TypeScript check | `web.mjs:8–71` |
-| Desktop inputs and native checks | `desktop.mjs:11–69` |
 | Locked workspace union | `node-deps.mjs:31–68` |
 | Python provider | `../../pm/operations.py`, `../../pm/environment.py` |
 | Agent input fields and checks | `inputs.py:30–115` |
 | Agent assembly and outputs | `agent.py:76–168` |
-| Launcher implementation | `launchers.py`, `launcher_wrapper.py`, `mint_launchers.py` |
+| Launcher implementation | `launchers.py` |
 
 ## Verification still required
 
@@ -425,7 +354,6 @@ Artifact acceptance still needs these checks:
 - Native payload relocation and offline mutable-environment reconstruction.
 - Docker runtime probes as its non-root user and layer-content inspection.
 - Actual Nix builds and commands through store-reference wrappers.
-- Fresh network-disabled bionic installation and Android device acceptance.
 
 Docker/Nix build execution belongs to the distribution verification work, not
 this documentation pass. No build-pass claim follows from this reference.

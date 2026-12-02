@@ -424,8 +424,8 @@ def test_exec_uses_known_wrapper_when_path_lookup_misses(
 def test_exec_never_persists_a_checkout_internal_path_hit(tmp_path, xdg_home, monkeypatch):
     """A PATH hit inside THIS checkout is a launch-context artifact, like argv[0].
 
-    The desktop-update hand-off hands the updater <checkout>/venv/bin at the
-    FRONT of PATH (apps/desktop/electron/main.ts), so argv[0] is the venv
+    The Desktop's update hand-off hands the updater <checkout>/venv/bin at the
+    FRONT of PATH, so argv[0] is the venv
     console script — checkout-internal, correctly skipped as a durable
     answer — and the reroute that hides argv[0] re-resolves over PATH and
     hits THE SAME SCRIPT. The rerouted branch returned that hit outright,
@@ -630,12 +630,6 @@ def test_exec_rejects_known_wrapper_from_another_checkout(
             id="user-layout",
         ),
         pytest.param(
-            "termux",
-            {"PREFIX": "PREFIX-SET-BY-TEST"},
-            "PREFIX-SET-BY-TEST/bin/hermes",
-            id="termux-prefix-first",
-        ),
-        pytest.param(
             "root-fhs",
             {"__EUID0__": "1"},
             "/usr/local/bin/hermes",
@@ -654,8 +648,7 @@ def test_known_wrapper_candidates_cover_installer_layouts(
 ):
     """_known_wrapper_candidates mirrors get_command_link_dir() layouts.
 
-    Termux ($PREFIX/bin) outranks everything; root FHS (/usr/local/bin)
-    applies only to euid 0; the user layout (~/.local/bin) is always a
+    Root FHS (/usr/local/bin) applies only to euid 0; the user layout (~/.local/bin) is always a
     candidate. Locking these in protects against silent regressions in
     the stripped-PATH probe path.
     """
@@ -672,9 +665,6 @@ def test_known_wrapper_candidates_cover_installer_layouts(
 
     expected_resolved = expected.replace("HOME-SET-BY-TEST", sentinel_home)
     assert expected_resolved in candidates
-    if layout == "termux":
-        # PREFIX outranks the user layout.
-        assert candidates[0] == expected_resolved
     if layout == "root-fhs":
         # Root FHS outranks the user layout.
         assert candidates.index("/usr/local/bin/hermes") < candidates.index(

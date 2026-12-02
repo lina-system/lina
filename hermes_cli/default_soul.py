@@ -48,8 +48,7 @@ _LEGACY_TEMPLATE_SOULS = (
         "being verbose unless otherwise directed below. Be targeted and efficient in your exploration and "
         "investigations."
     ),
-    # ASCII-dashed variant seeded by scripts/install.ps1 (must stay pure ASCII, see
-    # tests/scripts/install/test_install_ps1_ascii_only.py); upgrading converges Windows installs on the em-dash text.
+    # ASCII-dashed variant older Windows installers seeded; upgrading converges those installs on the em-dash text.
     DEFAULT_SOUL_MD.replace("\u2014", "--"),
 )
 

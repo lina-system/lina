@@ -36,7 +36,6 @@ def launchd(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(gateway_cli, "_service_backend", lambda *a, **k: "launchd")
     monkeypatch.setattr(gateway_cli, "is_managed", lambda: False)
-    monkeypatch.setattr(gateway_cli, "is_termux", lambda: False)
     monkeypatch.setattr(gateway_cli, "_guard_named_profile_under_multiplexer", lambda **k: None)
     monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: state.plist)
     monkeypatch.setattr(gateway_cli, "get_launchd_label", lambda: LABEL)

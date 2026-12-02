@@ -745,10 +745,6 @@ def _maybe_setup_dashboard_auth_interactively(args) -> None:
 
 def _read_ssh_session_token_file(path: str) -> str:
     """Read and unlink a Desktop SSH token from its private runtime directory."""
-    if sys.platform == "win32":
-        from hermes_cli.windows_ssh_runtime import read_token
-        return read_token(path)
-
     import stat as _stat
 
     if not os.path.isabs(path):

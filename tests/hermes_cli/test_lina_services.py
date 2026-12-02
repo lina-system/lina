@@ -94,7 +94,7 @@ def test_store_state_comes_from_store_status(account, monkeypatch):
 
 @pytest.mark.parametrize("verb", ["start", "stop", "restart"])
 def test_a_reserved_service_exits_1_naming_its_issue(account, monkeypatch, capsys, verb):
-    reserved = lina_services.Service("later", "ai.lina.later", "lina-later", "LINA_Later", issue="#9999")
+    reserved = lina_services.Service("later", "ai.lina.later", "lina-later", issue="#9999")
     monkeypatch.setitem(lina_services.BY_NAME, reserved.name, reserved)
     assert lina_services.act(verb, reserved.name) == 1
     assert "lina#9999" in capsys.readouterr().out

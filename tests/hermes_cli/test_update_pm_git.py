@@ -1,4 +1,4 @@
-"""Windows installs whose git is PM's: install.ps1 stages it, PM's facts must record it."""
+"""Windows installs whose git is PM's: the Windows installer staged it, PM's facts must record it."""
 import os
 
 import pm

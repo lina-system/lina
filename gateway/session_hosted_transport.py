@@ -10,7 +10,6 @@ import base64
 from dataclasses import asdict
 import hashlib
 import json
-import os
 from pathlib import Path
 import threading
 import time
@@ -56,18 +55,14 @@ def owner_request(home, verb, params, *, timeout=30):
     request = json.dumps({'protocol': 1, 'id': 1, 'verb': verb, 'params': params}).encode() + b'\n'
     if len(request) > 65536:
         raise RuntimeStoreError('request_too_large')
-    if os.name == 'nt':
-        from gateway.runtime_bootstrap_windows import query_runtime_control
-        raw = query_runtime_control(home, request, timeout)
-    else:
-        from hermes_cli.gateway_runtime_discovery import connect_private
-        from gateway.control_socket import _read_response_line
-        with connect_private(home, timeout) as peer:
-            peer.sendall(request)
-            def read():
-                peer.settimeout(max(0.001, deadline - time.monotonic()))
-                return peer.recv(65536)
-            raw = _read_response_line(read, deadline)
+    from hermes_cli.gateway_runtime_discovery import connect_private
+    from gateway.control_socket import _read_response_line
+    with connect_private(home, timeout) as peer:
+        peer.sendall(request)
+        def read():
+            peer.settimeout(max(0.001, deadline - time.monotonic()))
+            return peer.recv(65536)
+        raw = _read_response_line(read, deadline)
     if not raw:
         raise RuntimeStoreError('runtime_draining')
     response = json.loads(raw)

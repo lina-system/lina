@@ -1,6 +1,5 @@
 """Tests for hermes_cli.gateway."""
 
-import json
 import os
 import subprocess
 import sys
@@ -10,21 +9,6 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from hermes_cli import gateway
-
-
-@pytest.fixture(autouse=True)
-def inert_task_scheduler_probe():
-    """Tests that fake ``is_windows()`` send the reaper through ``_windows_scheduled_task_state``,
-    which spawns ``pwsh`` whenever one is on PATH (GitHub's ubuntu runners ship it). On a loaded
-    runner that spawn outlives its 10 s timeout and ``subprocess.run`` kills it through the test's
-    globally patched ``os.kill`` — a foreign PID lands in ``killed_pids``. Tests of the probe itself
-    call ``.undo()`` on this fixture to reach the real function."""
-    mp = pytest.MonkeyPatch()
-    mp.setattr(gateway, "_windows_scheduled_task_state", lambda name: None)
-    yield mp
-    mp.undo()
-
-
 
 
 @pytest.mark.platforms("posix")  # POSIX PTY coverage
@@ -150,13 +134,13 @@ def test_s6_runtime_snapshot_reports_supervised_service(monkeypatch, tmp_path):
 
 
 def _run_status_with_snapshot(monkeypatch, snapshot) -> str:
-    """``_cmd_status`` for a host with no installed systemd/launchd/Windows service."""
+    """``_cmd_status`` for a host with no installed systemd/launchd service."""
     import io
     from contextlib import redirect_stdout
 
     monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.print_parked_status", lambda: False)
     monkeypatch.setattr(gateway, "get_gateway_runtime_snapshot", lambda system=False: snapshot)
-    monkeypatch.setattr(gateway, "_installed_service_kind_for", lambda probe: None)
+    monkeypatch.setattr(gateway, "_installed_service_kind", lambda: None)
     monkeypatch.setattr(gateway, "named_profile_served_by_running_multiplexer", lambda: False)
     for name in ("_print_runtime_health", "_print_multiplex_standalone_reason", "_print_served_ingress_urls",
                  "_print_duplicate_credential_warnings", "_print_other_profiles_gateway_status"):
@@ -627,47 +611,6 @@ class TestReaperCandidateIsSupervisorOwned:
 
 
 
-class TestWindowsScheduledTaskSupervisorGuard:
-    """The reaper must skip when the profile's scheduled task is still a
-    supervisor — Running *or* Ready.
-
-    Regression guard: ``_reaper_candidate_is_supervisor_owned`` walks the
-    parent chain up to ``services.exe`` and fails open when the Task-launched
-    bootstrap has already exited (Windows does not reparent, so the chain
-    breaks). After that exit the task is typically Ready, not Running. A
-    Running-only check then treats the detached gateway as an orphan: the
-    reaper writes the planned-stop marker, the gateway exits cleanly with
-    code 0, and the scheduler never restarts it — silently killing
-    A2A/messaging on every desktop-app launch (#86098, #87001).
-    """
-
-
-    def test_windows_scheduled_task_running_returns_false_off_windows(
-        self, monkeypatch, inert_task_scheduler_probe
-    ):
-        """The state helper is inert on POSIX (no subprocess spawned)."""
-        inert_task_scheduler_probe.undo()  # exercise the real probe, not the module-wide stand-in
-        monkeypatch.setattr(gateway, "is_windows", lambda: False)
-
-        def _boom_run(*_a, **_k):
-            raise AssertionError("subprocess must not run off Windows")
-
-        monkeypatch.setattr(gateway.subprocess, "run", _boom_run)
-        assert gateway._windows_scheduled_task_supervises("HermesGateway") is False
-        assert gateway._windows_scheduled_task_state("HermesGateway") is None
-
-    def test_supervises_ready_and_queued_but_not_disabled(self, monkeypatch):
-        states = {"Running": True, "Ready": True, "Queued": True, "Disabled": False, "MISSING": False}
-
-        for state, expected in states.items():
-            monkeypatch.setattr(gateway, "_windows_scheduled_task_state", lambda name, s=state: s)
-            assert gateway._windows_scheduled_task_supervises("LINA_Gateway") is expected, state
-
-
-
-
-
-
 def test_find_profile_gateway_processes_strict_propagates_profile_listing_failure(
     monkeypatch,
 ):
@@ -682,68 +625,6 @@ def test_find_profile_gateway_processes_strict_propagates_profile_listing_failur
     with pytest.raises(RuntimeError, match="profile listing failed"):
         gateway.find_profile_gateway_processes(strict=True)
 
-from pathlib import Path
-
-
-# ---------------------------------------------------------------------------
-# Steward-keyed gateway posture: apt-termux sealed installs
-#
-# A Termux APT package ships a sealed tree with no service manager: the
-# service install/uninstall/start lanes refuse (keyed on the steward
-# stamp, not a platform probe), while foreground process management
-# (stop via the PID registry) keeps working on every install.
-# ---------------------------------------------------------------------------
-
-
-def _apt_termux_tree(tmp_path) -> Path:
-    """A sealed (no .git) tree stamped as an apt-termux install."""
-    root = tmp_path / "apt-termux"
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "install-stamp.json").write_text(
-        json.dumps({"distribution": "apt-termux"})
-    )
-    return root
-
-
-def test_apt_termux_probe_keys_on_steward_stamp(monkeypatch, tmp_path):
-    """The probe fires only for a sealed apt-termux tree, by provenance."""
-    root = _apt_termux_tree(tmp_path)
-    monkeypatch.setattr(gateway, "PROJECT_ROOT", root)
-    assert gateway._is_apt_termux_install() is True
-
-    # A git checkout (the repo itself) is not steward-owned: not apt-termux.
-    monkeypatch.setattr(gateway, "PROJECT_ROOT", Path(__file__).parent.parent)
-    assert gateway._is_apt_termux_install() is False
-
-
-@pytest.mark.parametrize(
-    "cmd_name",
-    ["_cmd_install", "_cmd_uninstall", "_cmd_start"],
-)
-def test_service_commands_refuse_on_sealed_apt_termux(
-    monkeypatch, tmp_path, capsys, cmd_name
-):
-    """Every gated service lane exits 1 with the no-backend message on a
-    sealed apt-termux tree -- even without TERMUX env set (the refusal is
-    provenance-keyed, not platform-keyed)."""
-    import types as _types
-
-    monkeypatch.delenv("TERMUX_VERSION", raising=False)
-    monkeypatch.setenv("PREFIX", "/usr/local")  # no termux prefix
-    monkeypatch.setattr(gateway, "is_termux", lambda: False)
-    monkeypatch.setattr(gateway, "is_managed", lambda: False)
-    monkeypatch.setattr(gateway, "_refuse_from_inside_gateway", lambda *a: None)
-    monkeypatch.setattr(gateway, "PROJECT_ROOT", _apt_termux_tree(tmp_path))
-
-    with pytest.raises(SystemExit) as exc:
-        getattr(gateway, cmd_name)(_types.SimpleNamespace(
-            force=False, system=False, run_as_user=None, all=False,
-            start_now=None, start_on_login=None, elevated_handoff=False,
-        ))
-    assert exc.value.code == 1
-    out = capsys.readouterr().out
-    assert "Termux" in out
-
 
 @pytest.mark.parametrize("installed", [True, False])
 def test_install_if_missing_only_installs_when_no_service_exists(monkeypatch, installed):
@@ -753,7 +634,6 @@ def test_install_if_missing_only_installs_when_no_service_exists(monkeypatch, in
     monkeypatch.setattr(gateway, "is_managed", lambda: False)
     monkeypatch.setattr(gateway, "_is_service_installed", lambda: installed)
     monkeypatch.setattr(gateway, "_guard_named_profile_under_multiplexer", lambda force: None)
-    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
     monkeypatch.setattr(gateway, "_service_backend", lambda: "launchd")
     monkeypatch.setattr(gateway, "launchd_install", lambda force, start_now, force_unit_path=False: installs.append(force))
 

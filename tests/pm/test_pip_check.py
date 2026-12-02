@@ -179,7 +179,7 @@ def test_build_accepts_the_override_and_check_still_rejects_what_it_does_not_cov
 
 
 def test_requirements_builds_from_an_overridden_lock_apply_its_overrides(overridden_project, tmp_path):
-    """Termux and the PM runtime install the lock's export with `uv pip install`, which
+    """The PM runtime installs the lock's export with `uv pip install`, which
     re-resolves: without the lock's overrides it rejects the graph the lock resolved."""
     from pm import build_requirements_environment, export_requirements
     from pm.environment import ResolutionConflict, managed_environment
