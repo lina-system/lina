@@ -1,7 +1,6 @@
 """Build adapters consume selected Python environments, never install commands."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -96,37 +95,3 @@ def test_ci_packages_exports_python_and_preserves_real_child_exit(tmp_path, monk
     assert python_packages.main([
         "ci-probe==1.0", "--", "-I", "-c", "import ci_probe; raise SystemExit(37)",
     ]) == 37
-
-
-def test_termux_gate_checks_real_offline_wheels_and_application_uses_same_graph(tmp_path, local_toolchain):
-    from pm.package import InstallError
-    from scripts.termux import build_wheels, build_environment
-    from tests.pm._fixtures import _wheel
-
-    wheels = tmp_path / "wheelhouse"
-    wheels.mkdir()
-    _wheel(wheels, "native_probe", "1.0")
-    resolved = tmp_path / "resolved.txt"
-    resolved.write_text(
-        'native-probe\t==1.0\t\t\n'
-        'missing-windows-only\t==1.0\tsys_platform == "win32"\t\n'
-        'nemo-relay\t==1.0\t\t\n', encoding="utf-8",
-    )
-    # This adapter runs on the actual host; no platform faking is needed.
-    if os.name == "nt":
-        resolved.write_text('native-probe\t==1.0\t\t\n', encoding="utf-8")
-    # The application build reads the lock from the staged app tree, as in the deb.
-    lock = tmp_path / "app" / "uv.lock"
-    lock.parent.mkdir()
-    lock.write_text('version = 1\n\n[[package]]\nname = "native-probe"\nversion = "1.0"\n', encoding="utf-8")
-    build_wheels.wheelhouse_gates(resolved, wheels, ["native-probe"], lock)
-    requirements = tmp_path / "requirements.txt"
-    build_wheels.write_reqs_file(resolved, requirements)
-    requirements.write_bytes(b"\xef\xbb\xbf" + requirements.read_bytes())
-    build_environment.application(tmp_path, requirements, Path(sys.executable))
-    python = tmp_path / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    subprocess.run([str(python), "-I", "-c", "import native_probe"], check=True)
-    for wheel in wheels.iterdir():
-        wheel.unlink()
-    with pytest.raises(InstallError):
-        build_wheels.wheelhouse_gates(resolved, wheels, ["native-probe"], lock)

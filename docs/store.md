@@ -275,6 +275,20 @@ Three views read the record; `lina_app` can select from each:
 `work.run`, ...) are untouched; they go with the Python work module. `work.artifacts`, `work.corrections` and
 `work.parts` have no writer yet.
 
+Migration `0042_work_items.sql` adds the item read of the work view (lina#1365, design on lina#1099). Goals, tasks
+and waits gain `line`, the one sentence an agent writes for an item's state; goals and waits gain a `due` date; waits
+gain `options`, the answers they offer, and the check `waits_recommend_is_an_option` refuses a `recommend` outside a
+non-empty `options`. Nothing writes `line` or `options` yet. Two views serve `lina-core serve`'s reads:
+
+- `work.items` gives one row for each goal, task and wait: its kind, title, state, detail, `since`, line, owner,
+  doer, `on_person` (an open wait), its goal, task and conversation, and `due`. A goal's state is its
+  `work.goal_stand` reading; a planned task is `waiting` while an open wait names it, with one `detail` line for
+  each such wait, `running` once it had a run and `not_started` before; a wait is `waiting` or `done`.
+  `GET /api/lina/work/items` filters and orders it.
+- `work.agents` gives the id, name (the display name, else the id), specialty and reviewer flag of each agent with a
+  model that is not deleted. `memory.agents` forces row-level security, so this view runs with the rights of the
+  role that ran migrate, as `memory.recover_turns()` does, and shows those four facts only.
+
 ### How a turn is stored
 
 The system prompt is assembled when the conversation is created and never changes after: the base text

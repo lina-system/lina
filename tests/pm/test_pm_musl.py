@@ -24,7 +24,6 @@ def test_musl_userland_gets_a_satisfiable_native_musl_closure(monkeypatch, tmp_p
     monkeypatch.setattr(store, "_native_linux_uses_musl",
                         lambda: store._elf_loader_is_musl(fake_sh), raising=False)
     monkeypatch.setattr(store, "_native_machine", lambda: "x86_64")
-    monkeypatch.setattr(store, "_is_bionic_libc", lambda: False)
 
     target = store.current_target()
     assert target == "linux-x64-musl"

@@ -64,7 +64,6 @@ Use the repository's `docs/` for LINA-specific guidance, especially `docs/desk.m
 | In-session commands | [Slash commands](references/slash-commands.md) |
 | Terminal mascots | [Petdex](references/petdex.md) |
 | Operational failures | [Troubleshooting](references/troubleshooting.md) |
-| Windows behavior | [Windows notes](references/windows-quirks.md) |
 | Code contributions | [Contributor guide](references/contributor-guide.md) |
 
 ## Procedure

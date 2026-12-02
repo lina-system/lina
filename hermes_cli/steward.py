@@ -49,25 +49,7 @@ STEWARD_UPDATE_MESSAGES = {
         "The store path is immutable. Update through your flake:\n"
         "  nix flake update && rebuild your profile or system"
     ),
-    STEWARD_APT_TERMUX: (
-        "✗ This Hermes runs from a Termux APT package.\n"
-        "\n"
-        "The package manager owns the code tree. Update with:\n"
-        "  pkg upgrade hermes-agent"
-    ),
 }
-
-# A git checkout on a Termux host is not ours to update either: the lock
-# pins a bionic CPython with no Android wheels, so a source sync would
-# build sdists on the phone. The APT package is the only supported shape.
-SOURCE_ON_TERMUX_UPDATE_MESSAGE = (
-    "✗ This Hermes is a source checkout running under Termux.\n"
-    "\n"
-    "Source installs are not supported on Termux — `hermes update` would\n"
-    "build Python packages on the device. Switch to the APT package:\n"
-    "  pkg install hermes-agent"
-)
-SOURCE_ON_TERMUX_UPDATE_COMMAND = "pkg install hermes-agent"
 
 
 _STEWARD_UPDATE_FALLBACK = (
@@ -91,15 +73,6 @@ _STEWARD_UNINSTALL_MESSAGES = {
         "\n"
         "There is no code to uninstall — remove the container and image:\n"
         "  docker rm <container> && docker rmi nousresearch/hermes-agent\n"
-        "\n" +
-        _STEWARD_DELETE_DATA_PREAMBLE +
-        _STEWARD_DELETE_DATA_CLI
-    ),
-    STEWARD_APT_TERMUX: (
-        "✗ This Hermes was installed by a Termux APT package.\n"
-        "\n"
-        "The package manager owns the code tree — uninstall it with:\n"
-        "  pkg uninstall hermes-agent\n"
         "\n" +
         _STEWARD_DELETE_DATA_PREAMBLE +
         _STEWARD_DELETE_DATA_CLI

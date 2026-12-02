@@ -300,7 +300,7 @@ def _resolve_hermes_bin_for_desktop_entry(
     ):
         return rerouted
     # A PATH hit inside this checkout is the same launch-context artifact as argv[0]: the
-    # desktop-update hand-off hands the updater <checkout>/venv/bin at the front of PATH, so
+    # Desktop's update hand-off hands the updater <checkout>/venv/bin at the front of PATH, so
     # persisting a reroute to the venv console script pins the entry to WHO wrote it. The next
     # DE-launched context re-resolves to the durable wrapper and flips the bytes back — and
     # every flip rewrites the entry, which arms the gnome-shell 50.x crash this function's
@@ -504,13 +504,10 @@ def _persisted_exec_serves_desktop(exec_command: str) -> Optional[bool]:
 def _known_wrapper_candidates():
     """Durable installed-launcher locations, most likely first.
 
-    Mirrors the installer's ``get_command_link_dir()`` layouts: Termux (``$PREFIX/bin``), root FHS
-    (``/usr/local/bin``), and user (``~/.local/bin``). The wrapper is always named ``hermes``.
+    Mirrors the installer's ``get_command_link_dir()`` layouts: root FHS (``/usr/local/bin``) and
+    user (``~/.local/bin``). The wrapper is always named ``hermes``.
     """
     candidates = []
-    prefix = os.environ.get("PREFIX")
-    if prefix:
-        candidates.append(Path(prefix) / "bin" / "hermes")
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         candidates.append(Path("/usr/local/bin/hermes"))
     candidates.append(Path.home() / ".local" / "bin" / "hermes")

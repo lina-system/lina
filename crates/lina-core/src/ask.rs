@@ -160,12 +160,13 @@ impl Questions {
     }
 }
 
-/// The app's routes for the pending questions, with their state applied so they merge into any router.
+/// The app's routes for the pending questions, under the prefix of the app's paths, with their state applied so they
+/// merge into any router.
 pub fn routes<S: Clone + Send + Sync + 'static>(questions: Arc<Questions>) -> Router<S> {
     Router::new()
-        .route("/api/lina/approvals", get(approvals))
-        .route("/api/lina/approvals/{request_id}", post(decide))
-        .route("/api/lina/clarify/{request_id}", post(answer))
+        .route("/approvals", get(approvals))
+        .route("/approvals/{request_id}", post(decide))
+        .route("/clarify/{request_id}", post(answer))
         .with_state(questions)
 }
 

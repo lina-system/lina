@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-# windows.ps1 parses this exact prefix out of the update output (one line per holder).
+# Machine-read prefix in the update output (one line per holder).
 HOLDER_LINE_PREFIX = "Desktop app folder held by: "
 
 # Written by the Desktop when the user chooses "Close <program> and retry"; removed at the start
@@ -49,7 +49,7 @@ class ReleaseHolder:
         return f"{self.name} (pid {self.pid}, {self.exe or 'path unreadable'})"
 
     def holder_line(self) -> str:
-        """The machine-read line windows.ps1 hands to the Desktop (pid + start time identify it)."""
+        """The machine-read line for the Desktop (pid + start time identify it)."""
         return (f"{HOLDER_LINE_PREFIX}{self.name} (pid {self.pid}, started {self.create_time:.3f}, "
                 f"{self.exe or 'path unreadable'})")
 

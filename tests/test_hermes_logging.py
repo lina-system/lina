@@ -11,12 +11,9 @@ from unittest.mock import patch
 import pytest
 
 import hermes_logging
-# Use whatever RotatingFileHandler class hermes_logging actually resolved so
-# the autouse fixture's isinstance checks (which strip rotating handlers
-# between tests) match the real handlers on every platform. hermes_logging
-# aliases concurrent-log-handler's ConcurrentRotatingFileHandler on Windows
-# (the #44873 fix) but keeps stdlib RotatingFileHandler on POSIX, so importing
-# the name from the module under test keeps the two in lockstep.
+# The RotatingFileHandler class hermes_logging uses, so the autouse fixture's
+# isinstance checks (which strip rotating handlers between tests) match the
+# real handlers.
 from hermes_logging import RotatingFileHandler
 
 
@@ -405,8 +402,8 @@ class TestSetupLogging:
     ):
         """A live routed profile must not pay the delete check (two stats) on every record.
 
-        ``closed-per-write`` is how concurrent-log-handler behaves on Windows: the stream is
-        closed after every write, which must not read as a skipped write.
+        ``closed-per-write``: a stream closed after every write must not read as a skipped
+        write.
         """
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
@@ -536,37 +533,6 @@ class TestAddRotatingHandler:
 
         assert log_path.exists()
         assert stat.S_IMODE(log_path.stat().st_mode) == 0o660
-
-
-
-class TestWindowsConcurrentLogLockTimeout:
-    """Windows concurrent-log-handler lock timeouts stay inside logging."""
-
-    @pytest.mark.platforms("linux")
-    def test_helper_never_matches_off_windows(self):
-        # On POSIX the suppression must stay inert: stdlib RotatingFileHandler
-        # is in use, so this RuntimeError text is never a CLH lock timeout.
-        assert not hermes_logging._is_windows_concurrent_log_lock_timeout(
-            RuntimeError("Cannot acquire lock after 20 attempts")
-        )
-
-    def test_lock_timeout_warning_is_one_shot(self, caplog):
-        """The suppressed-timeout warning is exactly-once per process.
-
-        Every emit after the first CLH lock failure raises the same
-        RuntimeError, so warn-once is what keeps errors.log from being spammed
-        as badly as the stderr noise the suppression replaces."""
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr(hermes_logging, "_windows_lock_timeout_warned", False)
-        try:
-            with caplog.at_level(logging.WARNING, logger="hermes_logging"):
-                hermes_logging._warn_windows_lock_timeout_once()
-                hermes_logging._warn_windows_lock_timeout_once()
-        finally:
-            monkeypatch.undo()
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert len(warnings) == 1
-        assert "concurrent-log-handler" in warnings[0].getMessage()
 
 
 
