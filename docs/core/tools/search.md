@@ -12,8 +12,14 @@ them by the same rule. Such a hit has the ref `sum:<id>`, kind `sum`, the date t
 [`open`](open.md) on it gives what it stands for. A leaf is made from every row of its turns, tool rows included, so
 a summary hit may hold what a tool returned.
 
+The brain's lines and pages ([brain.md](../brain.md)) the agent may read, the shared ones and its own private ones,
+are searched by the same rule. A line hit has the ref `line:<id>`, kind `line`, the line's date and grade; a page hit
+has the ref `page:<slug>`, kind `page`, the date its text was last written, grade `agent`, and is found by its title
+and compiled truth.
+
 Migration `0057_memory_search.sql` adds `memory.grams`, every one- and two-character window of the folded text, a GIN
 index on it over `memory.messages`, and `memory.search`, which runs with the store owner's rights so that the index
 serves it and filters every row to the caller's own and the shared ones itself. Migration `0068_memory_summaries.sql`
 adds the same GIN index over `memory.summaries` and replaces `memory.search` to return their hits; message hits come
-out as before.
+out as before. Migration `0074_brain_lines.sql` does the same for `brain.lines` and `brain.pages`; message and summary
+hits come out among themselves as before.

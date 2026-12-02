@@ -47,6 +47,7 @@ Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_
 Each part of the core has its own file. A new part adds its file and one line here, in file-name order.
 
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
+- [brain.md](brain.md): the brain's private and shared pages and lines, the index of the page files, the person refiner
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
 - [judge.md](judge.md): judging an ended run, its report, the files of a run and the plain subagent
