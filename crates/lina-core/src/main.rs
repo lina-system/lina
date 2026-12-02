@@ -22,10 +22,11 @@ const USAGE: &str = "usage: lina-core migrate
                                [--workdir <absolute path>]
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
-       lina-core serve --listen <addr> [--ticket-life <seconds>]";
+       lina-core serve --listen <addr> [--lease <seconds>] [--ticket-life <seconds>]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
+const DEFAULT_LEASE: Duration = Duration::from_secs(90);
 const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
@@ -73,11 +74,13 @@ fn required(name: &'static str) -> Result<String, Error> {
 
 /// The flags of `lina-core serve`, in name order: a new flag has its own place here and in [`serve_flags`].
 struct ServeFlags<'a> {
+    lease: Duration,
     listen: &'a str,
     ticket_life: Duration,
 }
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
+    let mut lease = DEFAULT_LEASE;
     let mut listen = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     for pair in flags.chunks(2) {
@@ -85,6 +88,14 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             return Err(Error::Usage);
         };
         match flag {
+            "--lease" => {
+                lease = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|seconds| *seconds > 0.0)
+                    .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                    .ok_or(Error::Usage)?;
+            }
             "--listen" => listen = Some(value),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
@@ -94,6 +105,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         }
     }
     Ok(ServeFlags {
+        lease,
         listen: listen.ok_or(Error::Usage)?,
         ticket_life,
     })
@@ -118,6 +130,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     println!("lina-core: listening on {}", listener.local_addr()?);
     let core = Core {
         home,
+        lease: flags.lease,
         model,
         servers,
         store,
