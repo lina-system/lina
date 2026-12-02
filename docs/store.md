@@ -197,8 +197,8 @@ on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
 [`docs/api/approval-client.yaml`](api/approval-client.yaml), and the events socket below, nothing else. It reads
 `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL` (default
 `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live (default `~/.lina`); a missing
-or empty one of the first three stops it with a message that names the variable. Every request to the talk and approval paths
-carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered `401 unauthorized`. Every statement
+or empty one of the first three stops it with a message that names the variable. Every request to the talk and
+approval paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered `401 unauthorized`. Every statement
 of a talk request runs in `Store::scoped` for the agent in the path, so a turn sees only that agent's rows.
 
 ### The events socket
