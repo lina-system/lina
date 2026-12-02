@@ -3,6 +3,7 @@
 //! every tool that renders a skill renders the same text.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::{fs, io};
 
@@ -31,6 +32,9 @@ pub struct Skill {
 pub struct SkillFile {
     /// Relative to the skill's folder, with `/` between its parts.
     pub path: String,
+    /// Whether any execute bit is set on the file in the core's skills folder. The runner never sees that folder, so
+    /// the claim carries the bit and sets it on the file it writes.
+    pub executable: bool,
     #[serde(serialize_with = "encode", deserialize_with = "decode")]
     pub content: Vec<u8>,
 }
@@ -128,9 +132,11 @@ fn read(folder: &Path, prefix: &str, files: &mut Vec<SkillFile>) -> io::Result<(
         if kind.is_dir() {
             read(&entry.path(), &format!("{path}/"), files)?;
         } else if kind.is_file() {
+            let path_on_disk = entry.path();
             files.push(SkillFile {
                 path,
-                content: fs::read(entry.path())?,
+                executable: fs::metadata(&path_on_disk)?.permissions().mode() & 0o111 != 0,
+                content: fs::read(path_on_disk)?,
             });
         }
     }
@@ -181,6 +187,7 @@ fn version(all: &Folder) -> String {
             hash.update([0]);
             hash.update(file.path.as_bytes());
             hash.update([0]);
+            hash.update([u8::from(file.executable)]);
             hash.update((file.content.len() as u64).to_le_bytes());
             hash.update(&file.content);
         }
