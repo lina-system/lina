@@ -1,12 +1,14 @@
 //! One round: a reply that ends with tool calls. Its calls are checked and its identical calls dropped, each call is
-//! staged with its call row before any body starts, the rest run together where they may, and their results are
-//! stored in reply order. A call id the conversation already staged never runs again.
+//! staged with its call row before any body starts, each puts its question to the person one at a time, the rest run
+//! together where they may, and their results are stored in reply order. A call id the conversation already staged
+//! never runs again.
 
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::ask::{Question, Questions};
 use crate::frames::{Frame, ToolCall};
 use crate::model::Call;
 use crate::store::{Store, StoreError, Transaction};
@@ -39,6 +41,8 @@ pub const UNKNOWN: &str =
 const OUTCOME_UNKNOWN: &str = r#"{"code":"outcome_unknown","error":"No result was recorded for this call before its turn ended, so it may or may not have run. It is not run again. Check the current state before you call the tool again."}"#;
 
 const SKIPPED: &str = r#"{"error":"Skipped: other tool call in this response had invalid JSON."}"#;
+
+const REJECTED: &str = r#"{"error":"The person rejected this call in the app, so it did not run. Do not retry it, and do not reach the same outcome another way."}"#;
 
 /// The replies in a row with arguments that are not JSON; the last of them is stored with error results, so a model
 /// that keeps sending them still moves on.
@@ -77,6 +81,7 @@ impl Round {
     pub async fn take(
         &mut self,
         store: &Store,
+        questions: &Questions,
         turn: &Turn,
         reply: &mut Reply,
         frames: &UnboundedSender<Frame>,
@@ -156,12 +161,17 @@ impl Round {
             }
         }
 
+        // Asked while `open` is empty: nothing runs while a question waits, so a stop there stores no outcome_unknown row.
+        let mut replies = self.ask(questions, turn, frames, &mut calls).await;
         let runs: Vec<usize> = (0..calls.len())
             .filter(|index| calls[*index].2.is_none())
             .collect();
-        let named: Vec<(&str, &Value)> = runs
+        let named: Vec<(&str, &Value, Option<String>)> = runs
             .iter()
-            .map(|index| (calls[*index].0.name.as_str(), &calls[*index].1))
+            .map(|index| {
+                let (call, arguments, _) = &calls[*index];
+                (call.name.as_str(), arguments, replies[*index].take())
+            })
             .collect();
         *open = runs
             .iter()
@@ -239,6 +249,41 @@ impl Round {
             .map_err(stored)?;
         open.clear();
         Ok(halt.map_or(Outcome::Stored, |halt| Outcome::Halted(halt.reply())))
+    }
+
+    /// Puts the question of each call the core has not answered to the person, in reply order and one at a time. A
+    /// rejected call gets the refusal as its answer and never runs; the answer to a Clarify question comes back at its
+    /// call's index, for the call's body.
+    async fn ask(
+        &self,
+        questions: &Questions,
+        turn: &Turn,
+        frames: &UnboundedSender<Frame>,
+        calls: &mut [(Call, Value, Option<String>)],
+    ) -> Vec<Option<String>> {
+        let mut replies = Vec::with_capacity(calls.len());
+        for (call, arguments, answer) in calls {
+            let question = answer
+                .is_none()
+                .then(|| self.tools.question(&call.name, arguments))
+                .flatten();
+            replies.push(match question {
+                None => None,
+                Some(Question::Approval { target, summary }) => {
+                    let approved = questions
+                        .approval(turn, &call.name, arguments, &target, &summary, frames)
+                        .await;
+                    if !approved {
+                        *answer = Some(REJECTED.to_owned());
+                    }
+                    None
+                }
+                Some(Question::Clarify { question, choices }) => {
+                    Some(questions.clarify(question, choices, frames).await)
+                }
+            });
+        }
+        replies
     }
 }
 
