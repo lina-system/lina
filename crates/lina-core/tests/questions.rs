@@ -543,11 +543,9 @@ async fn a_secret_in_an_approval_is_masked_on_the_stream_and_in_the_list() {
         .await
         .unwrap();
     for secret in [token.as_str(), bearer] {
-        assert!(!body.contains(secret), "the stream shows {secret}: {body}");
-        assert!(
-            !listed.contains(secret),
-            "the list shows {secret}: {listed}"
-        );
+        // Fixed messages, so a failure does not print the secret it found.
+        assert!(!body.contains(secret), "the stream shows a secret");
+        assert!(!listed.contains(secret), "the list shows a secret");
     }
     let masked = "Push with «redacted:ghp_…», sending Authorization: Bearer «redacted-secret»";
     assert_eq!(asked[2].data["action_summary"], masked);

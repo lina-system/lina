@@ -207,10 +207,10 @@ async fn decide(
     Path(request_id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let Ok(Decision {
+    let Ok(Json(Decision {
         decision,
         content_version,
-    }) = serde_json::from_slice(&body)
+    })) = Json::from_bytes(&body)
     else {
         return refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -257,7 +257,7 @@ async fn answer(
     Path(request_id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let Ok(Answer { answer: text }) = serde_json::from_slice(&body) else {
+    let Ok(Json(Answer { answer: text })) = Json::from_bytes(&body) else {
         return refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_answer",
