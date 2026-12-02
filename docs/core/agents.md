@@ -13,9 +13,9 @@ owner's connection string. A flag that is not given keeps the stored value. A ti
 does not list is refused. `display_name` is the name the agent goes by (its id when empty) and `specialty` its
 field; both default to empty. `workdir` is the agent's working directory, the only base of a relative path its
 tools read; it must be absolute, and NULL, the default, means a relative path is refused. `role` is the agent's role
-in the work-instruction skills: the skills index and the skill tools offer the agent only the skills its role may
-start ([skills_list.md](tools/skills_list.md)). It defaults to empty, a role that starts only the skills open to every
-role. `context_window` is the
+in the work-instruction skills: the skills index, the skill tools and a run of the agent's goal offer only the skills
+its role may start ([skills_list.md](tools/skills_list.md), [runner.md](runner.md)). It defaults to empty, a role that
+starts only the skills open to every role. `context_window` is the
 context window of the agent's model in tokens, 200000 by default; the references of one message may hold half of it
 ([talk.md](talk.md#references-in-a-message)). No flag sets it.
 For example:
