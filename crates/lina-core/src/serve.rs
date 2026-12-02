@@ -29,6 +29,7 @@ use tokio::sync::{Mutex, broadcast};
 use url::form_urlencoded;
 
 use crate::ask::Questions;
+use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn;
@@ -39,6 +40,8 @@ pub struct Core {
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     pub model: Magpie,
+    /// The MCP servers started before the core listened; every turn offers their tools.
+    pub servers: Servers,
     pub store: Store,
     /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
@@ -52,6 +55,7 @@ struct App {
     push_key: Option<String>,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     questions: Questions,
+    servers: Servers,
     /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
     /// it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
@@ -118,6 +122,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         model: core.model,
         push_key: local::push::public_key(),
         questions: Questions::default(),
+        servers: core.servers,
         stops: broadcast::Sender::new(talk::STOPS),
         store: core.store,
         tickets: events::Tickets::new(core.ticket_life),

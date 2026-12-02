@@ -6,6 +6,7 @@ pub mod guard;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod search_files;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -68,6 +69,10 @@ impl Tools {
             entries: BTreeMap::new(),
             home: home.clone(),
         };
+        tools.register(
+            "search_files",
+            search_files::entry(workdir.clone(), home.clone()),
+        );
         tools.register("read_file", read_file::entry(workdir, home));
         #[cfg(feature = "test-tools")]
         if std::env::var_os("LINA_CORE_PROBE").is_some() {
