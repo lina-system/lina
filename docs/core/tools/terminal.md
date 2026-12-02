@@ -1,6 +1,8 @@
 # `terminal`
 
 `terminal` runs one shell command with `bash -c` on the machine the core runs on, Linux or macOS, in the foreground.
+It is for short work, reading above all; anything meant to outlive the turn, or to change the machine, is handed to a
+goal (`goal_open`) and its run.
 The first command of a conversation starts in the agent's `workdir`, or in the home folder when the agent has none.
 The folder the shell ends in and its exported variables carry to the next command of the same conversation, also
 after an `exit` in the command; a command that is ended, or that `exec` replaces the shell, carries nothing. If the
@@ -18,8 +20,23 @@ A command still running at the round's limit (see [The tool round](../tools.md#t
 stopped, is ended with its whole group: SIGTERM, then SIGKILL after one second. A process it started that left the
 group, with `setsid` for example, is found before the first signal and killed too. The result of a command the limit
 ended has the output so far and an error that says it timed out and hands long work on: a conversation session to the
-goal session, a goal session to a worker. A process a finished command left in the background keeps running, and
-what it writes later is lost.
+goal session, a goal session to a worker. A command that finishes ends with its group as well: a process it left in
+the background gets SIGTERM, and SIGKILL when the group has not emptied after one second. The result comes once the
+group ended.
+
+The core's shutdown (SIGTERM or SIGINT) ends the group of every command still running the same way before the core
+exits. On Linux the shell also asks before it starts to be killed when the core dies, so a core that crashes leaves no
+shell behind; what the shell started by then is not covered by that request.
+
+The shell writes only to the conversation's scratch folder, `scratch/<conversation>` in the LINA home, which is also
+its `TMPDIR`. On Linux with Landlock the operating system holds it there: the rules are set in the shell before it
+starts and hold for everything it runs. It reads and runs as before, it may write to `/dev/null`, and any other write
+is refused. When the output then shows a refused write (`Permission denied`), the result carries the error
+`This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.` Where Landlock is not
+available (macOS, an older Linux kernel), the guards stand in: a command whose text writes outside the scratch folder
+(an output redirection, or `cp`, `mv`, `rm`, `mkdir`, `tee` and their kind on a path elsewhere, with a relative path
+counted as elsewhere), commits or checks out with git, builds or installs is shown to the person first, with that
+line as the reason.
 
 The result has the output and the exit code; a signal that ended the shell counts as 128 plus its number. For a
 non-zero code, `exit_code_meaning` says what it usually means when that is known, such as no matches for `grep`. An

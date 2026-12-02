@@ -427,6 +427,12 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
         home,
         lease: Duration::from_secs(90),
         model,
+        owner: lina_core::serve::Owner {
+            agents: Vec::new(),
+            devices: Vec::new(),
+            login: String::new(),
+            tailscale: "tailscale".into(),
+        },
         servers,
         store,
         ticket_life: Duration::from_secs(30),
@@ -485,7 +491,10 @@ async fn a_stop_while_the_person_is_asked_withdraws_the_question() {
     let database = support::database("questions_stop");
     alpha(&database);
     let log = log("questions_stop");
-    let magpie = Magpie::start(vec![asks(&log, json!({"approve": "Archive the inbox."}))]);
+    let magpie = Magpie::start(vec![
+        asks(&log, json!({"approve": "Archive the inbox."})),
+        Reply::Stream(vec!["Left as it is.".into()], None),
+    ]);
     let core = probing(&database, &magpie);
     let api = api(&core);
     let mut stream = send(&api, "Archive it.").await;
@@ -519,7 +528,35 @@ async fn a_stop_while_the_person_is_asked_withdraws_the_question() {
         .iter()
         .map(|(role, calls, call)| (role.as_str(), *calls, call.as_deref()))
         .collect();
-    assert_eq!(rows, [("user", None, None), ("assistant", Some(1), None)]);
+    assert_eq!(
+        rows,
+        [
+            ("user", None, None),
+            ("assistant", Some(1), None),
+            ("tool", None, Some("call_probe"))
+        ]
+    );
+
+    read(
+        &mut send(&api, "Never mind.").await,
+        &mut String::new(),
+        None,
+    )
+    .await;
+
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let messages = sent[1].body["messages"].as_array().unwrap();
+    let asked = messages
+        .iter()
+        .position(|message| message["tool_calls"][0]["id"] == "call_probe")
+        .expect("the next request carries the stopped call");
+    let withdrawn = &messages[asked + 1];
+    assert_eq!(withdrawn["role"], "tool");
+    assert_eq!(withdrawn["tool_call_id"], "call_probe");
+    let result: Value = serde_json::from_str(withdrawn["content"].as_str().unwrap()).unwrap();
+    assert!(result["error"].as_str().unwrap().contains("withdrawn"));
+    assert_eq!(runs(&log), 0);
 }
 
 #[tokio::test]
