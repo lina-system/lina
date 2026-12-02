@@ -90,7 +90,7 @@ impl Magpie {
     /// its key, so a reply that waits holds back only its own request.
     #[allow(
         dead_code,
-        reason = "only the goal tests ask from two sessions at once"
+        reason = "only the goal and talk tests have two askers at once"
     )]
     pub fn keyed(key: fn(&Request) -> &'static str, replies: Vec<(&'static str, Reply)>) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
