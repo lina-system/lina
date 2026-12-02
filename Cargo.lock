@@ -952,6 +952,7 @@ dependencies = [
  "deadpool-postgres",
  "eventsource-stream",
  "futures-util",
+ "getrandom 0.4.3",
  "jsonschema",
  "lina-core",
  "regex",
