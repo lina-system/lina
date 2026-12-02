@@ -4424,47 +4424,20 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
         return InlineKeyboardMarkup(rows), page_meta["page_info"]
 
     def _build_provider_keyboard(self, providers: list, page: int = 0) -> tuple:
-        """Paginated top-level provider keyboard folding provider families (Kimi/Moonshot, MiniMax, xAI…)
-        into one ``mpg:<gid>`` button via the shared ``group_providers`` fold; singles are ``mp:<slug>``."""
-        try:
-            from hermes_cli.models_catalog_static import group_providers
-        except Exception:
-            group_providers = None
-        by_slug = {p.get("slug"): p for p in providers}
-        buttons: list = []
-        if group_providers is not None:
-            for row in group_providers([p.get("slug") for p in providers]):
-                if row["kind"] == "group":
-                    members = [by_slug[m] for m in row["members"] if m in by_slug]
-                    count = sum(m.get("total_models", len(m.get("models", []))) for m in members)
-                    label = f"{row['label']} ▸ ({count})"
-                    if any(m.get("is_current") for m in members):
-                        label = f"✓ {label}"
-                    buttons.append(InlineKeyboardButton(label, callback_data=f"mpg:{row['group_id']}"))
-                else:
-                    p = by_slug.get(row["slug"])
-                    if p is not None:
-                        buttons.append(self._provider_button(p))
-        else:
-            buttons = [self._provider_button(p) for p in providers]
+        """Paginated top-level provider keyboard; one ``mp:<slug>`` button per provider."""
+        buttons = [self._provider_button(p) for p in providers]
         page_buttons, page_meta = self._format_choice_page(buttons, page, self._PROVIDER_PAGE_SIZE)
         return self._paged_keyboard(page_buttons, page_meta, "mpv", [InlineKeyboardButton(t("platform.telegram.picker.cancel"), callback_data="mx")])
 
     def _build_model_keyboard(self, models: list, page: int, provider: Optional[dict] = None) -> tuple:
-        """Build paginated model buttons. Returns (keyboard, page_info_text). Window plans: each button
-        carries the plan word (``model-b · Large``) from the provider row; other accounts are unchanged."""
-        from hermes_cli.model_picker_usage import picker_row_suffix
+        """Build paginated model buttons. Returns (keyboard, page_info_text)."""
         page_models, page_meta = self._format_choice_page(models, page, self._MODEL_PAGE_SIZE)
         start = page_meta["start"]
         buttons: list = []
         for i, model_id in enumerate(page_models):
             short = model_id.split("/")[-1] if "/" in model_id else model_id
-            suffix = picker_row_suffix(provider, model_id)
-            room = 38 - (len(suffix) + 3 if suffix else 0)
-            if len(short) > room:
-                short = short[:max(room - 3, 8)] + "..."
-            if suffix:
-                short = f"{short} · {suffix}"
+            if len(short) > 38:
+                short = short[:35] + "..."
             buttons.append(InlineKeyboardButton(short, callback_data=f"mm:{start + i}"))
         return self._paged_keyboard(buttons, page_meta, "mg", self._picker_back_cancel_row())
 
@@ -4548,7 +4521,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
             return None
 
     async def _handle_model_picker_callback(self, query, data: str, chat_id: str) -> None:
-        """Handle model picker callbacks (mp:/mpg:/mpv:/mm:/mc:/mb/mx/mg:)."""
+        """Handle model picker callbacks (mp:/mpv:/mm:/mc:/mb/mx/mg:)."""
         state = self._model_picker_state.get(chat_id)
         if not state:
             await query.answer(text=_toast("platform.telegram.picker.expired_model"))
@@ -4598,27 +4571,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
                 await query.answer(text=_toast("platform.telegram.picker.confirm_selection"))
                 return
             await self._picker_switch(query, chat_id, model_id, provider_slug, callback)
-        elif data.startswith("mpg:"):  # provider group selected: show member providers
-            group_id = data[4:]
-            try:
-                from hermes_cli.models_catalog_static import PROVIDER_GROUPS
-                _label, _desc, member_slugs = PROVIDER_GROUPS.get(group_id, ("", "", []))
-            except Exception:
-                _label, member_slugs = "", []
-            by_slug = {p["slug"]: p for p in state["providers"]}
-            members = [by_slug[m] for m in member_slugs if m in by_slug]
-            if not members:
-                await query.answer(text=_toast("platform.telegram.picker.group_not_found"))
-                return
-            rows = self._rows_of_two([self._provider_button(p) for p in members])
-            rows.append(self._picker_back_cancel_row())
-            await self._picker_edit(
-                query,
-                f"⚙ *{t('platform.telegram.picker.title')}*\n\n"
-                f"{t('platform.telegram.picker.provider_family', family=f'*{_label or group_id}*')}\n\n"
-                f"{t('platform.telegram.picker.select_provider')}",
-                InlineKeyboardMarkup(rows))
-        elif data == "mb":  # back to provider list (folds groups)
+        elif data == "mb":  # back to provider list
             await self._picker_show_providers(query, state, int(state.get("provider_page", 0) or 0), get_label)
         elif data == "mx":
             self._model_picker_state.pop(chat_id, None)
@@ -4721,7 +4674,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
         cb = self._callback_ctx(query)
         # Model picker / generic choice picker (/reasoning, /fast) need a chat id.
         for prefixes, handler in (
-            (("mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:"), self._handle_model_picker_callback),
+            (("mp:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:"), self._handle_model_picker_callback),
             (("cp:",), self._handle_choice_picker_callback)):
             if data.startswith(prefixes):
                 chat_id = str(query.message.chat_id) if query.message else None

@@ -21,13 +21,10 @@ _MOCK_VALIDATION = {"accepted": True, "persist": True, "recognized": True, "mess
 def _run_switch(raw_input: str, current_provider: str = "openrouter") -> str:
     """Run switch_model with mocked dependencies, return the resolved model name."""
     with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
-         patch("hermes_cli.model_switch.list_provider_models", return_value=[]), \
+         patch("hermes_cli.models.provider_model_ids", return_value=[]), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                return_value={"api_key": "test", "base_url": "", "api_mode": "chat_completions"}), \
-         patch("hermes_cli.models_validate.validate_requested_model", return_value=_MOCK_VALIDATION), \
-         patch("hermes_cli.model_switch.get_model_info", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=None):
+         patch("hermes_cli.models_validate.validate_requested_model", return_value=_MOCK_VALIDATION):
         result = switch_model(
             raw_input=raw_input,
             current_provider=current_provider,
@@ -49,13 +46,6 @@ class TestVariantTagPreservation:
         """Models already in vendor/model:tag format must not have their tag mangled."""
         assert _run_switch(model) == expected
 
-    def test_legacy_colon_format_converts_to_slash(self):
-        """Legacy vendor:model (no slash) should still be converted to vendor/model."""
-        result = _run_switch("nvidia:nemotron-3-super-120b-a12b")
-        assert result == "nvidia/nemotron-3-super-120b-a12b"
-
-
-
 
 class TestColonFormOffAggregators:
     """``provider:model`` must resolve exactly like ``provider/model`` on a non-aggregator
@@ -63,8 +53,8 @@ class TestColonFormOffAggregators:
 
     def test_known_provider_colon_matches_slash_form(self):
         with patch("hermes_cli.model_switch.resolve_provider_full", return_value=None):
-            colon = _run_switch("Alibaba:qwen3.6-plus", current_provider="alibaba")
-            slash = _run_switch("Alibaba/qwen3.6-plus", current_provider="alibaba")
+            colon = _run_switch("magpie:qwen3.6-plus", current_provider="magpie")
+            slash = _run_switch("magpie/qwen3.6-plus", current_provider="magpie")
         assert colon == slash
 
     def test_non_provider_left_side_keeps_colon(self):

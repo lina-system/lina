@@ -58,10 +58,9 @@ def _enter_existing_install_patches(stack, **extra):
         ("hermes_cli.setup.ensure_hermes_home", {}),
         ("hermes_cli.setup.is_interactive_stdin", {"return_value": True}),
         ("hermes_cli.config.is_managed", {"return_value": False}),
-        ("hermes_cli.setup.load_config", {"return_value": {}}),
+        ("hermes_cli.setup.load_config", {"return_value": {"model": {"default": "m", "provider": "magpie"}}}),
         ("hermes_cli.setup.save_config", {}),
         ("hermes_cli.setup.get_env_value", {"return_value": None}),
-        ("hermes_cli.auth.get_active_provider", {"return_value": "openrouter"}),
         ("hermes_cli.setup._print_setup_summary", {}),
     ]:
         stack.enter_context(patch(target, **kwargs))
@@ -80,7 +79,6 @@ def _enter_fresh_install_patches(stack, **extra):
         ("hermes_cli.config.is_managed", {"return_value": False}),
         ("hermes_cli.setup.load_config", {"return_value": {}}),
         ("hermes_cli.setup.save_config", {}),
-        ("hermes_cli.auth.get_active_provider", {"return_value": None}),
         ("hermes_cli.setup.get_env_value", {"return_value": None}),
     ]:
         stack.enter_context(patch(target, **kwargs))
@@ -175,20 +173,16 @@ class TestFreshInstall:
             m = _enter_fresh_install_patches(
                 stack,
                 prompt=("hermes_cli.setup.prompt_choice", {"return_value": 0}),
-                first="hermes_cli.setup_quick._run_first_time_quick_setup",
+                full="hermes_cli.setup._run_full_setup",
+                summary="hermes_cli.setup._print_setup_summary",
+                record="hermes_cli.setup._record_setup_completed",
             )
             from hermes_cli.setup import run_setup_wizard
-            from hermes_cli import setup as setup_mod
 
-            section_indexes = []
-            m["first"].side_effect = lambda *_args: section_indexes.append(
-                setup_mod._SETUP_NAVIGATION.get().section_index
-            )
             run_setup_wizard(args)
 
         m["prompt"].assert_called_once()
-        m["first"].assert_called_once()
-        assert section_indexes == [0]
+        m["full"].assert_called_once()
 
     def test_blank_slate_runs_inside_navigation_step(self, fresh_install):
         args = _make_setup_args()
@@ -196,7 +190,7 @@ class TestFreshInstall:
         with ExitStack() as stack:
             m = _enter_fresh_install_patches(
                 stack,
-                prompt=("hermes_cli.setup.prompt_choice", {"return_value": 2}),
+                prompt=("hermes_cli.setup.prompt_choice", {"return_value": 1}),
                 blank="hermes_cli.setup_quick._run_blank_slate_setup",
             )
             from hermes_cli import setup as setup_mod

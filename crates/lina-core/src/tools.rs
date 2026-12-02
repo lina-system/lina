@@ -1,7 +1,9 @@
 //! The tools the core runs itself: one table from a tool's name to what the round needs of it.
 
 mod budget;
+mod checklist;
 mod checkpoint;
+mod clarify;
 mod file_policy;
 mod fuzzy;
 pub mod guard;
@@ -28,18 +30,23 @@ use uuid::Uuid;
 pub use terminal::Shells;
 
 use crate::ask::Question;
-use crate::turn::Services;
+use crate::turn::{Services, Turn};
 use checkpoint::Checkpoint;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question, and
 /// where it leaves what it has so far, to the result object. It never fails: a refusal is an object with an "error"
-/// string.
+/// string. A result's `images` member, a list of data URLs, is not part of its text: the round stores each as an
+/// image part.
 pub type Body =
     Box<dyn Fn(Value, Option<String>, Sofar) -> BoxFuture<'static, Value> + Send + Sync>;
 
 /// What a call has when the round ends it at the limit: a body with something to keep leaves here how to read it, and
 /// the timed-out result carries that object's members.
 pub type Sofar = Arc<Mutex<Option<Box<dyn FnOnce() -> Value + Send>>>>;
+
+/// The result of a call that was not started because the person steered the turn.
+const NOT_RUN: &str = "Not run: the person sent a message while this reply's calls were running, so this call was not \
+                       started. Read their message first, then call the tool again if it is still needed.";
 
 /// The question a call puts to the person before it runs, from its parsed argument object.
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
@@ -79,6 +86,7 @@ pub enum Progress {
 pub struct Needs<'a> {
     pub conversation: Uuid,
     pub services: &'a Services,
+    pub turn: &'a Turn,
     pub workdir: Option<PathBuf>,
 }
 
@@ -111,6 +119,8 @@ impl Tools {
             needs.workdir.clone(),
             needs.services.home.clone(),
         ));
+        checklist::register(&mut tools, needs);
+        clarify::register(&mut tools);
         patch::register(&mut tools, needs, &checkpoint);
         #[cfg(feature = "test-tools")]
         probe::register(&mut tools);
@@ -154,9 +164,11 @@ impl Tools {
     /// Runs the calls of one reply, each with the person's answer to its Clarify question, and returns their results
     /// in reply order. Calls that may share run together; `progress` hears when the call at an index starts and ends.
     /// A call still running at the limit is dropped there, which ends what it started, and answers that it timed out.
+    /// Once `steered`, no further run starts: a steer kills nothing, and the calls it kept from starting say so.
     pub async fn run(
         &self,
         calls: &[(&str, &Value, Option<String>)],
+        steered: impl Fn() -> bool,
         progress: impl Fn(usize, Progress),
     ) -> Vec<Value> {
         let checked: Vec<Result<&Entry, Value>> = calls
@@ -177,6 +189,10 @@ impl Tools {
         let progress = &progress;
         let mut results = Vec::with_capacity(calls.len());
         for run in plan(&sharing) {
+            if steered() {
+                results.extend(run.map(|_| json!({"error": NOT_RUN})));
+                continue;
+            }
             let started = run.clone().map(|index| {
                 let sofar = Sofar::default();
                 let call: BoxFuture<'static, Value> = match &checked[index] {
@@ -316,9 +332,12 @@ mod tests {
         let (a, b) = (json!({"path": "/srv/a"}), json!({"path": "/srv/b"}));
 
         let calls = [("wait", &a, None), ("wait", &b, None)];
-        let results = tokio::time::timeout(Duration::from_secs(5), tools.run(&calls, |_, _| {}))
-            .await
-            .expect("each call waits for the other, so both were in flight");
+        let results = tokio::time::timeout(
+            Duration::from_secs(5),
+            tools.run(&calls, || false, |_, _| {}),
+        )
+        .await
+        .expect("each call waits for the other, so both were in flight");
 
         assert_eq!(results, [a, b]);
     }
@@ -343,7 +362,11 @@ mod tests {
         let (dir, file) = (json!({"path": "/srv/a"}), json!({"path": "/srv/a/b.txt"}));
 
         tools
-            .run(&[("write", &dir, None), ("read", &file, None)], |_, _| {})
+            .run(
+                &[("write", &dir, None), ("read", &file, None)],
+                || false,
+                |_, _| {},
+            )
             .await;
 
         assert_eq!(

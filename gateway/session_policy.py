@@ -24,8 +24,6 @@ FOLLOW_SECTIONS = ('model', 'providers', 'custom_providers', 'fallback_providers
 # A Bot Chat an earlier build committed frozen follows its profile once a client opens it (``follow_bot_chat``).
 # The marker sits in the policy's own config, so no other receipt changes shape (an older owner restores
 # them all, and reads this chat as frozen), and the creation request, the exact-retry identity, stays as sent.
-# A chat created on the welcome trial's model carries it too (``stage_local_session``), so a provider the user
-# connects later replaces that model.
 FOLLOW_ADOPTED = 'follow_adopted'
 # A Desktop chat its creator's connection declared local (``process_identity.local_desktop_client``): its
 # turns run as work for the local Desktop (``local_desktop_turn``). Owner-set in the policy's own config, so

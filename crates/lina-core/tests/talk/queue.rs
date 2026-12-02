@@ -1,4 +1,4 @@
-//! The queue of turns: a message sent while a turn runs waits, and a killed core's turn is interrupted.
+//! The queue of turns: a message sent 'after this' while a turn runs waits, and a killed core's turn is interrupted.
 
 use std::sync::mpsc;
 
@@ -8,10 +8,10 @@ use crate::support;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
-use super::{Frame, alpha, client, data, events, frames, history, post, read, said, send};
+use super::{Frame, alpha, client, data, events, frames, history, post, read, said, send, talk};
 
 #[tokio::test]
-async fn a_message_sent_while_a_turn_runs_waits_and_runs_next() {
+async fn a_message_sent_after_this_while_a_turn_runs_waits_and_runs_next() {
     let database = support::database("talk_queue");
     alpha(&database);
     let (release, gate) = mpsc::channel();
@@ -24,7 +24,12 @@ async fn a_message_sent_while_a_turn_runs_waits_and_runs_next() {
     let mut first_body = String::new();
     read(&mut first, &mut first_body, Some("event: assistant.delta")).await;
 
-    let mut second = send(&core, "alpha", "Second.").await;
+    let mut second = talk(
+        &core,
+        "alpha",
+        json!({"message": "Second.", "after_this": true}),
+    )
+    .await;
     let mut second_body = String::new();
     read(&mut second, &mut second_body, Some("event: talk.started")).await;
     assert_eq!(magpie.requests().len(), 1);
@@ -44,6 +49,8 @@ async fn a_message_sent_while_a_turn_runs_waits_and_runs_next() {
     ];
     assert_eq!(events(&first), turn);
     assert_eq!(events(&second), turn);
+    assert_eq!(first[0].data.get("delivery"), None);
+    assert_eq!(second[0].data["delivery"], "queued");
 
     let owner = |frames: &[Frame]| frames[1].data["user_message"]["content"].clone();
     let answer = |frames: &[Frame]| data(frames, "assistant.completed")[0].clone();

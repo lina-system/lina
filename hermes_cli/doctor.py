@@ -29,7 +29,6 @@ from hermes_cli.doctor_config import (
     _check_env_file,
     _check_mcp_security,
     _check_relay_plugins,
-    _check_xai_retirement,
     _check_retired_session_reset,
 )
 from hermes_cli.doctor_platform import (
@@ -66,14 +65,7 @@ from hermes_cli.doctor_state import (
     _check_store_reader,
 )
 
-_PROVIDER_ENV_HINTS = (
-    "DEEPINFRA_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY",
-    "OPENAI_BASE_URL", "NOUS_API_KEY", "GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY", "KIMI_API_KEY",
-    "KIMI_CN_API_KEY", "GMI_API_KEY", "FIREWORKS_API_KEY", "ACTUAL_API_KEY", "ACTUAL_BASE_URL", "MINIMAX_API_KEY",
-    "MINIMAX_CN_API_KEY", "KILOCODE_API_KEY", "DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY", "HF_TOKEN",
-    "AI_GATEWAY_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENCODE_GO_API_KEY", "COMMANDCODE_API_KEY", "XIAOMI_API_KEY",
-    "TOKENHUB_API_KEY",
-)
+_PROVIDER_ENV_HINTS = ("MAGPIE_API_KEY", "MAGPIE_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL")
 
 @doctor_check()
 def _check_auth_providers(should_fix: bool, f: Finding) -> None:
@@ -112,7 +104,6 @@ DOCTOR_CHECKS = (
     ('Required Packages', _check_required_packages), (None, _check_web_dashboard_import),
     ('Configuration Files', _check_env_file),
     (None, _check_config_file), (None, _check_config_drift),
-    ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
     ('Auth Providers', _check_auth_providers),
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),

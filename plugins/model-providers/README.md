@@ -33,7 +33,7 @@ points are not loaded: a provider ships in this directory.
        name="your-provider",
        aliases=("alias1", "alias2"),
        display_name="Your Provider",
-       description="One-line description shown in the setup picker",
+       description="One-line description of the provider",
        signup_url="https://your-provider.example.com/keys",
        env_vars=("YOUR_PROVIDER_API_KEY", "YOUR_PROVIDER_BASE_URL"),
        base_url="https://api.your-provider.example.com/v1",

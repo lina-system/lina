@@ -113,12 +113,9 @@ def _mark_entitlement_rejected_model(agent, api_error) -> bool:
 
 
 def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
-    """True when (provider, model) — as configured or normalized — was rejected as unentitled
+    """True when (provider, model) was rejected as unentitled
     for this account (see _mark_entitlement_rejected_model)."""
     rejected = getattr(agent, "_entitlement_rejected_models", None) or ()
     if not rejected:
         return False
-    if (provider, model) in rejected:
-        return True
-    from hermes_cli.model_normalize import normalize_model_for_provider
-    return (provider, normalize_model_for_provider(model, provider)) in rejected
+    return (provider, model) in rejected

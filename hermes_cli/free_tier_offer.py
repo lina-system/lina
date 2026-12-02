@@ -1,8 +1,7 @@
 """When a free-tier "sign in" offer is due: after finished tasks, backing off.
 
-Two offers share one schedule. ``trial`` is the welcome trial's "sign in for more"; a finished task
-is ``tui_gateway.free_tier_task_done``'s call. ``connector`` is for a guest that has connected an app
-on its own model key; each app that connects counts as a finished task (``note_app_connected``).
+The ``connector`` offer is for a guest that has connected an app; each app that connects counts as a
+finished task (``note_app_connected``).
 
 The first offer comes ``OFFER_DELAY_S`` after the first finished task. Each later offer needs another
 finished task after the previous offer, comes ``OFFER_DELAY_S`` after that task, and never sooner than
@@ -26,11 +25,10 @@ logger = logging.getLogger(__name__)
 OFFER_DELAY_S = 180
 REOFFER_AFTER_S = (60 * 60, 4 * 60 * 60, 24 * 60 * 60)  # after the 1st, 2nd, then every later offer
 
-TRIAL = "trial"
 CONNECTOR = "connector"
 CONNECTED_APP_FLAG = "has_connected_app"
 
-_RECORDS = {TRIAL: "sign_in_offer.json", CONNECTOR: "connector_offer.json"}
+_RECORDS = {CONNECTOR: "connector_offer.json"}
 
 _LOCK = threading.local()
 _clock = time.time  # tests swap this for a fake clock
@@ -59,14 +57,10 @@ def _transaction(kind: str) -> Iterator[tuple[dict[str, Any], Any]]:
 
 
 def _eligible(kind: str) -> bool:
-    """``trial``: the welcome trial carries inference. ``connector``: a guest that connected an app,
-    guests are still allowed (``nous.guest``), and no trial makes its own offer."""
+    """A guest that connected an app while guests are still allowed (``nous.guest``)."""
     from hermes_cli import anon_auth
-    if kind == TRIAL:
-        return anon_auth.free_inference_active()
     state = anon_auth.current_nous_state()
-    return (anon_auth.is_guest_state(state) and state.get(CONNECTED_APP_FLAG) is True and anon_auth.guest_allowed()
-            and not anon_auth.free_inference_active(state))
+    return anon_auth.is_guest_state(state) and state.get(CONNECTED_APP_FLAG) is True and anon_auth.guest_allowed()
 
 
 def _due_at(state: dict[str, Any]) -> Optional[float]:
@@ -89,7 +83,7 @@ def _due_in(kind: str, state: dict[str, Any]) -> Optional[int]:
     return max(0, math.ceil(due_at - _clock()))
 
 
-def record_task_done(kind: str = TRIAL) -> None:
+def record_task_done(kind: str = CONNECTOR) -> None:
     """A task finished: the first one starts the offer clock, later ones re-arm it."""
     with _transaction(kind) as (state, write):
         now = _clock()
@@ -121,13 +115,13 @@ def note_connected_apps_seen(rows: list[Any]) -> None:
         note_app_connected()
 
 
-def offer_due_in(kind: str = TRIAL) -> Optional[int]:
+def offer_due_in(kind: str = CONNECTOR) -> Optional[int]:
     """Seconds until the offer is due (0 = now); None when none is pending or the user is not
     eligible for it. A pure read."""
     return _due_in(kind, _read(kind))
 
 
-def claim_offer(kind: str = TRIAL) -> bool:
+def claim_offer(kind: str = CONNECTOR) -> bool:
     """Compare-and-set under the lock: True for exactly one caller each time an offer comes due."""
     with _transaction(kind) as (state, write):
         if _due_in(kind, state) != 0:

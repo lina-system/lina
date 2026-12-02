@@ -553,7 +553,6 @@ class TestGetModelContextLengthLocalFallback:
 
         with patch("agent.model_metadata.get_cached_context_length", return_value=131072), \
              patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
-             patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
              patch("agent.model_metadata._query_ollama_api_show", return_value=None), \
              patch("agent.model_metadata._is_custom_endpoint", return_value=False), \
              patch("agent.model_metadata.is_local_endpoint", return_value=True), \
@@ -574,7 +573,6 @@ class TestGetModelContextLengthLocalFallback:
 
         with patch("agent.model_metadata.get_cached_context_length", return_value=None), \
              patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
-             patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
              patch("agent.model_metadata.is_local_endpoint", return_value=True), \
              patch("agent.model_metadata._query_local_context_length", return_value=None):
             result = get_model_context_length("omnicoder-9b", "http://localhost:11434/v1")
@@ -807,8 +805,6 @@ class TestDetectLocalServerTypeSkipsHostedProviders:
     @pytest.mark.parametrize(
         "base_url, expect_requests",
         [
-            ("https://api.openai.com/v1", 0),
-            ("https://api.openai.com./v1", 0),  # trailing-dot FQDN must not bypass the guard
             ("http://127.0.0.1:8000/v1", 1),  # control: local endpoints still get the probe
             ("http://my-box:8080/v1", 1),  # unqualified LAN hostname is local by definition
         ],

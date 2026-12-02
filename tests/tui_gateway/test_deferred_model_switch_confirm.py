@@ -23,10 +23,9 @@ import pytest
 
 from tui_gateway import server
 
-# A vendor-documented data-training tier. The data-policy guard keys on the
-# model id alone (no base_url / api_key / model_info), which is exactly what
+# A model the stub selection guard (``running_session``) flags by id alone, which is exactly what
 # the stash branch can see before resolution.
-GUARDED_MODEL = "muse-spark-1.2-contributor"
+GUARDED_MODEL = "guarded/model"
 UNGUARDED_MODEL = "anthropic/claude-sonnet-4.6"
 
 def _session(**extra):
@@ -62,6 +61,10 @@ def running_session(monkeypatch):
             "worker thread reading agent.model / agent.client"
         )
 
+    from hermes_cli import model_selection_guards as guards
+
+    monkeypatch.setattr(guards, "_GUARDS", (lambda model, *a: (
+        guards.SelectionWarning("test", "Test", model, "", "guarded") if model == GUARDED_MODEL else None), *guards._GUARDS))
     monkeypatch.setattr(server, "_apply_model_switch", _must_not_run)
     server._sessions["sid"] = _session(running=True)
     try:
@@ -209,10 +212,10 @@ class TestLargeContextPickAsksBeforeStashing:
 def test_bare_pick_is_guarded_against_the_live_provider(running_session, monkeypatch):
     """A pick without --provider resolves against the live provider at turn start, so a
     provider-keyed price check must see that provider at pick time or it drops the pick later."""
-    from hermes_cli import model_cost_guard
+    from hermes_cli import model_selection_guards as guards
 
-    monkeypatch.setattr(model_cost_guard, "expensive_model_warning", lambda model, provider=None, **_kw: (
-        types.SimpleNamespace(message="pricey") if provider == "zai" else None))
+    monkeypatch.setattr(guards, "_GUARDS", (lambda model, provider, *a: (
+        guards.SelectionWarning("test", "Test", model, provider or "", "pricey") if provider == "zai" else None), *guards._GUARDS))
     running_session["agent"] = types.SimpleNamespace(model="gpt-4.1-nano", provider="zai")
 
     result = _config_set_model("o1-pro")["result"]

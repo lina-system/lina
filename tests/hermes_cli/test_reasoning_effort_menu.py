@@ -35,27 +35,21 @@ def test_current_reasoning_effort_reads_dict_form():
 
 
 def test_hermes_model_offers_reasoning_whenever_a_pick_is_saved(tmp_path, monkeypatch):
-    """Same model ID on a new provider, or a re-pick of the current model, still gets the effort
-    step (like chat /model); a flow that saves nothing does not."""
+    """A re-pick of the current model still gets the effort step (like chat /model); a flow that
+    saves nothing does not."""
     from hermes_cli import main
     from hermes_cli.auth import _save_model_choice
     from hermes_cli.config import load_config, save_config
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    save_config({**load_config(), "model": {"default": "m", "provider": "openrouter"}})
+    save_config({**load_config(), "model": {"default": "m", "provider": "magpie"}})
     prompted = []
     monkeypatch.setattr("hermes_cli.main_provider_setup._prompt_main_reasoning_effort",
-                        lambda model, provider: prompted.append((model, provider)))
-    monkeypatch.setattr(main, "_clear_stale_openai_base_url", lambda: None)
+                        lambda: prompted.append(True))
 
-    def _pick_same_model_on_nous(config, current_model, args):
-        _save_model_choice(current_model)
-        save_config({**load_config(), "model": {"default": current_model, "provider": "nous"}})
-
-    for slug, flow, expected in (("nous", _pick_same_model_on_nous, [("m", "nous")]),
-                                 ("anthropic", lambda c, m, a: print("No change."), [])):
+    for flow, expected in ((lambda config, current_model: _save_model_choice(current_model), [True]),
+                           (lambda config, current_model: print("No change."), [])):
         prompted.clear()
-        monkeypatch.setattr(main, "_pick_provider", lambda *a, _s=slug, **k: _s)
-        monkeypatch.setitem(main._PROVIDER_MODEL_FLOWS, slug, flow)
+        monkeypatch.setattr(main, "_model_flow_magpie", flow)
         main.select_provider_and_model()
         assert prompted == expected

@@ -60,24 +60,6 @@ class NousPaidServiceAccessInfo:
 
 
 @dataclass(frozen=True)
-class NousUsageWindowInfo:
-    """Portal ``usage_window`` block: a usage-window plan's allowances (``gauges``, the server's list in
-    display order; see agent/usage_gauges.py), auto top-up, a paused reason while the plan's renewal is
-    unpaid, and the plan's picks. Absent from the account body for every other account."""
-
-    # The server's allowance list (agent.usage_gauges.WindowGauge). None when the portal sends none.
-    gauges: Optional[tuple[Any, ...]] = None
-    # The plan's recommended picks, in order: pickers list them first, and they are the
-    # models a limit line suggests. Every model is usable on the plan.
-    featured_model_ids: Optional[tuple[str, ...]] = None
-    auto_top_up_enabled: Optional[bool] = None
-    paused_reason: Optional[str] = None
-    # The account's "Keep going on credits" setting; None from a portal
-    # that predates it (top-up is spent then, as before).
-    keep_going_on_credits: Optional[bool] = None
-
-
-@dataclass(frozen=True)
 class NousToolAccessInfo:
     """Free tool-pool entitlement (Portal ``tool_access``), decoupled from paid/billing access.
 
@@ -129,8 +111,6 @@ class NousPortalAccountInfo:
     paid_service_access: Optional[bool] = None
     paid_service_access_info: Optional[NousPaidServiceAccessInfo] = None
     tool_access: Optional[NousToolAccessInfo] = None
-    # Portal ``usage_window`` (account API only): None for every account not on a usage-window plan.
-    usage_window: Optional[NousUsageWindowInfo] = None
     raw_claims: Optional[dict[str, Any]] = None
     raw_account: Optional[dict[str, Any]] = None
     error: Optional[str] = None
@@ -181,52 +161,6 @@ def nous_portal_billing_url(account_info: Optional[NousPortalAccountInfo] = None
     if not _nonblank(base):
         base = DEFAULT_NOUS_PORTAL_URL
     return f"{base.rstrip('/')}/billing"
-
-
-def nous_portal_topup_url(account_info: Optional[NousPortalAccountInfo] = None) -> str:
-    """Portal top-up URL (``?topup=open`` auto-opens the top-up modal).
-
-    Prefers the org-pinned ``{base}/orgs/{slug}/billing`` (skips the legacy shim's multi-org
-    re-resolution); falls back to ``{base}/billing`` when ``org_slug`` is null — never
-    ``/orgs/None/billing``.
-    """
-    base = nous_portal_billing_url(account_info)[: -len("/billing")]
-    slug = getattr(account_info, "org_slug", None) if account_info is not None else None
-    if _nonblank(slug):
-        from urllib.parse import quote
-
-        return f"{base}/orgs/{quote(slug.strip(), safe='')}/billing?topup=open"
-    return f"{base}/billing?topup=open"
-
-
-def format_usage_window_block_guidance(account_info: Optional[NousPortalAccountInfo]) -> Optional[str]:
-    """Next step after a usage-window 402: the credits step from :func:`agent.plan_limits.credits_action`
-    (turn on Keep going, add credits, or both), plus the auto top-up nudge when it is off. None for every
-    account not on a usage-window plan, so the credit-grant guidance is unchanged. A paused plan points
-    at the card, not at a top-up."""
-    window = getattr(account_info, "usage_window", None) if account_info is not None else None
-    # A partial/empty block is not a window plan (same completeness rule as the credits seed).
-    from agent.credits_tracker import _window_seed_fields
-    if _window_seed_fields(window) is None:
-        return None
-    if paused := getattr(window, "paused_reason", None):
-        # A paused plan bills credits whatever the setting says: no credits is why this 402 came.
-        from agent.usage_gauges import paused_for_payment
-        fix = "Update your card to restore included usage" if paused_for_payment(paused) else "Included usage is paused"
-        return f"{fix}, or add credits to keep going now: {nous_portal_billing_url(account_info)}"
-    from agent.plan_limits import ADD_CREDITS_AND_KEEP_GOING, USE_CREDITS, credits_action
-    purchased = getattr(account_info.paid_service_access_info, "purchased_credits_remaining", None)
-    action = credits_action(getattr(window, "keep_going_on_credits", None),
-                            int(purchased * 1_000_000) if isinstance(purchased, (int, float)) else None)
-    if action == USE_CREDITS:
-        return f"Turn on Keep going in /topup to use your credits now: {nous_portal_billing_url(account_info)}"
-    if action == ADD_CREDITS_AND_KEEP_GOING:
-        # With the setting off the gateway refuses whatever the balance, so a top-up alone won't do.
-        return f"Add credits and turn on Keep going in /topup to keep going now: {nous_portal_billing_url(account_info)}"
-    lines = [f"Add credits to keep going now: {nous_portal_topup_url(account_info)}"]
-    if getattr(window, "auto_top_up_enabled", None) is False:
-        lines.append("Turn on auto top-up in the same place so this doesn't stop you next time.")
-    return "\n".join(lines)
 
 
 def format_nous_portal_entitlement_message(
@@ -365,11 +299,10 @@ def get_nous_portal_account_info(*, force_fresh: bool = False, min_jwt_ttl_secon
     except Exception as exc:
         return _error_info(error=exc, logged_in=False)
 
-    # A guest that has only used connectors holds just a connectors-only token (same claims). With
-    # the free tier off a guest is not an account login: the logged-out answer applies.
-    from hermes_cli.anon_auth import guest_without_free_tier, held_connectors_token
+    # A guest is not an account login: the logged-out answer applies.
+    from hermes_cli.anon_auth import held_connectors_token, is_guest_state
 
-    access_token = "" if guest_without_free_tier(state) else (held_connectors_token(state) or "")
+    access_token = "" if is_guest_state(state) else (held_connectors_token(state) or "")
     portal_base_url = _portal_base_url(state)
     if not _nonblank(access_token):
         return NousPortalAccountInfo(logged_in=False, source="none", fresh=False, portal_base_url=portal_base_url)
@@ -578,7 +511,6 @@ def _info_from_account_payload(
         subscription=_subscription_from_payload(payload.get("subscription")),
         paid_service_access=paid_access, paid_service_access_info=access,
         tool_access=_tool_access_from_value(payload.get("tool_access")),
-        usage_window=_coerced_dataclass(NousUsageWindowInfo, payload.get("usage_window")),
         raw_account=dict(payload),
         account_tier=_coerce_str(payload.get("account_tier")) or _coerce_str(user.get("account_tier"))
         or _coerce_str(state.get("account_tier")),
@@ -673,10 +605,4 @@ _COERCERS = {
     "Optional[int]": lambda v: _coerce_num(v, int),
     "Optional[float]": lambda v: _coerce_num(v, float),
     "Optional[tuple[str, ...]]": _coerce_str_tuple,
-    "Optional[tuple[Any, ...]]": lambda v: _parse_gauges(v),
 }
-
-
-def _parse_gauges(value: Any):
-    from agent.usage_gauges import parse_gauges
-    return parse_gauges(value)

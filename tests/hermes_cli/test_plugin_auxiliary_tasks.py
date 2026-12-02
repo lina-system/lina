@@ -1,4 +1,4 @@
-"""Plugin-registered auxiliary tasks merge into the built-in task list and ``_reset_aux_to_auto``."""
+"""Plugin-registered auxiliary tasks merge into the built-in task list."""
 
 from __future__ import annotations
 
@@ -61,41 +61,6 @@ def test_all_aux_tasks_includes_plugin_registered(patched_manager):
         "Memory retain filter",
         "hindsight pre-retain dedup/extract",
     )
-
-
-# ── _reset_aux_to_auto includes plugin tasks ─────────────────────────────────
-
-
-def test_reset_aux_to_auto_resets_plugin_tasks(tmp_path, monkeypatch, patched_manager):
-    """Plugin task with non-auto config gets reset alongside built-ins."""
-    from pathlib import Path
-    from hermes_cli.config import load_config, save_config
-    from hermes_cli.main_provider_setup import _reset_aux_to_auto
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    (tmp_path / ".hermes").mkdir(exist_ok=True)
-
-    manifest = PluginManifest(name="plug")
-    ctx = PluginContext(manifest, patched_manager)
-    ctx.register_auxiliary_task(
-        key="my_aux",
-        display_name="My Aux",
-        description="d",
-    )
-
-    # Manually configure the plugin task to non-auto
-    cfg = load_config()
-    aux = cfg.setdefault("auxiliary", {})
-    aux["my_aux"] = {"provider": "openrouter", "model": "gpt-4o", "base_url": "", "api_key": ""}
-    save_config(cfg)
-
-    n = _reset_aux_to_auto()
-    assert n >= 1
-
-    cfg = load_config()
-    assert cfg["auxiliary"]["my_aux"]["provider"] == "auto"
-    assert cfg["auxiliary"]["my_aux"]["model"] == ""
 
 
 # ── inherit_from: read-time base, explicit pin wins ──────────────────────────

@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 # No network from probes: no update check, models.dev fetch fails fast on a closed port.
-OFFLINE_CONFIG = "updates:\n  check: false\nmodels_dev:\n  url: http://127.0.0.1:9/api.json\n"
+OFFLINE_CONFIG = "updates:\n  check: false\n"
 # The periodic memory/skill background review forks a second agent against the same provider on
 # its own thread; its requests would race the scripted turns.
 NO_BACKGROUND_REVIEW = "skills:\n  creation_nudge_interval: 0\nmemory:\n  nudge_interval: 0\n"

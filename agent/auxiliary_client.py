@@ -1,10 +1,8 @@
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
-Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
-direct API-key providers → None. Vision auto chain: main
-provider (if a supported vision backend) → OpenRouter → Nous → custom.
-``auxiliary.free_only`` restricts the OpenRouter lane to ``:free`` SKUs. HTTP 402 in
-call_llm() falls through the chain.
+Text auto chain: the main provider+model (an unset main provider is magpie), then the configured
+fallback policy → None. Vision auto chain: the main provider (if a supported vision backend) → None.
+HTTP 402 in call_llm() falls through the fallback chain.
 """
 
 import contextlib
@@ -12,7 +10,6 @@ import contextvars
 import functools
 import hashlib
 import inspect
-import json
 import logging
 import os
 import re
@@ -113,18 +110,15 @@ def aux_probe_mode():
 
 from agent.message_metadata import data_use_requirement
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
-from hermes_cli.config import get_hermes_home
 from hermes_cli.config_providers import _canonical_api_mode
 from hermes_cli.removed_routes import raise_if_removed
 from agent.auxiliary_health import (
     _custom_health_base_url, _unhealthy_cache_key, fallback_candidate_quarantine_ttl,
     fallback_candidate_unavailable_reason,
 )
-from agent.auxiliary_unavailable import (
-    AuxiliaryClientUnavailable, clear_nous_credential_failure, missing_provider_credentials_message,
-    nous_credential_failure_detail, record_nous_credential_failure)
-from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key
-from utils import base_url_host_matches, base_url_hostname, base_url_origin, env_float, is_truthy_value, model_forces_max_completion_tokens, normalize_proxy_env_vars
+from agent.auxiliary_unavailable import AuxiliaryClientUnavailable, missing_provider_credentials_message
+from hermes_constants import hermes_home_key
+from utils import base_url_host_matches, base_url_hostname, base_url_origin, is_truthy_value, model_forces_max_completion_tokens, normalize_proxy_env_vars
 
 logger = logging.getLogger(__name__)
 
@@ -623,15 +617,14 @@ def _model_recency_key(model_id: str) -> tuple:
 
 
 def _fast_model_from_catalog(provider_id: str) -> str:
-    """Newest ``_FAST_MODEL_FAMILIES`` match from the provider's live (cached) catalog.
+    """Newest ``_FAST_MODEL_FAMILIES`` match from the provider's live ``/models`` listing.
 
     "" when the catalog is unavailable or holds no small model (caller falls through to the
-    curated default). Never raises; the fetch is memory+disk cached.
+    curated default). Never raises; ``fetch_endpoint_model_metadata`` memoizes the listing.
     """
-    is_nous = provider_id.strip().lower() == "nous"
     try:
+        from agent.model_metadata import fetch_endpoint_model_metadata
         from hermes_cli.auth import resolve_api_key_provider_credentials
-        from hermes_cli.models_pricing import fetch_models_with_pricing
         from providers import get_provider_profile
         # Most /v1/models endpoints are authenticated; an anonymous 401 would read as "no small
         # model" and pin the curated default forever.
@@ -643,38 +636,16 @@ def _fast_model_from_catalog(provider_id: str) -> str:
         except Exception:
             # Not an API-key provider, or nothing configured; anonymous fetch may still work.
             logger.debug("No credentials for %s catalog", provider_id, exc_info=True)
-        if not api_key and is_nous:
-            # Nous is OAuth (resolver raises); anonymous reads return the full catalog.
-            try:
-                from hermes_cli.models_pricing import _resolve_nous_pricing_credentials
-                api_key, base_url = _resolve_nous_pricing_credentials()
-            except Exception:
-                logger.debug("No Nous credentials for catalog", exc_info=True)
         if not base_url:
             base_url = str(getattr(get_provider_profile(provider_id), "base_url", "") or "")
         base_url = base_url.rstrip("/")
         if not base_url:
             return ""
-        base_url = base_url.removesuffix("/v1")
-        # Nous-only args must match the pickers' or the seeded cache loses sale chrome and
-        # policy-catalog expiry.
-        _nous_kwargs = {}
-        if is_nous:
-            from hermes_cli.models_pricing import _NOUS_CATALOG_TTL_SECONDS
-            _nous_kwargs = {"include_sale_original": True, "cache_ttl_seconds": _NOUS_CATALOG_TTL_SECONDS}
-        catalog = fetch_models_with_pricing(
-            api_key=api_key or None, base_url=base_url, timeout=3.0, **_nous_kwargs) or {}
+        catalog = fetch_endpoint_model_metadata(base_url, api_key=api_key)
     except Exception:
         logger.debug("Fast-model catalog lookup failed for %s", provider_id, exc_info=True)
         return ""
     ids = sorted((str(m) for m in catalog), key=_model_recency_key, reverse=True)
-    if is_nous:
-        # Narrow catalog ids by org policy, as the pickers do.
-        try:
-            from hermes_cli.models_pricing import nous_policy_allowed_ids, restrict_to_nous_policy
-            ids = restrict_to_nous_policy(ids, nous_policy_allowed_ids())
-        except Exception:
-            logger.debug("Nous policy filter unavailable", exc_info=True)
     for family in _FAST_MODEL_FAMILIES:
         for model_id in ids:
             lowered = model_id.lower()
@@ -707,16 +678,6 @@ def _get_aux_model_for_provider(provider_id: str, *, prefer_fast: bool = False) 
         picked = profile.default_aux_model
     if not picked:
         picked = _API_KEY_PROVIDER_AUX_MODELS_FALLBACK.get(provider_id, "")
-    # Rungs 2-4 are policy-blind; a blocked pick is refused at request time, so drop it and
-    # let the caller keep the main model.
-    if picked and provider_id.strip().lower() == "nous":
-        try:
-            from hermes_cli.models_pricing import nous_policy_allowed_ids, restrict_to_nous_policy
-            allowed = nous_policy_allowed_ids()
-            if allowed and not restrict_to_nous_policy([picked], allowed):
-                return ""
-        except Exception:
-            logger.debug("Nous policy check unavailable", exc_info=True)
     return picked
 
 
@@ -767,10 +728,6 @@ def _resolve_provider_vision_default(provider: str) -> Optional[str]:
         return None
 
 
-# Endpoints that reject image input: vision auto-detect skips these to the aggregator chain
-# instead of returning a client that 404s (Kimi Coding Plan Anthropic wire has no image_in).
-_PROVIDERS_WITHOUT_VISION: frozenset = frozenset({"kimi-coding", "kimi-coding-cn"})
-
 # OpenRouter app attribution (always sent). `X-Title` is what the dashboard reads.
 _OR_HEADERS_BASE = {
     "HTTP-Referer": "https://hermes-agent.nousresearch.com",
@@ -799,33 +756,9 @@ def _apply_user_default_headers(headers: dict | None) -> dict | None:
     return merged or headers
 
 
-def build_or_headers(or_config: dict | None = None) -> dict:
-    """OpenRouter headers, plus response-cache headers when enabled.
-
-    Precedence env > config > default: ``HERMES_OPENROUTER_CACHE`` overrides
-    ``openrouter.response_cache``; ``HERMES_OPENROUTER_CACHE_TTL`` (1-86400 s) overrides
-    ``openrouter.response_cache_ttl``. ``or_config=None`` reads from disk.
-    """
-    headers = dict(_OR_HEADERS_BASE)
-    if or_config is None:
-        try:
-            from hermes_cli.config import load_config_readonly
-            or_config = load_config_readonly().get("openrouter", {})
-        except Exception:
-            or_config = {}
-    env_cache = os.environ.get("HERMES_OPENROUTER_CACHE", "").strip().lower()
-    if not (env_cache in {"1", "true", "yes", "on"} if env_cache else or_config.get("response_cache", False)):
-        return headers
-    headers["X-OpenRouter-Cache"] = "true"
-    env_ttl = os.environ.get("HERMES_OPENROUTER_CACHE_TTL", "").strip()
-    if env_ttl:
-        if env_ttl.isdigit() and 1 <= int(env_ttl) <= 86400:
-            headers["X-OpenRouter-Cache-TTL"] = str(int(env_ttl))
-    else:
-        ttl = or_config.get("response_cache_ttl", 300)
-        if isinstance(ttl, (int, float)) and 1 <= ttl <= 86400:
-            headers["X-OpenRouter-Cache-TTL"] = str(int(ttl))
-    return headers
+def build_or_headers() -> dict:
+    """OpenRouter app-attribution headers for a route whose host is openrouter.ai."""
+    return dict(_OR_HEADERS_BASE)
 
 
 # NVIDIA NIM cloud billing attribution; host-gated because NVIDIA_BASE_URL may be a local NIM.
@@ -845,35 +778,6 @@ def _ai_gateway_headers() -> dict[str, str]:
     return {"HTTP-Referer": "https://hermes-agent.nousresearch.com", "X-Title": "Hermes Agent",
             "User-Agent": hermes_user_agent("HermesAgent")}
 
-# Nous Portal attribution extra_body. Tags come from agent.portal_tags so the client= marker
-# tracks the canonical base version — never inline a literal here.
-from agent.portal_tags import nous_portal_tags as _nous_portal_tags
-
-
-def _nous_extra_body() -> dict:
-    """Fresh Nous Portal ``extra_body`` (per call, so a hot-reloaded version is reflected)."""
-    return {"tags": _nous_portal_tags()}
-
-
-# Set at resolve time — True if the auxiliary client points to Nous Portal
-auxiliary_is_nous: bool = False
-
-# _OPENROUTER_MODEL MUST stay a :free SKU (matching the free_only warning): this lane engages
-# silently, and a paid default meant spend the user never opted into. User-configured values
-# are honored untouched (_warn_paid_lane_once fires).
-_OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
-_NOUS_MODEL = "google/gemini-3.6-flash"
-_NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
-_AUTH_JSON_PATH = get_hermes_home() / "auth.json"
-_AUTH_JSON_PATH_AT_IMPORT = _AUTH_JSON_PATH
-
-
-def _auth_json_path():
-    """Active profile's ``auth.json`` at call time (a patched ``_AUTH_JSON_PATH`` still wins). The
-    import-time constant is the LAUNCH profile's; under multiplexing a secondary's auxiliary calls
-    would otherwise authenticate to Nous with the default profile's token."""
-    from hermes_cli.auth import _auth_file_path
-    return _AUTH_JSON_PATH if _AUTH_JSON_PATH != _AUTH_JSON_PATH_AT_IMPORT else _auth_file_path()
 
 # Hosts exposing BOTH ``…/anthropic`` and a sibling OpenAI ``…/v1``. Matched on the URL *host*
 # only: unconditional rewrites break Anthropic-only gateways.
@@ -901,9 +805,6 @@ def _to_openai_base_url(base_url: str) -> str:
     registry default and saved native-route configs) → ``/v1beta/openai``, its chat-completions surface.
     """
     url = str(base_url or "").strip().rstrip("/")
-    if base_url_hostname(url) == "api.actual.inc":
-        from hermes_cli.auth import normalize_actual_base_url
-        return normalize_actual_base_url(url)
     if url.endswith("/anthropic/v1"):  # the versioned spelling the Messages client accepted
         url = url[: -len("/v1")]
     if url.endswith("/anthropic"):
@@ -944,57 +845,6 @@ def _scoped_key_env(name: str) -> str:
         return (os.getenv(name) or "").strip()
 
 
-def _read_nous_auth() -> Optional[dict]:
-    """Nous provider state dict from ~/.hermes/auth.json; None when not active with tokens."""
-    try:
-        auth_path = _auth_json_path()
-        if not auth_path.is_file():
-            return None
-        data = json.loads(auth_path.read_text(encoding="utf-8-sig"))
-        if data.get("active_provider") != "nous":
-            return None
-        provider = data.get("providers", {}).get("nous", {})
-        # Must have at least an access_token or agent_key.
-        if not provider.get("agent_key") and not provider.get("access_token"):
-            return None
-        return provider
-    except Exception as exc:
-        logger.debug("Could not read Nous auth: %s", exc)
-        return None
-
-
-def _nous_api_key(provider: dict) -> str:
-    """Extract a usable Nous inference JWT from stored auth state."""
-    from hermes_cli.auth import _nous_invoke_jwt_is_usable
-    for token_key, expiry_key in (("agent_key", "agent_key_expires_at"), ("access_token", "expires_at")):
-        token = provider.get(token_key)
-        if not isinstance(token, str) or not token.strip():
-            continue
-        if _nous_invoke_jwt_is_usable(token, scope=provider.get("scope"), expires_at=provider.get(expiry_key)):
-            return token
-    return ""
-
-
-def _resolve_nous_runtime_api(
-    *, force_refresh: bool = False, stale_access_token: Optional[str] = None
-) -> Optional[tuple[str, str]]:
-    """Fresh Nous runtime credentials (auth store + JWT refresh) — mirrors the main agent's 401
-    recovery. ``stale_access_token`` is the bearer that just 401'd; with ``force_refresh`` it lets the
-    auth store adopt a sibling process's rotation instead of re-POSTing the shared grant."""
-    try:
-        from hermes_cli.auth import resolve_nous_runtime_credentials
-        creds = resolve_nous_runtime_credentials(
-            timeout_seconds=env_float("HERMES_NOUS_TIMEOUT_SECONDS", 15),
-            force_refresh=force_refresh,
-            stale_access_token=stale_access_token or None,
-        )
-    except Exception as exc:
-        # Kept at WARNING (once per message) and remembered: the ladder falls back silently, and
-        # without this the goal judge only ever saw "judge error: RuntimeError" (#42177).
-        record_nous_credential_failure(exc)
-        return None
-    clear_nous_credential_failure()
-    return _creds_pair(creds)
 
 
 def _creds_pair(creds: dict[str, Any]) -> Optional[tuple[str, str]]:
@@ -1004,59 +854,6 @@ def _creds_pair(creds: dict[str, Any]) -> Optional[tuple[str, str]]:
     if not api_key or not base_url:
         return None
     return api_key, base_url
-
-
-def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
-    """Try each API-key provider in PROVIDER_REGISTRY order; (client, model) or (None, None)."""
-    try:
-        from hermes_cli.auth import PROVIDER_REGISTRY, resolve_api_key_provider_credentials
-    except ImportError:
-        logger.debug("Could not import PROVIDER_REGISTRY for API-key fallback")
-        return None, None
-    from hermes_cli.auth_plugin_providers import canonical_registry_rows
-    for provider_id, pconfig in canonical_registry_rows():
-        if pconfig.auth_type != "api_key":
-            continue
-        if _is_provider_unhealthy(provider_id):
-            logger.debug("Auxiliary api-key chain: %s is unhealthy, skipping", provider_id)
-            continue
-        from providers import get_provider_profile
-        if getattr(get_provider_profile(provider_id), "ambient_credentials", False):
-            # Explicit-config gate: ambient credentials (another tool's login) must not silently become aux fallback (#114740).
-            from hermes_cli.auth import is_provider_explicitly_configured
-            if not is_provider_explicitly_configured(provider_id):
-                continue
-        model = _get_aux_model_for_provider(provider_id) or None
-        if model is None:
-            continue  # skip provider if we don't know a valid aux model
-        creds = resolve_api_key_provider_credentials(provider_id)
-        api_key = str(creds.get("api_key", "")).strip()
-        if not api_key:
-            continue
-        raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
-        via = ""
-        # The session's own endpoint wins for its provider: the key was issued for that gateway, and
-        # sending it to the registry default 401s, then quarantines the provider the main model is on.
-        runtime = _normalize_main_runtime(None)
-        if runtime.get("provider") == provider_id and runtime.get("base_url"):
-            raw_base_url = runtime["base_url"].rstrip("/")
-            if isinstance(runtime.get("api_key"), str) and runtime["api_key"]:
-                api_key = runtime["api_key"]
-            via = " (session endpoint)"
-        logger.debug("Auxiliary text client: %s (%s)%s", pconfig.name, model, via)
-        base_url = _to_openai_base_url(raw_base_url)
-        if base_url_host_matches(base_url, "api.kimi.com"):
-            headers = {"User-Agent": "claude-code/0.1.0"}
-        elif base_url_host_matches(base_url, "integrate.api.nvidia.com"):
-            headers = build_nvidia_nim_headers(base_url)
-        else:
-            headers = _route_client_headers(base_url, provider_id) or _profile_default_headers(provider_id)
-        extra = {"default_headers": headers} if headers else {}
-        merged = _apply_user_default_headers(extra.get("default_headers"))
-        if merged:
-            extra["default_headers"] = merged
-        return _create_openai_client(api_key=api_key, base_url=base_url, **extra), model
-    return None, None
 
 
 def _route_client_headers(base_url: str, provider: str, *, is_vision: bool = False) -> Optional[dict]:
@@ -1101,170 +898,6 @@ def _profile_default_headers(provider: str) -> Optional[dict]:
 
 # Provider resolution helpers
 
-_paid_lane_warned: set = set()
-
-
-def _is_free_model(model: Optional[str]) -> bool:
-    """True when ``model`` is a free SKU (``:free`` suffix or ``stealth/`` prefix) — naming-convention trust."""
-    if not model:
-        return False
-    normalized = str(model).strip()
-    return normalized.endswith(":free") or normalized.startswith("stealth/")
-
-
-def _aux_openrouter_settings() -> tuple[bool, str]:
-    """Read (free_only, openrouter_model) from config; (False, _OPENROUTER_MODEL) on failure."""
-    try:
-        from hermes_cli.config import cfg_get, load_config_readonly
-        cfg = load_config_readonly()
-        free_only = bool(cfg_get(cfg, "auxiliary", "free_only", default=False))
-        val = cfg_get(cfg, "auxiliary", "openrouter_model")
-        model = val.strip() if isinstance(val, str) and val.strip() else _OPENROUTER_MODEL
-        return free_only, model
-    except Exception:
-        return False, _OPENROUTER_MODEL
-
-
-def _warn_paid_lane_once(model: str) -> None:
-    """Log a WARNING the first time a non-free OpenRouter model is engaged."""
-    if model in _paid_lane_warned:
-        return
-    _paid_lane_warned.add(model)
-    logger.warning(
-        "Auxiliary client: PAID lane engaged for auxiliary task — OpenRouter fallback model %r is not "
-        "a :free SKU and may incur real spend. Set auxiliary.free_only: true to restrict auxiliary "
-        "fallbacks to free models, or auxiliary.openrouter_model to a :free model.", model,
-    )
-
-
-def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, model: str | None = None,
-                    explicit_base_url: Optional[str] = None) -> tuple[Optional[OpenAI], Optional[str]]:
-    free_only, cfg_model = _aux_openrouter_settings()
-    or_model = model or cfg_model
-    if free_only and not _is_free_model(or_model):
-        logger.warning(
-            "Auxiliary client: auxiliary.free_only is enabled but the OpenRouter fallback model %r is "
-            "not a :free SKU — skipping the OpenRouter fallback. Set auxiliary.openrouter_model to a "
-            ":free model (e.g. nvidia/nemotron-3-ultra-550b-a55b:free) or disable auxiliary.free_only.",
-            or_model,
-        )
-        return None, None
-    if not _is_free_model(or_model):
-        _warn_paid_lane_once(or_model)
-    # A caller-supplied endpoint (fallback_providers entry, custom_providers entry) is
-    # authoritative over the canonical host (#121359).
-    override_url = (explicit_base_url or "").strip().rstrip("/")
-    or_key = explicit_api_key or _scoped_key_env("OPENROUTER_API_KEY")
-    if not or_key:
-        _mark_provider_unhealthy(
-            "openrouter", ttl=60, reason=_describe_openrouter_unavailable(or_model), level=logging.DEBUG)
-        return None, None
-    logger.debug("Auxiliary client: OpenRouter")
-    return _create_openai_client(
-        api_key=or_key, base_url=override_url or OPENROUTER_BASE_URL, default_headers=build_or_headers()
-    ), or_model
-
-
-def _describe_openrouter_unavailable(model: str | None = None) -> str:
-    """Return the policy or credential reason OpenRouter was unavailable."""
-    free_only, cfg_model = _aux_openrouter_settings()
-    or_model = model or cfg_model
-    if free_only and not _is_free_model(or_model):
-        return (
-            f"auxiliary.free_only rejected non-free model {or_model!r}; "
-            "the request was skipped before provider availability checks"
-        )
-    if not _scoped_key_env("OPENROUTER_API_KEY"):
-        return "OPENROUTER_API_KEY not set"
-    return "no usable OpenRouter credentials found"
-
-
-def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
-    nous = _read_nous_auth()
-    runtime = _resolve_nous_runtime_api(force_refresh=False)
-    if runtime is None and not nous:
-        logger.warning("Auxiliary Nous client unavailable: no Nous authentication found (run: hermes auth).")
-        _mark_provider_unhealthy("nous", ttl=60, reason="no Nous authentication found", level=logging.DEBUG)
-        return None, None
-    if runtime is None and nous:
-        logger.debug("Auxiliary Nous: runtime JWT refresh failed; checking stored auth.json token.")
-    if runtime is not None:
-        api_key, base_url = runtime
-    else:
-        api_key = _nous_api_key(nous or {})
-        if not api_key:
-            logger.warning(
-                "Auxiliary Nous client unavailable: no usable inference JWT found "
-                "(run: hermes auth add nous)."
-            )
-            _mark_provider_unhealthy("nous", ttl=60, reason="no usable Nous inference JWT", level=logging.DEBUG)
-            return None, None
-        base_url = str(
-            (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
-        ).rstrip("/")
-    with contextlib.suppress(Exception):
-        from agent.nous_rate_guard import nous_rate_limit_remaining
-        from hermes_cli.anon_auth import is_anonymous_request
-        anonymous = is_anonymous_request("nous", api_key)
-        remaining = nous_rate_limit_remaining(anonymous=anonymous)
-        if remaining is not None and remaining > 0:
-            logger.debug("Auxiliary: skipping Nous Portal (rate-limited, resets in %.0fs)", remaining)
-            # The health marker is provider-wide, so a full-length anonymous cooldown would
-            # outlive signing in mid-cooldown; bound it instead of re-resolving credentials
-            # (auth store lock) on every auxiliary call for the cooldown's duration.
-            _mark_provider_unhealthy(
-                "nous", ttl=min(remaining, 60.0) if anonymous else remaining,
-                reason="Nous Portal rate-limited", level=logging.INFO)
-            return None, None
-    lane = "vision" if vision else "text"
-    # The free tier's host serves exactly one model, for every lane: asking it for the Portal's
-    # recommended aux model is a guaranteed 429 ``model_not_free``. Pin the route's model instead.
-    # Vision rides the same id (the backing model is multimodal; a backing that is not answers
-    # the request with the upstream's own error, which the ladder handles like any other).
-    from hermes_cli.anon_auth import GUEST_MODEL, route_is_welcome_host
-    global auxiliary_is_nous
-    if route_is_welcome_host(base_url):
-        auxiliary_is_nous = True
-        logger.debug("Auxiliary/%s: Nous free tier; using %s", lane, GUEST_MODEL)
-        return _create_openai_client(api_key=api_key, base_url=base_url), GUEST_MODEL
-    auxiliary_is_nous = True
-    logger.debug("Auxiliary client: Nous Portal")
-    # Portal recommended-models is authoritative (tier-aware); _NOUS_MODEL when unreachable/null.
-    # Probes skip the lookup: exact model is irrelevant and it hits the network.
-    model = _NOUS_MODEL
-    if not _aux_probe_active():
-        try:
-            from hermes_cli.models import get_nous_recommended_aux_model
-            recommended = get_nous_recommended_aux_model(vision=vision)
-            if recommended:
-                model = recommended
-                logger.debug("Auxiliary/%s: using Portal-recommended model %s", lane, model)
-            else:
-                logger.debug("Auxiliary/%s: no Portal recommendation, falling back to %s", lane, model)
-        except Exception as exc:
-            logger.debug(
-                "Auxiliary/%s: recommended-models lookup failed (%s); "
-                "falling back to %s",
-                lane, exc, model,
-            )
-    return _create_openai_client(api_key=api_key, base_url=base_url), model
-
-
-def _refresh_nous_recommended_model(*, vision: bool, stale_model: Optional[str]) -> Optional[str]:
-    """Fresh Portal recommended model after a stale-model 404 (long-lived processes pin dropped models).
-
-    Returns the fresh recommendation, else ``_NOUS_MODEL``, whichever differs from ``stale_model``; None if neither.
-    """
-    stale = (stale_model or "").strip().lower()
-    fresh: Optional[str] = None
-    try:
-        from hermes_cli.models import get_nous_recommended_aux_model
-        fresh = get_nous_recommended_aux_model(vision=vision, force_refresh=True)
-    except Exception as exc:
-        logger.debug("Nous recommended-model refresh failed (%s); using default %s", exc, _NOUS_MODEL)
-    if fresh and fresh.strip().lower() != stale:
-        return fresh
-    return _NOUS_MODEL if _NOUS_MODEL.strip().lower() != stale else None
 
 
 def _read_main_field(field: str, *, readonly: bool, lower: bool = False) -> str:
@@ -1769,8 +1402,7 @@ def _normalize_main_runtime(main_runtime: Optional[dict[str, Any]]) -> dict[str,
 def _get_provider_chain() -> list[tuple]:
     """Ordered provider detection chain, built at call time so ``_try_*`` patches are picked up."""
     return [
-        ("openrouter", _try_openrouter), ("nous", _try_nous),
-        ("local/custom", _try_custom_endpoint), ("api-key", _resolve_api_key_provider),
+        ("local/custom", _try_custom_endpoint),
     ]
 
 
@@ -1782,7 +1414,7 @@ _aux_unhealthy_logged_at: dict[Any, float] = {}
 _aux_unhealthy_reason: dict[Any, str] = {}
 # resolved_provider / explicit-config names → chain labels.
 _AUX_UNHEALTHY_LABEL_ALIASES = {
-    "openrouter": "openrouter", "nous": "nous", "custom": "local/custom",
+    "custom": "local/custom",
     "local/custom": "local/custom",
 }
 
@@ -1888,16 +1520,6 @@ def _is_payment_error(exc: Exception) -> bool:
     return status == 402 or (
         status in {403, 404, 429, None} and _contains_any(str(exc).lower(), _PAYMENT_KEYWORDS)
     )
-
-
-def _nous_portal_account_has_fresh_paid_access() -> bool:
-    """Return True only when the fresh Nous account API says paid access is allowed."""
-    try:
-        from hermes_cli.nous_account import get_nous_portal_account_info
-        return get_nous_portal_account_info(force_fresh=True).paid_service_access is True
-    except Exception as exc:
-        logger.debug("Auxiliary Nous paid-entitlement refresh check failed: %s", exc)
-        return False
 
 
 _RATE_LIMIT_KEYWORDS = (
@@ -2181,12 +1803,6 @@ def _evict_cached_client_instance(target: Any) -> bool:
 
 # Ordered (host, provider) tables for inferring a backend from a client base URL (then profile ``hostnames``).
 _PROVIDER_BY_HOST = (
-    ("openrouter.ai", "openrouter"),
-    ("inference-api.nousresearch.com", "nous"),
-    ("api.kimi.com", "kimi-coding"),
-)
-_AUTH_REFRESH_PROVIDER_BY_HOST = (
-    ("inference-api.nousresearch.com", "nous"),
 )
 
 
@@ -2309,31 +1925,15 @@ def _creds_have_api_key(creds: dict[str, Any]) -> bool:
     return bool(str(creds.get("api_key", "") or "").strip())
 
 
-def _refresh_nous_credentials() -> bool:
-    from hermes_cli.auth import resolve_nous_runtime_credentials
-    return _creds_have_api_key(resolve_nous_runtime_credentials(
-        timeout_seconds=env_float("HERMES_NOUS_TIMEOUT_SECONDS", 15), force_refresh=True
-    ))
-
-
-# Each refresher returns True when a usable credential exists; the caller then evicts cached clients.
-_CREDENTIAL_REFRESHERS: dict[str, Callable[..., bool]] = {
-    "nous": _refresh_nous_credentials,
-}
-
-
 def _refresh_provider_credentials(provider: str) -> bool:
     """Refresh short-lived credentials for OAuth-backed auxiliary providers."""
     normalized = _normalize_aux_provider(provider)
-    refresher = _CREDENTIAL_REFRESHERS.get(normalized)
-    if refresher is None:
-        from providers import get_provider_profile
-        profile = get_provider_profile(normalized)
-        if profile is None:
-            return False
-        refresher = lambda: profile.refresh_runtime_credentials(reason="auxiliary_unauthorized")
+    from providers import get_provider_profile
+    profile = get_provider_profile(normalized)
+    if profile is None:
+        return False
     try:
-        if not refresher():
+        if not profile.refresh_runtime_credentials(reason="auxiliary_unauthorized"):
             return False
         _evict_cached_clients(normalized)
         return True
@@ -2349,7 +1949,7 @@ def _auth_refresh_provider_for_route(
     normalized = _normalize_aux_provider(resolved_provider)
     if normalized and normalized != "auto":
         return normalized
-    return _provider_for_host(client_base_url, _AUTH_REFRESH_PROVIDER_BY_HOST) or normalized
+    return _provider_for_host(client_base_url, ()) or normalized
 
 
 def _fallback_chain_entry(task: Optional[str], fb_label: str) -> Optional[dict[str, Any]]:
@@ -2668,8 +2268,8 @@ def _try_payment_fallback(
     """Try the auto-detection chain after a payment/credit or connection error, skipping the failed
     provider (and the main-provider path when it maps to the same backend). Returns (client, model, label) or (None, None, "")."""
     skip = failed_provider.lower().strip()
-    # The SESSION's provider decides whether discovery is allowed: a live `/model qwen-oauth` session
-    # over a persisted ``provider: auto`` is a selection, so the disk value alone is not the answer.
+    # The SESSION's provider decides whether discovery is allowed: a live `/model` session over a
+    # persisted ``provider: auto`` is a selection, so the disk value alone is not the answer.
     main_provider = _normalize_main_runtime(main_runtime).get("provider") or _read_main_provider()
     if not _discovery_chain_allowed(main_provider, task):
         return None, None, ""
@@ -2738,7 +2338,7 @@ def _try_main_agent_model_fallback(
     if not main_provider or not main_model or main_provider.lower() in {"auto", ""}:
         return None, None, ""
     if task == "vision" and (
-            main_provider in _PROVIDERS_WITHOUT_VISION or not _main_model_supports_vision(main_provider, main_model)):
+            not _main_model_supports_vision(main_provider, main_model)):
         # Same capability gate as the auto-route (_vision_main_provider_client): handing an image to a
         # text-only main model turns a transient 429 into a guaranteed 400 (#108349).
         logger.info("Auxiliary vision: %s on %s — main agent provider %s accepts no image input, not falling back",
@@ -2985,6 +2585,8 @@ def _main_route_target(runtime: dict[str, Any], task: Optional[str]) -> tuple[st
     main_provider = str(runtime.get("provider", "") or _read_main_provider() or "")
     main_model = str(runtime.get("model") or _read_main_model() or "")
     runtime_base_url = str(runtime.get("base_url") or "")
+    if main_provider == "auto":  # "auto" is magpie, so aux runs on the main magpie route
+        main_provider = "magpie"
     runtime_api_key = runtime.get("api_key", "")
     runtime_api_mode = str(runtime.get("api_mode") or "")
     # Latency-critical tasks (titling only) opt in to the provider's fast model. Opt-in only:
@@ -3057,8 +2659,7 @@ def _discovery_chain_allowed(main_provider: str, task: Optional[str] = None) -> 
     """The built-in discovery chain is a convenience for installs with NO selected main provider.
     Once the user picked one, every auxiliary route must be a provider they configured (main,
     ``auxiliary.<task>``, ``fallback_providers``); guessing "whatever else is logged in" bills an
-    account they never pointed this session at (Qwen OAuth session with a dead token → every
-    compression silently charged to a Nous Portal balance)."""
+    account they never pointed this session at."""
     if (main_provider or "").strip().lower() in {"", "auto"}:
         return True
     logger.warning(
@@ -3069,7 +2670,7 @@ def _discovery_chain_allowed(main_provider: str, task: Optional[str] = None) -> 
 
 
 def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
-    """Step 3: hardcoded aggregator/fallback chain, skipping unhealthy providers."""
+    """Step 3: the custom-endpoint fallback chain, skipping unhealthy providers."""
     tried = []
     for label, try_fn in _get_provider_chain():
         candidate_base_url = _custom_health_base_url(label)
@@ -3088,7 +2689,7 @@ def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
         tried.append(label)
     logger.warning("Auxiliary auto-detect: no provider available (tried: %s). "
                    "Compression, summarization, and memory flush will not work. "
-                   "Set OPENROUTER_API_KEY or configure a local model in config.yaml.", ", ".join(tried))
+                   "Point LINA at magpie with `hermes model`.", ", ".join(tried))
     return None, None, ""
 
 
@@ -3096,12 +2697,9 @@ def _resolve_auto_route(
     main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None
 ) -> tuple[Optional[OpenAI], Optional[str], str]:
     """Full auto-detection chain, including the selected provider identity. Priority: (1) main provider +
-    main model, regardless of provider type ("auto" means "my main model for side tasks too"; explicit
-    per-task overrides still win); (2) configured fallback policy — task chain, then the main agent's
-    top-level chain; (3) OpenRouter → Nous → custom → API-key providers, only with no policy
-    and no working main client."""
-    global auxiliary_is_nous
-    auxiliary_is_nous = False  # Reset — _try_nous() will set True if it wins
+    main model, regardless of provider type ("auto" means "my main model for side tasks too", and an
+    unset main provider is magpie; explicit per-task overrides still win); (2) configured fallback
+    policy — task chain, then the main agent's top-level chain."""
     runtime = _normalize_main_runtime(main_runtime)
     _warn_stale_openai_base_url(runtime.get("provider", ""))
     main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task)
@@ -3169,17 +2767,6 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     return AsyncOpenAI(**async_kwargs), model
 
 
-def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
-    """Normalize a resolved model for the provider that will receive it."""
-    if not model_name:
-        return model_name
-    try:
-        from hermes_cli.model_normalize import normalize_model_for_provider
-        return normalize_model_for_provider(model_name, provider)
-    except Exception:
-        return model_name
-
-
 def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_base: str) -> Any:
     """Credential for a named custom provider: inline api_key → key_env → key_cmd → placeholder.
     Aux resolves named custom providers here, not via _resolve_named_custom_runtime, so key_cmd must be
@@ -3226,31 +2813,6 @@ def _log_once_debug(seen: set, key: Any, msg: str, *args: Any) -> None:
         logger.debug(msg, *args)
 
 
-def _is_actual_auxiliary_route(req: _ResolveRequest, base_url: str) -> bool:
-    from hermes_cli.auth import normalize_actual_base_url
-    from hermes_cli.providers import is_actual_route
-    from hermes_cli.route_identity import normalize_route_base_url
-
-    if is_actual_route(req.provider, base_url):
-        return True
-    runtime = _normalize_main_runtime(req.main_runtime)
-    return bool(
-        base_url
-        and is_actual_route(runtime.get("provider", ""), runtime.get("base_url", ""))
-        and normalize_route_base_url(normalize_actual_base_url(base_url))
-        == normalize_route_base_url(
-            normalize_actual_base_url(runtime.get("base_url", ""))
-        )
-    )
-
-
-def _tag_actual_route(req: _ResolveRequest, client_obj: Any, base_url_str: str = "") -> Any:
-    """Tag a client on the Actual route with its effective provider; other clients pass through."""
-    if _is_actual_auxiliary_route(req, base_url_str):
-        client_obj._hermes_aux_effective_provider = "actual"
-    return client_obj
-
-
 def _route_client(req: _ResolveRequest, client_obj: Any, final_model_str: Optional[str]) -> _ResolveResult:
     """Return (client, model), converting to the async wrapper when ``req.async_mode``."""
     if req.async_mode:
@@ -3264,11 +2826,11 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
     if client is None:
         return None, None
     model = req.model
-    # An OpenRouter-format model override won't work on a non-OpenRouter provider (e.g. local
+    # A vendor-prefixed model override won't work on a provider with bare ids (e.g. a local
     # server); drop it for the provider's default.
     if model and "/" in model and resolved and "/" not in resolved:
-        logger.debug("Dropping OpenRouter-format model %r for non-OpenRouter "
-                     "auxiliary provider (using %r instead)", model, resolved)
+        logger.debug("Dropping vendor-prefixed model %r for an auxiliary provider with bare ids "
+                     "(using %r instead)", model, resolved)
         model = None
     routed_client, routed_model = _route_client(req, client, model or resolved)
     if routed_client is not None and effective_provider:
@@ -3280,27 +2842,6 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
     return routed_client, routed_model
 
 
-def _resolve_openrouter_branch(req: _ResolveRequest) -> _ResolveResult:
-    """OpenRouter."""
-    client, default = _try_openrouter(explicit_api_key=req.explicit_api_key, model=req.model,
-                                      explicit_base_url=req.explicit_base_url)
-    if client is None:
-        logger.warning("resolve_provider_client: openrouter requested but %s",
-                       _describe_openrouter_unavailable(model=req.model))
-        return None, None
-    return _route_client(req, client, _normalize_resolved_model(req.model or default, req.provider))
-
-
-def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
-    """Nous Portal (OAuth)."""
-    model = req.model
-    # Vision: caller flag, _PROVIDER_VISION_MODELS override, or a known vision id.
-    client, default = _try_nous(vision=(req.is_vision or model in _PROVIDER_VISION_MODELS.values()
-                                        or (model or "").strip().lower() == "mimo-v2-omni"))
-    if client is None:
-        logger.warning("resolve_provider_client: nous requested but Nous Portal not configured (run: hermes auth)")
-        return None, None
-    return _route_client(req, client, _normalize_resolved_model(model or default, req.provider))
 
 
 def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
@@ -3338,12 +2879,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         if _main_base and _main_key:
             custom_base, custom_key = _main_base, _main_key
     if custom_base and custom_key:
-        if _is_actual_auxiliary_route(req, custom_base):
-            from hermes_cli.auth import normalize_actual_base_url
-            custom_base = normalize_actual_base_url(custom_base)
-        final_model = _normalize_resolved_model(
-            model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini", provider,
-        )
+        final_model = model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini"
         _clean_base, _dq = _extract_url_query_params(custom_base)
         extra = {"default_query": _dq} if _dq else {}
         from hermes_cli.config import get_custom_provider_extra_headers  # this endpoint's entry, as agent_init
@@ -3352,15 +2888,10 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         if _custom_headers:
             extra["default_headers"] = _custom_headers
         client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **extra)
-        client = _tag_actual_route(req, client, custom_base)
         return _route_client(req, client, final_model)
-    # Try custom first, then API-key providers.
-    for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
-        client, default = try_fn()
-        if client is not None:
-            final_model = _normalize_resolved_model(model or default, provider)
-            client = _tag_actual_route(req, client, str(getattr(client, "base_url", "") or ""))
-            return _route_client(req, client, final_model)
+    client, default = _try_custom_endpoint()
+    if client is not None:
+        return _route_client(req, client, model or default)
     logger.warning("resolve_provider_client: custom/main requested but no endpoint credentials found")
     return None, None
 
@@ -3403,24 +2934,18 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         logger.warning("resolve_provider_client: named custom provider %r has no resolvable "
                        "api_key — request will be sent with placeholder no-key-required "
                        "and will 401 on auth-required endpoints", custom_entry.get("name") or provider)
-    # Actual's wire protocol takes precedence over persisted task/provider modes.
     entry_api_mode = (req.api_mode or custom_entry.get("api_mode") or "").strip()
-    if _is_actual_auxiliary_route(req, custom_base):
-        from hermes_cli.auth import normalize_actual_base_url
-        custom_base = normalize_actual_base_url(custom_base)
-        entry_api_mode = "chat_completions"
     if not custom_base:
         logger.warning("resolve_provider_client: named custom provider %r has no base_url", provider)
         return None, None
     from hermes_cli.config import normalize_extra_headers
     entry_headers = normalize_extra_headers(custom_entry.get("extra_headers"))
-    final_model = _normalize_resolved_model(
+    final_model = (
         req.model
         or custom_entry.get("model")
         or (req.main_runtime.get("model") if req.main_runtime else None)
         or _read_main_model_for_aux()
-        or "gpt-4o-mini",
-        provider,
+        or "gpt-4o-mini"
     )
     # An OpenCode-family entry (``opencode-go-bridge``, #85589) persisted the api_mode of whichever
     # model was selected at save time; the relay picks the wire per model (#98799).
@@ -3431,7 +2956,6 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
     logger.debug("resolve_provider_client: named custom provider %r (%s, api_mode=%s)",
                  provider, final_model, entry_api_mode or "chat_completions")
     client = _named_custom_openai_wire_client(custom_base, custom_key, entry_headers)
-    client = _tag_actual_route(req, client, custom_base)
     return _route_client(req, client, final_model)
 
 
@@ -3470,23 +2994,15 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
     if req.explicit_base_url:
         raw_base_url = req.explicit_base_url.strip().rstrip("/")
-    if provider == "actual":
-        with contextlib.suppress(Exception):
-            from hermes_cli.auth import (
-                ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, is_actual_local_base_url, normalize_actual_base_url
-            )
-            raw_base_url = normalize_actual_base_url(raw_base_url)
-            if not api_key and is_actual_local_base_url(raw_base_url):
-                api_key = ACTUAL_LOCAL_NOAUTH_PLACEHOLDER
     if not api_key:
         logger.debug("resolve_provider_client: provider %s has no API key configured (tried: %s)",
                      provider, ", ".join(pconfig.api_key_env_vars))
         return None, None
     base_url = _to_openai_base_url(raw_base_url)
     # Explicit base_url override: a fallback_model/custom_providers entry pointing a built-in name elsewhere.
-    if req.explicit_base_url and provider != "actual":
+    if req.explicit_base_url:
         base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
-    final_model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
+    final_model = req.model or _get_aux_model_for_provider(provider)
     # Consulted before the built-in OpenAI client so a registered native transport wins (#112384).
     profile_client = _api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url)
     if profile_client is not None:
@@ -3494,7 +3010,6 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
         return _route_client(req, profile_client, final_model)
     headers = _endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
     client = _create_openai_client(api_key=api_key, base_url=base_url, **({"default_headers": headers} if headers else {}))
-    client = _tag_actual_route(req, client, raw_base_url)
     logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
     return _route_client(req, client, final_model)
 
@@ -3532,8 +3047,6 @@ def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
 # providers → PROVIDER_REGISTRY (order preserved from the original if-chain).
 _EXPLICIT_PROVIDER_BRANCHES: dict[str, Callable[[_ResolveRequest], _ResolveResult]] = {
     "auto": _resolve_auto_branch,
-    "openrouter": _resolve_openrouter_branch,
-    "nous": _resolve_nous_branch,
     "custom": _resolve_custom_branch,
 }
 
@@ -3570,9 +3083,8 @@ def resolve_provider_client(
                 explicit_api_key = None
     # Model for concrete providers: caller ``model`` → catalog default (empty for OAuth-gated providers whose
     # lists drift) → configured main model (MoA → aggregator), keeping OAuth aux tasks off the Step-2 fallback.
-    # Excluded: ``auto`` (a stale main slug could pair with any picked provider) and Nous + vision (the
-    # Portal's tier-aware vision recommendation must win over a text-only model).
-    if not model and provider != "auto" and not (provider == "nous" and is_vision):
+    # Excluded: ``auto`` (a stale main slug could pair with any picked provider).
+    if not model and provider != "auto":
         # ``auto`` is intentionally excluded: `_resolve_auto_route(main_runtime=...)` returns the model paired
         # with the provider it actually selected. Pre-filling an auto call from `_read_main_model()` can
         # leak a stale process-global runtime into a different provider (for example a Claude model slug on
@@ -3589,12 +3101,7 @@ def resolve_provider_client(
         # install, main_model also empty), the branches still hit their own missing-credentials returns and
         # ``_resolve_auto_route`` falls through to the Step-2 chain as before. Do NOT pre-fill a blank ``auto``
         # request from the config/main default here. Let _resolve_auto_route() return the actual current runtime model when the caller did
-        # not explicitly request one. (# compression-current-model) Nous + vision is the one carve-out: the
-        # branch below resolves its model from the Portal's tier-aware vision recommendation
-        # (``_try_nous(vision= True)``), and ``final_model = model or default`` means anything pre-filled
-        # here wins over that. The main chat model is routinely text-only (e.g. a ``:free`` chat SKU), so
-        # pre-filling it sends the image to a model that cannot accept one and the Portal 404s. Leave
-        # ``model`` unset and let the Portal slot through; only an explicit caller model may override it.
+        # not explicitly request one. (# compression-current-model)
         model = _get_aux_model_for_provider(provider) or _read_main_model_for_aux() or model
     req = _ResolveRequest(
         provider, original_provider, model, async_mode,
@@ -3628,7 +3135,7 @@ def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str
     )
 
 
-_VISION_AUTO_PROVIDER_ORDER = ("openrouter", "nous", "deepinfra")
+_VISION_AUTO_PROVIDER_ORDER: tuple[str, ...] = ()
 
 
 def _main_model_supports_vision(provider: str, model: Optional[str]) -> bool:
@@ -3649,20 +3156,8 @@ def _normalize_vision_provider(provider: Optional[str]) -> str:
     return _normalize_aux_provider(provider)
 
 
-def _deepinfra_strict_vision_backend(model: Optional[str]) -> tuple[Optional[Any], Optional[str]]:
-    """DeepInfra vision: default model is discovered live via default_vision_model() so no hardcoded id can rot."""
-    vision_model = model or _resolve_provider_vision_default("deepinfra")
-    if not vision_model:
-        logger.debug("Vision auto-detect: deepinfra catalog unreachable or returned no vision-tagged models — skipping")
-        return None, None
-    return resolve_provider_client("deepinfra", vision_model, is_vision=True)
-
-
 # Strict (explicitly requested) vision backends by normalized provider name.
 _STRICT_VISION_BACKENDS: dict[str, Callable[[Optional[str]], tuple[Optional[Any], Optional[str]]]] = {
-    "openrouter": lambda model: _try_openrouter(model=model),
-    "nous": lambda model: resolve_provider_client("nous", model, is_vision=True),
-    "deepinfra": _deepinfra_strict_vision_backend,
     "custom": lambda model: _try_custom_endpoint(),
 }
 
@@ -3673,7 +3168,7 @@ def _resolve_strict_vision_backend(provider: str, model: Optional[str] = None) -
 
 
 def get_available_vision_backends() -> list[str]:
-    """Available vision backends in auto-selection order (active provider → OpenRouter → Nous → DeepInfra).
+    """Available vision backends in auto-selection order (active provider, then ``_VISION_AUTO_PROVIDER_ORDER``).
 
     Single source of truth for setup, tool gating, and runtime auto-routing.
     """
@@ -3715,17 +3210,6 @@ def _vision_main_provider_client(
     # model; the pinned chat model usually isn't, so only fall back to it when no default exists.
     provider_vision_default = _resolve_provider_vision_default(main_provider)
     vision_model = provider_vision_default or main_model
-    if main_provider == "nous":
-        # Nous picks its vision model from Portal tier-aware slots inside _try_nous(vision=True);
-        # passing the chat model would override that and 404. Only auxiliary.vision.model may.
-        sync_client, default_model = _resolve_strict_vision_backend(main_provider, resolved_model or provider_vision_default)
-        if sync_client is None:
-            return None, None
-        logger.info("Vision auto-detect: using main provider %s (%s)", main_provider, default_model or resolved_model or main_model)
-        return sync_client, default_model
-    if main_provider in _PROVIDERS_WITHOUT_VISION:  # endpoint rejects image input entirely
-        logger.debug("Vision auto-detect: skipping main provider %s (no vision support) — falling through to aggregator chain", main_provider)
-        return None, None
     if not _main_model_supports_vision(main_provider, vision_model):
         # Known text-only model. Log only the provider name (CodeQL clear-text-logging FPs).
         logger.debug(
@@ -3758,7 +3242,7 @@ def _vision_auto_route(
     runtime: dict[str, Any], resolved_model: Optional[str], resolved_api_mode: Optional[str],
     async_mode: bool,
 ) -> tuple[Optional[str], Optional[Any], Optional[str]]:
-    """Auto-detect order: 1. main provider + model, 2. OpenRouter, 3. Nous Portal, 4. DeepInfra, 5. stop."""
+    """Auto-detect order: 1. main provider + model, 2. ``_VISION_AUTO_PROVIDER_ORDER``, 3. stop."""
     main_provider = str(runtime.get("provider") or _read_main_provider())
     main_model = str(runtime.get("model") or _read_main_model())
     if main_provider.strip().lower() == "moa":
@@ -3781,11 +3265,6 @@ def _vision_auto_route(
             return _finalize_vision_client(candidate, sync_client, default_model, resolved_model, async_mode)
     logger.debug("Auxiliary vision client: none available")
     return None, None, None
-
-
-# ZAI vision must use the OpenAI-compatible endpoint: the Anthropic wire rejects max_tokens on
-# multimodal calls (error 1210).
-_ZAI_OPENAI_VISION_URLS = ("https://open.bigmodel.cn/api/paas/v4", "https://api.z.ai/api/paas/v4")
 
 
 def resolve_vision_provider_client(
@@ -3817,25 +3296,10 @@ def resolve_vision_provider_client(
     if requested in _VISION_AUTO_PROVIDER_ORDER:
         sync_client, default_model = _resolve_strict_vision_backend(requested, resolved_model)
         return _finalize_vision_client(requested, sync_client, default_model, resolved_model, async_mode)
-    if requested == "zai":
-        for _zai_url in _ZAI_OPENAI_VISION_URLS:
-            client, final_model = _get_cached_client(
-                requested, resolved_model, async_mode, base_url=_zai_url,
-                api_key=resolved_api_key or None, api_mode="chat_completions", main_runtime=runtime,
-                is_vision=True,
-            )
-            if client is not None:
-                return _finalize_vision_client(requested, client, final_model, resolved_model, async_mode)
-        # Fallback: try without explicit base_url (old behavior)
     client, final_model = _get_cached_client(
         raw_requested, resolved_model, async_mode, api_mode=resolved_api_mode, main_runtime=runtime, is_vision=True,
     )
     return requested, client, (final_model if client is not None else None)
-
-
-def get_auxiliary_extra_body() -> dict:
-    """Return extra_body kwargs (Nous Portal product tags when Nous-backed, else {})."""
-    return _nous_extra_body() if auxiliary_is_nous else {}
 
 
 def auxiliary_max_tokens_param(value: int, *, model: Optional[str] = None) -> dict:
@@ -3843,7 +3307,7 @@ def auxiliary_max_tokens_param(value: int, *, model: Optional[str] = None) -> di
     it, and newer OpenAI-family models (by ``model`` name: custom endpoints fronting gpt-5.x) need max_completion_tokens."""
     from agent.provider_route_hooks import route_answer
     _custom_base = _current_custom_base_url()
-    direct_openai_family = not _scoped_key_env("OPENROUTER_API_KEY") and _read_nous_auth() is None and (
+    direct_openai_family = (
         base_url_hostname(_custom_base) == "api.openai.com"
         or route_answer("max_tokens_param", base_url=_custom_base, model=model or "") == "max_completion_tokens")
     if direct_openai_family or model_forces_max_completion_tokens(model):
@@ -3958,45 +3422,6 @@ def _store_cached_client(cache_key: tuple, client: Any, default_model: Optional[
         if old_entry is not None and old_entry[0] is not client:
             _close_cached_client(old_entry[0])
         _client_cache[cache_key] = (client, default_model, bound_loop)
-
-
-def _refresh_nous_auxiliary_client(
-    *, cache_provider: str, model: Optional[str], async_mode: bool, base_url: Optional[str] = None,
-    api_key: Optional[str] = None, api_mode: Optional[str] = None,
-    main_runtime: Optional[dict[str, Any]] = None, is_vision: bool = False,
-    lookup_model: Optional[str] = None, lookup_task: Optional[str] = None,
-) -> tuple[Optional[Any], Optional[str]]:
-    """Refresh Nous runtime creds, rebuild the client, and replace the cache entry.
-
-    ``model`` is the resolved wire model stored as the entry's usable model and returned. The
-    cache KEY MUST be built from ``lookup_model``/``lookup_task`` — the model and task as passed
-    to ``_get_cached_client`` when the stale client was acquired — so the fresh client overwrites
-    the exact entry the stale one is served from. Keying on the resolved model or an empty task
-    would leave the expired client immortal and every auxiliary call 401ing forever.
-
-    See #56889.
-    For ``provider == "auto"`` the task participates in the cache key (task-specific fallback policy), so it
-    MUST be carried into the key here for the same reason as ``lookup_model``; otherwise an auto-provider
-    client refreshed on a 401 lands under the ``task=""`` key while the stale entry survives under the
-    task-scoped key (#58894).
-    """
-    runtime = _resolve_nous_runtime_api(force_refresh=True, stale_access_token=api_key)
-    if runtime is None:
-        return None, model
-    fresh_key, fresh_base_url = runtime
-    sync_client = _create_openai_client(api_key=fresh_key, base_url=fresh_base_url)
-    current_loop = _current_event_loop() if async_mode else None
-    if async_mode:
-        client, final_model = _to_async_client(sync_client, model or "", is_vision=is_vision)
-    else:
-        client, final_model = sync_client, model
-    cache_key = _client_cache_key(
-        cache_provider, async_mode=async_mode, base_url=base_url, api_key=api_key,
-        api_mode=api_mode, main_runtime=main_runtime, is_vision=is_vision, task=lookup_task,
-        model=lookup_model,
-    )
-    _store_cached_client(cache_key, client, final_model, bound_loop=current_loop)
-    return client, final_model
 
 
 def neuter_async_httpx_del() -> None:
@@ -4233,8 +3658,7 @@ def _builtin_provider_present(name: str) -> bool:
         return get_provider(name) is not None
     except Exception:
         # Catalog unavailable (early import/test paths): still keep the high-risk provider-backed routes.
-        return (name in {"nous", "qwen-oauth"}
-                or _profile_credentials_bypass_custom(name))
+        return _profile_credentials_bypass_custom(name)
 
 
 def _profile_credentials_bypass_custom(name: str) -> bool:
@@ -4606,10 +4030,6 @@ def _contains_profile_reasoning_fields(value: Any) -> bool:
     )
 
 
-_NOUS_PROVIDER_NAMES = frozenset({"nous", "nous-portal", "nousresearch"})
-
-
-_NVIDIA_PROVIDER_NAMES = {"nvidia", "nvidia-nim", "nim", "build-nvidia", "nemotron"}
 
 
 def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effective_base: str, task: Optional[str]) -> bool:
@@ -4619,10 +4039,8 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
     quirks). Forward only where mandatory or honored: NVIDIA NIM (empty choices[] when omitted); MoA reference slots; OpenRouter (budgets the FULL window when omitted → 402 on low credit).
     """
     return (
-        provider_norm in _NVIDIA_PROVIDER_NAMES
-        or base_url_host_matches(effective_base, "integrate.api.nvidia.com")
+        base_url_host_matches(effective_base, "integrate.api.nvidia.com")
         or str(task) == "moa_reference"
-        or provider_norm == "openrouter"
         or base_url_host_matches(effective_base, "openrouter.ai")
     )
 
@@ -4702,9 +4120,9 @@ def _project_provider_profile(
 
 
 def _merge_aux_extra_body(
-    extra_body: Optional[dict], projection: _ProfileProjection, reasoning_config: Optional[dict], provider_norm: str,
+    extra_body: Optional[dict], projection: _ProfileProjection, reasoning_config: Optional[dict],
 ) -> dict[str, Any]:
-    """Caller extra_body + profile body/reasoning + generic reasoning fallback + Nous tags."""
+    """Caller extra_body + profile body/reasoning + generic reasoning fallback."""
     merged_extra = dict(extra_body or {})
     caller_reasoning_fields = {
         key: value for key, value in merged_extra.items()
@@ -4734,20 +4152,6 @@ def _merge_aux_extra_body(
     if isinstance(merged_extra.get("reasoning"), dict):
         from agent.reasoning_effort import clamp_reasoning_config
         merged_extra["reasoning"] = clamp_reasoning_config(merged_extra["reasoning"])
-    # Portal tags + sticky session_id fallback when the profile didn't supply them; session_id
-    # keeps aux calls on the main turn's upstream instance (cache warmth) — tags alone are not
-    # enough on /v1/messages.
-    if provider_norm in _NOUS_PROVIDER_NAMES:
-        if "tags" not in merged_extra:
-            merged_extra["tags"] = _nous_portal_tags()
-        if "session_id" not in merged_extra:
-            try:
-                from agent.portal_tags import get_conversation_context
-                sticky_key = get_conversation_context()
-            except Exception:
-                sticky_key = None
-            if sticky_key:
-                merged_extra["session_id"] = sticky_key
     return merged_extra
 
 
@@ -4793,7 +4197,7 @@ def _build_call_kwargs(
     reasoning_config = clamp_reasoning_config(known_reasoning_floor(reasoning_config, provider_norm, effective_base, model, task))
     projection = _project_provider_profile(provider, provider_norm, model, effective_base, reasoning_config, data_use_requirement(messages))
     kwargs.update(projection.top_level)
-    merged_extra = _merge_aux_extra_body(extra_body, projection, reasoning_config, provider_norm)
+    merged_extra = _merge_aux_extra_body(extra_body, projection, reasoning_config)
     if "response_format" in merged_extra:
         from agent.auxiliary_structured_output import without_unsupported_response_format
         merged_extra = without_unsupported_response_format(merged_extra, provider_norm, effective_base, model, task)
@@ -5394,13 +4798,11 @@ def _resolve_call_client(
             # Explicit provider with no credentials: honor the task fallback_chain before
             # raising (fallback entries may use OAuth auth).
             _explicit = (resolved_provider or "").strip().lower()
-            if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
+            if _explicit and _explicit not in {"auto", "custom"}:
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
                     task, _explicit)
                 if fb_client is None:
-                    nous_detail = nous_credential_failure_detail() if _explicit == "nous" else None
-                    raise AuxiliaryClientUnavailable(
-                        nous_detail or missing_provider_credentials_message(_explicit))
+                    raise AuxiliaryClientUnavailable(missing_provider_credentials_message(_explicit))
                 client, final_model = fb_client, fb_model
                 if async_mode:
                     client, final_model = _to_async_client(
@@ -5647,72 +5049,12 @@ def _ladder_parameter_rungs(
     return None, first_err, kwargs
 
 
-def _refreshed_nous_step(route: _LadderRoute, kwargs: dict[str, Any], message: str) -> Optional[_LadderStep]:
-    """Rebuild the Nous client after a credential event; None when nothing refreshed."""
-    refreshed_client, refreshed_model = _refresh_nous_auxiliary_client(
-        cache_provider=route.resolved_provider or "nous", model=route.final_model,
-        lookup_model=route.resolved_model, lookup_task=route.task, async_mode=route.async_mode,
-        base_url=route.resolved_base_url, api_key=route.resolved_api_key,
-        api_mode=route.resolved_api_mode, main_runtime=route.main_runtime,
-        is_vision=(route.task == "vision"),
-    )
-    if refreshed_client is None:
-        return None
-    logger.info(message, route.task or "call", route.tag)
-    if refreshed_model and refreshed_model != kwargs.get("model"):
-        kwargs["model"] = refreshed_model
-    return _LadderStep("call", (refreshed_client, kwargs))
-
-
-def _ladder_nous_rungs(
-    first_err: Exception, route: _LadderRoute, kwargs: dict[str, Any], client_is_nous: bool,
-):
-    """Nous-only rungs: stale-model self-heal, paid-account refresh, 401 refresh.
-    Returns ``(response, None)`` or ``(None, first_err)`` to fall through."""
-    client, task, tag = route.client, route.task, route.tag
-    # A long-lived process can pin a Portal model since dropped from the catalog (every call
-    # 404s); force a fresh Portal fetch and retry once.
-    if _is_model_not_found_error(first_err) and client_is_nous:
-        healed_model = _refresh_nous_recommended_model(
-            vision=(task == "vision"), stale_model=kwargs.get("model"))
-        if healed_model and healed_model != kwargs.get("model"):
-            logger.warning("Auxiliary %s%s: model %r no longer in Nous catalog; "
-                           "retrying with refreshed recommendation %r",
-                           task or "call", tag, kwargs.get("model"), healed_model)
-            kwargs["model"] = healed_model
-            resp, first_err = yield from _rung(_LadderStep("call", (client, kwargs)), lambda exc: True)
-            if first_err is None:
-                return resp, None
-    # Auth refresh parity with the main agent.
-    if _is_payment_error(first_err) and client_is_nous and _nous_portal_account_has_fresh_paid_access():
-        step = _refreshed_nous_step(
-            route, kwargs,
-            "Auxiliary %s%s: refreshed Nous runtime credentials after paid account check, retrying")
-        if step is not None:
-            resp, first_err = yield from _rung(
-                step, lambda exc: _credential_rung_accepts(exc) or _is_connection_error(exc))
-            if first_err is None:
-                return resp, None
-    if _is_auth_error(first_err) and client_is_nous:
-        step = _refreshed_nous_step(
-            route, kwargs, "Auxiliary %s%s: refreshed Nous runtime credentials after 401, retrying")
-        if step is not None:
-            resp, first_err = yield from _rung(
-                step, lambda exc: _credential_rung_accepts(exc) or _is_connection_error(exc))
-            if first_err is None:
-                return resp, None
-    return None, first_err
-
-
-def _ladder_credential_rungs(
-    first_err: Exception, route: _LadderRoute, kwargs: dict[str, Any], client_is_nous: bool,
-):
+def _ladder_credential_rungs(first_err: Exception, route: _LadderRoute, kwargs: dict[str, Any]):
     """OAuth credential refresh + same-provider retry, then a rate-limit backoff retry.
     Returns ``(response, None)`` or ``(None, first_err)`` to fall through."""
     client, task, tag, resolved_provider = route.client, route.task, route.tag, route.resolved_provider
     auth_refresh_provider = _auth_refresh_provider_for_route(resolved_provider, route.base_info)
-    if (_is_auth_error(first_err) and auth_refresh_provider not in {"auto", "", None}
-            and not client_is_nous):
+    if _is_auth_error(first_err) and auth_refresh_provider not in {"auto", "", None}:
         if _refresh_provider_credentials(auth_refresh_provider):
             if auth_refresh_provider != _normalize_aux_provider(resolved_provider):
                 # The stale client is cached under the route label (e.g. "auto"), not the
@@ -5872,7 +5214,7 @@ def _aux_recovery_ladder(
     main_runtime: Optional[dict[str, Any]], route_info: Optional[dict[str, str]],
 ):
     """Ordered recovery rungs after the primary request failed (generator): parameter
-    strips → Nous heal/refresh → credential refresh/rate-limit backoff → provider fallback.
+    strips → credential refresh/rate-limit backoff → provider fallback.
     Each rung returns a response, narrows ``first_err`` and falls through, or re-raises.
     Raises the narrowed ``first_err`` when exhausted (after evicting a connection-poisoned client)."""
     tag = " (async)" if async_mode else ""
@@ -5883,12 +5225,7 @@ def _aux_recovery_ladder(
     resp, first_err, kwargs = yield from _ladder_parameter_rungs(first_err, route, kwargs, max_tokens)
     if first_err is None:
         return resp
-    client_is_nous = (resolved_provider == "nous"
-                      or base_url_host_matches(base_info, "inference-api.nousresearch.com"))
-    resp, first_err = yield from _ladder_nous_rungs(first_err, route, kwargs, client_is_nous)
-    if first_err is None:
-        return resp
-    resp, first_err = yield from _ladder_credential_rungs(first_err, route, kwargs, client_is_nous)
+    resp, first_err = yield from _ladder_credential_rungs(first_err, route, kwargs)
     if first_err is None:
         return resp
     resp = yield from _ladder_provider_fallback(first_err, route)

@@ -495,11 +495,11 @@ async def _start_gateway_shutdown_tail(
         except Exception:
             logger.debug("Control socket stop failed (non-fatal)", exc_info=True)
 
-    def _stop_keepalive() -> None:
-        from hermes_cli.nous_auth_keepalive import stop_nous_auth_keepalive
-        stop_nous_auth_keepalive()
+    def _stop_guest_handoff() -> None:
+        from hermes_cli.guest_handoff import stop_worker
+        stop_worker()
 
-    _best_effort(_stop_keepalive)
+    _best_effort(_stop_guest_handoff)
 
     # Never join(): an in-flight cron delivery is a coroutine on THIS loop; a sync join would drop it.
     # Stop cron scheduler + housekeeping cleanly. These MUST be awaited cooperatively, not join()ed. A cron
@@ -876,12 +876,12 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
             from gateway.lifecycle_ledger import record_startup
             return record_startup()
 
-        def _start_keepalive() -> None:
-            from hermes_cli.nous_auth_keepalive import start_nous_auth_keepalive
-            start_nous_auth_keepalive()
+        def _start_guest_handoff() -> None:
+            from hermes_cli.guest_handoff import start_worker
+            start_worker()
 
         _unclean_exit = _best_effort(_lifecycle_record_startup, "Lifecycle ledger startup record failed: %s")
-        _best_effort(_start_keepalive, "Nous auth keepalive did not start: %s")
+        _best_effort(_start_guest_handoff, "Guest handoff worker did not start: %s")
 
         _early_verdict = await _start_gateway_run_runner(runner, _signal_initiated_shutdown)
         if _early_verdict is not None:

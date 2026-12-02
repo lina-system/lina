@@ -1,7 +1,5 @@
 """Regression tests for startup model/provider routing (#87189)."""
 
-import pytest
-
 from hermes_cli import model_switch
 
 
@@ -21,35 +19,6 @@ def test_startup_route_keeps_configured_custom_provider_name(monkeypatch):
         user_providers={"ollama": {"base_url": "http://localhost:11434/v1"}},
     )
     assert route == model_switch.StartupModelRoute("qwen3.5:4b", "ollama", "")
-
-
-def test_startup_route_does_not_consume_aggregator_namespace(monkeypatch):
-    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
-    route = model_switch.resolve_startup_model_route(
-        "openrouter/anthropic/claude-sonnet",
-        user_providers={"openrouter": {"base_url": "https://openrouter.ai/api/v1"}},
-    )
-    assert route is None
-
-
-def test_startup_route_aggregator_native_slug_stays_on_aggregator(monkeypatch):
-    """On OpenRouter, ``anthropic/claude-...`` is an aggregator-native slug.
-
-    A ``providers.anthropic`` block in the same config must NOT steal the
-    route — bare vendor slugs resolve WITHIN the aggregator first
-    (aggregator-aware resolution contract).
-    """
-    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
-    monkeypatch.setattr(
-        "hermes_cli.models._find_openrouter_slug",
-        lambda name: "anthropic/claude-opus-4.6",
-    )
-    route = model_switch.resolve_startup_model_route(
-        "anthropic/claude-opus-4.6",
-        current_provider="openrouter",
-        user_providers={"anthropic": {"apiKey": "sk-test"}},
-    )
-    assert route is None
 
 
 def test_startup_route_non_aggregator_current_provider_still_routes(monkeypatch):
@@ -188,20 +157,13 @@ def test_startup_route_decodes_custom_colon_qualified_model(tmp_path, monkeypatc
 
 def test_oneshot_and_tui_qualified_model_never_reaches_default_provider(tmp_path, monkeypatch):
     """``hermes -z -m custom:<name>:<model>`` and ``hermes --tui -m …`` route through the same
-    startup owner, so provider auto-detection never hands the qualified string to the configured
-    default (#73943)."""
+    startup owner, so the qualified string never reaches the configured default (#73943)."""
     from hermes_cli.oneshot import _resolve_model_and_provider
 
     cfg = _write_named_provider(tmp_path, monkeypatch)
     from tui_gateway import server as tui_server  # binds the config path at import: after HERMES_HOME
     monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
     monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
-    monkeypatch.setattr(
-        "hermes_cli.models.detect_provider_for_model",
-        lambda *_a, **_k: pytest.fail("auto-detection ran on a provider-qualified model"))
-    monkeypatch.setattr(
-        "hermes_cli.models.detect_static_provider_for_model",
-        lambda *_a, **_k: pytest.fail("auto-detection ran on a provider-qualified model"))
     monkeypatch.setenv("HERMES_INFERENCE_MODEL", "custom:jetson-vllm:nemotron-nano-30b")
     choice = _resolve_model_and_provider(cfg, None, None)
     assert (choice.provider, choice.model) == ("custom:jetson-vllm", "nemotron-nano-30b")

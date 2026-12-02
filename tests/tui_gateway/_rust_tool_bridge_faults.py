@@ -154,7 +154,6 @@ def fault_dashboard(
     home = root / "home"
     home.mkdir()
     _config(home, workspace, model.url, impl)
-    (home / "models_dev_cache.json").write_text('{"parity":{"models":{}}}', encoding="utf-8")
     try:
         store = PROCESS_STORE.app_dsn()
     except StoreUnavailableError:

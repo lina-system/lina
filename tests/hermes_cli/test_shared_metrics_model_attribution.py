@@ -129,13 +129,13 @@ def test_network_address_model_ids_and_raw_injected_marks_never_reach_counters(d
     runtime = relay_shared_metrics._get_runtime(retry_failed=True)
     for provider, model in (("openrouter", "127.0.0.1:8080/x"), ("openrouter", "http://127.0.0.1:8080/v1"),
                             ("custom:acme", "x"), ("ollama", "qwen-private"), ("acmecorp-gateway", "acme-7b"),
-                            ("deepseek", "claude-sonnet-4-5")):
+                            ("openrouter", "claude-sonnet-4-5")):
         runtime.record_process_mark(contract.MODEL_SWITCH_AFTER_MARK, {
             "model": model, "provider": provider, "turns_before_switch_bucket": "1"})
     _flush()
 
     assert _stored_values(tmp_path, contract.MODEL_SWITCH_AFTER_METRIC) == [
-        ({"model": "claude-sonnet-4-5", "provider": "deepseek", "turns_before_switch_bucket": "1"}, 1)]
+        ({"model": "claude-sonnet-4-5", "provider": "openrouter", "turns_before_switch_bucket": "1"}, 1)]
 
 
 @pytest.mark.parametrize(("configured", "expected"), [
@@ -156,16 +156,16 @@ def test_tui_switch_before_first_prompt_blames_the_configured_route(
 
     monkeypatch.setattr(server, "_hermes_home", home)  # captured at first import
     result = SimpleNamespace(
-        success=True, new_model="gpt-5", target_provider="openai", base_url="https://api.openai.com/v1",
+        success=True, new_model="gpt-5", target_provider="magpie", base_url="http://127.0.0.1:9/v1",
         api_key="k", api_mode="chat_completions", warning_message="", error_message="")
     monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **kw: result)
-    server._apply_model_switch("", {"agent": None}, "gpt-5 --provider openai", confirm_expensive_model=True)
+    server._apply_model_switch("", {"agent": None}, "gpt-5 --provider magpie", confirm_expensive_model=True)
     _flush()
 
     assert _stored_values(tmp_path, "hermes.model_friction.count") == [
         ({"model": expected[1], "provider": expected[0], "signal": "switch_away"}, 1)]
     assert _stored_values(tmp_path, "hermes.model_switch.count") == [
-        ({"execution_surface": "tui", "from_provider": expected[0], "to_provider": "openai"}, 1)]
+        ({"execution_surface": "tui", "from_provider": expected[0], "to_provider": "magpie"}, 1)]
 
 
 def _gateway_runner(multiplex_home=None):
@@ -195,7 +195,7 @@ def _gateway_switch(runner, config_path):
 
     ctx = _ModelSwitchContext(session_key="k", source=None, config_path=config_path, persist_global=False)
     ctx.read_config()
-    result = SimpleNamespace(target_provider="deepseek", new_model="claude-opus-4")
+    result = SimpleNamespace(target_provider="magpie", new_model="claude-opus-4")
     asyncio.run(runner._commit_model_switch_locked(result, ctx, source=None, picker=True))
     _flush()
 
@@ -217,7 +217,7 @@ def test_gateway_switch_reports_the_configured_route_not_the_switch_default(
     assert _stored_values(tmp_path, "hermes.model_friction.count") == [
         ({"model": expected[1], "provider": expected[0], "signal": "switch_away"}, 1)]
     assert _stored_values(tmp_path, "hermes.model_switch.count") == [
-        ({"execution_surface": "gateway", "from_provider": expected[0], "to_provider": "deepseek"}, 1)]
+        ({"execution_surface": "gateway", "from_provider": expected[0], "to_provider": "magpie"}, 1)]
 
 
 def test_multiplexed_gateway_switch_records_in_the_owning_profile(direct_runtime, tmp_path):

@@ -41,9 +41,6 @@ def prepare(scratch: Path, impl: str, fixture: Fixture, token: str) -> tuple[Pat
             "compute_host_impl": "rust" if impl == "rust" else "python",
         },
     }))
-    (home / "models_dev_cache.json").write_text(json.dumps({
-        "fixture-offline": {"id": "fixture-offline", "env": [], "models": {}},
-    }))
     env = {key: os.environ[key] for key in ("PATH", "LANG", "TZ") if key in os.environ}
     env.update(
         HOME=str(account), XDG_CONFIG_HOME=str(account / ".config"),

@@ -35,5 +35,5 @@ def resolve_plugin_oauth_client(req: Any) -> tuple[Any, Any]:
                             "resolve_provider_client: OAuth provider %s has no signed-in credential or "
                             "plugin transport, try 'auto'", provider)
         return None, None
-    model = aux._normalize_resolved_model(req.model or aux._get_aux_model_for_provider(provider), provider)
+    model = req.model or aux._get_aux_model_for_provider(provider)
     return aux._route_client(req, client, model)

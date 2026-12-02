@@ -23,8 +23,6 @@ UPGRADE_SERVICE_BUSY = ("Signing in couldn't finish because the Nous service is 
 UPGRADE_SERVICE_UNREACHABLE = ("The Nous service couldn't be reached to finish signing you in. "
                                "Check your internet connection and try again. Your session is still here.")
 
-UPGRADE_NO_DEFAULT_TERMINAL = "No default model is set yet; run `hermes model` to pick one."
-UPGRADE_NO_DEFAULT_CHAT = "No default model is set yet; run /model to pick one."
 UPGRADE_WAITING = "Waiting for sign-in..."
 UPGRADE_WAITING_UP_TO = "Waiting for sign-in, up to {minutes}."
 UPGRADE_CANCELLED = "\nSign-in cancelled."
@@ -112,26 +110,18 @@ class Completed(SignInState):
     in ``guest_handoff.wire_status`` form, for a surface that renders the result itself."""
 
     email: str = ""
-    model: str = ""
-    model_changed: bool = False
     handoff: tuple[str, ...] = ()
     handoff_status: Optional[dict[str, Any]] = None
     kind: ClassVar[str] = "completed"
     ok: ClassVar[bool] = True
 
-    def _lines(self, no_default: str) -> str:
-        lines = [f"Signed in as {self.email}." if self.email else "Signed in.", *self.handoff]
-        if self.model_changed:
-            lines.append(f"Default model is now {self.model}." if self.model else no_default)
-        return "\n".join(lines)
-
     @property
     def copy(self) -> str:
-        return self._lines(UPGRADE_NO_DEFAULT_CHAT)
+        return "\n".join([f"Signed in as {self.email}." if self.email else "Signed in.", *self.handoff])
 
     @property
     def copy_terminal(self) -> str:
-        return self._lines(UPGRADE_NO_DEFAULT_TERMINAL)
+        return self.copy
 
 
 @dataclass(frozen=True)
@@ -263,17 +253,16 @@ def run_sign_in(
     One composition behind every surface: device code, then a cancel-aware token poll on one
     deadline, then the save. The save is where the guest handoff hooks in (``guest_handoff``): a free
     tier the account replaces has its apps moved once the surface's lock is released, and the result
-    rides :class:`Completed`. :func:`settle_after_upgrade` runs exactly once per completion. Works
-    with or without a free tier on disk. It always ends by yielding exactly one state whose
-    ``terminal`` is True: a persist or settle failure becomes ``Failed``, never an exception out of
-    ``next()``.
+    rides :class:`Completed`. Works with or without a free tier on disk. It always ends by yielding
+    exactly one state whose ``terminal`` is True: a persist failure becomes ``Failed``, never an
+    exception out of ``next()``.
 
     *cancelled* is polled before the wait, on a <= 1 s tick inside the token poll, and once more
     under *persist_guard* before the save; a cancel always wins and nothing is saved.
     *replace_account* lets a signed-in install sign in again (the desktop's "connect another
     account"); without it a signed-in install yields ``AlreadySignedIn`` before any network.
     *persist_guard* lets a surface make its own cancel check and the save atomic under its own lock.
-    *scope* is entered only around the two non-network blocks (precondition, persist/settle), never
+    *scope* is entered only around the two non-network blocks (precondition, persist), never
     across a ``yield``: ``run_in_executor`` does not carry contextvars, so the scope has to be
     entered inside the generator, on whichever thread is advancing it.
     *client_factory* is the HTTP client seam, ``client_factory(timeout_seconds, verify)``.
@@ -350,7 +339,6 @@ def run_sign_in(
             if may_persist:
                 # The handoff runs once the surface's lock is released, never inside it.
                 handoff = drain()
-                settled = _core.settle_after_upgrade(account_state)
                 handoff_status = _handoff_status(handoff, state)
     except Exception as exc:
         # persist_nous_credentials takes the auth-store lock, writes auth.json and takes the shared
@@ -364,7 +352,5 @@ def run_sign_in(
 
     yield Completed(
         email=_account_email(account_state, next((v["account_email"] for v in handoff if v["account_email"]), None)),
-        model=str(settled.get("model") or ""),
-        model_changed=bool(settled.get("changed")),
         handoff=_handoff_lines(handoff),
         handoff_status=handoff_status)
