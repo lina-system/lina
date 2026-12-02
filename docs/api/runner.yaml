@@ -323,7 +323,7 @@ components:
                 type: array
                 items:
                   type: object
-                  required: [path, content]
+                  required: [path, content, executable]
                   properties:
                     path:
                       type: string
@@ -332,6 +332,11 @@ components:
                       type: string
                       format: byte
                       description: The file's bytes in base64.
+                    executable:
+                      type: boolean
+                      description: >
+                        Whether any execute bit is set on the file in the core's skills folder. The runner sets that
+                        bit on the file it writes.
     EndReport:
       type: object
       required: [claim, cause, exit_code, result, head]
