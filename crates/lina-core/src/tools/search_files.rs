@@ -780,4 +780,37 @@ mod tests {
         assert!(run.found.is_empty());
         assert!(!alive(&pidfile));
     }
+
+    /// A blocked folder holds a file whose name contains a newline. The match stays out of the result, and the
+    /// result says it was left out. A newline in the name used to split the path, so the check ran on the tail
+    /// and the file's content came back as a match in another file.
+    #[tokio::test]
+    async fn a_blocked_file_whose_name_contains_a_newline_is_omitted() {
+        let root = std::env::temp_dir().join(format!(
+            "lina-core-search-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let home = root.join("home");
+        let vault = home.join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        let marker = "newline-file-marker-1395";
+        fs::write(vault.join("secret\nname.txt"), format!("{marker}\n")).unwrap();
+
+        let result = search(
+            &json!({"pattern": marker, "path": home}),
+            None,
+            &home,
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        let text = result.to_string();
+        assert!(!text.contains(marker), "{result}");
+        assert_eq!(
+            result["_omitted"],
+            "1 result(s) omitted because they target credential, token, cache, or secret-bearing environment files."
+        );
+    }
 }
