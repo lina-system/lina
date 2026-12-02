@@ -10,14 +10,16 @@ use axum::response::{IntoResponse, Response};
 pub struct Origin(HeaderValue);
 
 impl Origin {
-    /// `http` or `https`, a host, and a port only when it is not the default. The text must be that
-    /// origin alone, so a path, a query, a fragment, userinfo, a trailing slash or `*` is none.
+    /// `http` or `https`, an ASCII host, and a port only when it is not the default. The text must
+    /// be the origin the browser sends, so a path, a query, a fragment, userinfo, a trailing slash,
+    /// a Unicode host or `*` is none.
     pub fn parse(text: &str) -> Option<Self> {
         let url = url::Url::parse(text).ok()?;
         if url.scheme() != "http" && url.scheme() != "https" {
             return None;
         }
-        let origin = url.origin().unicode_serialization();
+        // The Origin header is the ASCII serialization, punycode included.
+        let origin = url.origin().ascii_serialization();
         if origin != text {
             return None;
         }

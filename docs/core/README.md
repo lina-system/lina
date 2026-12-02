@@ -48,7 +48,7 @@ stay staged and every Desk path but the lookup answers `502 forge_error`.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
 `--cors-origin <origin>` answers CORS for that one origin on the talk route, `POST /api/lina/events/ticket` and the
-events socket only. The value is the origin as the browser sends it (`http` or `https`, host, optional port). A
+events socket only. The value is the origin as the browser sends it (`http` or `https`, an ASCII host, optional port). A
 matching `OPTIONS` is answered `204` and does not pass the token check. A real request from that origin still passes
 the token check. Unset, or from any other origin, the core sends no CORS header.
 
