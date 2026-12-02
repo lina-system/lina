@@ -7,6 +7,13 @@ match inside a compound word. One trailing Korean particle is removed from a wor
 Rows holding more of the words come first, then the newest. A call returns up to 10 hits, `limit` up to 50, each
 with its `ref` (`msg:<uid>`), kind, date, grade and a 240-character excerpt. Tool rows are not searched.
 
+The agent's own summaries of older turns ([refine.md](../refine.md)) are searched beside its messages and ranked with
+them by the same rule. Such a hit has the ref `sum:<id>`, kind `sum`, the date the summary was made and its grade;
+[`open`](open.md) on it gives what it stands for. A leaf is made from every row of its turns, tool rows included, so
+a summary hit may hold what a tool returned.
+
 Migration `0057_memory_search.sql` adds `memory.grams`, every one- and two-character window of the folded text, a GIN
 index on it over `memory.messages`, and `memory.search`, which runs with the store owner's rights so that the index
-serves it and filters every row to the caller's own and the shared ones itself.
+serves it and filters every row to the caller's own and the shared ones itself. Migration `0068_memory_summaries.sql`
+adds the same GIN index over `memory.summaries` and replaces `memory.search` to return their hits; message hits come
+out as before.

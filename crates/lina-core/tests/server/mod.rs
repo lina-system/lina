@@ -58,6 +58,9 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
 pub struct Core {
     child: Child,
     pub agents: String,
+    /// Its LINA_HOME; empty for a core started elsewhere and handed to [`Core::listening`].
+    #[allow(dead_code, reason = "only the tests that write into the home read it")]
+    pub home: PathBuf,
     stderr: Arc<Mutex<Vec<String>>>,
 }
 
@@ -113,13 +116,19 @@ impl Core {
         vars: &[(&str, &str)],
         args: &[&str],
     ) -> Self {
-        let mut child = command(database, magpie)
+        let mut command = command(database, magpie);
+        command
             .args(args)
             .envs(vars.iter().copied())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        // The last value set wins, so a test's own LINA_HOME among `vars` is the one read here.
+        let home = command
+            .get_envs()
+            .find_map(|(name, value)| (name == "LINA_HOME").then_some(value).flatten())
+            .map(PathBuf::from)
             .unwrap();
+        let mut child = command.spawn().unwrap();
         // Read to its end, so a core that logs much never stops on a full pipe; a failing test still shows the lines.
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let lines = Arc::clone(&stderr);
@@ -136,6 +145,7 @@ impl Core {
             .read_line(&mut line)
             .unwrap();
         let mut core = Self::listening(child, &line);
+        core.home = home;
         core.stderr = stderr;
         core
     }
@@ -150,6 +160,7 @@ impl Core {
         Self {
             child,
             agents: format!("http://{address}/api/lina/agents"),
+            home: PathBuf::new(),
             stderr: Arc::default(),
         }
     }

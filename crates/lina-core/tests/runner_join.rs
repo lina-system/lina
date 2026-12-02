@@ -67,7 +67,6 @@ async fn queued_runs(store: &Store, n: usize) -> Vec<RunId> {
                 brief: BRIEF.to_owned(),
                 skills: Vec::new(),
                 tool: None,
-                reviewer: None,
                 after: Vec::new(),
             })
             .collect();

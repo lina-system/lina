@@ -13,9 +13,11 @@ mod patch;
 mod probe;
 mod read_file;
 mod report;
-mod schedule_set;
+mod routine_set;
 mod search;
 mod search_files;
+mod skill_view;
+mod skills_list;
 mod terminal;
 mod v4a;
 mod write_file;
@@ -139,9 +141,11 @@ impl Tools {
         open::register(&mut tools, needs);
         read_file::register(&mut tools, needs);
         report::register(&mut tools, needs);
-        schedule_set::register(&mut tools, needs);
+        routine_set::register(&mut tools, needs);
         search::register(&mut tools, needs);
         search_files::register(&mut tools, needs);
+        skill_view::register(&mut tools, needs);
+        skills_list::register(&mut tools, needs);
         terminal::register(&mut tools, needs);
         write_file::register(&mut tools, needs, checkpoint);
         // The servers' tools go in after the core's own.

@@ -296,6 +296,8 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         let (turn, frames, stops) = next;
         let stop = stopped(stops, turn.agent.clone());
         turn::run(&app.services, turn, frames, stop).await;
+        // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
+        app.services.refine.notify_one();
     }
 }
 
