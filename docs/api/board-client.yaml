@@ -35,7 +35,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DevicesView"
+                $ref: "#/components/schemas/MachinesView"
         "304":
           description: Unchanged since the ETag sent.
         "401":
@@ -207,7 +207,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/UsageView"
+                $ref: "#/components/schemas/CoreUsageView"
         "304":
           description: Unchanged since the ETag sent.
         "400":
@@ -240,7 +240,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ModelsState"
+                $ref: "#/components/schemas/CoreModelsState"
         "304":
           description: Unchanged since the ETag sent.
         "401":
@@ -844,6 +844,248 @@ components:
           description: The owner marked it read (kept by the core per owner, the same on every device).
     Machine:
       type: object
+      description: Served by the Python relay until it goes; the core serves RecordMachine.
+      required: [name, role, reachable, state, why, cpu, memory, disk, temp, load, cores, running, cap, freeGb,
+                 metricsAt, metricsWhy, runners, proxy]
+      properties:
+        name:
+          type: string
+        proxy:
+          $ref: "#/components/schemas/NodeProxy"
+        role:
+          type: string
+          enum: [work, files]
+          description: work takes bid work; files takes named work only.
+        reachable:
+          type: boolean
+          description: Whether ssh (or the local contact) reached the node.
+        runners:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunnerCell"
+        state:
+          type: string
+          enum: [ok, warn, down]
+        why:
+          type: string
+          nullable: true
+          enum: [unreachable, runner, service, disk, over, down, cpu, memory, temp, pending, quiet, null]
+        cpu:
+          type: number
+          nullable: true
+        memory:
+          type: number
+          nullable: true
+        disk:
+          type: number
+          nullable: true
+        temp:
+          type: number
+          nullable: true
+        load:
+          type: number
+          nullable: true
+        cores:
+          type: integer
+          nullable: true
+        running:
+          type: integer
+          nullable: true
+        cap:
+          type: integer
+        freeGb:
+          type: integer
+          nullable: true
+        metricsAt:
+          type: number
+          nullable: true
+          description: When Beszel last read cpu, memory, disk and temp; served also when ssh does not reach the node.
+        metricsWhy:
+          $ref: "#/components/schemas/MetricsWhy"
+    MetricsWhy:
+      type: string
+      nullable: true
+      enum: [no_source, unknown, down, null]
+      description: >
+        Why cpu, memory, disk and temp are null (lina#662); null when Beszel's readings are served. no_source: no
+        Beszel database named (devices.metrics.beszel) or at its default path, or it could not be read (errors says
+        so); unknown: Beszel has no system for the machine; down: Beszel reports it down.
+    MonitoredMachine:
+      type: object
+      additionalProperties: false
+      required: [name, role, state, why, cpu, memory, disk, temp, metricsAt, metricsWhy]
+      description: >
+        A machine Beszel watches that no devices.workers entry goes by (lina#662): never probed, never given work;
+        its state is Beszel's alone. A system paused in Beszel is retired and not listed.
+      properties:
+        name:
+          type: string
+          description: Its Beszel system name.
+        role:
+          type: string
+          enum: [monitored]
+        state:
+          type: string
+          enum: [ok, warn, down]
+        why:
+          type: string
+          nullable: true
+          enum: [down, cpu, memory, disk, temp, pending, quiet, null]
+        cpu:
+          type: number
+          nullable: true
+        memory:
+          type: number
+          nullable: true
+        disk:
+          type: number
+          nullable: true
+        temp:
+          type: number
+          nullable: true
+        metricsAt:
+          type: number
+          nullable: true
+        metricsWhy:
+          $ref: "#/components/schemas/MetricsWhy"
+    NodeProxy:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [health, models, link, service, signIn]
+      description: >
+        The node's magpie from its hello (lina#589; capabilities.proxy, lina#586); null when the node reports none
+        (a file node) or was not reached.
+      properties:
+        health:
+          type: integer
+          nullable: true
+          description: HTTP status of the node's local /v1/models check; null when nothing answers.
+        models:
+          type: integer
+          nullable: true
+          description: The number of models its local /v1/models lists (it does not prove the link works).
+        link:
+          type: string
+          nullable: true
+          description: The remote_id of the node's link to the hub's magpie (model ids <link>/<provider>/<model>); local when the node's own magpie holds the models (remote_id "", model ids <provider>/<model>).
+        service:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [name, state]
+          description: The node's local magpie service (worker.proxy.service) and its state.
+          properties:
+            name:
+              type: string
+            state:
+              type: string
+              description: running, stopped, not installed or unknown.
+        signIn:
+          type: string
+          enum: [hub]
+          description: Where the accounts behind the proxy are signed in (hub = the hub's magpie, not the node).
+    RunnerCell:
+      type: object
+      additionalProperties: false
+      required: [name, type, fleet, installed, signIn, signingIn, ready, why]
+      description: >
+        One runner on a node, from its hello (lina#222, lina#218). A node that cannot be reached lists the runners
+        the hub offers, each why unreachable; one whose hello has no runner rows yet lists them why update.
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          nullable: true
+        fleet:
+          type: string
+          nullable: true
+          description: >
+            The hub's pinned version (pm/lina-deps.json); null for a runner LINA does not pin.
+            lina#238 moves the fleet version to its own record later.
+        installed:
+          type: string
+          nullable: true
+          description: The version the node reports installed (from the node's `lina runners status`).
+        signIn:
+          type: string
+          nullable: true
+          enum: [signed_in, signed_out, api_key, magpie, unknown, null]
+          description: >
+            magpie (lina#589): a runner that reaches models through the node's magpie; its account is on
+            the hub's magpie and is not signed in on the node (POST /devices/{name}/sign-in answers 409).
+        signingIn:
+          type: boolean
+          description: >
+            True while a sign-in this hub started for this runner on this node is still running
+            (POST /devices/{name}/sign-in); false otherwise. How it ended shows in signIn on a later read.
+        ready:
+          type: boolean
+          nullable: true
+          description: Null for a runner LINA does not pin.
+        why:
+          type: string
+          nullable: true
+          enum: [update, prepare, sign_in, unreachable, unknown, null]
+          description: >
+            One reason when not ready. update also when the installed version is not the fleet version, whatever the
+            node says; unknown when the node gave no reason or the runner's status was not read yet.
+    PersonDevice:
+      type: object
+      additionalProperties: false
+      required: [name, role, reachable, checkedAt, tools, cpu, memory, disk, temp, metricsAt, metricsWhy]
+      description: >
+        An owner's own device (role person): never a node, never probed, never given work. Read only, at most every
+        15 minutes in the background: one ssh call prints each tool's --version; nothing on it is changed. cpu,
+        memory, disk and temp are Beszel's when it watches the device (lina#662), matched like a node's.
+      properties:
+        name:
+          type: string
+        role:
+          type: string
+          enum: [person]
+        reachable:
+          type: boolean
+          nullable: true
+          description: Null until the first read ends; false keeps the last versions read.
+        checkedAt:
+          type: number
+          nullable: true
+        tools:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, fleet, installed]
+            properties:
+              name:
+                type: string
+              fleet:
+                type: string
+                nullable: true
+              installed:
+                type: string
+                nullable: true
+        cpu:
+          type: number
+          nullable: true
+        memory:
+          type: number
+          nullable: true
+        disk:
+          type: number
+          nullable: true
+        temp:
+          type: number
+          nullable: true
+        metricsAt:
+          type: number
+          nullable: true
+        metricsWhy:
+          $ref: "#/components/schemas/MetricsWhy"
+    RecordMachine:
+      type: object
       additionalProperties: false
       required: [name, keeper, joined, seenAt, cap, running, runners]
       properties:
@@ -1012,6 +1254,46 @@ components:
           description: The caller key name the machine calls magpie with (lina#588).
     UsageView:
       type: object
+      description: Served by the Python relay until it goes; the core serves CoreUsageView.
+      required: [version, at, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        range:
+          type: string
+          enum: [today, 7d, 30d]
+        generatedAt:
+          type: number
+          nullable: true
+        requests:
+          type: integer
+          nullable: true
+        tokens:
+          $ref: "#/components/schemas/UsageTokens"
+        costUsd:
+          type: number
+          nullable: true
+        byModel:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byProvider:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byAccount:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        byMachine:
+          type: array
+          description: One row per caller key name from magpie's usage summary.
+          items:
+            $ref: "#/components/schemas/UsageRow"
+    CoreUsageView:
+      type: object
       required: [version, at, errors, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
       properties:
         version:
@@ -1059,7 +1341,55 @@ components:
           description: One row per caller key name from magpie's usage summary; null when magpie could not be read.
           items:
             $ref: "#/components/schemas/UsageRow"
+    LinkState:
+      type: object
+      required: [machine, state, reportedAt, ok]
+      properties:
+        machine:
+          type: string
+          nullable: true
+          description: The link's alias.
+        state:
+          type: string
+          nullable: true
+          description: The link state.
+        reportedAt:
+          type: number
+          nullable: true
+        ok:
+          type: boolean
+          description: Connected and reported within the last 10 minutes.
     ModelsState:
+      type: object
+      description: Served by the Python relay until it goes; the core serves CoreModelsState.
+      required: [version, at, enabled, disabled, enabledModels, machines]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        enabled:
+          type: integer
+        disabled:
+          type: integer
+        enabledModels:
+          type: array
+          description: The models magpie lists, by provider and model name.
+          items:
+            type: object
+            required: [provider, model]
+            properties:
+              provider:
+                type: string
+                nullable: true
+              model:
+                type: string
+                nullable: true
+        machines:
+          type: array
+          items:
+            $ref: "#/components/schemas/LinkState"
+    CoreModelsState:
       type: object
       required: [version, at, errors, enabled, disabled, enabledModels]
       properties:
@@ -1171,6 +1501,140 @@ components:
           $ref: "#/components/schemas/DueGroups"
     DevicesView:
       type: object
+      description: Served by the Python relay until it goes; the core serves MachinesView.
+      required: [version, at, errors, machines, person, monitored]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        errors:
+          $ref: "#/components/schemas/Errors"
+        machines:
+          type: array
+          description: The nodes, work first, then files; in each, down, then warn, then ok.
+          items:
+            $ref: "#/components/schemas/Machine"
+        person:
+          type: array
+          items:
+            $ref: "#/components/schemas/PersonDevice"
+        monitored:
+          type: array
+          description: Machines only Beszel watches; down, then warn, then ok, each by name.
+          items:
+            $ref: "#/components/schemas/MonitoredMachine"
+        power:
+          $ref: "#/components/schemas/PowerView"
+    PowerView:
+      type: object
+      additionalProperties: false
+      description: >
+        The hub's power equipment (lina#483), only when the worker config sets devices.metrics.power, the path of the
+        watch service's state file. Read only: no route sends anything to the devices. A missing or unreadable file
+        carries no numbers (never zeros); a record or value too old to trust is stale with its age.
+      required: [state, at, age, why, alerts, stations, hub]
+      properties:
+        state:
+          type: string
+          enum: [ok, stale, missing, broken]
+          description: missing (no file), broken (not a JSON object), stale (see why) or ok.
+        at:
+          type: number
+          nullable: true
+          description: When the watch wrote its last record (epoch seconds); null with no file or no time in it.
+        age:
+          type: number
+          nullable: true
+          description: Seconds since that record.
+        why:
+          type: string
+          nullable: true
+          enum: [stopped, cloud, null]
+          description: >
+            stopped (no record for 10 minutes or a record without a time), cloud (the watch could not read the
+            cloud); null when ok, missing or broken.
+        alerts:
+          type: array
+          description: The watch's active alert keys as it writes them (power, temp:<key>, offline:<key>, watch:cloud,
+            watch:mqtt:<key>, ...).
+          items:
+            type: string
+        stations:
+          type: array
+          description: One entry per power station, by key.
+          items:
+            $ref: "#/components/schemas/PowerStation"
+        hub:
+          $ref: "#/components/schemas/PowerHub"
+    PowerStation:
+      type: object
+      additionalProperties: false
+      description: A station without a battery (battery false) reports only connected; its numbers are null.
+      required: [key, name, connected, battery, batteryPercent, inputW, outputW, charge, remainingS, temperature,
+                 age, stale]
+      properties:
+        key:
+          type: string
+        name:
+          type: string
+        connected:
+          type: boolean
+          nullable: true
+          description: Its cloud (Wi-Fi) link.
+        battery:
+          type: boolean
+        batteryPercent:
+          type: number
+          nullable: true
+        inputW:
+          type: number
+          nullable: true
+        outputW:
+          type: number
+          nullable: true
+        charge:
+          type: string
+          nullable: true
+          enum: [charging, on_battery, full, idle, null]
+          description: full is on outside power and not charging.
+        remainingS:
+          type: number
+          nullable: true
+          description: Time left on battery, only while on_battery.
+        temperature:
+          type: number
+          nullable: true
+          description: Degrees Celsius.
+        age:
+          type: number
+          nullable: true
+          description: Seconds since the station's last value reached the watch.
+        stale:
+          type: boolean
+          description: The value is older than 15 minutes, its age is unknown, or the section is stale.
+    PowerHub:
+      type: object
+      nullable: true
+      additionalProperties: false
+      description: The hub's own wall adapter, battery and uplink, as the watch reads them.
+      required: [wallAdapter, batteryPercent, uplink, stale]
+      properties:
+        wallAdapter:
+          type: boolean
+          nullable: true
+        batteryPercent:
+          type: number
+          nullable: true
+        uplink:
+          type: string
+          nullable: true
+          enum: [wired, hotspot, null]
+        stale:
+          type: boolean
+          description: The watch stopped, so this line is as old as its last record.
+    MachinesView:
+      type: object
       additionalProperties: false
       required: [version, at, machines]
       properties:
@@ -1184,7 +1648,7 @@ components:
           type: array
           description: The work machines the record holds, none removed, by name.
           items:
-            $ref: "#/components/schemas/Machine"
+            $ref: "#/components/schemas/RecordMachine"
     QuotaView:
       type: object
       required: [version, at, errors, quota, missing]
