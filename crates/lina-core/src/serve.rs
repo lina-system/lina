@@ -9,7 +9,7 @@ use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -35,12 +35,15 @@ use crate::events;
 use crate::frames::{Envelope, Frame};
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
+use crate::tick;
 use crate::turn::{self, Admission, History, Turn};
 
 const MAX_CHARS: usize = 4000;
 /// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
+/// How often the due schedules fire.
+const TICK: Duration = Duration::from_secs(10);
 
 /// The contract's `TalkRequest`. As the relay does, a body without a string `message` is an empty message.
 #[derive(Default, Deserialize)]
@@ -53,13 +56,15 @@ struct App {
     model: Magpie,
     token: String,
     /// The turns that wait, by conversation, in `seq` order. A conversation has an entry exactly while its task lives.
-    waiting: Mutex<HashMap<Uuid, VecDeque<Waiting>>>,
+    waiting: Mutex<Queues>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
 }
 
 /// A turn that waits, with the channel of its response's frames.
 type Waiting = (Turn, UnboundedSender<Frame>);
+
+type Queues = HashMap<Uuid, VecDeque<Waiting>>;
 
 enum Refusal {
     Unauthorized,
@@ -148,7 +153,10 @@ pub async fn serve(
             Arc::clone(&app),
             require_token,
         ));
-    let router = Router::new().nest("/api/lina", api).with_state(app);
+    let router = Router::new()
+        .nest("/api/lina", api)
+        .with_state(Arc::clone(&app));
+    tokio::spawn(schedules(app));
     axum::serve(listener, router).await
 }
 
@@ -243,6 +251,12 @@ async fn enqueue(
         session_id: turn.conversation.to_string(),
         message_id: turn.message.clone(),
     });
+    push(app, &mut waiting, turn, frames);
+    Ok((receiver, envelope))
+}
+
+/// Queues a turn behind the earlier turns of its conversation, starting the conversation's task when it has none.
+fn push(app: &Arc<App>, waiting: &mut Queues, turn: Turn, frames: UnboundedSender<Frame>) {
     let conversation = turn.conversation;
     match waiting.entry(conversation) {
         Entry::Occupied(mut queue) => queue.get_mut().push_back((turn, frames)),
@@ -251,7 +265,21 @@ async fn enqueue(
             tokio::spawn(work(Arc::clone(app), conversation));
         }
     }
-    Ok((receiver, envelope))
+}
+
+/// Fires the due schedules every TICK, the first at once, and queues their turns. The lock is held from before the
+/// tick to the last push, as in [`enqueue`], so a queue's order is `seq` order.
+async fn schedules(app: Arc<App>) {
+    let mut interval = tokio::time::interval(TICK);
+    loop {
+        interval.tick().await;
+        let mut waiting = app.waiting.lock().await;
+        for turn in tick::tick(&app.store, SystemTime::now().into()).await {
+            // A fire has no client to read its frames.
+            let (frames, _) = mpsc::unbounded_channel();
+            push(&app, &mut waiting, turn, frames);
+        }
+    }
 }
 
 /// Runs a conversation's turns one at a time, in `seq` order. It finds its queue empty and removes it under the lock
