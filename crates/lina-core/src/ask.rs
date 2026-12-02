@@ -31,7 +31,7 @@ pub enum Question {
         not(feature = "test-tools"),
         expect(
             dead_code,
-            reason = "no tool of the table clarifies yet; the probe of the tests does"
+            reason = "no tool of the table asks a Clarify question yet; the probe of the tests does"
         )
     )]
     Clarify {

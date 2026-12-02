@@ -422,11 +422,15 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
     fs::create_dir_all(&home).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
+    let servers = lina_core::mcp::Servers::start(&home).await;
     let core = lina_core::serve::Core {
         home,
+        lease: Duration::from_secs(90),
         model,
+        servers,
         store,
         ticket_life: Duration::from_secs(30),
+        tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
     };
     tokio::spawn(lina_core::serve::serve(listener, core));

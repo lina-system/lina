@@ -8,6 +8,8 @@ mod server;
 mod support;
 
 // The parts load by #[path]: a bare `mod x;` would load tests/x.rs, also a test binary of its own.
+#[path = "talk/mcp.rs"]
+mod mcp;
 #[path = "talk/patch.rs"]
 mod patch;
 #[path = "talk/queue.rs"]
@@ -16,8 +18,14 @@ mod queue;
 mod read_file;
 #[path = "talk/round.rs"]
 mod round;
+#[path = "talk/search_files.rs"]
+mod search_files;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/telegram.rs"]
+mod telegram;
+#[path = "talk/terminal.rs"]
+mod terminal;
 #[path = "talk/turn.rs"]
 mod turn;
 #[path = "talk/write_file.rs"]
@@ -25,6 +33,7 @@ mod write_file;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -282,4 +291,85 @@ fn results(body: &Value) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+fn call(id: &str, name: &str, arguments: &str) -> (String, String, String) {
+    (id.to_owned(), name.to_owned(), arguments.to_owned())
+}
+
+/// Posts to the stop path with this token, or with none.
+async fn stop(core: &Core, agent: &str, token: Option<&str>) -> reqwest::Response {
+    let mut request = client().post(format!("{}/{agent}/talk/stop", core.agents));
+    if let Some(token) = token {
+        request = request.header("x-hermes-session-token", token);
+    }
+    request.send().await.unwrap()
+}
+
+/// A stored message: its role, its content, how many calls it carries, and the call whose result it is.
+type Stored = (String, String, Option<i32>, Option<String>);
+
+/// The state of each turn in `seq` order, and each stored message in transcript order.
+async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            let turns = transaction
+                .query("SELECT state FROM memory.turns ORDER BY seq", &[])
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let messages = transaction
+                .query(
+                    "SELECT role, content, jsonb_array_length(tool_calls), tool_call_id
+                    FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+                .collect();
+            Ok((turns, messages))
+        })
+        .await
+        .unwrap()
+}
+
+/// An empty probe log of this name under the target's temporary directory.
+fn log(name: &str) -> PathBuf {
+    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
+    fs::write(&log, "").unwrap();
+    log
+}
+
+/// The pid of the process a held probe started, once its log has it.
+async fn pid(log: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(pid) = fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("pid "))
+        {
+            return pid.to_owned();
+        }
+        assert!(Instant::now() < deadline, "no pid in {}", log.display());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Returns once no process has this pid.
+async fn gone(pid: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+    {
+        assert!(Instant::now() < deadline, "process {pid} still runs");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
