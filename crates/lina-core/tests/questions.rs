@@ -440,6 +440,7 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
     let servers = lina_core::mcp::Servers::start(&home).await;
     let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
+        forge: None,
         home,
         hooks,
         lease: Duration::from_secs(90),

@@ -12,6 +12,10 @@ mod support;
 mod checklist;
 #[path = "talk/clarify.rs"]
 mod clarify;
+#[path = "talk/compress.rs"]
+mod compress;
+#[path = "talk/compress_order.rs"]
+mod compress_order;
 #[path = "talk/hooks.rs"]
 mod hooks;
 #[path = "talk/hooks_turn.rs"]

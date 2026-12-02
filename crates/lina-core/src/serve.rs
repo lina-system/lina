@@ -35,6 +35,7 @@ use tokio::sync::{Mutex, Notify, broadcast};
 use url::form_urlencoded;
 
 use crate::ask::Questions;
+use crate::forge::Git;
 use crate::hooks::Hooks;
 use crate::mcp::Servers;
 use crate::model::Magpie;
@@ -52,6 +53,8 @@ pub use gate::Owner;
 /// What `main` starts the core with. Its fields are in name order, as [`App`]'s are: a new one has its own place, so
 /// two changes that each add one do not meet at the tail.
 pub struct Core {
+    /// Where a proven run's files are committed; None keeps them staged in the home.
+    pub forge: Option<Git>,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     /// The shell hooks of the home, read once when the core starts.
@@ -74,6 +77,7 @@ pub struct Core {
 }
 
 struct App {
+    forge: Option<Git>,
     lease: Duration,
     owner: Owner,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
@@ -141,6 +145,7 @@ impl IntoResponse for Refusal {
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let vapid = push::Vapid::from_env();
     let app = Arc::new(App {
+        forge: core.forge,
         lease: core.lease,
         owner: core.owner,
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
@@ -189,6 +194,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(runner::judging(Arc::clone(&app)));
+    if app.forge.is_some() {
+        tokio::spawn(artifacts::committing(Arc::clone(&app)));
+    }
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services).await });
     tokio::spawn(talk::schedules(app));
