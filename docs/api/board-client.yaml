@@ -1,7 +1,8 @@
 # Board endpoints the app reads beyond docs/api/work-client.yaml (lina#112): devices and quota; the owner's own to-dos
 # (lina#693); each agent's picture (lina#738); the agents the core serves (lina#1365); the change stream's messages
 # (lina#150, a WebSocket: see ChangeMessage). Served by hermes_cli/web_routers/lina_board.py behind the dashboard auth
-# gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents behind the token check of /api/lina.
+# gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents, /devices, /status/checks and the
+# agent avatar behind the token check of /api/lina.
 # tests/hermes_cli/test_lina_board_api.py validates served JSON against it, so a shape change here and in the code
 # land together. WorkState is the same enum as work-client.yaml.
 openapi: 3.0.3
@@ -20,9 +21,9 @@ paths:
     get:
       operationId: getDevices
       summary: >
-        The devices of devices.workers by role (lina#234): the nodes (work, files) with readiness, load, runners and,
-        with a metrics reader, usage; the person devices with their status and tool versions only; with
-        devices.metrics.power set, the hub's power equipment (lina#483, read only).
+        The work machines the record holds (lina#234, build 5): for each machine not removed, who keeps it, whether
+        it joined, when it last reported, its capacity, its running runs and its runners. The read goes to the record
+        each time, so a `work` change event of kind `machine` is followed by a read of the new state.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -37,6 +38,18 @@ paths:
                 $ref: "#/components/schemas/DevicesView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /devices/{name}/restart:
     post:
       operationId: restartDeviceService
@@ -255,9 +268,9 @@ paths:
     get:
       operationId: getAgentAvatar
       summary: >
-        One agent's picture (lina#738): its profile's stored assets/avatar.png, .jpg or .webp, at most 128 px on
-        the long side (a smaller PNG or JPEG as stored; a JPEG stays a JPEG, the rest come as PNG). Cached
-        privately for an hour; the ETag answers 304. Ask only for an agent whose Person has `avatar: true`.
+        One agent's picture (lina#738): its profile's stored assets/avatar.png or .jpg, a PNG or JPEG of at most
+        1 MB, served as stored (no resizing). Cached privately for an hour; the ETag, over the stored bytes, answers
+        304. Ask only for an agent whose Person has `avatar: true`.
       parameters:
         - name: agent
           in: path
@@ -287,16 +300,33 @@ paths:
                 format: binary
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: >
-            Not one of the record's agents, or no picture: none stored, or one that is empty, over 1 MB, not an
-            image, or a link out of the profile's assets folder.
+            `unknown_avatar`: not one of the record's agents, or no picture: none stored, or one that is empty, over
+            1 MB, not a PNG or JPEG, or a link out of the profile's assets folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /status/checks:
     get:
       operationId: getStatusChecks
       summary: >
-        The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` file, newest `at` first. A
-        missing folder is an empty list; a malformed file is one error row naming it, never a failed response.
+        The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` entry, newest `at` first. A
+        missing folder is an empty list; a file that is malformed, over 64 KB or not a regular file is one error row
+        naming it and its reason, never a failed response.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -311,6 +341,12 @@ paths:
                 $ref: "#/components/schemas/StatusChecks"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /agents:
     get:
       operationId: listAgents
@@ -779,245 +815,34 @@ components:
           description: The owner marked it read (kept by the core per owner, the same on every device).
     Machine:
       type: object
-      required: [name, role, reachable, state, why, cpu, memory, disk, temp, load, cores, running, cap, freeGb,
-                 metricsAt, metricsWhy, runners, proxy]
+      additionalProperties: false
+      required: [name, keeper, joined, seenAt, cap, running, runners]
       properties:
         name:
           type: string
-        proxy:
-          $ref: "#/components/schemas/NodeProxy"
-        role:
+        keeper:
           type: string
-          enum: [work, files]
-          description: work takes bid work; files takes named work only.
-        reachable:
+          description: The id of the agent that keeps the machine.
+        joined:
           type: boolean
-          description: Whether ssh (or the local contact) reached the node.
-        runners:
-          type: array
-          items:
-            $ref: "#/components/schemas/RunnerCell"
-        state:
-          type: string
-          enum: [ok, warn, down]
-        why:
-          type: string
-          nullable: true
-          enum: [unreachable, runner, service, disk, over, down, cpu, memory, temp, pending, quiet, null]
-        cpu:
-          type: number
-          nullable: true
-        memory:
-          type: number
-          nullable: true
-        disk:
-          type: number
-          nullable: true
-        temp:
-          type: number
-          nullable: true
-        load:
-          type: number
-          nullable: true
-        cores:
+          description: True once the machine's runner joined; false while it is only invited.
+        seenAt:
           type: integer
           nullable: true
-        running:
-          type: integer
-          nullable: true
+          description: When the machine last reported, Unix epoch seconds; null before its first report.
         cap:
           type: integer
-        freeGb:
+          minimum: 0
+          description: How many runs the machine has room for.
+        running:
           type: integer
-          nullable: true
-        metricsAt:
-          type: number
-          nullable: true
-          description: When Beszel last read cpu, memory, disk and temp; served also when ssh does not reach the node.
-        metricsWhy:
-          $ref: "#/components/schemas/MetricsWhy"
-    MetricsWhy:
-      type: string
-      nullable: true
-      enum: [no_source, unknown, down, null]
-      description: >
-        Why cpu, memory, disk and temp are null (lina#662); null when Beszel's readings are served. no_source: no
-        Beszel database named (devices.metrics.beszel) or at its default path, or it could not be read (errors says
-        so); unknown: Beszel has no system for the machine; down: Beszel reports it down.
-    MonitoredMachine:
-      type: object
-      additionalProperties: false
-      required: [name, role, state, why, cpu, memory, disk, temp, metricsAt, metricsWhy]
-      description: >
-        A machine Beszel watches that no devices.workers entry goes by (lina#662): never probed, never given work;
-        its state is Beszel's alone. A system paused in Beszel is retired and not listed.
-      properties:
-        name:
-          type: string
-          description: Its Beszel system name.
-        role:
-          type: string
-          enum: [monitored]
-        state:
-          type: string
-          enum: [ok, warn, down]
-        why:
-          type: string
-          nullable: true
-          enum: [down, cpu, memory, disk, temp, pending, quiet, null]
-        cpu:
-          type: number
-          nullable: true
-        memory:
-          type: number
-          nullable: true
-        disk:
-          type: number
-          nullable: true
-        temp:
-          type: number
-          nullable: true
-        metricsAt:
-          type: number
-          nullable: true
-        metricsWhy:
-          $ref: "#/components/schemas/MetricsWhy"
-    NodeProxy:
-      type: object
-      nullable: true
-      additionalProperties: false
-      required: [health, models, link, service, signIn]
-      description: >
-        The node's magpie from its hello (lina#589; capabilities.proxy, lina#586); null when the node reports none
-        (a file node) or was not reached.
-      properties:
-        health:
-          type: integer
-          nullable: true
-          description: HTTP status of the node's local /v1/models check; null when nothing answers.
-        models:
-          type: integer
-          nullable: true
-          description: The number of models its local /v1/models lists (it does not prove the link works).
-        link:
-          type: string
-          nullable: true
-          description: The remote_id of the node's link to the hub's magpie (model ids <link>/<provider>/<model>); local when the node's own magpie holds the models (remote_id "", model ids <provider>/<model>).
-        service:
-          type: object
-          nullable: true
-          additionalProperties: false
-          required: [name, state]
-          description: The node's local magpie service (worker.proxy.service) and its state.
-          properties:
-            name:
-              type: string
-            state:
-              type: string
-              description: running, stopped, not installed or unknown.
-        signIn:
-          type: string
-          enum: [hub]
-          description: Where the accounts behind the proxy are signed in (hub = the hub's magpie, not the node).
-    RunnerCell:
-      type: object
-      additionalProperties: false
-      required: [name, type, fleet, installed, signIn, signingIn, ready, why]
-      description: >
-        One runner on a node, from its hello (lina#222, lina#218). A node that cannot be reached lists the runners
-        the hub offers, each why unreachable; one whose hello has no runner rows yet lists them why update.
-      properties:
-        name:
-          type: string
-        type:
-          type: string
-          nullable: true
-        fleet:
-          type: string
-          nullable: true
-          description: >
-            The hub's pinned version (pm/lina-deps.json); null for a runner LINA does not pin.
-            lina#238 moves the fleet version to its own record later.
-        installed:
-          type: string
-          nullable: true
-          description: The version the node reports installed (from the node's `lina runners status`).
-        signIn:
-          type: string
-          nullable: true
-          enum: [signed_in, signed_out, api_key, magpie, unknown, null]
-          description: >
-            magpie (lina#589): a runner that reaches models through the node's magpie; its account is on
-            the hub's magpie and is not signed in on the node (POST /devices/{name}/sign-in answers 409).
-        signingIn:
-          type: boolean
-          description: >
-            True while a sign-in this hub started for this runner on this node is still running
-            (POST /devices/{name}/sign-in); false otherwise. How it ended shows in signIn on a later read.
-        ready:
-          type: boolean
-          nullable: true
-          description: Null for a runner LINA does not pin.
-        why:
-          type: string
-          nullable: true
-          enum: [update, prepare, sign_in, unreachable, unknown, null]
-          description: >
-            One reason when not ready. update also when the installed version is not the fleet version, whatever the
-            node says; unknown when the node gave no reason or the runner's status was not read yet.
-    PersonDevice:
-      type: object
-      additionalProperties: false
-      required: [name, role, reachable, checkedAt, tools, cpu, memory, disk, temp, metricsAt, metricsWhy]
-      description: >
-        An owner's own device (role person): never a node, never probed, never given work. Read only, at most every
-        15 minutes in the background: one ssh call prints each tool's --version; nothing on it is changed. cpu,
-        memory, disk and temp are Beszel's when it watches the device (lina#662), matched like a node's.
-      properties:
-        name:
-          type: string
-        role:
-          type: string
-          enum: [person]
-        reachable:
-          type: boolean
-          nullable: true
-          description: Null until the first read ends; false keeps the last versions read.
-        checkedAt:
-          type: number
-          nullable: true
-        tools:
+          minimum: 0
+          description: How many runs are running on it now.
+        runners:
           type: array
+          description: The runners the machine's own runner reports it has, sorted by name.
           items:
-            type: object
-            additionalProperties: false
-            required: [name, fleet, installed]
-            properties:
-              name:
-                type: string
-              fleet:
-                type: string
-                nullable: true
-              installed:
-                type: string
-                nullable: true
-        cpu:
-          type: number
-          nullable: true
-        memory:
-          type: number
-          nullable: true
-        disk:
-          type: number
-          nullable: true
-        temp:
-          type: number
-          nullable: true
-        metricsAt:
-          type: number
-          nullable: true
-        metricsWhy:
-          $ref: "#/components/schemas/MetricsWhy"
+            type: string
     DeviceAction:
       type: object
       additionalProperties: false
@@ -1320,137 +1145,20 @@ components:
           $ref: "#/components/schemas/DueGroups"
     DevicesView:
       type: object
-      required: [version, at, errors, machines, person, monitored]
+      additionalProperties: false
+      required: [version, at, machines]
       properties:
         version:
           type: integer
+          enum: [1]
         at:
           type: number
-        errors:
-          $ref: "#/components/schemas/Errors"
+          description: When the record was read, Unix epoch seconds.
         machines:
           type: array
-          description: The nodes, work first, then files; in each, down, then warn, then ok.
+          description: The work machines the record holds, none removed, by name.
           items:
             $ref: "#/components/schemas/Machine"
-        person:
-          type: array
-          items:
-            $ref: "#/components/schemas/PersonDevice"
-        monitored:
-          type: array
-          description: Machines only Beszel watches; down, then warn, then ok, each by name.
-          items:
-            $ref: "#/components/schemas/MonitoredMachine"
-        power:
-          $ref: "#/components/schemas/PowerView"
-    PowerView:
-      type: object
-      additionalProperties: false
-      description: >
-        The hub's power equipment (lina#483), only when the worker config sets devices.metrics.power, the path of the
-        watch service's state file. Read only: no route sends anything to the devices. A missing or unreadable file
-        carries no numbers (never zeros); a record or value too old to trust is stale with its age.
-      required: [state, at, age, why, alerts, stations, hub]
-      properties:
-        state:
-          type: string
-          enum: [ok, stale, missing, broken]
-          description: missing (no file), broken (not a JSON object), stale (see why) or ok.
-        at:
-          type: number
-          nullable: true
-          description: When the watch wrote its last record (epoch seconds); null with no file or no time in it.
-        age:
-          type: number
-          nullable: true
-          description: Seconds since that record.
-        why:
-          type: string
-          nullable: true
-          enum: [stopped, cloud, null]
-          description: >
-            stopped (no record for 10 minutes or a record without a time), cloud (the watch could not read the
-            cloud); null when ok, missing or broken.
-        alerts:
-          type: array
-          description: The watch's active alert keys as it writes them (power, temp:<key>, offline:<key>, watch:cloud,
-            watch:mqtt:<key>, ...).
-          items:
-            type: string
-        stations:
-          type: array
-          description: One entry per power station, by key.
-          items:
-            $ref: "#/components/schemas/PowerStation"
-        hub:
-          $ref: "#/components/schemas/PowerHub"
-    PowerStation:
-      type: object
-      additionalProperties: false
-      description: A station without a battery (battery false) reports only connected; its numbers are null.
-      required: [key, name, connected, battery, batteryPercent, inputW, outputW, charge, remainingS, temperature,
-                 age, stale]
-      properties:
-        key:
-          type: string
-        name:
-          type: string
-        connected:
-          type: boolean
-          nullable: true
-          description: Its cloud (Wi-Fi) link.
-        battery:
-          type: boolean
-        batteryPercent:
-          type: number
-          nullable: true
-        inputW:
-          type: number
-          nullable: true
-        outputW:
-          type: number
-          nullable: true
-        charge:
-          type: string
-          nullable: true
-          enum: [charging, on_battery, full, idle, null]
-          description: full is on outside power and not charging.
-        remainingS:
-          type: number
-          nullable: true
-          description: Time left on battery, only while on_battery.
-        temperature:
-          type: number
-          nullable: true
-          description: Degrees Celsius.
-        age:
-          type: number
-          nullable: true
-          description: Seconds since the station's last value reached the watch.
-        stale:
-          type: boolean
-          description: The value is older than 15 minutes, its age is unknown, or the section is stale.
-    PowerHub:
-      type: object
-      nullable: true
-      additionalProperties: false
-      description: The hub's own wall adapter, battery and uplink, as the watch reads them.
-      required: [wallAdapter, batteryPercent, uplink, stale]
-      properties:
-        wallAdapter:
-          type: boolean
-          nullable: true
-        batteryPercent:
-          type: number
-          nullable: true
-        uplink:
-          type: string
-          nullable: true
-          enum: [wired, hotspot, null]
-        stale:
-          type: boolean
-          description: The watch stopped, so this line is as old as its last record.
     QuotaView:
       type: object
       required: [version, at, errors, quota, missing]
