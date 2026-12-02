@@ -92,7 +92,7 @@ fn is_assignment(word: &str) -> bool {
 }
 
 /// Length of a redirection operator at the start of `text` (`2>`, `>>`, `<&`, ...).
-fn redirection_len(text: &str) -> Option<usize> {
+pub(super) fn redirection_len(text: &str) -> Option<usize> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     let rest = &text[digits..];
     let op = [">>", "<<", "<>", ">&", "<&", ">|"]

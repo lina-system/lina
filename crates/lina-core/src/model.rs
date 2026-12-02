@@ -5,7 +5,7 @@ mod stream;
 use std::time::Duration;
 
 pub use magpie::Magpie;
-pub use parts::{Image, Part, summary};
+pub use parts::{Image, Part, summary, with_images};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,7 +66,12 @@ impl From<Call> for WireCall {
 
 #[derive(Clone, Debug)]
 pub enum Message {
-    User(String),
+    /// A model that takes images reads `parts` in place of `content`, which is then their summary; a message sent
+    /// with no image has none.
+    User {
+        content: String,
+        parts: Vec<Part>,
+    },
     Assistant {
         content: String,
         calls: Vec<Call>,

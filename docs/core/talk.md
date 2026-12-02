@@ -35,7 +35,7 @@ on the talk route starts with `talk.started`, and its `delivery` says what the c
 | --- | --- | --- |
 | `steered` | a turn of the conversation runs or waits, and the body has no `after_this` | the turn that runs takes the message at its next step |
 | `queued` | a turn of the conversation runs or waits, and the body has `"after_this": true` | the message is stored at once as a turn of its own, and that turn runs when the turns before it have ended |
-| `answered` | a question to the owner is open in the conversation, and the body has no `after_this` | the message is the answer to that question ([questions.md](questions.md#an-answer-typed-on-the-talk-route)) |
+| `answered` | a question to the owner is open in the conversation, and the body has no `after_this` and no `images` | the message is the answer to that question ([questions.md](questions.md#an-answer-typed-on-the-talk-route)) |
 | absent | no turn of the conversation runs or waits | the message opens a turn that starts at once |
 
 A step is one request to the model. The turn that runs takes the waiting messages right before each request, the
@@ -61,6 +61,48 @@ the message was not stored.
 
 No part of the core sends a message from another agent or from a run yet. A schedule's turn is queued, as before.
 
+## Images with a message
+
+No migration. A talk request may carry `images`, the data URLs of the images sent with the message, in order. The
+owner's message is then stored the way a tool result with images is ([tools.md](tools.md#results-with-images)): the row
+keeps the content parts in `native.parts`, one `text` part with the first line and the words, then one `image_url`
+part for each image, and its content is their summary, the text and an `[image]` line for each image. The history
+and `run.started` show that summary. Every later request of the conversation carries the parts again in the same
+place, so each request only appends to the one before it. A model that refuses image parts reads the summary instead,
+as it does a tool result's, and is remembered until the core restarts.
+
+The images of one message are at most 20 MiB together, as data URLs. More is refused with 413 `image_too_large`
+before anything is stored: no turn, no message, no model call. The message itself is still required and still at
+most 4000 characters. A message with images never answers an open question, since an answer is words alone: it
+steers the turn that runs, or opens a turn, as a message does when no question is open.
+
+## References in a message
+
+A message may name files and pages for the model to read: `@file:<path>` or `@url:<address>`, where the `@` follows
+no letter, digit, `_` or `/`. The value runs to the next space, or is quoted with backticks, double or single quotes
+when it holds one. Sentence punctuation right after it is not part of it, nor is a closing bracket the value does not
+open, so `(see @file:notes.txt)` names `notes.txt`. The core expands the references once, when the message arrives
+and before anything is stored; a schedule's turn is not expanded.
+
+A file is read under the rules of [`read_file`](tools/read_file.md): a relative path starts at the agent's working
+folder, and a device, an environment file such as `.env` and a LINA credential store are refused with the tool's own
+sentence. On top of that, the file must lie inside the working folder once both are resolved; an agent with no
+working folder, or one whose folder cannot be resolved, reads no file. A file that is not UTF-8 text is not
+expanded, and the text of one that is gets the redaction of a `read_file` page. A page is one GET of an `http` or
+`https` address within 20 seconds; its body is attached as fetched, and a status that is not a success or a failed
+fetch is not expanded, naming the status or the cause.
+
+At most 16 references of a message are expanded, in order; each further one is not. Each reference that is not
+expanded gets a line `- <reference>: <why>` under `--- References not expanded ---`, and nothing of its file or page
+is in the message. The expanded ones follow under `--- Attached Context ---`, each as the reference on its own line
+and its text in a fenced code block. A token counts as four bytes, and the expanded texts together may hold half of
+the agent's `context_window` ([agents.md](agents.md)). More is refused with 413 `references_too_large` before
+anything is stored: no turn, no message, no model call.
+
+The 4000 characters are counted on the message as typed. The expanded message is what is stored, answers an open
+question, steers or opens a turn, and what every later request carries again, so each request only appends to the one
+before it.
+
 ## The stop path
 
 `POST /api/lina/agents/{agent}/talk/stop` ends the agent's running turn, and every turn that waits behind it, as
@@ -71,10 +113,14 @@ whose transaction did not end is closed and never used again, and the statement 
 so the locks of that transaction go at once. A schedule's turn is a turn of the same conversation and ends the same
 way. One transaction then ends the turn: its staged calls
 become `unknown`, and each of them that may have had an effect gets a tool row with the `outcome_unknown` error, so
-every later request tells the model that the call may have run. A staged call that only reads gets no row and so
-leaves later requests. A core killed while a turn runs leaves the same rows: at the next start
-`memory.recover_turns()` (migration `0064_core_recover_outcome.sql`) ends the turn as `interrupted`, sets its staged
-calls to `unknown`, and writes the same `outcome_unknown` row for each of them that may have had an effect; a call
-that only reads gets none (see [lock.md](lock.md)). Rows the turn had already stored stay, and later requests carry them: the owner's message,
-and each finished round with its calls and results. The text of a reply that was still streaming is not stored. The
+every later request tells the model that the call may have run. A call whose question to the person (an approval or
+a clarify question) was open gets a tool row that says the person stopped the turn, so the question is withdrawn and
+the call did not run; the question is no longer pending, and an answer to it finds nothing. Any other staged call that
+only reads gets no row and so leaves later requests. A core killed while a turn runs leaves the same `outcome_unknown`
+rows: at the next start `memory.recover_turns()` (migration `0064_core_recover_outcome.sql`) ends the turn as
+`interrupted`, sets its staged calls to `unknown`, and writes that row for each of them that may have had an effect,
+a call that asked counting once the person let it run; a call that only reads, or whose question was still open,
+gets none (see [lock.md](lock.md)). Rows the turn had already stored stay, and later requests carry them: the
+owner's message, and each finished round with its calls and results. The text of a reply that was still streaming is
+not stored. The
 turn's stream ends with `run.cancelled`, naming the last message of the turn that is stored, then `done`.

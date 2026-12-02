@@ -1,8 +1,7 @@
-//! The app's reads of what lives outside the work view: the machines of the record, the hub's status files, an agent's
-//! picture and the push key. Each answers with an ETag, so a view that reads again gets a 304 while nothing changed.
+//! The app's reads of what lives outside the work view: the machines of the record, the hub's status files and an
+//! agent's picture. Each answers with an ETag, so a view that reads again gets a 304 while nothing changed.
 
 mod avatar;
-pub(super) mod push;
 mod status;
 
 use std::sync::Arc;
@@ -23,7 +22,6 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/agents/{agent}/avatar", get(avatar))
         .route("/devices", get(devices))
         .route("/status/checks", get(status_checks))
-        .route("/push/key", get(push_key))
 }
 
 async fn devices(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Refusal> {
@@ -51,9 +49,4 @@ async fn avatar(
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     avatar::read(&app, agent, &headers).await
-}
-
-async fn push_key(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    let view = json!({"version": 1, "enabled": app.push_key.is_some(), "publicKey": app.push_key});
-    tagged(&headers, &view)
 }

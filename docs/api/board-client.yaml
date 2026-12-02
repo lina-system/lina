@@ -2,7 +2,7 @@
 # (lina#738); the agents the core serves (lina#1365); the change stream's messages (lina#150, a WebSocket: see
 # ChangeMessage). Served by hermes_cli/web_routers/lina_board.py behind the dashboard auth
 # gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents, /devices, /status/checks, /quota,
-# /usage, /models/state and the agent avatar behind the token check of /api/lina.
+# /usage, /models/state, the agent avatar and the device restart and sign-in behind the token check of /api/lina.
 # tests/hermes_cli/test_lina_board_api.py validates served JSON against it, so a shape change here and in the code
 # land together. WorkState is the same enum as work-client.yaml.
 openapi: 3.0.3
@@ -54,11 +54,10 @@ paths:
     post:
       operationId: restartDeviceService
       summary: >
-        The owner restarts a node's worker or local magpie service through the node's service layer (lina#234,
-        lina#589). Only from the owner's devices (the work settings' owner-device gate); logged to
-        <LINA root>/board/device-actions.jsonl. proxy is the node's own local magpie service (worker.proxy.service,
-        default magpie); the node refuses it while a run is active on it (409). LINA never touches magpie's accounts
-        or its link to the hub.
+        The owner asks a work machine of the record to restart its worker or its local magpie service (proxy)
+        (lina#1107). The core records the ask, and the machine's own runner carries it out and ends it; asking again
+        while the ask is open is the same ask. Refused while a run is active on the machine. Only from the owner's
+        devices and agent machines (the owner-device gate). The reply carries only the machine's name and one word.
       parameters:
         - name: name
           in: path
@@ -78,38 +77,56 @@ paths:
                   enum: [worker, proxy]
       responses:
         "200":
-          description: Restarted.
+          description: Asked (state started), or the same ask was open already.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeviceAction"
+                $ref: "#/components/schemas/DeviceAsk"
         "400":
-          $ref: "#/components/responses/Refused"
+          description: "`invalid_service`: the body names no service worker or proxy."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
-          $ref: "#/components/responses/Refused"
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing was asked."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          $ref: "#/components/responses/Refused"
+          description: "`unknown_device`: no work machine of the record that is not removed has this name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
-          description: A person device, which is never a node; or a proxy restart while a run is active on the node.
+          description: "`run_active`: a run is active on the machine; nothing was asked."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Refusal"
-        "429":
-          $ref: "#/components/responses/Refused"
-        "502":
-          description: The node refused; detail is its reason.
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Refusal"
+                $ref: "#/components/schemas/Error"
   /devices/{name}/sign-in:
     post:
       operationId: startDeviceSignIn
       summary: >
-        The owner starts a runner's sign-in on a node (lina#230's start function, lina#234). The start runs in the
-        background: the answer is 202 at once, its end is a second line in device-actions.jsonl, and the app sees
-        it in the node's runner signIn. No sign-in address, code or token is ever in a reply or the log.
+        The owner asks a work machine of the record to sign in one of its runners (lina#1107). The core records the
+        ask and answers 202 at once; the machine's own runner carries it out and ends it, and the end shows in
+        runners[].signIn of GET /devices (runners[].signingIn while it is open). Only from the owner's devices and
+        agent machines (the owner-device gate). No sign-in address, code or token is ever in a reply, the core's
+        output or a change event: they carry only the machine, the runner and one word.
       parameters:
         - name: name
           in: path
@@ -126,34 +143,51 @@ paths:
               properties:
                 runner:
                   type: string
-                  description: A runner of worker.runners.
+                  description: A runner the machine reports, runners[].name of GET /devices.
       responses:
         "202":
-          description: Started (state started).
+          description: Asked (state started).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeviceAction"
+                $ref: "#/components/schemas/DeviceAsk"
         "400":
-          $ref: "#/components/responses/Refused"
+          description: >
+            `invalid_runner`: the body names no runner; `unknown_runner`: the machine reports no runner of this name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
-          $ref: "#/components/responses/Refused"
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing was asked."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          $ref: "#/components/responses/Refused"
+          description: "`unknown_device`: no work machine of the record that is not removed has this name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
-          description: A person device, or a sign-in of the same runner on the same device is already running.
+          description: "`sign_in_running`: a sign-in of this runner on this machine is open already."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Refusal"
-        "429":
-          $ref: "#/components/responses/Refused"
-        "501":
-          description: This core has no sign-in start yet (lina#230).
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Refusal"
+                $ref: "#/components/schemas/Error"
   /quota:
     get:
       operationId: getQuota
@@ -1069,9 +1103,41 @@ components:
           type: array
           description: The runners the machine's own runner reports it has, sorted by name.
           items:
-            type: string
+            type: object
+            additionalProperties: false
+            required: [name, signIn, signingIn]
+            properties:
+              name:
+                type: string
+              signIn:
+                type: string
+                nullable: true
+                description: >
+                  The one word the newest ended sign-in of this runner ended with, such as signed_in, failed or
+                  needs_person; null before one ended.
+              signingIn:
+                type: boolean
+                description: True while a sign-in of this runner is open (POST /devices/{name}/sign-in).
+    DeviceAsk:
+      type: object
+      additionalProperties: false
+      required: [ok, device, action, state]
+      properties:
+        ok:
+          type: boolean
+        device:
+          type: string
+          description: The machine's name.
+        action:
+          type: string
+          enum: [restart, sign-in]
+        state:
+          type: string
+          enum: [started]
+          description: The ask is recorded; the machine's own runner carries it out and ends it.
     DeviceAction:
       type: object
+      description: Served by the Python relay until it goes; the core answers DeviceAsk. No path of this file declares it.
       additionalProperties: false
       required: [ok, device, action, state, reason]
       properties:

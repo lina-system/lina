@@ -55,7 +55,7 @@ impl Exa {
 /// The requests of one connection, until the client closes it.
 fn connection(socket: TcpStream, calls: &Mutex<Vec<(String, Value)>>) {
     let mut reader = BufReader::new(socket);
-    while let Some((method, _, body)) = read_request(&mut reader) {
+    while let Some((method, _, _, body)) = read_request(&mut reader) {
         let socket = reader.get_mut();
         if method != "POST" {
             respond(socket, 405, "text/plain", &[], "");
