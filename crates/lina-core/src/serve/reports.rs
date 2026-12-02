@@ -64,6 +64,7 @@ fn unknown_report() -> Refusal {
 async fn list(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
     let item = query(&uri, "item");
     let reports: Vec<Value> = app
+        .services
         .store
         .shared(async |transaction| {
             let rows = transaction.query(LIST, &[&item]).await?;
@@ -87,6 +88,7 @@ async fn one(
         },
     };
     let report: Option<Value> = app
+        .services
         .store
         .shared(async |transaction| {
             let row = transaction.query_opt(ONE, &[&id, &version]).await?;

@@ -35,6 +35,7 @@ pub(super) async fn read(
         return Err(unknown_avatar());
     }
     let agents = app
+        .services
         .store
         .shared(async |transaction| work::agents(transaction).await)
         .await
@@ -42,7 +43,7 @@ pub(super) async fn read(
     if agents.iter().all(|known| known.id != agent) {
         return Err(unknown_avatar());
     }
-    let home = app.home.clone();
+    let home = app.services.home.clone();
     let (media, bytes) = tokio::task::spawn_blocking(move || stored(&home, &agent))
         .await
         .ok()

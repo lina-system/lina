@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde_json::{Value, json};
 
 use super::file_policy::{self, Grant, Identity};
-use super::{Entry, Sharing};
+use super::{Entry, Needs, Sharing, Tools};
 use crate::redact::{self, KeyBlocks, KeyLine};
 #[cfg(target_os = "macos")]
 use macos::open_granted;
@@ -31,8 +31,15 @@ pub struct ReadState {
 /// Each region, path with offset and limit, with the file it was and how often it was read again unchanged.
 type Seen = HashMap<(PathBuf, u64, u64), (Identity, u64)>;
 
+pub fn register(tools: &mut Tools, needs: &Needs) {
+    tools.register(
+        "read_file",
+        entry(needs.workdir.clone(), needs.services.home.clone()),
+    );
+}
+
 /// read_file in the table: it reads beside other calls, and pages itself, so it has no result budget.
-pub fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
+fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
     let reads = Arc::new(ReadState::default());
     let scope = workdir.clone();
     Entry {
