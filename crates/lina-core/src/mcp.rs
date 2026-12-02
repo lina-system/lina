@@ -347,7 +347,7 @@ fn entry(server: &Arc<Server>, tool: &Listed) -> Entry {
         budget: Some(BUDGET),
         // The trust gate that asks before an untrusted server's call runs is lina#1252.
         ask: Box::new(|_| None),
-        body: Box::new(move |arguments, _| {
+        body: Box::new(move |arguments, _, _| {
             let (server, name) = (Arc::clone(&server), name.clone());
             Box::pin(async move { server.call(&name, arguments).await })
         }),

@@ -37,6 +37,7 @@ use crate::ask::Questions;
 use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
+use crate::tools::Shells;
 use crate::turn::{self, Services};
 
 pub use gate::Owner;
@@ -56,6 +57,8 @@ pub struct Core {
     pub store: Store,
     /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
+    /// The longest a tool call may hold a turn.
+    pub tool_limit: Duration,
     pub token: String,
 }
 
@@ -135,7 +138,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             model: core.model,
             questions: Questions::default(),
             servers: core.servers,
+            shells: Shells::default(),
             store: core.store,
+            tool_limit: core.tool_limit,
         },
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: events::Tickets::new(core.ticket_life),
