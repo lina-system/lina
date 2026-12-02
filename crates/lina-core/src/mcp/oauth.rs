@@ -215,13 +215,14 @@ impl OAuth {
     }
 }
 
-/// The server's name as its files are named: every character outside `[A-Za-z0-9_-]` made `_`, leading and trailing
-/// `_` cut, at most 128 characters, `default` when nothing is left. The same as `lina mcp login` names them.
+/// The server's name as its files are named: every character that is not a letter, a digit, `_` or `-` made `_`,
+/// leading and trailing `_` cut, at most 128 characters, `default` when nothing is left. The same as `lina mcp login`
+/// names them, which keeps the letters and digits of every script.
 fn safe(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
+            if c.is_alphanumeric() || c == '-' {
                 c
             } else {
                 '_'

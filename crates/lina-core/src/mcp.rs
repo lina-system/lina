@@ -477,8 +477,7 @@ fn mask_value(secrets: &[String], value: Value) -> Value {
 }
 
 /// Starts the server and lists its tools, all within its connect timeout. Dropping the transport on a failure ends a
-/// stdio child.
-/// The transport sets `changed` when the server says its tools changed.
+/// stdio child. The transport sets `changed` when the server says its tools changed.
 async fn connect(
     home: &Path,
     name: &str,
@@ -613,8 +612,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker) -> Entry {
-    let (server, name, person) = (Arc::clone(server), tool.name.clone(), asker.clone());
-    let (asker, asked, read_only) = (Arc::clone(&server), name.clone(), tool.read_only);
+    let (server, name, asker) = (Arc::clone(server), tool.name.clone(), asker.clone());
+    let (gate, gated, read_only) = (Arc::clone(&server), name.clone(), tool.read_only);
     Entry {
         description: tool
             .description
@@ -631,10 +630,10 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker)
             writes: true,
         }),
         budget: Some(BUDGET),
-        ask: Box::new(move |arguments| asker.question(&asked, read_only, conversation, arguments)),
+        ask: Box::new(move |arguments| gate.question(&gated, read_only, conversation, arguments)),
         body: Box::new(move |arguments, _| {
-            let (server, name, person) = (Arc::clone(&server), name.clone(), person.clone());
-            Box::pin(async move { server.call(&name, arguments, &person).await })
+            let (server, name, asker) = (Arc::clone(&server), name.clone(), asker.clone());
+            Box::pin(async move { server.call(&name, arguments, &asker).await })
         }),
     }
 }
@@ -829,8 +828,9 @@ impl Server {
             None | Some("form") => {}
             Some(mode) => {
                 eprintln!(
-                    "lina-core: mcp server '{}' asked for a {mode}-mode elicitation, which is declined",
-                    self.name
+                    "lina-core: mcp server '{}' asked for a {}-mode elicitation, which is declined",
+                    self.name,
+                    mask(&self.secrets_now(), mode)
                 );
                 return decline;
             }

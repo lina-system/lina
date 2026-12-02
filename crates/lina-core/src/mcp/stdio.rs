@@ -1,7 +1,7 @@
 //! The stdio transport: a child process that speaks newline-delimited JSON-RPC on its stdin and stdout. One task reads
 //! its stdout and hands each response to the call that waits for it, and each request of the server to the latest call
-//! that can answer it, and notes a change of its tool list; when the child's stdout ends, every waiting call fails and later calls fail at once. The child's
-//! stdin is the MCP pipe, so it reads EOF and exits when the core dies.
+//! that can answer it, and notes a change of its tool list; when the child's stdout ends, every waiting call fails and
+//! later calls fail at once. The child's stdin is the MCP pipe, so it reads EOF and exits when the core dies.
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
