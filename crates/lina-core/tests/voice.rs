@@ -382,10 +382,11 @@ fn the_output_folder_holds_scores_and_no_text_of_the_set_or_the_answers() {
     assert!(!files.is_empty());
     for file in files {
         let scores = fs::read_to_string(&file).unwrap();
-        for text in &texts {
+        // The message names the text by its place in the list, never by its words.
+        for (index, text) in texts.iter().enumerate() {
             assert!(
                 !scores.contains(text.as_str()),
-                "{} holds {text:?}",
+                "{} holds text {index} of the set and its answers",
                 file.display()
             );
         }
