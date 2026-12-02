@@ -32,6 +32,8 @@ mod parts;
 mod patch;
 #[path = "talk/point.rs"]
 mod point;
+#[path = "talk/question_limit.rs"]
+mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]

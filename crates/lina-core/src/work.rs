@@ -34,8 +34,8 @@ pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };
 pub use read::{
-    Agent, Filter, Item, Machine, PersonTodo, Reading, Stand, agent_served, agents, item, items,
-    machines, person_todos, stand,
+    Agent, Filter, Item, Machine, PersonTodo, Raised, Reading, Stand, agent_served, agents, item,
+    items, machines, person_todos, stand, todo_raised, todos_raised,
 };
 pub use run::{
     Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, run_check, run_claim, run_end,
