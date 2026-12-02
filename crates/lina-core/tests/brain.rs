@@ -1,10 +1,15 @@
 //! The brain's lines and its private and shared pages (lina#1032), at the store: an agent reads the shared pages and
-//! lines and its own private ones, never another agent's, and the reshape moves the timeline rows into lines.
+//! lines and its own private ones, never another agent's, and the reshape moves the timeline rows into lines. The index
+//! follows the page files of the brain repository: a line keeps its row while its text stays in the file.
 
 mod support;
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use lina_core::brain;
+use lina_core::forge::Git;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use support::Database;
 use tokio_postgres::types::FromSql;
@@ -235,4 +240,169 @@ async fn the_reshape_moves_the_timeline_into_lines_and_gives_a_line_citing_a_sto
         sourced,
         [("likes peaches".to_owned(), "a:peach".to_owned())]
     );
+}
+
+/// Git's identity and an empty config, so the machine's git config plays no part.
+const GIT: [(&str, &str); 6] = [
+    ("GIT_AUTHOR_NAME", "Owner"),
+    ("GIT_AUTHOR_EMAIL", "owner@example.invalid"),
+    ("GIT_COMMITTER_NAME", "Owner"),
+    ("GIT_COMMITTER_EMAIL", "owner@example.invalid"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .envs(GIT)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+}
+
+/// The page file as the person keeps it: a frontmatter, compiled text and a timeline of a line the brain tagged
+/// `agent`, one tagged `external` and one the person wrote by hand.
+const FARMER: &str = "---
+type: person
+title: 복숭아 농부
+---
+A farmer who grows peaches.
+
+---
+
+## Timeline
+
+- 2026-01-02 | agent | msg:a:peach | 복숭아를 키운다
+- 2026-01-03 | external | | 농장은 남쪽에 있다
+- 2026-01-04 무릎을 다쳤다
+";
+
+/// The same page after the person edited the `agent` line by hand and removed their own line.
+const EDITED: &str = "---
+type: person
+title: 복숭아 농부
+---
+A farmer who grows peaches.
+
+---
+
+## Timeline
+
+- 2026-01-02 복숭아와 자두를 키운다
+- 2026-01-03 | external | | 농장은 남쪽에 있다
+";
+
+/// Writes the page file in `work` and pushes it to the brain repository in one commit.
+fn commit(work: &Path, brain: &Path, page: &str) {
+    fs::write(work.join("사람/복숭아 농부.md"), page).unwrap();
+    git(work, &["add", "-A"]);
+    git(work, &["commit", "--quiet", "-m", "edit"]);
+    git(work, &["push", "--quiet", brain.to_str().unwrap(), "main"]);
+}
+
+/// The file page and its lines (id, date, grade, text) in the order they were made, read by an agent through the app.
+async fn indexed(
+    store: &Store,
+    agent: &AgentId,
+) -> (
+    Vec<(String, String, String, String, String)>,
+    Vec<(i64, String, String, String)>,
+) {
+    store
+        .scoped(agent, async |transaction| {
+            let pages = transaction
+                .query(
+                    "SELECT slug, path, type, title, compiled_truth FROM brain.pages WHERE path IS NOT NULL",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
+                .collect();
+            let lines = transaction
+                .query(
+                    "SELECT line_id, at::text, grade, text FROM brain.lines WHERE page_slug = '복숭아-농부'
+                     ORDER BY line_id",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+                .collect();
+            Ok((pages, lines))
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_index_follows_the_page_file_and_a_line_keeps_its_row_while_its_text_stays() {
+    let database = support::database("brain_index");
+    database.lina_core(&["agent", "set", "a", "--model", "test-model"]);
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("brain-index");
+    let _ = fs::remove_dir_all(&root);
+    let work = root.join("work");
+    fs::create_dir_all(work.join("사람")).unwrap();
+    git(
+        &root,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=main",
+            "brain.git",
+        ],
+    );
+    git(&work, &["init", "--quiet", "--initial-branch=main"]);
+    let forge = Git {
+        url: format!("file://{}/{{repo}}.git", root.display()),
+        scratch: root.join("scratch"),
+    };
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let a = AgentId::new("a");
+
+    commit(&work, &root.join("brain.git"), FARMER);
+    brain::sync(&store, &forge).await;
+    let (pages, lines) = indexed(&store, &a).await;
+    assert_eq!(
+        pages,
+        [(
+            "복숭아-농부".to_owned(),
+            "사람/복숭아 농부.md".to_owned(),
+            "person".to_owned(),
+            "복숭아 농부".to_owned(),
+            "A farmer who grows peaches.\n\n".to_owned(),
+        )]
+    );
+    let line =
+        |at: &str, grade: &str, text: &str| (at.to_owned(), grade.to_owned(), text.to_owned());
+    let unnumbered = |lines: &[(i64, String, String, String)]| {
+        lines
+            .iter()
+            .map(|(_, at, grade, text)| (at.clone(), grade.clone(), text.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        unnumbered(&lines),
+        [
+            line("2026-01-02", "agent", "복숭아를 키운다"),
+            line("2026-01-03", "external", "농장은 남쪽에 있다"),
+            line("2026-01-04", "owner", "무릎을 다쳤다"),
+        ]
+    );
+    let kept = lines[1].0;
+
+    commit(&work, &root.join("brain.git"), EDITED);
+    brain::sync(&store, &forge).await;
+    let (_, edited) = indexed(&store, &a).await;
+    assert_eq!(
+        unnumbered(&edited),
+        [
+            line("2026-01-03", "external", "농장은 남쪽에 있다"),
+            line("2026-01-02", "owner", "복숭아와 자두를 키운다"),
+        ]
+    );
+    assert_eq!(edited[0].0, kept);
 }

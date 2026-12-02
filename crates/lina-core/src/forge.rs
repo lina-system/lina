@@ -1,6 +1,7 @@
 //! The forge, where a run's files are kept (lina#1472). A proven run's files are staged in the core's data folder
 //! (crate::artifacts) until [`drive`] commits them under the goal's folder of the area's repository; the forge copy is
 //! then the original, the row keeps the commit, and the staged copy goes. Every write to the forge is [`Forge::commit`].
+//! The forge also keeps the wiki's page files, in the [`BRAIN`] repository that the brain's index reads (lina#1032).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,9 @@ use crate::work::RunId;
 
 /// The repository of a goal with no area: the Desk's inbox.
 pub const INBOX: &str = "inbox";
+
+/// The one brain repository: the wiki's page files, which the brain's index follows (crate::brain).
+pub const BRAIN: &str = "brain";
 
 /// The longest one git command may take, so a forge that hangs holds no pass for good.
 const GIT_LIMIT: Duration = Duration::from_secs(120);
@@ -50,6 +54,17 @@ pub trait Forge: Sync {
         commit: &str,
         path: &str,
     ) -> impl Future<Output = Result<Vec<u8>, ForgeError>> + Send;
+
+    /// The commit of the default branch of `repo`; None while the branch has no commit.
+    fn head(&self, repo: &str) -> impl Future<Output = Result<Option<String>, ForgeError>> + Send;
+
+    /// The path and bytes of every file at `commit` of `repo` whose path ends with `suffix` in any case.
+    fn files(
+        &self,
+        repo: &str,
+        commit: &str,
+        suffix: &str,
+    ) -> impl Future<Output = Result<Vec<(String, Vec<u8>)>, ForgeError>> + Send;
 }
 
 /// A forge reached by git: `url` names each repository with `{repo}`, and git signs in as the core's environment has it
@@ -220,6 +235,64 @@ impl Forge for Git {
                 None,
             )
             .await
+        })
+        .await
+    }
+
+    async fn head(&self, repo: &str) -> Result<Option<String>, ForgeError> {
+        let url = self.url(repo);
+        self.scratched(async |scratch| {
+            let listed = git(scratch, &["ls-remote", "--", &url, "HEAD"], None, None).await?;
+            // The pattern also matches a ref that ends in /HEAD; the default branch is the one named HEAD itself.
+            Ok(String::from_utf8_lossy(&listed)
+                .lines()
+                .find_map(|listed| listed.strip_suffix("\tHEAD"))
+                .map(str::to_owned))
+        })
+        .await
+    }
+
+    async fn files(
+        &self,
+        repo: &str,
+        commit: &str,
+        suffix: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, ForgeError> {
+        let url = self.url(repo);
+        self.scratched(async |scratch| {
+            git(scratch, &["init", "--quiet", "--bare", "repo"], None, None).await?;
+            let dir = scratch.join("repo");
+            let args = [
+                "fetch",
+                "--quiet",
+                "--depth",
+                "1",
+                "--no-tags",
+                "--",
+                &url,
+                commit,
+            ];
+            git(&dir, &args, None, None).await?;
+            let tree = git(&dir, &["ls-tree", "-r", "-z", commit], None, None).await?;
+            let mut files = Vec::new();
+            for entry in tree.split(|&byte| byte == 0) {
+                // `<mode> <type> <object>\t<path>`. Only a mode of 100 is a file: a symbolic link (120) is not, as the
+                // Python import skips one, and a submodule (160) has no bytes here.
+                let entry = String::from_utf8_lossy(entry);
+                let Some((meta, path)) = entry.split_once('\t') else {
+                    continue;
+                };
+                let (_, object) = meta.rsplit_once(' ').unwrap_or_default();
+                let tail = path.get(path.len().saturating_sub(suffix.len())..);
+                if !meta.starts_with("100")
+                    || !tail.is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+                {
+                    continue;
+                }
+                let bytes = git(&dir, &["cat-file", "blob", object], None, None).await?;
+                files.push((path.to_owned(), bytes));
+            }
+            Ok(files)
         })
         .await
     }

@@ -1153,6 +1153,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite",
+ "unicode-normalization",
  "url",
  "uuid",
 ]

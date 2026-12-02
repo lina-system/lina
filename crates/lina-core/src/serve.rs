@@ -3,6 +3,7 @@
 //! this file only composes them.
 
 mod artifacts;
+mod brain;
 mod devices;
 mod events;
 mod gate;
@@ -52,7 +53,8 @@ pub use gate::Owner;
 /// What `main` starts the core with. Its fields are in name order, as [`App`]'s are: a new one has its own place, so
 /// two changes that each add one do not meet at the tail.
 pub struct Core {
-    /// Where a proven run's files are committed; None keeps them staged in the home.
+    /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
+    /// home and indexes no page.
     pub forge: Option<Git>,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
@@ -192,6 +194,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     tokio::spawn(runner::judging(Arc::clone(&app)));
     if app.forge.is_some() {
         tokio::spawn(artifacts::committing(Arc::clone(&app)));
+        tokio::spawn(brain::indexing(Arc::clone(&app)));
     }
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services).await });
