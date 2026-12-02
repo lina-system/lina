@@ -832,6 +832,68 @@ async function dividerSteps(page, step, width) {
   });
 }
 
+/** lina-app#286: stop, steer, and 이 다음에, each on a fresh load. `liveReplies` is the reply count while the first turn still streams. */
+async function turnControls(page, step, where) {
+  const box = page.getByTestId(where.testid);
+  const field = () => box.getByRole("textbox", { name: "메시지" });
+  const send = () => box.getByRole("button", { name: "보내기", exact: true });
+  const bubbles = async () => (await box.getByTestId("talk-mine").locator(".talk-bubble").allInnerTexts()).map((line) => line.trim());
+  await step("a message sent while a reply streams is shown and steers the turn (lina-app#286)", async () => {
+    await openApp(page, where.hash);
+    await field().fill("먼저");
+    await field().press("Enter");
+    await box.getByTestId("talk-live").waitFor({ timeout: 5_000 });
+    check(await send().isDisabled(), "보내기 is enabled while the reply streams on an empty field");
+    check((await box.getByTestId("send-why").innerText()).trim() === "답하는 중", "the line by 보내기 is not 답하는 중");
+    check((await box.getByTestId("after-this").count()) === 0, "이 다음에 shows on an empty field");
+    await field().fill("이어서");
+    check(!(await send().isDisabled()), "보내기 stays disabled once the field has text");
+    check((await box.getByTestId("after-this").getAttribute("aria-pressed")) === "false", "이 다음에 starts pressed");
+    await send().click();
+    const lines = [...where.earlier, "먼저", "이어서"];
+    await box.getByTestId("talk-mine").nth(lines.length - 1).waitFor({ timeout: 3_000 });
+    const shown = await bubbles();
+    check(JSON.stringify(shown) === JSON.stringify(lines), "the messages read " + JSON.stringify(shown));
+    check((await box.getByTestId("write-error").count()) === 0, "a steer shows an error");
+    check((await box.getByTestId("talk-live").count()) === 1, "the running reply stopped");
+    check((await box.getByTestId("talk-reply").count()) === where.liveReplies, "the steered message opened its own reply");
+    return shown.join(" / ");
+  });
+  await step("이 다음에 queues the message until the running turn ends (lina-app#286)", async () => {
+    await openApp(page, where.hash);
+    await field().fill("먼저");
+    await field().press("Enter");
+    await box.getByTestId("talk-live").waitFor({ timeout: 5_000 });
+    await field().fill("나중");
+    await box.getByTestId("after-this").click();
+    check((await box.getByTestId("after-this").getAttribute("aria-pressed")) === "true", "이 다음에 did not press");
+    await send().click();
+    const lines = [...where.earlier, "먼저", "나중"];
+    await box.getByTestId("talk-mine").nth(lines.length - 1).waitFor({ timeout: 3_000 });
+    check(JSON.stringify(await bubbles()) === JSON.stringify(lines), "the messages read " + JSON.stringify(await bubbles()));
+    check((await box.getByTestId("write-error").count()) === 0, "a queued message shows an error");
+    check((await box.getByTestId("talk-reply").count()) === where.liveReplies, "the queued message answered before the running turn ended");
+    await box.getByTestId("talk-reply").nth(where.liveReplies).waitFor({ timeout: 15_000 });
+    return (await box.getByTestId("talk-reply").count()) + " replies";
+  });
+  await step("중단 ends the running turn, and the next message starts a new one (lina-app#286)", async () => {
+    await openApp(page, where.hash);
+    await field().fill("멈춰 주세요");
+    await field().press("Enter");
+    await box.getByTestId("talk-live").waitFor({ timeout: 5_000 });
+    await box.getByRole("button", { name: "중단" }).click();
+    const stopped = box.getByTestId("talk-stopped-turn");
+    await stopped.waitFor({ timeout: 5_000 }).catch(() => check(false, "the turn did not read 중단됨"));
+    check((await stopped.innerText()).trim() === "중단됨", "the stopped line reads " + (await stopped.innerText()));
+    check((await box.getByTestId("write-error").count()) === 0, "a stopped turn reads 답을 받지 못함");
+    check((await box.getByTestId("talk-live").count()) === 0, "the typing dots stayed");
+    await field().fill("다시");
+    await field().press("Enter");
+    await box.getByTestId("talk-live").waitFor({ timeout: 5_000 }).catch(() => check(false, "the next message did not start a turn"));
+    return "중단됨, then a new turn";
+  });
+}
+
 const drivers = {
   async inbox(page, step) {
     const wide = page.viewportSize().width >= 900;
@@ -1667,6 +1729,7 @@ const drivers = {
         return status + " " + shown;
       });
     }
+    await turnControls(page, step, { hash: "#/items/T3", testid: "talk", earlier: [], liveReplies: 1 });
   },
 
   async "card-detail"(page, step) {
@@ -4695,6 +4758,7 @@ const drivers = {
       check(seen.G6.row.progress === "14/16" && seen.G6.page.head === "대기 · 16일 전" && /^진행 중 · /.test(seen.G1.page.head ?? ""), "G6 " + JSON.stringify(seen.G6) + ", G1 " + JSON.stringify(seen.G1));
       return Object.entries(seen).map(([id, look]) => id + " row " + look.row.state + " " + (look.row.progress ?? "") + " = head " + look.page.head + ", condition " + JSON.stringify(look.row.condition)).join("; ");
     });
+    await turnControls(page, step, { hash: "#/talk/ag-1", testid: "agent-talk", earlier: ["어디까지 왔어요?"], liveReplies: 2 });
   },
 
   // lina-app#50, #83, #114: the report card in the chat, the inspector beside it or the sheet over it, the reading
