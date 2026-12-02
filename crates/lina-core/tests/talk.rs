@@ -3,7 +3,7 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
-mod magpie;
+use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
@@ -18,6 +18,12 @@ mod clarify;
 mod compress;
 #[path = "talk/compress_order.rs"]
 mod compress_order;
+#[path = "talk/hooks.rs"]
+mod hooks;
+#[path = "talk/hooks_turn.rs"]
+mod hooks_turn;
+#[path = "talk/hooks_webhook.rs"]
+mod hooks_webhook;
 #[path = "talk/images.rs"]
 mod images;
 #[path = "talk/mcp.rs"]

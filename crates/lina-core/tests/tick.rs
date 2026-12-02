@@ -1,11 +1,7 @@
 //! The scheduler's tick (lina#1144, check W7 of the build 3 design on lina#1306): through the public functions against
 //! a migrated test store with `now` injected, and through the real `lina-core serve` with a mock magpie.
 
-#[expect(
-    dead_code,
-    reason = "these tests stream or hold a reply and count the requests, reading none"
-)]
-mod magpie;
+use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
