@@ -29,6 +29,7 @@ use tokio::sync::{Mutex, broadcast};
 use url::form_urlencoded;
 use uuid::Uuid;
 
+use crate::ask::{self, Questions};
 use crate::events;
 use crate::frames::{Envelope, Frame};
 use crate::model::Magpie;
@@ -62,6 +63,7 @@ struct App {
     stops: broadcast::Sender<AgentId>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
+    questions: Arc<Questions>,
 }
 
 /// A turn that waits, with the channel of its response's frames and the stops it hears.
@@ -132,10 +134,12 @@ pub async fn serve(
         waiting: Mutex::default(),
         stops: broadcast::Sender::new(STOPS),
         home,
+        questions: Arc::default(),
     });
     let router = Router::new()
         .route("/api/lina/agents/{agent}/talk", post(talk).get(history))
         .route("/api/lina/agents/{agent}/talk/stop", post(stop))
+        .merge(ask::routes(Arc::clone(&app.questions)))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&app),
@@ -306,7 +310,16 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         };
         drop(waiting);
         let stop = stopped(stops, turn.agent.clone());
-        turn::run(&app.store, &app.model, &app.home, turn, frames, stop).await;
+        turn::run(
+            &app.store,
+            &app.model,
+            &app.home,
+            &app.questions,
+            turn,
+            frames,
+            stop,
+        )
+        .await;
     }
 }
 
