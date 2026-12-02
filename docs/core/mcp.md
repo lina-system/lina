@@ -22,7 +22,8 @@ file means no servers; an unreadable or malformed one is logged and also means n
 - A tool is named `mcp__<server>__<tool>`, each part with every character outside `[A-Za-z0-9_]` made `_`. A name over
   64 characters keeps its first 55 and an 8-character sha256 suffix; a name an earlier tool took gets a suffix hashed
   from the server and tool as listed.
-- A call has `timeout` seconds (default 120). The model reads the result's text parts, its embedded resources' text
+- A call has `timeout` seconds (default 120), and the round's limit ([tools.md](tools.md#the-tool-round), 60 seconds
+  by default) ends it when that is shorter. The model reads the result's text parts, its embedded resources' text
   and its resource links (URI, name, MIME type) as `{"result": ...}` (with `structuredContent` when given), or
   `{"error": ...}` when the server says the tool failed, the server crashed or closed the connection, the call timed
   out, or the server answered an error. Every MCP call counts as one that may have had an effect.
@@ -48,7 +49,9 @@ the count. The count is the core's memory: a restart sets it to zero. A rejected
 ## What a server asks during a call
 
 A request the server sends while one of its tools runs is answered by that call. The call's `timeout` is extended
-by the time each answer took, so the time the person takes does not count; the time the server takes always does.
+by the time each answer took, so the time the person takes does not count; the time the server takes always does. The
+round's limit ([tools.md](tools.md#the-tool-round)) is not extended and counts the person's time too: a form not
+answered before it ends the call as timed out, and its question is withdrawn.
 
 - `elicitation/create` with a form puts one clarify question to the person for each property of `requestedSchema`,
   in the schema's order: the server's `message`, then the property's `title` or name and its `description`. An `enum`

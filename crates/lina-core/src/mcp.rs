@@ -171,9 +171,9 @@ type Named = (String, Listed);
 
 /// What a call asks the person through: the core's questions and the frames of the turn it runs in.
 #[derive(Clone)]
-pub struct Asker {
-    pub questions: Arc<Questions>,
-    pub frames: UnboundedSender<Frame>,
+struct Asker {
+    questions: Arc<Questions>,
+    frames: UnboundedSender<Frame>,
 }
 
 impl Asker {
@@ -628,7 +628,7 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker)
         }),
         budget: Some(BUDGET),
         ask: Box::new(move |arguments| gate.question(&gated, read_only, conversation, arguments)),
-        body: Box::new(move |arguments, _| {
+        body: Box::new(move |arguments, _, _| {
             let (server, name, asker) = (Arc::clone(&server), name.clone(), asker.clone());
             Box::pin(async move { server.call(&name, arguments, &asker).await })
         }),
