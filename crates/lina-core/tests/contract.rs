@@ -544,7 +544,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         Row {
             file: "work",
             operation: "POST /work/items",
-            succeeds: Call::with("/work/items", json!({"agent": "alpha", "text": "Buy milk"})),
+            succeeds: Call::with(
+                "/work/items",
+                json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"}),
+            ),
             fails: Some(Call::with(
                 "/work/items",
                 json!({"agent": "nobody", "text": "Buy milk"}),

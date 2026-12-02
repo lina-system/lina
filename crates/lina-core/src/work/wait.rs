@@ -11,7 +11,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 const OPEN: &str = "INSERT INTO work.waits (wait_id, keeper, goal_id, task_id, what, why, recommend, material,
                                            awaited, once_key, options, due)
     VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9, $10,
-            $11, $12)
+            $11, $12::text::date)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
@@ -124,7 +124,7 @@ pub async fn wait_open(
                 &new.awaited.unwrap_or("person"),
                 &new.once_key,
                 &new.options,
-                &new.due,
+                &new.due.map(|due| due.to_string()),
             ],
         )
         .await?
