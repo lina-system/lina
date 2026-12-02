@@ -6,6 +6,7 @@ use axum::response::sse::Event;
 use serde_json::{Value, json};
 
 use crate::ask::Approval;
+use crate::point::Pointer;
 
 /// The call a tool frame names: the fields of the Python gateway's tool frames.
 #[derive(Clone)]
@@ -39,6 +40,8 @@ pub enum Frame {
     },
     MessageStarted {
         id: String,
+        /// Only on a message the core writes that points at an item or a report.
+        pointer: Option<Pointer>,
     },
     AssistantDelta {
         message_id: String,
@@ -118,7 +121,13 @@ impl Frame {
             Self::RunStarted { content } => {
                 json!({"user_message": {"role": "user", "content": content}})
             }
-            Self::MessageStarted { id } => json!({"message": {"id": id, "role": "assistant"}}),
+            Self::MessageStarted { id, pointer } => {
+                let mut message = json!({"id": id, "role": "assistant"});
+                if let Some(pointer) = pointer {
+                    message["ref"] = json!(pointer);
+                }
+                json!({"message": message})
+            }
             Self::AssistantDelta { message_id, delta } => {
                 json!({"message_id": message_id, "delta": delta})
             }
