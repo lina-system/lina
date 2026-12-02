@@ -32,6 +32,8 @@ mod parts;
 mod patch;
 #[path = "talk/point.rs"]
 mod point;
+#[path = "talk/question_limit.rs"]
+mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]
@@ -44,6 +46,8 @@ mod refine;
 mod round;
 #[path = "talk/search_files.rs"]
 mod search_files;
+#[path = "talk/skills.rs"]
+mod skills;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]

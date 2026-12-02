@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
+use crate::ask::Questions;
 use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::steer::Steers;
@@ -44,6 +45,8 @@ pub struct Run {
     pub model: Magpie,
     /// The LINA home, whose MCP servers the turns offer.
     pub home: PathBuf,
+    /// The longest a question waits; the check stops a turn that asks one, so no wait reaches it.
+    pub question_limit: Duration,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
 }
@@ -98,7 +101,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         servers: Servers::start(&run.home).await,
         home: run.home,
         model: run.model,
-        questions: Arc::default(),
+        questions: Arc::new(Questions::new(run.question_limit)),
         // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A
         // compression runs the summary refiner itself.
         refine: Notify::new(),
