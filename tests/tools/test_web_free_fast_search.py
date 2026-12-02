@@ -13,8 +13,7 @@ import pytest
 
 from tests.hermes_cli.anon_portal import as_local_desktop_backend
 
-# Anonymous guest: NAS tier claim says "anonymous" — no Portal account behind the identity. It claimed
-# the desktop's welcome trial (``_write_home`` reads it on the local desktop backend).
+# Anonymous guest: NAS tier claim says "anonymous" — no Portal account behind the identity.
 ANON = {"sub": "anon-1", "account_tier": "anonymous", "paid_access": False}
 # Registered Portal account, signed in, no credits and no tool pool.
 EXHAUSTED = {"sub": "user-1", "paid_access": False, "tool_access": {"enabled": False, "coverage": {}}}
@@ -106,9 +105,9 @@ def test_unentitled_nous_identity_autodetects_free_fast_search(monkeypatch, tmp_
     from tools.tool_backend_helpers import managed_nous_tools_enabled
 
     _write_home(tmp_path / "home", monkeypatch, nous_state=state)
-    # Premise: the guest case really reads as the anonymous tier, and the paid-tool gate is closed
+    # Premise: the guest case really reads as no account login, and the paid-tool gate is closed
     # for this identity and stays closed for extract.
-    assert get_nous_portal_account_info().is_anonymous_tier is (state["auth_method"] == "anonymous")
+    assert get_nous_portal_account_info().logged_in is (state["auth_method"] != "anonymous")
     assert managed_nous_tools_enabled() is False
     assert web_tools.check_firecrawl_api_key() is False
     assert web_tools._get_extract_backend() != "perplexity"

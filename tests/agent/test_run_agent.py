@@ -289,28 +289,6 @@ def test_aiagent_reuses_existing_errors_log_handler():
             root_logger.addHandler(handler)
 
 
-class TestProviderModelNormalization:
-    def test_aiagent_strips_matching_native_provider_prefix(self):
-        with (
-            patch(
-                "model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")
-            ),
-            patch("model_tools.check_toolset_requirements", return_value={}),
-            patch("agent.process_bootstrap.OpenAI"),
-        ):
-            agent = AIAgent(
-                model="zai/glm-5.1",
-                provider="zai",
-                base_url="https://api.z.ai/api/paas/v4",
-                api_key="test-key-1234567890",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-
-        assert agent.model == "glm-5.1"
-
-
 # ---------------------------------------------------------------------------
 # Helper to build mock assistant messages (API response objects)
 # ---------------------------------------------------------------------------

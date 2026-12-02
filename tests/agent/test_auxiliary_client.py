@@ -59,7 +59,7 @@ class TestResolveTaskProviderModel:
     @pytest.mark.parametrize(
         "provider",
         [
-            "anthropic",
+            "magpie",
         ],
     )
     def test_explicit_base_url_preserves_first_class_provider_identity(self, provider):
@@ -389,8 +389,7 @@ class TestGetTextAuxiliaryClient:
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None):
-            client, model = get_text_auxiliary_client()
+        client, model = get_text_auxiliary_client()
         assert client is None
         assert model is None
 
@@ -2861,32 +2860,3 @@ class TestPreserveNamedCustomProviderWithBaseUrl:
         # bare-custom branch (which uses the explicit api_key).
         assert resolved_provider == "custom"
         assert base_url == "https://example.com/v1"
-
-    def test_hardcoded_allowlist_still_works_when_both_registries_unavailable(self, monkeypatch):
-        """If both the built-in registry and the user-defined config are
-        unavailable (e.g. early import path before config is loaded), the
-        existing hardcoded allowlist still returns True for known names —
-        so nous / qwen-oauth / etc. aren't regressed by the fix.
-        """
-        import agent.auxiliary_client as ac
-
-        def _boom(_name):
-            raise RuntimeError("catalog unavailable")
-
-        with patch(
-            "hermes_cli.runtime_provider._get_named_custom_provider",
-            side_effect=_boom,
-        ), patch(
-            "hermes_cli.providers.get_provider", side_effect=_boom,
-        ):
-            resolved_provider, _model, _base_url, _api_key, _api_mode = (
-                ac._resolve_task_provider_model(
-                    task="moa_reference",
-                    provider="nous",
-                    model="grok-3",
-                    base_url="https://inference-api.nousresearch.com/v1",
-                    api_key="nous-token",
-                )
-            )
-
-        assert resolved_provider == "nous"

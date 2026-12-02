@@ -805,8 +805,6 @@ class TestDetectLocalServerTypeSkipsHostedProviders:
     @pytest.mark.parametrize(
         "base_url, expect_requests",
         [
-            ("https://api.openai.com/v1", 0),
-            ("https://api.openai.com./v1", 0),  # trailing-dot FQDN must not bypass the guard
             ("http://127.0.0.1:8000/v1", 1),  # control: local endpoints still get the probe
             ("http://my-box:8080/v1", 1),  # unqualified LAN hostname is local by definition
         ],

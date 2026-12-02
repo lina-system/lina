@@ -76,7 +76,7 @@ async def _request(conn, rid, method, params):
 
 @pytest.mark.asyncio
 async def test_a_fresh_install_is_offered_onboarding_once_the_desktop_says_it_is_local(tmp_path, monkeypatch):
-    conn = await _connect(tmp_path, monkeypatch)
+    conn = await _connect(tmp_path, monkeypatch, config="model:\n  provider: magpie\n  default: m\n")
     try:
         before = await _request(conn, 1, "onboarding.state", {"assume_fresh": True})
         assert before["result"]["eligible"] is False

@@ -46,13 +46,6 @@ class TestVariantTagPreservation:
         """Models already in vendor/model:tag format must not have their tag mangled."""
         assert _run_switch(model) == expected
 
-    def test_legacy_colon_format_converts_to_slash(self):
-        """Legacy vendor:model (no slash) should still be converted to vendor/model."""
-        result = _run_switch("nvidia:nemotron-3-super-120b-a12b")
-        assert result == "nvidia/nemotron-3-super-120b-a12b"
-
-
-
 
 class TestColonFormOffAggregators:
     """``provider:model`` must resolve exactly like ``provider/model`` on a non-aggregator
@@ -60,8 +53,8 @@ class TestColonFormOffAggregators:
 
     def test_known_provider_colon_matches_slash_form(self):
         with patch("hermes_cli.model_switch.resolve_provider_full", return_value=None):
-            colon = _run_switch("Alibaba:qwen3.6-plus", current_provider="alibaba")
-            slash = _run_switch("Alibaba/qwen3.6-plus", current_provider="alibaba")
+            colon = _run_switch("magpie:qwen3.6-plus", current_provider="magpie")
+            slash = _run_switch("magpie/qwen3.6-plus", current_provider="magpie")
         assert colon == slash
 
     def test_non_provider_left_side_keeps_colon(self):

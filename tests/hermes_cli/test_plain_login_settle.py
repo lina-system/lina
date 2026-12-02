@@ -5,7 +5,6 @@ handoff moved. Driven against the fake portal ``hermes auth upgrade`` is tested 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 
@@ -22,18 +21,13 @@ def _account() -> dict:
             "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat()}
 
 
-def _auth_add(monkeypatch):
-    from hermes_cli import auth_commands
-    auth_commands._nous_oauth_login(SimpleNamespace(timeout=None, no_browser=True))
-
-
 def _tool_login(monkeypatch):
     from hermes_cli import nous_subscription
     monkeypatch.setattr(nous_subscription, "_confirm", lambda prompt: True)
     assert nous_subscription._run_nous_portal_login_only(capability="Web search") is True
 
 
-@pytest.mark.parametrize("surface", [_auth_add, _tool_login], ids=["auth add nous", "tool setup login"])
+@pytest.mark.parametrize("surface", [_tool_login], ids=["tool setup login"])
 def test_the_terminal_sign_in_prints_what_moved(portal, monkeypatch, capsys, surface):
     from hermes_cli import auth
     anon_auth.ensure_portal_identity(explicit=True)

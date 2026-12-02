@@ -134,9 +134,8 @@ def _config_stamp() -> tuple:
 
 
 def _inventory_other_providers() -> bool:
-    """Is a provider that carries inference configured? Asks the resolver ladder itself (the thing
-    that picks the provider for a turn): an explicit key, a config pin or a host credential answers;
-    nothing else falls through to ``no_provider_configured``. Not ``_has_any_provider_configured``:
+    """Is a provider that carries inference configured? :func:`provider_configured` answers: a
+    picked main model on the resolver's route. Not ``_has_any_provider_configured``:
     that first-run guard also counts host credentials (gh auth, Claude Code) and a config pin.
 
     Stamps the config files BEFORE reading them, so a write that lands during the inventory is
@@ -148,11 +147,15 @@ def _inventory_other_providers() -> bool:
 
 
 def provider_configured() -> bool:
-    """A provider carries inference: a key, a config pin, a host credential. The resolver answers;
-    a Nous identity alone carries none."""
+    """A provider carries inference: a picked main model (``model.default``) on the route the
+    resolver answers. ``auto`` always resolves to magpie, so the picked model is what tells a blank
+    machine from a configured one; a Nous identity alone carries none."""
     from hermes_cli.auth import resolve_provider
+    from hermes_cli.config import load_config
     try:
-        return resolve_provider("auto") != "nous"
+        model_cfg = load_config().get("model")
+        default = model_cfg.get("default") if isinstance(model_cfg, dict) else model_cfg
+        return bool(str(default or "").strip()) and resolve_provider("auto") != "nous"
     except Exception:
         logger.debug("free tier bootstrap: nothing carries inference", exc_info=True)
         return False

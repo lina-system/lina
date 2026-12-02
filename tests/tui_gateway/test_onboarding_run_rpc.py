@@ -36,14 +36,14 @@ def _onboarding(home: Path) -> dict:
 def test_state_answers_run_and_eligible(launched_under_work, monkeypatch):
     root, _work = launched_under_work
     # The user's own "work" profile is install history, so an unset flag is not due, and on the
-    # desktop's local backend nothing carries a first chat until a provider is configured.
+    # desktop's local backend nothing carries a first chat until a model is picked.
     as_local_desktop_backend(monkeypatch)
     for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NOUS_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     assert _call("onboarding.state")["result"] == {"run": False, "eligible": False, "session_id": None, "run_id": None}
 
-    # Onboarding runs in the default profile, so its key is what makes the run eligible.
-    (root / ".env").write_text("OPENROUTER_API_KEY=sk-or-test\n", encoding="utf-8")
+    # Onboarding runs in the default profile, so its picked model is what makes the run eligible.
+    (root / "config.yaml").write_text("model:\n  provider: magpie\n  default: test-model\n", encoding="utf-8")
     assert _call("onboarding.state")["result"]["eligible"] is True
 
 

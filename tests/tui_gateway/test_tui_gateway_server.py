@@ -3912,7 +3912,7 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
             return {
                 "id": target,
                 "model": "gpt-5.4",
-                "billing_provider": "xai",
+                "billing_provider": "magpie",
                 "model_config": '{"reasoning_config":{"enabled":true,"effort":"high"},"service_tier":"priority","base_url":"https://custom.example/v1","api_mode":"chat_completions"}',
             }
 
@@ -3933,7 +3933,7 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
 
     def fake_make_agent(sid, key, session_id=None, session_db=None, **kwargs):
         captured.update(kwargs)
-        return types.SimpleNamespace(model="gpt-5.4", provider="xai")
+        return types.SimpleNamespace(model="gpt-5.4", provider="magpie")
 
     monkeypatch.setattr(server, "_get_db", lambda: FakeDB())
     monkeypatch.setattr(server, "_enable_gateway_prompts", lambda: None)
@@ -3956,11 +3956,11 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
 
     assert captured["model_override"] == {
         "model": "gpt-5.4",
-        "provider": "xai",
+        "provider": "magpie",
         "base_url": "https://custom.example/v1",
         "api_mode": "chat_completions",
     }
-    assert captured["provider_override"] == "xai"
+    assert captured["provider_override"] == "magpie"
     assert captured["reasoning_config_override"] == {"enabled": True, "effort": "high"}
     assert captured["service_tier_override"] == "priority"
     runtime_sid = resp["result"]["session_id"]
@@ -4116,8 +4116,7 @@ def test_stored_session_runtime_overrides_skips_bare_billing_provider(monkeypatc
     """A bare billing bucket ("custom"/"auto") must not be restored as the provider
     identity on resume. A custom endpoint that never used `/model` persists only
     `billing_provider="custom"`; restoring that broke `session.resume` with "No LLM provider
-    configured" (agent_init treats it as non-routable). ``"openrouter"`` is NOT a bare bucket
-    — it is a fully routable provider; see #57588. A real provider, or an explicit
+    configured" (agent_init treats it as non-routable). A real provider, or an explicit
     `model_config.provider`, is still restored.
     """
     # Bare "custom" bucket, no explicit model_config.provider: no provider override restored.
@@ -4130,9 +4129,9 @@ def test_stored_session_runtime_overrides_skips_bare_billing_provider(monkeypatc
         assert "provider_override" not in ov
 
     # A real provider in billing_provider is still restored.
-    ov = server._stored_session_runtime_overrides({"model": "m", "billing_provider": "anthropic"})
-    assert ov["provider_override"] == "anthropic"
-    assert ov["model_override"]["provider"] == "anthropic"
+    ov = server._stored_session_runtime_overrides({"model": "m", "billing_provider": "magpie"})
+    assert ov["provider_override"] == "magpie"
+    assert ov["model_override"]["provider"] == "magpie"
 
     # An explicit ROUTABLE provider in model_config wins over the bare billing
     # bucket. It must actually resolve in the registry — a stale/renamed
@@ -4168,33 +4167,6 @@ def test_stored_session_runtime_overrides_restores_explicit_normal_tier():
 
     assert "service_tier_override" in overrides
     assert overrides["service_tier_override"] == ""
-
-
-def test_openrouter_session_resume_restores_provider():
-    """OpenRouter is a fully routable provider — sessions that used OpenRouter must
-    restore the "openrouter" provider override on resume, not fall through to whatever
-    the current global model is.  (#57588)
-    """
-    # OpenRouter session with no explicit model_config.provider (the common case
-    # for sessions that never used /model): billing_provider="openrouter" should
-    # be restored as the provider override.
-    ov = server._stored_session_runtime_overrides(
-        {"model": "anthropic/claude-opus-4.8", "billing_provider": "openrouter"}
-    )
-    assert ov["provider_override"] == "openrouter"
-    assert ov["model_override"]["provider"] == "openrouter"
-    assert ov["model_override"]["model"] == "anthropic/claude-opus-4.8"
-
-    # When an explicit model_config.provider exists, it takes precedence over
-    # billing_provider (this path was already correct).
-    ov = server._stored_session_runtime_overrides(
-        {
-            "model": "anthropic/claude-opus-4.8",
-            "billing_provider": "openrouter",
-            "model_config": {"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"},
-        }
-    )
-    assert ov["provider_override"] == "openrouter"
 
 
 def test_persist_live_session_runtime_preserves_resume_metadata(monkeypatch):
@@ -10086,11 +10058,11 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
         seen["requested"].append((requested, target_model))
         if requested is None:
             raise RuntimeError("broken default provider should not be initialized")
-        if requested == "deepseek":
+        if requested == "magpie":
             return {
-                "api_key": "sk-deepseek",
+                "api_key": "sk-magpie",
                 "api_mode": "chat_completions",
-                "base_url": "https://api.deepseek.com/v1",
+                "base_url": "http://127.0.0.1:9/v1",  # closed port: no live listing
             }
         raise RuntimeError(f"unexpected provider {requested}")
 
@@ -10104,7 +10076,7 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
                 "params": {
                     "session_id": "sid",
                     "key": "model",
-                    "value": "deepseek-v4-pro --provider deepseek",
+                    "value": "deepseek-v4-pro --provider magpie",
                 },
             }
         )
@@ -10112,8 +10084,8 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
         assert resp["result"]["value"] == "deepseek-v4-pro"
         assert seen["build"] == 0
         assert seen["wait"] == 0
-        assert seen["requested"] == [("deepseek", "deepseek-v4-pro")]
-        assert session["model_override"]["provider"] == "deepseek"
+        assert seen["requested"] == [("magpie", "deepseek-v4-pro")]
+        assert session["model_override"]["provider"] == "magpie"
         assert session["model_override"]["model"] == "deepseek-v4-pro"
     finally:
         server._sessions.pop("sid", None)
@@ -10401,8 +10373,8 @@ def test_config_set_model_explicit_provider_surfaces_selected_provider_errors(mo
     def fake_runtime_provider(*, requested=None, **_kwargs):
         if requested is None:
             raise RuntimeError("broken default provider should not be initialized")
-        if requested == "anthropic":
-            raise RuntimeError("missing anthropic API key")
+        if requested == "magpie":
+            raise RuntimeError("missing magpie API key")
         raise RuntimeError(f"unexpected provider {requested}")
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_runtime_provider)
@@ -10415,14 +10387,14 @@ def test_config_set_model_explicit_provider_surfaces_selected_provider_errors(mo
                 "params": {
                     "session_id": "sid",
                     "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic",
+                    "value": "claude-sonnet-4.6 --provider magpie",
                 },
             }
         )
 
         assert resp["error"]["code"] == 5001
-        assert "anthropic" in resp["error"]["message"].lower()
-        assert "missing anthropic api key" in resp["error"]["message"].lower()
+        assert "magpie" in resp["error"]["message"].lower()
+        assert "missing magpie api key" in resp["error"]["message"].lower()
         assert seen["build"] == 0
         assert seen["wait"] == 0
     finally:

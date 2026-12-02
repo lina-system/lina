@@ -21,15 +21,6 @@ def test_startup_route_keeps_configured_custom_provider_name(monkeypatch):
     assert route == model_switch.StartupModelRoute("qwen3.5:4b", "ollama", "")
 
 
-def test_startup_route_does_not_consume_aggregator_namespace(monkeypatch):
-    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
-    route = model_switch.resolve_startup_model_route(
-        "openrouter/anthropic/claude-sonnet",
-        user_providers={"openrouter": {"base_url": "https://openrouter.ai/api/v1"}},
-    )
-    assert route is None
-
-
 def test_startup_route_non_aggregator_current_provider_still_routes(monkeypatch):
     monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
     route = model_switch.resolve_startup_model_route(

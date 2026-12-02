@@ -181,21 +181,21 @@ def test_provider_change_drops_the_old_providers_context_window(tmp_path):
     assert alias.config()['model']['context_length'] == 8192
 
 def test_provider_pick_over_auto_template_sends_its_key_to_its_own_endpoint(tmp_path, monkeypatch):
-    """#139018: the install template (`provider: auto` + OpenRouter base_url) plus a Desktop
-    Google AI Studio pick resolved provider=gemini against openrouter.ai, so the Google key went
-    to OpenRouter (401). The frozen route must resolve to Google's own endpoint."""
+    """#139018: the install template (`provider: auto` + a foreign base_url) plus a Desktop
+    provider pick resolved the picked provider against the template's base_url, so its key went
+    to the wrong endpoint (401). The frozen route must resolve to the picked provider's own endpoint."""
     from gateway.session_policy import build_policy
     from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
-    monkeypatch.setenv('GOOGLE_API_KEY', 'sk-google')
-    monkeypatch.setenv('OPENROUTER_API_KEY', 'sk-openrouter')
+    monkeypatch.setenv('MAGPIE_API_KEY', 'sk-magpie')
+    monkeypatch.delenv('MAGPIE_BASE_URL', raising=False)
     cfg = {'model': {'default': 'anthropic/claude-opus-4.6', 'provider': 'auto',
                      'base_url': 'https://openrouter.ai/api/v1'}}
-    policy = build_policy(dict(cwd=str(tmp_path), source='gui', model='gemini-flash-latest', provider='gemini'), cfg)
+    policy = build_policy(dict(cwd=str(tmp_path), source='gui', model='gpt-5.5', provider='magpie'), cfg)
     with frozen_runtime_config(policy.config()):
-        runtime = resolve_runtime_provider(requested='gemini', target_model='gemini-flash-latest')
-    assert (runtime['provider'], runtime['api_key']) == ('gemini', 'sk-google')
+        runtime = resolve_runtime_provider(requested='magpie', target_model='gpt-5.5')
+    assert (runtime['provider'], runtime['api_key']) == ('magpie', 'sk-magpie')
     assert 'openrouter.ai' not in runtime['base_url']
-    assert runtime['base_url'].startswith('https://generativelanguage.googleapis.com/')
+    assert runtime['base_url'] == 'http://127.0.0.1:3425/v1'
 
 
 def test_provider_alias_pick_keeps_the_profiles_endpoint(tmp_path, monkeypatch):

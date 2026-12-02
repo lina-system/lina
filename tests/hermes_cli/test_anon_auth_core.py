@@ -80,8 +80,7 @@ class TestIdentityLifecycle:
         _write_config(monkeypatch, guest=False)
         assert anon_auth.ensure_portal_identity(explicit=True) is None
         assert portal.calls == []
-        with pytest.raises(anon_auth.AuthError):
-            resolve_provider("auto")
+        assert resolve_provider("auto") != "nous"
 
 class TestExplicitProvision:
     """``ensure_portal_identity(explicit=True)`` is the creator on the connectors path. It mints once;
@@ -165,12 +164,12 @@ class TestBootstrapNeverCreates:
         assert record.has_identity is False
         assert portal.calls == [], "boot never reaches the portal"
 
-    def test_own_key_keeps_inference_and_a_connector_guest_stays_off_active_provider(self, portal, monkeypatch):
+    def test_own_model_keeps_inference_and_a_connector_guest_stays_off_active_provider(self, portal, monkeypatch):
         anon_auth.ensure_portal_identity(explicit=True)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-own-key")
+        (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text("model:\n  provider: magpie\n  default: m\n")
         record = self._fresh().run_bootstrap(announce=False)
         assert record.other_providers is True and record.has_identity is True
-        assert record.inference_provider == "openrouter"
+        assert record.inference_provider == "magpie"
         assert _load_auth_store().get("active_provider") != "nous"
         assert portal.minted == 1
 
@@ -179,8 +178,7 @@ class TestBootstrapNeverCreates:
         answer 'nothing' and touch no network."""
         from tools.managed_tool_gateway import read_nous_access_token
         assert read_nous_access_token() is None
-        with pytest.raises(anon_auth.AuthError):
-            resolve_provider("auto")
+        assert resolve_provider("auto") != "nous"
         from hermes_cli.main import _has_any_provider_configured
         _has_any_provider_configured()
         assert not anon_auth.has_guest()

@@ -20,9 +20,9 @@ from hermes_cli.model_switch import switch_model
 _SETTINGS_ONLY = {"request_timeout_seconds": 3600, "stale_timeout_seconds": 300}
 _WITH_ENDPOINT = {"base_url": "https://example.com/v1", "request_timeout_seconds": 3600}
 
-_RUNTIME_MINIMAX = {
+_RUNTIME_MAGPIE = {
     "api_key": "test-key",
-    "base_url": "https://api.minimax.io/v1",
+    "base_url": "http://127.0.0.1:3425/v1",
     "api_mode": "chat_completions",
 }
 
@@ -37,14 +37,14 @@ def _run(raw_input, user_providers, validation=_ACCEPTED):
          patch("hermes_cli.models_validate.validate_requested_model",
                return_value=validation) as validate, \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-               return_value=dict(_RUNTIME_MINIMAX)):
+               return_value=dict(_RUNTIME_MAGPIE)):
         result = switch_model(
             raw_input=raw_input,
-            current_provider="minimax",
+            current_provider="magpie",
             current_model="MiniMax-M2.5",
             current_base_url="",
             current_api_key="",
-            explicit_provider="minimax",
+            explicit_provider="magpie",
             user_providers=user_providers,
             custom_providers=[],
         )
@@ -52,23 +52,23 @@ def _run(raw_input, user_providers, validation=_ACCEPTED):
 
 
 def test_settings_only_block_keeps_builtin_validation_routing():
-    """Settings-only block: validation must run as ``minimax``, not
-    ``custom:minimax``."""
-    result, validate = _run("MiniMax-M3", {"minimax": dict(_SETTINGS_ONLY)})
+    """Settings-only block: validation must run as ``magpie``, not
+    ``custom:magpie``."""
+    result, validate = _run("MiniMax-M3", {"magpie": dict(_SETTINGS_ONLY)})
 
     assert result.success is True
     assert validate.call_count == 1
-    assert validate.call_args[0][1] == "minimax"
+    assert validate.call_args[0][1] == "magpie"
 
 
 def test_endpoint_block_still_routes_custom_validation():
     """A block declaring its own endpoint stays on the custom branch (pins the
     legit case the guard must not break)."""
-    result, validate = _run("MiniMax-M3", {"minimax": dict(_WITH_ENDPOINT)})
+    result, validate = _run("MiniMax-M3", {"magpie": dict(_WITH_ENDPOINT)})
 
     assert result.success is True
     assert validate.call_count == 1
-    assert validate.call_args[0][1] == "custom:minimax"
+    assert validate.call_args[0][1] == "custom:magpie"
 
 
 def test_settings_only_block_static_catalog_switch_succeeds_without_listing():
@@ -81,21 +81,21 @@ def test_settings_only_block_static_catalog_switch_succeeds_without_listing():
                return_value=["MiniMax-M2.7", "MiniMax-M2.5"]), \
          patch("hermes_cli.models.probe_api_models",
                return_value={"models": None,
-                             "probed_url": "https://api.minimax.io/v1/models",
+                             "probed_url": "http://127.0.0.1:3425/v1/models",
                              "suggested_base_url": None}), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-               return_value=dict(_RUNTIME_MINIMAX)):
+               return_value=dict(_RUNTIME_MAGPIE)):
         result = switch_model(
             raw_input="MiniMax-M3",
-            current_provider="minimax",
+            current_provider="magpie",
             current_model="MiniMax-M2.5",
             current_base_url="",
             current_api_key="",
-            explicit_provider="minimax",
-            user_providers={"minimax": dict(_SETTINGS_ONLY)},
+            explicit_provider="magpie",
+            user_providers={"magpie": dict(_SETTINGS_ONLY)},
             custom_providers=[],
         )
 
     assert result.success is True
     assert result.new_model == "MiniMax-M3"
-    assert result.target_provider == "minimax"
+    assert result.target_provider == "magpie"

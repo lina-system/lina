@@ -1102,7 +1102,6 @@ class TestProviderSwitchClearsBaseUrl:
             "custom_providers": [{"name": "mylab", "base_url": "http://10.0.0.5:8000/v1", "api_key": "k"}]}))
 
     @pytest.mark.parametrize("target, seed_route", [
-        ("magpie", ROUTE),                       # the reporter's switch: both route keys are stale
         ("mylab", ROUTE),                        # named custom entry has its own endpoint
         ("anthropic", {"api_mode": "chat_completions"}),  # wire mode alone is old-route state
     ])

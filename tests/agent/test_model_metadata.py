@@ -863,7 +863,7 @@ class TestMoAContextLength:
                     "p": {
                         "enabled": True,
                         "reference_models": [
-                            {"provider": "openrouter", "model": "openai/gpt-5.5"}
+                            {"provider": "magpie", "model": "gpt-5.5"}
                         ],
                         "aggregator": aggregator,
                     }
@@ -880,13 +880,15 @@ class TestMoAContextLength:
     def test_moa_resolves_from_aggregator(self, tmp_path, monkeypatch):
         home = str(tmp_path / ".hermes")
         monkeypatch.setenv("HERMES_HOME", home)
-        self._write_moa_config(home, {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"})
+        monkeypatch.setenv("MAGPIE_API_KEY", "sk-magpie")
+        monkeypatch.setenv("MAGPIE_BASE_URL", "http://127.0.0.1:9/v1")  # closed port: no live listing
+        self._write_moa_config(home, {"provider": "magpie", "model": "claude-opus-4.8"})
 
         # The MoA preset name + virtual base_url would otherwise fall through to
         # the 256K default; instead it mirrors the aggregator's real window.
-        agg_ctx = get_model_context_length(
-            "anthropic/claude-opus-4.8", base_url="https://openrouter.ai/api/v1", provider="openrouter"
-        )
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        agg_base = resolve_runtime_provider(requested="magpie")["base_url"]
+        agg_ctx = get_model_context_length("claude-opus-4.8", base_url=agg_base, provider="magpie")
         moa_ctx = get_model_context_length("p", base_url="http://127.0.0.1/v1", provider="moa")
         assert moa_ctx == agg_ctx
 

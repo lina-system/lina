@@ -27,7 +27,7 @@ def routed(monkeypatch):
     monkeypatch.setitem(sys.modules, "cli", fake_cli)
     import hermes_cli.gateway_chat_startup as startup
     monkeypatch.setattr(startup, "launch_gateway_chat", lambda args: calls.setdefault("gateway", args) and 0)
-    for name in ("_resolve_chat_session_args", "_warn_retired_xai_models", "_start_chat_background_prefetch",
+    for name in ("_resolve_chat_session_args", "_start_chat_background_prefetch",
                  "_pin_kanban_board_env",
                  "_guard_noninteractive_user_config"):
         monkeypatch.setattr(m, name, lambda *a, **k: None)
