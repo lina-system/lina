@@ -1,7 +1,7 @@
 //! The skills an agent can load: folders that hold a SKILL.md, in two tiers, the agent's own folder
 //! `<home>/profiles/<agent>/skills` over the library `<home>/skills`. skills_list and skill_view read them here, and a
 //! turn's note tells the model of the skills its conversation has not been told of. Read from disk on every call, so a
-//! skill added mid-conversation is there for the next one.
+//! skill added mid-conversation is there for the next one. An agent sees only the skills its stored role may start.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -32,6 +32,8 @@ pub struct Skill {
     pub name: String,
     /// The variables the skill needs set, in the order its frontmatter gives them.
     pub required: Vec<Required>,
+    /// The roles that may start the skill; None is every role, and an empty list none, a skill only the person starts.
+    pub roles: Option<Vec<String>>,
     /// The whole SKILL.md; empty when it is not readable text.
     pub text: String,
 }
@@ -55,6 +57,7 @@ struct Frontmatter {
     name: Option<String>,
     #[serde(default)]
     required_environment_variables: Vec<Variable>,
+    roles: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -75,9 +78,10 @@ pub fn folders(home: &Path, agent: &AgentId) -> [PathBuf; 2] {
     ]
 }
 
-/// Every skill name of the agent and what it resolves to. The first tier that holds a name decides: a lower tier is not
-/// consulted, so a name two folders share in that tier stays ambiguous rather than falling through to a guess.
-pub fn resolve(home: &Path, agent: &AgentId) -> BTreeMap<String, Found> {
+/// Every skill name of the agent and what it resolves to, without the skills its `role` may not start. The first tier
+/// that holds a name decides: a lower tier is not consulted, so a name two folders share in that tier stays ambiguous
+/// rather than falling through to a guess, and a skill the role may not start hides the lower tier's skill of its name.
+pub fn resolve(home: &Path, agent: &AgentId, role: &str) -> BTreeMap<String, Found> {
     let mut resolved = BTreeMap::new();
     for folder in folders(home, agent) {
         let mut dirs = Vec::new();
@@ -96,6 +100,13 @@ pub fn resolve(home: &Path, agent: &AgentId) -> BTreeMap<String, Found> {
                 });
         }
     }
+    resolved.retain(|_, found| match found {
+        Found::One(skill) => skill
+            .roles
+            .as_ref()
+            .is_none_or(|roles| roles.iter().any(|allowed| allowed == role)),
+        Found::Many(_) => true,
+    });
     resolved
 }
 
@@ -136,10 +147,11 @@ fn read(dir: PathBuf) -> Skill {
                 .to_string_lossy()
                 .into_owned()
         });
-    let (description, variables) = frontmatter.map_or_else(Default::default, |front| {
+    let (description, variables, roles) = frontmatter.map_or_else(Default::default, |front| {
         (
             front.description.unwrap_or_default(),
             front.required_environment_variables,
+            front.roles,
         )
     });
     let required = variables
@@ -154,6 +166,7 @@ fn read(dir: PathBuf) -> Skill {
         dir,
         name,
         required,
+        roles,
         text,
     }
 }
@@ -175,13 +188,14 @@ fn frontmatter(text: &str) -> Option<Frontmatter> {
     None
 }
 
-/// Writes the turn's note: one user row, hidden from the person, that lists the agent's skills the conversation has
-/// not been told of yet. The system prompt stays as the conversation was created, so its cached prefix holds; a skill
+/// Writes the turn's note: one user row, hidden from the person, that lists the skills the agent's `role` may start and
+/// the conversation has not been told of yet. The system prompt stays as the conversation was created, so its cached prefix holds; a skill
 /// added mid-conversation reaches the model once, here, and every later request carries the row as stored.
 pub async fn note(
     transaction: &Transaction<'_>,
     home: &Path,
     turn: &Turn,
+    role: &str,
 ) -> Result<(), StoreError> {
     let conversation = turn.conversation.to_string();
     let told: Vec<String> = transaction
@@ -191,7 +205,7 @@ pub async fn note(
         .map(|row| row.get(0))
         .collect();
     let told: HashSet<&str> = told.iter().flat_map(|content| content.lines()).collect();
-    let fresh: Vec<String> = resolve(home, &turn.agent)
+    let fresh: Vec<String> = resolve(home, &turn.agent, role)
         .into_values()
         .filter_map(|found| match found {
             Found::One(skill) => Some(line(&skill)),

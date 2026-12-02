@@ -68,7 +68,8 @@ pub(crate) const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source,
             $7)";
 
 const REQUEST: &str =
-    "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort, agents.workdir, agents.timezone
+    "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort, agents.workdir, agents.timezone,
+        agents.role
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -194,6 +195,8 @@ struct Context {
     workdir: Option<PathBuf>,
     /// The agent's time zone, for the first line of a steer the turn takes.
     timezone: String,
+    /// The agent's role, which decides the skills it is offered.
+    role: String,
 }
 
 /// A committed turn: every message with text it said in any round, its last message, and the usage of its last call.
@@ -505,14 +508,16 @@ async fn answer(
         .store
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
-            skills::note(transaction, &services.home, turn).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
+            let role: String = row.get(5);
+            skills::note(transaction, &services.home, turn, &role).await?;
             Ok(Context {
                 system: row.get(0),
                 model: row.get(1),
                 effort: row.get(2),
                 workdir: row.get::<_, Option<String>>(3).map(PathBuf::from),
                 timezone: row.get(4),
+                role,
             })
         })
         .await
@@ -521,6 +526,7 @@ async fn answer(
         agent: &turn.agent,
         conversation: turn.conversation,
         frames,
+        role: &context.role,
         services,
         turn,
         workdir: context.workdir.clone(),
