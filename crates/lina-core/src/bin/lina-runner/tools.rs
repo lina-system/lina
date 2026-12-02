@@ -21,6 +21,12 @@ pub struct Tool {
     continued: &'static [&'static str],
 }
 
+/// What every vendor's tool takes to say its version.
+pub const VERSION: &str = "--version";
+
+/// What every vendor's tool takes to update itself.
+pub const UPDATE: &str = "update";
+
 /// The tools in the order a runner offers them. These are the unattended runs of the build 3 design, carried from the
 /// Python tree; none is proven on a signed-in machine yet, which W8 and W12 of the design do.
 pub const TOOLS: [Tool; 5] = [

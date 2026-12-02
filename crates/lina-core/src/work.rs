@@ -21,7 +21,10 @@ use crate::store::{StoreError, Transaction};
 
 pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
 pub use line::line_set;
-pub use machine::{machine_by_token, machine_invite, machine_join, machine_remove, machine_seen};
+pub use machine::{
+    FailingTool, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
+    machine_tools,
+};
 pub use plan::{NewTask, TaskKind, plan_change};
 pub use read::{
     Agent, Filter, Item, Machine, PersonWait, Reading, Stand, agent_served, agents, item, items,
