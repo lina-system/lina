@@ -11,14 +11,15 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::turn;
 
 const AGENT: &str = "SELECT agent_id FROM memory.conversations WHERE conversation_id = $1";
 
-/// A second card for one item in one conversation meets messages_one_card and inserts nothing.
+/// A second card for one item in one conversation meets messages_one_card and inserts nothing. The source is core
+/// because the Python text collection and the agent rename take rows of source agent with no turn, and a pointing
+/// message has no state.db to hold it.
 const MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role, scope,
                                  content, content_sha256, ts, native)
-    VALUES ($1, 'agent', $2, $3, $3, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(),
+    VALUES ($1, 'core', $2, $3, $3, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(),
             $5)
     ON CONFLICT DO NOTHING";
 
@@ -217,7 +218,7 @@ async fn insert(
     content: &str,
     pointer: &Pointer,
 ) -> Result<Option<String>, StoreError> {
-    let uid = turn::uid(agent);
+    let uid = format!("core:{}:{}", agent.as_str(), Uuid::new_v4().simple());
     let native = Json(json!({"ref": pointer}));
     let inserted = transaction
         .execute(

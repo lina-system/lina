@@ -1857,6 +1857,17 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
     };
 
     let uid = card().await.expect("the first card is written");
+    let source: String = store
+        .scoped(&owner, async |transaction| {
+            Ok(transaction
+                .query_one("SELECT source FROM memory.messages WHERE uid = $1", &[&uid])
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(source, "core");
+    assert!(uid.starts_with("core:alpha:"), "{uid}");
 
     let before = text().await;
     let history: Value = serde_json::from_str(&before).unwrap();
