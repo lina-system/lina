@@ -53,6 +53,8 @@ fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Erro
 pub enum GatherError {
     #[error("the skill {0} is not in the core's skills folder")]
     Missing(String),
+    #[error("the skill {0} is not one the agent's role may start")]
+    Role(String),
     #[error("the core's skills folder holds more than one skill {0}")]
     Ambiguous(String),
     #[error("the core's skills folder was not read: {0}")]
@@ -65,8 +67,13 @@ pub enum GatherError {
 type Folder = BTreeMap<String, Vec<SkillFile>>;
 
 /// The skills `names` names, in that order, then those they call, breadth first, each once. A folder that does not
-/// exist holds no skill.
-pub fn gather(folder: &Path, names: &[String]) -> Result<Skills, GatherError> {
+/// exist holds no skill. `may_start` is the caller's role rule. A skill it refuses is not given, and neither is a
+/// skill that one calls.
+pub fn gather(
+    folder: &Path,
+    names: &[String],
+    may_start: impl Fn(&str) -> bool,
+) -> Result<Skills, GatherError> {
     let mut all = Folder::new();
     if folder.try_exists()? {
         scan(folder, &mut all)?;
@@ -83,6 +90,9 @@ pub fn gather(folder: &Path, names: &[String]) -> Result<Skills, GatherError> {
         let Some(files) = all.get(&name) else {
             return Err(GatherError::Missing(name));
         };
+        if !may_start(&name) {
+            return Err(GatherError::Role(name));
+        }
         for called in calls(&name, files)? {
             if !wanted.contains(&called) {
                 wanted.push(called);
@@ -227,7 +237,7 @@ mod tests {
     #[test]
     fn a_called_skill_comes_with_its_caller() {
         let folder = folder(true);
-        let given = gather(&folder, &["plan".to_owned()]).unwrap();
+        let given = gather(&folder, &["plan".to_owned()], |_| true).unwrap();
         let names: Vec<_> = given.skills.iter().map(|skill| &skill.name).collect();
         assert_eq!(names, ["plan", "review"]);
         fs::remove_dir_all(folder).unwrap();
@@ -236,7 +246,7 @@ mod tests {
     #[test]
     fn a_called_skill_that_is_not_there_is_missing() {
         let folder = folder(false);
-        let error = gather(&folder, &["plan".to_owned()]).unwrap_err();
+        let error = gather(&folder, &["plan".to_owned()], |_| true).unwrap_err();
         assert!(matches!(error, GatherError::Missing(name) if name == "review"));
         fs::remove_dir_all(folder).unwrap();
     }
