@@ -289,7 +289,7 @@ profile, so row-level security keeps each profile to its rows. Agents find the s
 | --- | --- |
 | `message_id` | identity, the row's place in write order |
 | `uid` | `agent:<profile>:<message uid>` for agent turns; external sources use their own prefix (#18). A later text version of the same Hermes message (see below) is `<uid>#<16 hex of its digest>` |
-| `source` | `agent` for agent turns (`messages` for external messages, #18) |
+| `source` | `agent` for agent turns, `core` for the core's pointing messages (`messages` for external messages, #18) |
 | `agent_id` | the profile; row-level security applies through it |
 | `session_id`, `seq_in_session` | the Hermes session that first wrote the row and its row id there; for a row of a core turn, the conversation id and NULL |
 | `conversation_id` | the conversation: from the identity registry for agent turns (#20, [memory-layer.md](memory-layer.md)), null until `lina-memory` resolves the turn; the core's conversation id for a row of a core turn; `messages:<platform>:<room_id>` for external messages |
@@ -938,8 +938,8 @@ cluster or the container is removed when the test process ends.
 
 Migration `0025_report.sql` adds schema `reports` (lina#263): a long report an agent sends as one chat line and a
 link, instead of a long message. `hermes_state_reports.py` reads and writes it; the `report` tool
-(`tools/report_tool.py`) is the agents' one writer, and `hermes_cli/web_routers/lina_reports.py` serves it to the
-client API (`docs/api/work-client.yaml` "Reports").
+(`tools/report_tool.py`) is the gateway agents' writer, the core has its own ([core/point.md](core/point.md)), and
+`hermes_cli/web_routers/lina_reports.py` serves it to the client API (`docs/api/work-client.yaml` "Reports").
 
 | Table | One row per | Columns |
 | --- | --- | --- |
