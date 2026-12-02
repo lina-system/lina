@@ -20,7 +20,7 @@ export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: st
           return;
         }
         onKept(trimmed);
-        store.credentialTaken();
+        store.replaceToken();
       }}
     >
       <h1 class="large-title">{W.appToken}</h1>
