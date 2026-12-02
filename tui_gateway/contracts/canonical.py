@@ -235,7 +235,6 @@ class SessionStats(Result):
     active_subagents: int
     model: str
     provider: str
-    fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
 
 

@@ -44,7 +44,6 @@ from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.config import (
     load_config, load_config_readonly)
 from hermes_cli.config_backend import ConfigBackendUnavailable
-from hermes_cli.fallback_config import get_fallback_chain, scoped_fallback_chain
 from hermes_time import now as _hermes_now, safe_strftime
 from agent.interrupt_compat import request_hard_interrupt
 from agent.delegation_context import (
@@ -87,48 +86,6 @@ def _set_cron_session_title(session_db, session_id, base_title):
             raise
         session_db.set_session_title(session_id, deduped)
         return deduped
-
-
-def _job_route_pinned(job: dict) -> bool:
-    """True when the job carries its own provider, model or endpoint. Unpinned jobs store none of
-    these (they follow the main model at fire time), so any value is an explicit operator pin."""
-    return any(isinstance(job.get(k), str) and job[k].strip() for k in ("provider", "model", "base_url"))
-
-
-def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
-    """The fallback chain this job may walk, at credential resolution AND mid-run (#100437).
-
-    A pinned job never borrows the global ``fallback_providers`` chain, the same rule a pinned
-    ``delegate_task`` child follows (``scoped_fallback_chain``): a chain entry is a different
-    provider and usually a different model, which is exactly what the pin ruled out. Unpinned jobs
-    inherit the chain.
-    """
-    return scoped_fallback_chain(
-        get_fallback_chain(cfg), None, pinned=_job_route_pinned(job), owner="cron job")
-
-
-def _fallback_chain_phrase(job: Optional[dict] = None) -> str:
-    """Backup-provider clause for a provider-failure notice: "pinned, no fallback" vs "the backups
-    failed too" vs "none configured" (most installs). Fails open to "the backups failed too" if
-    config can't be read — never crash delivery.
-    """
-    if job is not None and _job_route_pinned(job):
-        return (
-            "This job is pinned to its own provider/model, so it does not fall back to "
-            f"`fallback_providers`; `hermes cron edit {job.get('id')} --unpin` lets it follow the "
-            "main model and its fallback chain."
-        )
-    try:
-        cfg = load_config() or {}
-        chain = get_fallback_chain(cfg)
-    except Exception:
-        return "No backup provider succeeded either."
-    if chain:
-        return "No backup provider succeeded either."
-    return (
-        "No backup provider is configured — add one with `hermes fallback add`, "
-        "or set a cron-wide default via `cron.model` + `cron.model_provider` in config.yaml."
-    )
 
 
 def _failure_streak_nudge(job: dict) -> str:
@@ -287,8 +244,7 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
     # blame the wrong subsystem.
     if not job.get("no_agent"):
         notice = provider_failure_notice(
-            job_name, job_id, classify_cron_failure_reason(text),
-            backup_provider_phrase=_fallback_chain_phrase(job), provider=job.get("provider"))
+            job_name, job_id, classify_cron_failure_reason(text), provider=job.get("provider"))
         if notice is not None:
             return notice
 
@@ -498,7 +454,7 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
 
 def _resolve_job_reasoning_config(job: dict, cfg: dict, model: str) -> dict | None:
     """Effective reasoning config for a cron run. A per-job ``reasoning_effort`` pin beats global
-    and per-model config and is model-independent by design (also governs an auth-fallback swap);
+    and per-model config and is model-independent by design;
     clamping stays with provider transports. An unparseable pin warns and falls back to config."""
     from hermes_constants import parse_reasoning_effort, resolve_reasoning_config
 
@@ -1685,8 +1641,8 @@ def _preflight_or_block(job: dict, job_id: str, job_name: str, cfg: dict) -> Opt
     silent ticks stay silent. Opt-out: `cron.preflight: false`. Returns failure tuple or None.
     """
     # --------------------------------------------------------------- Pre-dispatch configuration validation
-    # (T1-26). A job whose configuration cannot possibly produce a successful run — missing provider API key
-    # (no fallback chain), unready attached skill, unconfigured delivery platform — is refused HERE, before
+    # (T1-26). A job whose configuration cannot possibly produce a successful run — missing provider API key,
+    # unready attached skill, unconfigured delivery platform — is refused HERE, before
     # AIAgent is constructed and before the resolution below can feed a doomed runtime into it, so a
     # misconfigured job never burns an LLM call. run_one_job keys off the BLOCKED_CONFIG_MARKER in the
     # returned error to record last_status='blocked_config' and alert exactly once (dedup persisted via the
@@ -1737,14 +1693,10 @@ def _blocked_config_result(job_id: str, job_name: str, _pf_reason: str) -> tuple
 
 
 def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[dict, str]:
-    """Resolve the runtime, walking the fallback chain on auth/transient-network errors. Returns
-    ``(runtime, model)``; provider+model swap atomically (never swap only the provider while keeping
-    a paid primary model). Provider precedence: per-job pin > cron.model_provider > persisted
-    global config (None lets resolve_runtime_provider read it). A pinned job has no chain here
-    (``_job_fallback_chain``): its resolve failure is the job's failure."""
+    """Resolve the runtime. Returns ``(runtime, model)``. Provider precedence: per-job pin >
+    cron.model_provider > persisted global config (None lets resolve_runtime_provider read it)."""
     from hermes_cli.runtime_provider import (
         resolve_runtime_provider, format_runtime_provider_error)
-    from hermes_cli.auth import AuthError
 
     model = jc.model
     requested = job.get("provider") or jc.cron_default_provider or None
@@ -1760,51 +1712,6 @@ def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[di
             runtime_kwargs["explicit_base_url"] = job.get("base_url")
         return resolve_runtime_provider(**runtime_kwargs), model
     except Exception as resolve_exc:
-        # Walk the fallback chain on AuthError AND transient network/DNS failures (e.g. during
-        # OAuth refresh); anything else re-raises.
-        is_auth = isinstance(resolve_exc, AuthError)
-        is_transient_net = _is_transient_provider_resolve_error(resolve_exc)
-        if not (is_auth or is_transient_net):
-            raise RuntimeError(format_runtime_provider_error(resolve_exc)) from resolve_exc
-
-        chain = _job_fallback_chain(job, jc.cfg) or []
-        logger.warning(
-            "Job '%s': primary provider resolve failed (%s: %s), %s",
-            job_id, "auth" if is_auth else "transient network", resolve_exc,
-            "trying fallback" if chain else (
-                "not falling back: the job is pinned" if _job_route_pinned(job) else "no fallback configured"))
-        for entry in chain:
-            if not isinstance(entry, dict):
-                continue
-            fb_provider = str(entry.get("provider") or "").strip()
-            fb_model = str(entry.get("model") or "").strip()
-            if not fb_provider or not fb_model:
-                continue
-            try:
-                from hermes_cli.fallback_config import effective_runtime_provider, resolve_entry_api_key
-
-                fb_kwargs = {"requested": fb_provider, "target_model": fb_model}
-                if entry.get("base_url"):
-                    fb_kwargs["explicit_base_url"] = entry["base_url"]
-                fb_api_key = resolve_entry_api_key(entry)
-                if fb_api_key:
-                    fb_kwargs["explicit_api_key"] = fb_api_key
-                runtime = resolve_runtime_provider(**fb_kwargs)
-                # Named custom entries resolve to the bare "custom" billing class; keep the configured
-                # identity so job sessions record the provider name (#98739).
-                runtime["provider"] = effective_runtime_provider(entry, runtime)
-                logger.info(
-                    "Job '%s': fallback resolved to %s model %s",
-                    job_id, runtime.get("provider"), fb_model)
-                # Delivered with the job output (#74349): a cron agent has no status rail, so the
-                # switch would otherwise stay in the scheduler log only. run_job pops it.
-                from hermes_cli.fallback_config import pre_agent_fallback_notice
-                runtime["_fallback_notice"] = pre_agent_fallback_notice(
-                    requested or (jc.model_cfg.get("provider") if isinstance(jc.model_cfg, dict) else ""),
-                    model, runtime.get("provider"), fb_model)
-                return runtime, fb_model
-            except Exception as fb_exc:
-                logger.debug("Job '%s': fallback %s failed: %s", job_id, fb_provider, fb_exc)
         raise RuntimeError(format_runtime_provider_error(resolve_exc)) from resolve_exc
 
 
@@ -2413,13 +2320,11 @@ class _CronAgentSetup:
     prefill_messages: Any = None
     max_iterations: Any = None
     reasoning_config: Any = None
-    fallback_model: Any = None
-    fallback_notice: Optional[str] = None
 
 
 def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _CronAgentSetup:
     """Resolve model/runtime/reasoning for the run, in the original gate order: exfil guard ->
-    preflight (may block) -> runtime (+ fallback chain) -> MCP."""
+    preflight (may block) -> runtime -> MCP."""
     _cfg = jc.cfg
     setup = _CronAgentSetup(model=jc.model)
     setup.prefill_messages = _load_prefill_messages(_cfg, job_id)
@@ -2440,13 +2345,9 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
         return setup
 
     setup.runtime, setup.model = _resolve_job_runtime(job, job_id, jc)
-    setup.fallback_notice = setup.runtime.pop("_fallback_notice", None)
     setup.reasoning_config = _resolve_job_reasoning_config(
         job, _cfg if isinstance(_cfg, dict) else {}, str(setup.model)
     )
-    # Mid-run provider ladder: same rule as resolution above, so a pinned job cannot be swapped
-    # onto the global chain by a 5xx/429 either.
-    setup.fallback_model = _job_fallback_chain(job, _cfg)
     # MCP servers must be registered before AIAgent is constructed.
     _init_cron_mcp_tools(job_id)
     # Only now can a requested MCP toolset be judged: its alias is process-global but its tools live
@@ -2472,7 +2373,6 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         max_iterations=setup.max_iterations,
         reasoning_config=setup.reasoning_config,
         prefill_messages=setup.prefill_messages,
-        fallback_model=setup.fallback_model,
         providers_allowed=pr.get("only"),
         providers_ignored=pr.get("ignore"),
         providers_order=pr.get("order"),
@@ -2587,11 +2487,6 @@ def run_job(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
-        if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
-                and _cron_failure_marker_error(final_response) is None):
-            # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
-            # agent-declared failure marker keep their first-line/whole-response contract.
-            final_response = f"{setup.fallback_notice}\n\n{final_response}"
         # Keep final_response clean for delivery logic (empty = no delivery).
         logged_response = final_response if final_response else "(No response generated)"
         # Text-file reads normalize newlines; count the same characters the
@@ -4362,7 +4257,7 @@ from cron.scheduler_prompt import (
 )
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,
-    _empty_requested_mcp_toolsets, _is_transient_provider_resolve_error, _preflight_job_config,
+    _empty_requested_mcp_toolsets, _preflight_job_config,
 )
 
 

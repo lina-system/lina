@@ -86,7 +86,7 @@ _DEFAULT_FAILURE_ACTION = "Run it again with `hermes cron run {job_id}`, or edit
 
 
 def provider_failure_notice(
-    job_name: str, job_id: str, reason: str, *, backup_provider_phrase: str, provider: Any = None,
+    job_name: str, job_id: str, reason: str, *, provider: Any = None,
 ) -> Optional[str]:
     """The notice for a provider-shaped ``reason``, or None when the reason is not one.
     ``provider`` is the job's pinned slug (if any) so the auth action names its exact sign-in."""
@@ -95,7 +95,7 @@ def provider_failure_notice(
         return None
     if reason in _TRANSIENT_REASONS:
         action = (
-            f"{backup_provider_phrase} It will run again at its next scheduled time; "
+            "It will run again at its next scheduled time; "
             f"`hermes cron run {job_id}` tries now."
         )
     else:

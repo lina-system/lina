@@ -41,11 +41,10 @@ logger = logging.getLogger("gateway.run")
 _TIER_FROM_RUNNER = object()
 
 
-def _resolve_policy_agent_runtime(runner, policy, *, fallback=True) -> tuple[str, dict]:
+def _resolve_policy_agent_runtime(runner, policy) -> tuple[str, dict]:
     """``_resolve_session_agent_runtime`` for a session bound to a launch policy: the route's FROZEN
-    config and launch credential, walking its own fallback chain on an AuthError unless
-    ``fallback=False`` (a session control asking which route the session itself runs). Module-level
-    so tests that bind the method onto bare namespaces still reach it."""
+    config and launch credential. Module-level so tests that bind the method onto bare namespaces
+    still reach it."""
     from gateway.run import _runtime_agent_kwargs
     from gateway.session_policy import route_launch_key
     from gateway.session_worker_construct import route_runtime
@@ -53,16 +52,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True) -> tuple[str
     authority = active_authority(runner)
     # A follow_profile_config session's route is the profile's current one, model and endpoint from one read.
     frozen, model = policy.effective(authority)
-    provider = (frozen.get('model') or {}).get('provider')
-    runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),
-                                            fallback=fallback)
-    if fallback_entry is not None:
-        from hermes_cli.fallback_config import pre_agent_fallback_notice
-        runner._pre_agent_fallback_notice = pre_agent_fallback_notice(
-            provider or '', model or '',
-            runtime.get('provider') or fallback_entry.get('provider') or 'unknown',
-            fallback_entry.get('model') or 'default')
-        return fallback_entry['model'], _runtime_agent_kwargs(runtime)
+    runtime = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen))
     return model, _runtime_agent_kwargs(runtime)
 
 
@@ -95,24 +85,20 @@ def _recover_or_remember_model(runner, skey, model):
 class GatewayTurnPrepareMixin:
     def _resolve_session_agent_runtime(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
-        user_config: Optional[dict] = None, fallback: bool = True,
+        user_config: Optional[dict] = None,
     ) -> tuple[str, dict]:
         """Resolve model/runtime for a session.
 
         Priority (highest first): session ``/model`` → ``channel_overrides`` → global config/env
-        (``_resolve_gateway_model(user_config)`` and default provider resolution). ``fallback=False``
-        keeps a launch-policy session on its own route (see ``_resolve_policy_agent_runtime``)."""
+        (``_resolve_gateway_model(user_config)`` and default provider resolution)."""
         from gateway.run import (
             _get_channel_override, _resolve_gateway_model,
             _resolve_runtime_agent_kwargs, _resolve_runtime_agent_kwargs_for_provider,
         )
         from gateway.session_policy import policy_for_source
-        # Every exit path starts clean: a stale notice must never attach to another session's next
-        # turn (#74349). Set again below only when THIS resolution fell back.
-        self._pre_agent_fallback_notice = None
         policy = policy_for_source(self, source) if source is not None else None
         if policy is not None:
-            return _resolve_policy_agent_runtime(self, policy, fallback=fallback)
+            return _resolve_policy_agent_runtime(self, policy)
         skey = self._resolve_session_key_or_none(source, session_key)
         model = _resolve_gateway_model(user_config)
         if skey:
@@ -151,31 +137,20 @@ class GatewayTurnPrepareMixin:
                 ][:5] or "[]",
             )
 
-        runtime_kwargs, unavailable_override = None, None
+        runtime_kwargs = None
         if override and override.get("provider"):
             try:
                 runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(
                     override["provider"], target_model=override.get("model") or None)
             except Exception as exc:
                 # Layering the override on the default runtime sent its model to the default provider's
-                # endpoint (e.g. an OpenRouter model on the Nous URL). Run this turn on the whole default route and say
-                # so; the persisted override is kept, so the next turn retries it.
+                # endpoint (e.g. an OpenRouter model on the Nous URL). Run this turn on the whole default route; the
+                # persisted override is kept, so the next turn retries it.
                 logger.warning("Session /model override provider %s unavailable: %s", override["provider"], exc,
                                exc_info=True)
-                unavailable_override, override = override, None
+                override = None
         if runtime_kwargs is None:
             runtime_kwargs = _resolve_runtime_agent_kwargs()
-        # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
-        # runner surfaces it through the agent's one-shot fallback notice (#74349).
-        self._pre_agent_fallback_notice = runtime_kwargs.pop("_fallback_notice", None)
-        runtime_model = runtime_kwargs.pop("model", None)
-        if runtime_model:
-            logger.info("Runtime provider supplied explicit model override: %s -> %s", model, runtime_model)
-            model = runtime_model
-        if unavailable_override and not self._pre_agent_fallback_notice:
-            from hermes_cli.fallback_config import pre_agent_fallback_notice
-            self._pre_agent_fallback_notice = pre_agent_fallback_notice(
-                unavailable_override["provider"], unavailable_override.get("model"), runtime_kwargs.get("provider"), model)
 
         cfg = getattr(self, "config", None)  # getattr: bare object.__new__ test runners
         if cfg and source is not None:
@@ -269,7 +244,6 @@ class GatewayTurnPrepareMixin:
             "base_url": getattr(agent, "base_url", None),
             "api_mode": getattr(agent, "api_mode", None),
         }
-        runtime["fallback_active"] = bool(getattr(agent, "_fallback_activated", False))
         runtime = {k: v for k, v in runtime.items() if v not in (None, "")}
         try:
             db = self._session_db._db

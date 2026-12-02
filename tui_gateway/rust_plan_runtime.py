@@ -84,7 +84,7 @@ def _project_route(state, model, runtime, cfg) -> bool:
     provider = runtime.get("provider") or ""
     if (not model or not runtime.get("base_url") or not _plain_chat_provider(provider)
             or runtime.get("api_mode") != "chat_completions"
-            or any(runtime.get(k) for k in ("_fallback_notice", "extra_headers"))):
+            or runtime.get("extra_headers")):
         return False
     state.provider = provider
     state.requested_provider = runtime.get("requested_provider") or state.provider
@@ -161,8 +161,6 @@ def build_plan_state(sid: str, session: dict, db) -> RustPlanState | AdmissionRe
     if db is None or session.get("agent") is not None or not session.get("session_key"):
         return None
     overrides = server._deferred_build_agent_kwargs(session, db)
-    if server._load_fallback_model():
-        return AdmissionReason.FALLBACK_CHAIN
     if not _plain_route_requested(server, overrides):
         return None
     model, runtime = server._resolve_agent_model_runtime(

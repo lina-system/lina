@@ -8,29 +8,15 @@ and they ride the hydrated request beside ``turn_v1``. The child validates the c
 import json
 from pathlib import Path
 
-KEYS = frozenset({'fallback_model', 'ephemeral_system_prompt', 'prefill_messages'})
+KEYS = frozenset({'ephemeral_system_prompt', 'prefill_messages'})
 
 
 def construct_inputs(authority, policy, chat_id):
     """Owner side, per turn (off the owner loop: config reads)."""
     from gateway.session_authorities import owner_scope
     with owner_scope(authority):
-        return {'fallback_model': _fallback_chain(authority, policy),
-                'ephemeral_system_prompt': _ephemeral_prompt(authority, policy, chat_id),
+        return {'ephemeral_system_prompt': _ephemeral_prompt(authority, policy, chat_id),
                 'prefill_messages': session_prefill(authority, policy, chat_id)}
-
-
-def _fallback_chain(authority, policy):
-    """The chain ``_build_fresh_agent`` gives an in-process turn. Ordinary sessions keep the
-    profile refresh semantics (re-read per turn, last-known-good per home); a config-only session
-    takes its frozen explicit snapshot (never the profile); safe mode carries none."""
-    if policy.safe_mode:
-        return None
-    if policy.ignore_user_config:
-        from hermes_cli.fallback_config import get_fallback_chain
-        return get_fallback_chain(policy.config(authority)) or None
-    refresh = getattr(authority.runner, '_refresh_fallback_model', None)
-    return refresh() if refresh is not None else None
 
 
 def _ephemeral_prompt(authority, policy, chat_id):
@@ -137,7 +123,7 @@ def construct_kwargs(frame):
     if inputs is None:
         return {}
     if (not isinstance(inputs, dict) or set(inputs) != KEYS
-            or not _dict_list(inputs['fallback_model']) or not _dict_list(inputs['prefill_messages'])
+            or not _dict_list(inputs['prefill_messages'])
             or not isinstance(inputs['ephemeral_system_prompt'], (str, type(None)))):
         raise ValueError('invalid_managed_worker_bootstrap')
     return dict(inputs)
@@ -147,14 +133,11 @@ def _dict_list(value):
     return value is None or (isinstance(value, list) and all(isinstance(e, dict) for e in value))
 
 
-def route_runtime(policy, frozen, model, key, *, fallback=True):
-    """``(runtime, fallback_entry)`` for a launch-policy route: the session's FROZEN config and launch
-    credential, walking its own fallback chain on an AuthError unless ``fallback=False`` (a session
-    control asking which route the session itself runs). The one resolver an in-process turn
-    (``_resolve_policy_agent_runtime``) and a managed worker (``worker_route``) share."""
-    from hermes_cli.runtime_provider import (
-        frozen_runtime_config, resolve_runtime_provider, resolve_runtime_with_fallback,
-    )
+def route_runtime(policy, frozen, model, key):
+    """The runtime for a launch-policy route: the session's FROZEN config and launch credential. The
+    one resolver an in-process turn (``_resolve_policy_agent_runtime``) and a managed worker
+    (``worker_route``) share."""
+    from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
     from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
     provider = (frozen.get('model') or {}).get('provider')
     launch_url = json.loads(policy.request_json).get('base_url')
@@ -172,20 +155,15 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
             explicit_api_key=key, explicit_base_url=launch_url,
             target_model=model, config=frozen)
         if runtime is not None:
-            return runtime, None
+            return runtime
         # Only a bound launch key is explicit: the frozen ``model.api_key`` is config, which the
         # resolver already reads from the frozen scope, so it still serves the frozen endpoint.
-        # Same resolution-time walker the in-process one-shot used (#81209): an AuthError
-        # from the frozen primary (expired token, Portal down) tries the
-        # route's own ``fallback_providers`` before the turn is refused. Only a launch URL is
-        # explicit (classic one-shot parity): the frozen ``model.base_url`` is resolved by
-        # the provider chain, which keeps the credential an explicit URL would drop.
-        if not fallback:
-            # Takes no config argument: it reads `frozen` only through the frozen_runtime_config scope above, so it must stay inside that `with`.
-            return resolve_runtime_provider(requested=provider, target_model=model,
-                explicit_base_url=launch_url, explicit_api_key=key), None
-        return resolve_runtime_with_fallback(frozen, requested=provider,
-            explicit_api_key=key, explicit_base_url=launch_url, target_model=model)
+        # Only a launch URL is explicit (classic one-shot parity): the frozen ``model.base_url`` is
+        # resolved by the provider chain, which keeps the credential an explicit URL would drop.
+        # Takes no config argument: it reads `frozen` only through the frozen_runtime_config scope
+        # above, so it must stay inside that `with`.
+        return resolve_runtime_provider(requested=provider, target_model=model,
+            explicit_base_url=launch_url, explicit_api_key=key)
 
 
 def worker_route(policy, construct):
@@ -193,19 +171,9 @@ def worker_route(policy, construct):
     as the in-process turn resolves its route (``route_runtime`` with the launch key, if one was bound),
     from this process's profile home (its HERMES_HOME and ``.env``). The frozen ``model.base_url`` alone
     is not the route: a per-model api_mode (opencode-go Responses models) and a resolved endpoint
-    come only from resolution. A fallback entry's route belongs to another
-    provider and model, so the primary never carries it; the agent's own fallback chain switches them
-    together (#139155).
-
-    A primary AuthError walks the chain the agent will actually get: the owner's per-turn
-    ``construct_v1`` chain (an ordinary session's refreshed profile fallbacks) when it was sent,
-    the frozen snapshot's otherwise (older owner)."""
+    come only from resolution."""
     frozen, model = policy.effective()
-    if 'fallback_model' in construct:
-        frozen = {**frozen, 'fallback_providers': construct['fallback_model'] or [], 'fallback_model': None}
-    runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'])
-    if fallback_entry is not None:
-        return {}
+    runtime = route_runtime(policy, frozen, model, construct['api_key'])
     api_mode = runtime.get('api_mode')
     # A built-in provider's chat_completions is the resolver's default unless model.api_mode set it: None
     # leaves the agent's model-aware upgrade (GPT-5 on OpenRouter to Responses). A custom route's mode

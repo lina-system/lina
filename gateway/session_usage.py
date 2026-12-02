@@ -95,9 +95,7 @@ def usage_stats(agent) -> dict:
     stats.update(avg_latency_s=avg_latency, tokens_per_s=tps,
                  last_turn_tokens=max(0, stats["output_tokens"] - base) if isinstance(base, int) else 0,
                  rate_limit=_rate_limit(agent) if agent is not None else None, active_subagents=active,
-                 model=str(getattr(agent, "model", "") or ""), provider=str(getattr(agent, "provider", "") or ""),
-                 fallback_model=(str(getattr(agent, "model", "") or "") or None)
-                 if getattr(agent, "_fallback_activated", False) is True else None)
+                 model=str(getattr(agent, "model", "") or ""), provider=str(getattr(agent, "provider", "") or ""))
     if (gauge := plan_gauge(agent)) is not None:  # absent off a window plan, as on the embedded path
         stats["plan_gauge"] = gauge
     return stats

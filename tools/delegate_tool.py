@@ -215,10 +215,6 @@ def _build_child_agent(
     override_api_key: Optional[str] = None,
     override_api_mode: Optional[str] = None,
     override_request_overrides: Optional[dict[str, Any]] = None,
-    # Configuration block that owns the selected provider/model route. Internal
-    # callers such as /review pass auxiliary.review here so fallback policy is
-    # not accidentally read from the general delegation block.
-    routing_cfg: Optional[dict[str, Any]] = None,
     # Legacy; accepted for wire compat but ignored (capability is depth-derived).
     role: str = "leaf",
     # Per-task route from the delegation provider (tools/delegate_tool_routes.py): a reasoning
@@ -245,9 +241,7 @@ def _build_child_agent(
     subagent_id = f"sa-{task_index}-{_uuid.uuid4().hex[:8]}"
     parent_subagent_id = getattr(parent_agent, "_subagent_id", None)
 
-    # General delegation behavior (reasoning, compression, capabilities) stays
-    # global. Only fallback policy follows the owner of a per-call route such
-    # as auxiliary.review.
+    # General delegation behavior (reasoning, compression, capabilities) stays global.
     delegation_cfg = _load_config()
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role)
     child_prompt = _build_child_system_prompt(
@@ -270,7 +264,7 @@ def _build_child_agent(
         rt = _resolve_child_runtime(
             parent_agent, delegation_cfg, parent_api_key, model=model, override_provider=override_provider,
             override_base_url=override_base_url, override_api_key=override_api_key, override_api_mode=override_api_mode,
-            routing_cfg=routing_cfg, override_reasoning_effort=override_reasoning_effort,
+            override_reasoning_effort=override_reasoning_effort,
         )
         if override_service_tier:
             rt["service_tier"] = override_service_tier
@@ -409,21 +403,20 @@ def _run_single_child(
         run.cleanup(heartbeat=heartbeat, close_deferred=_child_close_deferred)
 
 
-def _credential_overrides(creds: dict[str, Any], routing_cfg: dict[str, Any]) -> dict[str, Any]:
+def _credential_overrides(creds: dict[str, Any]) -> dict[str, Any]:
     """``_build_child_agent`` override kwargs for a resolved credential bundle (delegate_task and the lifecycle API)."""
     return {
         "override_provider": creds["provider"], "override_base_url": creds["base_url"],
         "override_api_key": creds["api_key"], "override_api_mode": creds["api_mode"],
         "override_request_overrides": creds.get("request_overrides"),
         "override_service_tier": creds.get("service_tier"),
-        "routing_cfg": routing_cfg,
     }
 
 
 def _route_overrides(route: Any) -> dict[str, Any]:
     """``_build_child_agent`` kwargs for one task route (``tools.delegate_tool_routes.TaskRoute``)."""
     return {
-        **_credential_overrides(route.creds, route.routing_cfg),
+        **_credential_overrides(route.creds),
         "override_reasoning_effort": route.reasoning_effort, "profile_home": route.profile_home,
     }
 
@@ -589,7 +582,7 @@ def delegate_task(
     if not err:
         # One route per task from the active delegation provider (delegation.backend), or from credentials_cfg
         # (internal callers only, e.g. /review → auxiliary.review: a per-call routing owner shaped like the
-        # delegation section, kept together with its fallback policy through child construction). Explicit-pin
+        # delegation section). Explicit-pin
         # preflight failures (e.g. pinned delegation.command missing from PATH) refuse the spawn loudly (#80450).
         routes, err = _routes_for(task_list, cfg, credentials_cfg, parent_agent)
     if err:

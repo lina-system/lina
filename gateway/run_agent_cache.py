@@ -255,11 +255,9 @@ class GatewayAgentCacheMixin:
         """The model *agent* was built to run, for the post-turn fallback check: what
         ``_resolve_session_agent_runtime`` chose (session /model, then a LOCAL session's frozen launch
         policy model, then channel_overrides on the chat, thread or parent, then the global model),
-        canonicalized as ``AIAgent.__init__`` did on the agent's PRIMARY route. The route a fallback
-        moved it to would make that fallback look primary."""
+        canonicalized as ``AIAgent.__init__`` did on the agent's route."""
         from gateway.run import _resolve_gateway_model
-        primary = getattr(agent, "_primary_runtime", None) or {}
-        provider = primary.get("provider", getattr(agent, "provider", "")) or ""
+        provider = getattr(agent, "provider", "") or ""
         # An override whose provider was unavailable this turn ran on the default route instead.
         override = self._session_model_override(session_key) or {}
         if override.get("model") and override.get("provider") in (None, "", provider):
@@ -283,7 +281,7 @@ class GatewayAgentCacheMixin:
         # The Nous welcome host runs its one model whatever the chat configured (pin_model_for_route).
         with suppress(Exception):
             from hermes_cli.anon_auth import pin_model_for_route
-            model = pin_model_for_route(provider, primary.get("base_url", getattr(agent, "base_url", None)), model)
+            model = pin_model_for_route(provider, getattr(agent, "base_url", None), model)
         return model
 
     def _release_running_agent_state(

@@ -181,10 +181,8 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict]) -> dic
         if parsed is None or (parsed and parsed not in STATIC_TIERS):
             raise _bad_request(f"{label}: unknown service tier {tier!r}. Use normal, fast or ultrafast.")
         row["service_tier"] = tier
-    if isinstance(entry.get("fallback_providers"), list):
-        row["fallback_providers"] = entry["fallback_providers"]
     # Route fields the editor never touches (request_overrides, label, profile) round-trip as stored.
-    validated = {*_OPTION_TEXT_KEYS, "api_key", "reasoning_effort", "service_tier", "fallback_providers"}
+    validated = {*_OPTION_TEXT_KEYS, "api_key", "reasoning_effort", "service_tier"}
     for field in sorted(ROUTE_KEYS - validated):
         if entry.get(field) not in (None, "", [], {}):
             row[field] = entry[field]

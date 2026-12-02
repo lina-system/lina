@@ -917,10 +917,9 @@ def _run_usage(agent) -> dict[str, int]:
 
 
 def _served_runtime(agent) -> dict[str, str]:
-    """The ``{provider, model}`` pair that actually served the turn. After a ``fallback_providers``
-    switch the agent keeps the fallback runtime until the NEXT turn restores the primary, so when
-    ``run_conversation()`` returns these attributes name the served pair — the run record's
-    ``model`` field only echoes the request (#102101). Non-string attributes read as ``""``."""
+    """The ``{provider, model}`` pair that served the turn, read off the agent when
+    ``run_conversation()`` returns — the run record's ``model`` field only echoes the request
+    (#102101). Non-string attributes read as ``""``."""
     pair = {}
     for key in ("provider", "model"):
         value = getattr(agent, key, "")

@@ -347,7 +347,6 @@ class SessionUsagePayload(Payload):
     active_subagents: int | None = None
     model: str | None = None
     provider: str | None = None
-    fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
 
 

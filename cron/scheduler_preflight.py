@@ -40,8 +40,7 @@ _TRANSIENT_ERRNOS = frozenset({
 
 def _is_transient_provider_resolve_error(exc: BaseException) -> bool:
     """True when primary provider resolution failed for a transient network reason (DNS blip,
-    ConnectError...). Must be eligible for ``fallback_providers`` like AuthError, else a healthy
-    fallback rung is never tried and the job dies before the first model call."""
+    ConnectError...)."""
     import socket
 
     # gaierror carries EAI_* codes, plain OSError carries errno — never mix the namespaces (raw
@@ -91,15 +90,7 @@ def cron_default_provider(cfg: dict) -> str:
 
 def _preflight_check_provider_key(job: dict, cfg: dict) -> Optional[str]:
     """READ-ONLY probe: would provider resolution fail for lack of a key? Mirrors run_job's
-    requested-provider computation. Skipped when the job has a fallback chain — auth-fallback may
-    legitimately rescue a missing primary key. A pinned job has none (``_job_fallback_chain``), so
-    its missing key blocks even when the global chain is configured."""
-    try:
-        if _sched._job_fallback_chain(job, cfg):
-            return None
-    except Exception:
-        return None  # fail-open: never block on a preflight-internal error
-
+    requested-provider computation."""
     requested = job.get("provider") or cron_default_provider(cfg) or None
     model = job.get("model") or cron_env_setting("HERMES_MODEL") or ""
 

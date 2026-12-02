@@ -155,8 +155,6 @@ def _agent_refusal(agent) -> AdmissionReason | None:
         return AdmissionReason.UNSUPPORTED_TOOL
     if getattr(agent, "_persist_disabled", False):
         return AdmissionReason.UNSUPPORTED_RUNTIME
-    if getattr(agent, "_fallback_chain", None):
-        return AdmissionReason.FALLBACK_CHAIN
     if (answer_in_reasoning_capability(agent) or getattr(agent, "prefill_messages", None)
             or getattr(agent, "_memory_manager", None)):
         return AdmissionReason.UNSUPPORTED_RUNTIME

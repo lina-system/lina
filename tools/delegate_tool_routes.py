@@ -28,12 +28,11 @@ _PARAM_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 @dataclass
 class TaskRoute:
-    """How core builds one child: the credential bundle (with a route's speed tier applied), the config block
-    owning its fallback policy, an optional reasoning override, and the profile home it runs as (None = this one).
+    """How core builds one child: the credential bundle (with a route's speed tier applied), an optional
+    reasoning override, and the profile home it runs as (None = this one).
     ``error`` set = the backend could not route this task: it is refused alone and its siblings still run."""
 
     creds: dict[str, Any]
-    routing_cfg: dict[str, Any]
     reasoning_effort: Any = None
     profile_home: Optional[Path] = None
     label: Optional[str] = None
@@ -189,7 +188,7 @@ def _refuse_under_worker_snapshot(home: Path) -> None:
 
 def _profile_route(home: Path) -> TaskRoute:
     """The profile's own primary route, resolved inside its scope (its config.yaml + secrets). The
-    child never borrows the launching profile's key, pool, fallback chain or reasoning level."""
+    child never borrows the launching profile's key or reasoning level."""
     from hermes_cli.config import load_config_readonly
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from hermes_constants import resolve_reasoning_config
@@ -203,7 +202,6 @@ def _profile_route(home: Path) -> TaskRoute:
         except Exception as exc:
             raise DelegationRouteError(f"Profile at {home} has no usable model provider: {exc}") from exc
         model = request["target_model"] or rt.get("model") or None
-        fallback = cfg.get("fallback_providers")
     # A named custom provider resolves to provider "custom": keep its name as the identity (as delegation.provider
     # does) so two named providers sharing one URL never lease each other's pool.
     requested = str(rt.get("requested_provider") or "").strip()
@@ -212,17 +210,7 @@ def _profile_route(home: Path) -> TaskRoute:
         model, provider, rt.get("base_url"),
         rt.get("api_key") or "no-key-required", rt.get("api_mode"), dict(rt.get("request_overrides") or {}),
     )
-    return TaskRoute(creds, {"fallback_providers": fallback if isinstance(fallback, list) else []},
-                     ResolvedReasoning(resolve_reasoning_config(cfg, model or "")), home)
-
-
-def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
-    """A route without a fallback chain of its own takes ``delegation.fallback_providers`` (an explicit ``[]`` on the
-    route still disables fallback). A profile route keeps its profile's own chain."""
-    if route.get("profile") or route.get("fallback_providers") is not None:
-        return route
-    inherited = config.get("fallback_providers")
-    return route if inherited is None else {**route, "fallback_providers": inherited}
+    return TaskRoute(creds, ResolvedReasoning(resolve_reasoning_config(cfg, model or "")), home)
 
 
 def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
@@ -233,13 +221,12 @@ def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> Ta
     if route.get("service_tier") not in (None, ""):
         from tools.delegate_tool_tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
-    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend)
+    return TaskRoute(creds, route.get("reasoning_effort"), None, None, backend)
 
 
 def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[str, TaskRoute],
                          config: Optional[Mapping[str, Any]] = None, backend: str = "default") -> TaskRoute:
     label = route.get("label") if isinstance(route.get("label"), str) else None
-    route = _with_inherited_fallback(route, config or {})
     # The label is display-only: two labels on one route (or one profile) resolve once.
     key = json.dumps({k: v for k, v in route.items() if k != "label"}, sort_keys=True, default=str)
     if key not in cache:
@@ -323,7 +310,7 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
             _check_backend_effort(i, route, config)
             routes.append(_route_to_task_route(route, parent_agent, cache, config, provider.name))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
-            routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
+            routes.append(TaskRoute({}, backend=provider.name, error=str(exc)))
     return routes, None
 
 
@@ -331,4 +318,4 @@ def route_for_config(routing_cfg: dict[str, Any], parent_agent: Any) -> TaskRout
     """The route an internal caller's explicit config block describes (``/review`` ->
     ``auxiliary.review``); bypasses the provider, as those callers own their route."""
     from tools.delegate_tool import _resolve_delegation_credentials  # the facade is the patch seam
-    return TaskRoute(_resolve_delegation_credentials(routing_cfg, parent_agent), routing_cfg)
+    return TaskRoute(_resolve_delegation_credentials(routing_cfg, parent_agent))

@@ -34,7 +34,7 @@ def _current_route(authority, live, old):
         block = config.get('model') or {}
         try:
             model, runtime = authority.runner._resolve_session_agent_runtime(
-                source=live.source, session_key=live.route, fallback=False)
+                source=live.source, session_key=live.route)
         except AuthError:
             return config, _Route(block.get('provider') or '', old.current_model(authority) or '',
                                   block.get('base_url') or '', '')

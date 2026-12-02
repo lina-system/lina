@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -27,7 +26,6 @@ from gateway.restart import (
 from gateway.session import SessionSource
 from gateway.session_state import SERVICE_TIER_UNSET as _SERVICE_TIER_UNSET
 from hermes_cli.config import cfg_get, resolve_ephemeral_system_prompt_from_config
-from hermes_cli.fallback_config import get_fallback_chain
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -548,84 +546,3 @@ class GatewayConfigLoadersMixin:
             return _load_gateway_config().get("provider_routing", {}) or {}
         except Exception:
             return {}
-
-    @staticmethod
-    def _load_fallback_model() -> list | None:
-        """Fallback chain: ``fallback_providers`` (kept first) merged with legacy ``fallback_model``."""
-        from gateway.run import _load_gateway_config
-        try:
-            # Canonical gateway loader (fail-open): managed overlay + ${VAR} expansion apply here too.
-            return get_fallback_chain(_load_gateway_config()) or None
-        except Exception:
-            return None
-
-    def _refresh_fallback_model(self) -> list | None:
-        """Re-read fallback_providers from disk for the next agent create/reuse.
-
-        Lets a chain edited after startup reach messaging sessions (cron already re-reads per job).
-        A TRANSIENT read/parse failure (user mid-edit, non-atomic write) keeps the last known-good
-        chain; only a successful read that genuinely lacks the key clears it.
-
-        Cron already does this per job via ``get_fallback_chain``; the gateway previously froze
-        ``self._fallback_model`` at process start, so a chain configured (or changed) after ``hermes
-        gateway`` was running never reached messaging sessions even though the same process's cron jobs fell
-        back correctly. Fixes #60955.
-
-        Reads the ACTIVE gateway home (the routed profile under multiplexing, else the launch home)
-        and keeps one last-known-good chain per home: a single runner-wide slot filled from the launch
-        home handed every secondary profile the default profile's fallback chain.
-        """
-        from hermes_cli.config_backend import config_exists
-        from gateway.run import _gateway_config_home
-        from hermes_constants import hermes_home_key
-        home = _gateway_config_home()
-        by_home = getattr(self, "_fallback_model_by_home", None)
-        if by_home is None:
-            by_home = self._fallback_model_by_home = {}
-        home_key = hermes_home_key(home)
-        try:
-            from hermes_cli.config_effective import load_user_config_effective
-            cfg_path = home / "config.yaml"
-            if not config_exists(cfg_path):
-                by_home[home_key] = self._fallback_model = None
-                return self._fallback_model
-            # fail_closed: a torn mid-edit write must raise so the per-home last known-good chain
-            # below survives, instead of being WIPED by an empty fail-open result.
-            cfg = load_user_config_effective(cfg_path, fail_closed=True)
-        except Exception:
-            logger.debug("fallback_providers refresh: config.yaml read failed; keeping last known-good chain", exc_info=True)
-            self._fallback_model = by_home.get(home_key, self._fallback_model)
-            return self._fallback_model
-        by_home[home_key] = self._fallback_model = get_fallback_chain(cfg) or None
-        return self._fallback_model
-
-    @staticmethod
-    def _apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
-        """Keep a cached agent's fallback chain aligned with current config.
-
-        Skips the rewrite while a cooldown holds the agent on an activated fallback provider
-        (``restore_primary_runtime`` owns that lifecycle); otherwise replaces the chain so
-        mid-uptime ``fallback_providers`` edits apply without a restart.
-
-        When primary is active (or cooldown expired), replace the chain so mid-uptime ``fallback_providers``
-        edits take effect without requiring a gateway restart (#60955).
-        """
-        if agent is None:
-            return
-        new_chain = list(chain or [])
-        rate_limited_until = getattr(agent, "_rate_limited_until", 0) or 0
-        if getattr(agent, "_fallback_activated", False) and rate_limited_until > time.monotonic():
-            return
-        old_chain = list(getattr(agent, "_fallback_chain", []) or [])
-        agent._fallback_chain = new_chain
-        agent._fallback_model = new_chain[0] if new_chain else None
-        if not getattr(agent, "_fallback_activated", False):
-            agent._fallback_index = 0
-        # A config edit means the user changed something — drop the session-scoped unavailability
-        # memo so re-configured entries (e.g. credentials added mid-uptime) get retried. Only on real
-        # content change, so the per-message no-op refresh keeps the memo's rate-limiting benefit.
-        # See #60955.
-        if new_chain != old_chain:
-            unavailable = getattr(agent, "_unavailable_fallback_keys", None)
-            if unavailable:
-                unavailable.clear()

@@ -542,9 +542,6 @@ class GatewayTurnMixin(GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, Gateway
                         "user_id", "user_id_alt", "user_name", "chat_id", "chat_name", "chat_type", "thread_id",
                     )},
                     session_db=getattr(self._session_db, "_db", self._session_db),
-                    # Reload from disk — do not reuse the startup snapshot.
-                    # See #60955.
-                    fallback_model=self._refresh_fallback_model(),
                 )
                 try:
                     return agent.run_conversation(user_message=enriched_prompt, task_id=task_id)
@@ -1627,16 +1624,14 @@ class GatewayTurnMixin(GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, Gateway
         session_key, _agent, _result_for_fb = turn_ctx.session_key, turn_ctx.agent_holder[0], turn_ctx.result_holder[0]
         if _agent is None or not hasattr(_agent, 'model') or (_result_for_fb and _result_for_fb.get("failed")):
             return
-        # A provider fallback is drift even when it serves the configured model name on another endpoint.
-        if getattr(_agent, "_provider_fallback_active", False) is not True:
-            # A LOCAL session runs its frozen launch policy's model, not the gateway's configured one.
-            from gateway.session_authorities import active_authority
-            from gateway.session_policy import policy_for_source
-            policy = policy_for_source(self, turn_ctx.source)
-            _cfg_model = self._fallback_baseline_model(
-                session_key, turn_ctx.source, _agent, policy_model=policy.current_model(active_authority(self)) if policy and policy.model else None)
-            if _agent.model == _cfg_model or self._is_intentional_model_switch(session_key, _agent, _cfg_model):
-                return
+        # A LOCAL session runs its frozen launch policy's model, not the gateway's configured one.
+        from gateway.session_authorities import active_authority
+        from gateway.session_policy import policy_for_source
+        policy = policy_for_source(self, turn_ctx.source)
+        _cfg_model = self._fallback_baseline_model(
+            session_key, turn_ctx.source, _agent, policy_model=policy.current_model(active_authority(self)) if policy and policy.model else None)
+        if _agent.model == _cfg_model or self._is_intentional_model_switch(session_key, _agent, _cfg_model):
+            return
         _agent._evicted_on_fallback = session_key or True
         self._evict_cached_agent(session_key)
 

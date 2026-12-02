@@ -35,7 +35,6 @@ class AdmissionReason(StrEnum):
     UNSUPPORTED_RUNTIME = auto()
     PYTHON_HOOK = auto()
     PYTHON_MIDDLEWARE = auto()
-    FALLBACK_CHAIN = auto()
     BOT_MODE = auto()
     COMPRESSION_POLICY = auto()
     UNSUPPORTED_TOOL = auto()
@@ -178,7 +177,6 @@ def prepare_plan_input(
     ``before_prepare`` snapshots readiness after eligibility and before a model marker or note.
     The caller owns the running slot and the state's profile DB handle.
     """
-    from hermes_cli.fallback_config import get_fallback_chain
     from tui_gateway import server
 
     if not isinstance(text, str) or "@" in text or session.get("attached_images"):
@@ -193,8 +191,6 @@ def prepare_plan_input(
         cfg = server._load_cfg() or {}
         if not compatible_tool_pin(state._session_db.get_session(state.session_id), NATIVE_TOOLS):
             return AdmissionReason.TOOL_PIN_MISMATCH
-        if get_fallback_chain(cfg):
-            return AdmissionReason.FALLBACK_CHAIN
         if server._is_bot_mode_session(session, runtime=state) or "setup_beat" in state.valid_tool_names:
             return AdmissionReason.BOT_MODE
         target = server._config_model_target()

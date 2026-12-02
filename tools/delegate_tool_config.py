@@ -8,7 +8,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import is_truthy_value
-from hermes_cli.fallback_config import scoped_fallback_chain
 
 logger = logging.getLogger("tools.delegate_tool")  # log-record parity with the origin module
 
@@ -401,20 +400,6 @@ _ROUTING_FILTER_DEFAULTS = (
     ("provider_require_parameters", False), ("provider_data_collection", ""),
 )
 
-def _resolve_child_fallback_chain(parent_agent, routing_cfg: Any, pinned: bool) -> Optional[list[dict[str, Any]]]:
-    """Fallback chain for a child, owned by the same config block as its route.
-
-    Pinned children (provider, endpoint or model override) never borrow the parent chain;
-    unpinned children inherit it when ``fallback_providers`` is absent/null. An explicit ``[]``
-    disables fallback either way. Malformed entries are dropped by the canonical normalizer.
-    Same rule as a pinned cron job (``cron/scheduler.py::_job_fallback_chain``).
-    """
-    return scoped_fallback_chain(
-        getattr(parent_agent, "_fallback_chain", None),
-        routing_cfg.get("fallback_providers") if isinstance(routing_cfg, dict) else None,
-        pinned=pinned, owner="delegation")
-
-
 class ResolvedReasoning(NamedTuple):
     """A route's FINAL reasoning config, used as-is (``None`` included = the route's own default): a profile route
     resolves its profile's ``agent.reasoning_effort`` / ``reasoning_overrides``, so neither the launching profile's
@@ -446,17 +431,16 @@ def _child_reasoning(parent_agent, delegation_cfg: dict, route_effort: Any) -> A
 def _resolve_child_runtime(
     parent_agent, delegation_cfg: dict, parent_api_key: Any, *, model: Optional[str], override_provider: Optional[str],
     override_base_url: Optional[str], override_api_key: Optional[str], override_api_mode: Optional[str],
-    routing_cfg: Optional[dict[str, Any]] = None, override_reasoning_effort: Any = None,
+    override_reasoning_effort: Any = None,
 ) -> dict[str, Any]:
     """Child credentials, transport and routing (config override > parent inherit) as ``AIAgent`` kwargs. Rules that
     are easy to break: api_mode is re-derived (not inherited) when the child's provider differs from the parent's
-    or is Nous Portal (dual-wire); ``override_provider`` clears the parent's fallback chain and OpenRouter routing
-    filters so the pinned provider is actually honoured."""
+    or is Nous Portal (dual-wire); ``override_provider`` clears the parent's OpenRouter routing filters so the
+    pinned provider is actually honoured."""
     effective_model = model or parent_agent.model
     # provider/base_url are one bundle: all from the override, or all from the parent. Per-field fallback built
     # children like an override provider pointed at the PARENT's endpoint (e.g. one provider's credentials on the
-    # parent's URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup
-    # matches provider+model and so skips the entry as a self-loop. _inherit_parent_endpoint recovers the
+    # parent's URL), which 404s on every request. _inherit_parent_endpoint recovers the
     # parent's live endpoint (with its key), which is meaningless for a different provider.
     if override_provider:
         effective_provider = override_provider
@@ -494,11 +478,6 @@ def _resolve_child_runtime(
         "capabilities": _inherit_parent_capabilities(parent_agent, override_provider, override_base_url),
         "api_mode": effective_api_mode,
         "reasoning_config": child_reasoning,
-        # Resolve routing and recovery policy from the same configuration owner. A pinned provider, endpoint, or
-        # model never borrows the parent's chain; an explicitly declared child chain still remains available.
-        "fallback_model": _resolve_child_fallback_chain(
-            parent_agent, delegation_cfg if routing_cfg is None else routing_cfg,
-            pinned=bool(override_provider or override_base_url or model)),
         "openrouter_min_coding_score": getattr(parent_agent, "openrouter_min_coding_score", None),
         # Routing filters reset to their defaults under a pinned provider (see _ROUTING_FILTER_DEFAULTS).
         **{a: d if override_provider else getattr(parent_agent, a, d) for a, d in _ROUTING_FILTER_DEFAULTS},

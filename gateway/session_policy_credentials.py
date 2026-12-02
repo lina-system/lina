@@ -114,9 +114,8 @@ _AUX_FOLLOWS_MAIN = ('', 'auto', 'main')
 
 def _route_owner(config, path):
     """The config path of the ROUTE block a secret at *path* rides with, else None. Every route shape a
-    consumer reads: ``model:`` and its aliases (``model.aliases.<n>``, ``model_aliases.<n>``), both
-    fallback sections in dictionary (one route) and list form, and each ``auxiliary.<task>`` route with
-    its ``fallback_chain`` entries. A secret nested deeper in a route (headers, extra_body) rides with it."""
+    consumer reads: ``model:`` and its aliases (``model.aliases.<n>``, ``model_aliases.<n>``), and each
+    ``auxiliary.<task>`` route with its ``fallback_chain`` entries. A secret nested deeper in a route (headers, extra_body) rides with it."""
     head, rest = path[0], tuple(path[1:])
     model = config.get('model') if isinstance(config.get('model'), dict) else {}
     if isinstance(model.get('api_key_from'), list) and tuple(model['api_key_from']) == tuple(path):
@@ -129,10 +128,6 @@ def _route_owner(config, path):
         return ('model',)
     if head == 'model_aliases' and len(rest) > 1:
         return ('model_aliases', rest[0])
-    if head in ('fallback_model', 'fallback_providers'):
-        if isinstance(config.get(head), list) and rest and type(rest[0]) is int:
-            return (head, rest[0])
-        return (head,)
     if head == 'auxiliary' and len(rest) > 1:
         task = rest[0]
         if rest[1] == 'fallback_chain' and len(rest) > 3 and type(rest[2]) is int:
@@ -331,21 +326,11 @@ def _current_custom_path(frozen, config, path):
     return (path[0], len(current), *path[2:])  # gone: past the end reads as absent
 
 
-def _entry_owner_path(entry, config):
-    """The ``providers:`` / ``custom_providers:`` entry a fallback entry authenticates through."""
-    from hermes_cli.runtime_provider_custom import (custom_provider_config_path_for_url,
-                                                    named_custom_provider_config_path)
-    provider = str(entry.get('provider') or '').strip()
-    if provider.lower() == 'custom':
-        return custom_provider_config_path_for_url(entry.get('base_url'), config)
-    return named_custom_provider_config_path(provider, config) if provider else None
-
-
 def disable_dropped_secrets(config, dropped, session=None):
     """Disable, in the session's effective *config*, whatever authenticated with a *dropped* frozen
     secret, instead of leaving it with a null key (null means 'resolve another credential' and would
-    send another account's key). A fallback using it is removed from the chain; an ``auxiliary.<task>``
-    override using it is replaced by the session's primary route (``provider: main``). Never substitutes."""
+    send another account's key). An ``auxiliary.<task>`` override using it is replaced by the session's
+    primary route (``provider: main``). Never substitutes."""
     if not dropped:
         return config
     from agent.auxiliary_task_config import _AUX_ROUTE_KEYS
@@ -358,32 +343,4 @@ def disable_dropped_secrets(config, dropped, session=None):
                                   and k != 'fallback_chain'}, 'provider': 'main'}
             logger.warning('Session %s: auxiliary task %s returned to the primary route: its credential '
                            'changed in config.yaml since this session started', session, task)
-    owners = {path[:2] for path in dropped if path[0] in ('providers', 'custom_providers') and len(path) > 2}
-    for section in ('fallback_providers', 'fallback_model'):
-        raw = config.get(section)
-        if isinstance(raw, dict):
-            entries, single = [raw], True
-        elif isinstance(raw, list):
-            entries, single = list(raw), False
-        else:
-            continue
-        kept = []
-        for index, entry in enumerate(entries):
-            prefix = (section,) if single else (section, index)
-            own = any(path[:len(prefix)] == prefix for path in dropped)
-            owner = _entry_owner_path(entry, config) if isinstance(entry, dict) and owners else None
-            if own or (owner is not None and tuple(owner) in owners):
-                logger.warning('Session %s: fallback %s/%s removed: its credential changed in config.yaml '
-                               'since this session started', session,
-                               (entry or {}).get('provider') if isinstance(entry, dict) else '?',
-                               (entry or {}).get('model') if isinstance(entry, dict) else '?')
-                continue
-            kept.append(entry)
-        if single:
-            if kept:
-                config[section] = kept[0]
-            else:
-                config.pop(section, None)
-        else:
-            config[section] = kept
     return config
