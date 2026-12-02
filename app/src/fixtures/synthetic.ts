@@ -54,15 +54,18 @@ export interface SceneOptions {
   readonly manyTodos?: boolean;
   /** The work settings (`&settings=`): this device may only read them, or no revision was ever written. */
   readonly settings?: SettingsVariant | null;
-  /** MANY_FINISHED more finished tasks (`&finished=many`, lina-app#186), three hours apart before k-105, each its own line. */
+  /**
+   * MANY_FINISHED more finished tasks (`&finished=many`, lina-app#186), three hours apart before k-105, each its own line:
+   * more than one page of the final rows (lina-app#295).
+   */
   readonly manyFinished?: boolean;
 }
 
-export const MANY_FINISHED = 40;
+export const MANY_FINISHED = 60;
 /** Which of them (from the newest) has the hub's holed title (lina-app#228): neither the newest five nor the oldest. */
 const FINISHED_HOLED = 20;
 const FINISHED_WORK = ["문서", "백업", "배포", "점검", "정리", "보고", "목록", "설정"];
-const FINISHED_STEP = ["다듬기", "확인하기", "옮기기", "묶기", "살피기"];
+const FINISHED_STEP = ["다듬기", "확인하기", "옮기기", "묶기", "살피기", "고치기", "나누기", "올리기"];
 
 export type SettingsVariant = "readonly" | "empty" | "ocx-down" | "many-warnings";
 

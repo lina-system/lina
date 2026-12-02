@@ -31,6 +31,8 @@ export interface ModelInput {
   readonly cardsAt?: number;
   /** Every finished card the core holds and whether `cards` holds them all (lina-app#186); absent: it holds them all. */
   readonly finished?: { readonly total: number; readonly all: boolean };
+  /** The final rows' last read came back full: older ones may remain, a page more away (Store.readMoreFinal, lina-app#295). */
+  readonly finalMore?: boolean;
   readonly devices?: DevicesView;
   /** The models on and each machine's OCX link (lina#232). */
   readonly modelsState?: CoreModelsState;

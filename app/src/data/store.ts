@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { finalItems, type ItemDetail, type RouteName, type Routes, type WorkCardDetail } from "../api/client";
+import { FINAL_LIMIT, finalItems, type ItemDetail, type RouteName, type Routes, type WorkCardDetail } from "../api/client";
 import { WORK_ONLY } from "../mode";
 import type { ModelInput } from "../model";
 import { devicesView, itemDetail, recordView, workCardDetail, type RecordView } from "../model/items";
@@ -32,7 +32,8 @@ export type LiveState = "connecting" | "open" | "down";
 
 /**
  * The lists the first refresh reads: the open rows, the final (done) rows and the agents. Every screen's lists are drawn
- * from these through the record adapter (model/items.ts).
+ * from these through the record adapter (model/items.ts). The final rows are read one page at first; the store reads
+ * them as far as the finished group asked (Store.lists).
  */
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
 
@@ -93,6 +94,11 @@ export class Store {
   /** Routes a screen read once with ensure (a stopped card comments): read again with every read of the lists, so a resync leaves them current. */
   private ensured: Want = [];
   private slowReadAt: number | null = null;
+  /**
+   * How many final rows the lists read (lina-app#295): one page, and a page more each time the finished group asks. The
+   * contract pages them by `limit` alone, so a later page is a larger read, and every read of the lists asks for it.
+   */
+  private finalLimit = FINAL_LIMIT;
   private shown: ModelInput;
   private readonly afterPaint: () => Promise<void>;
   private firstPaint: () => void = () => {};
@@ -148,6 +154,9 @@ export class Store {
       const name = key.split(":")[0] as RouteName;
       if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) continue;
       this.entries.set(key, { data: route.data, receivedAt: route.receivedAt, status: "ok" });
+      // The copy holds the final rows as far as they were paged: the lists go on reading that far.
+      const final = /^items:final:(\d+)$/.exec(key);
+      if (final) this.finalLimit = Number(final[1]);
     }
     this.lastOk = this.entries.get("items")?.receivedAt ?? null;
     this.catchingUp = true;
@@ -166,9 +175,9 @@ export class Store {
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
     // A list that never answered would be missing from the copy while the cursor says nothing changed: a page opened from
     // it would not read that list until some event named it. Without every list there is no copy.
-    for (const [name, id] of LIST_ROUTES) if (this.entries.get(this.key(name, id))?.data === undefined) return;
+    for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
-    for (const [name, id] of [...LIST_ROUTES, ...SLOW_ROUTES, ...this.wanted]) {
+    for (const [name, id] of [...this.lists(), ...SLOW_ROUTES, ...this.wanted]) {
       // The settings' writes need the ETag of the read that is on screen, which a kept copy does not hold.
       if (name === "settings" || name === "settingsHistory") continue;
       const key = this.key(name, id);
@@ -189,6 +198,11 @@ export class Store {
 
   private key(name: RouteName, id?: string): string {
     return id === undefined ? name : `${name}:${id}`;
+  }
+
+  /** LIST_ROUTES with the final rows as far as they were paged. */
+  private lists(): Want {
+    return [["items"], ["items", finalItems(this.finalLimit)], ["agents"]];
   }
 
   get<N extends RouteName>(name: N, id?: string): Routes[N] | undefined {
@@ -377,7 +391,7 @@ export class Store {
    */
   healable(): boolean {
     if (this.refused || this.denied) return false;
-    return LIST_ROUTES.some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
+    return this.lists().some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
   }
 
   /** A route read once with ensure (a stopped card's comments) whose last read failed: nothing else reads it again (lina-app#209). */
@@ -390,7 +404,7 @@ export class Store {
    * empty. With no name, any of the lists.
    */
   unread(name?: RouteName): boolean {
-    return LIST_ROUTES.filter(([list]) => name === undefined || list === name).some(([list, id]) => {
+    return this.lists().filter(([list]) => name === undefined || list === name).some(([list, id]) => {
       const entry = this.entries.get(this.key(list, id));
       return entry?.status === "failed" && entry.data === undefined;
     });
@@ -447,7 +461,7 @@ export class Store {
     const slow = this.slowDue();
     const reading = ([name, id]: Want[number]) => this.entries.get(this.key(name, id))?.status === "pending";
     const drawn = ([name, id]: Want[number]) => this.wanted.some(([wanted, wantedId]) => wanted === name && wantedId === id);
-    const firstWave = await Promise.all([...LIST_ROUTES.map(([name, id]) => this.load(name, id)), ...slow.filter((route) => drawn(route) && !reading(route)).map(([name, id]) => this.load(name, id))]);
+    const firstWave = await Promise.all([...this.lists().map(([name, id]) => this.load(name, id)), ...slow.filter((route) => drawn(route) && !reading(route)).map(([name, id]) => this.load(name, id))]);
     const listed = firstWave.some(Boolean) || this.version === 0;
     if (listed) this.changed();
     const later = slow.filter((route) => !drawn(route) && !reading(route));
@@ -474,6 +488,30 @@ export class Store {
     const result = await send(this.source);
     if (result.ok && options.refresh !== false) await this.refresh();
     return result;
+  }
+
+  /**
+   * Reads one page more of the final rows (lina-app#295): a read of a larger `limit`. The rows read so far stay on screen
+   * until it lands and then give way to it; a failed read leaves them, and the lists, as they were. Resolves whether it
+   * was read.
+   */
+  readMoreFinal(): Promise<boolean> {
+    let read = false;
+    return this.queue(async () => {
+      const limit = this.finalLimit + FINAL_LIMIT;
+      const id = finalItems(limit);
+      await this.load("items", id);
+      if (this.status("items", id) !== "ok") {
+        this.entries.delete(this.key("items", id));
+        this.notify();
+        return;
+      }
+      this.entries.delete(this.key("items", finalItems(this.finalLimit)));
+      this.finalLimit = limit;
+      read = true;
+      this.changed();
+      this.keep();
+    }).then(() => read);
   }
 
   /**
@@ -535,7 +573,8 @@ export class Store {
 
   private read(): ModelInput {
     const open = this.get("items");
-    const rows = [...(open?.items ?? []), ...(this.get("items", finalItems())?.items ?? [])];
+    const final = this.get("items", finalItems(this.finalLimit))?.items ?? [];
+    const rows = [...(open?.items ?? []), ...final];
     const at = this.entries.get("items")?.receivedAt ?? nowSeconds();
     const record = open ? recordView(rows, this.get("agents")?.agents ?? [], at) : undefined;
     const cardDetails: Record<string, WorkCardDetail> = {};
@@ -561,6 +600,8 @@ export class Store {
       checks: this.get("checks"),
       cardDetails,
       failed: this.offline ? [] : failed,
+      // A full page may not be the last: older final rows may remain (lina-app#295).
+      finalMore: final.length >= this.finalLimit,
     };
   }
 }
