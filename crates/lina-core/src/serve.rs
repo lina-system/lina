@@ -7,7 +7,7 @@ use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -33,6 +33,7 @@ use crate::events;
 use crate::frames::{Envelope, Frame};
 use crate::model::Magpie;
 use crate::store::{AgentId, Store, StoreError};
+use crate::tick;
 use crate::turn::{self, Admission, History, Turn};
 
 const MAX_CHARS: usize = 4000;
@@ -41,6 +42,8 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// The stops a turn may fall behind while it waits; one owner sends them by hand.
 const STOPS: usize = 16;
+/// How often the due schedules fire.
+const TICK: Duration = Duration::from_secs(10);
 
 /// The contract's `TalkRequest`. As the relay does, a body without a string `message` is an empty message.
 #[derive(Default, Deserialize)]
@@ -53,8 +56,9 @@ struct App {
     model: Magpie,
     token: String,
     /// The turns that wait, by conversation, in `seq` order. A conversation has an entry exactly while its task lives.
-    waiting: Mutex<HashMap<Uuid, VecDeque<Waiting>>>,
-    /// The agents the owner stopped. Every turn hears them from before its admission, so the stop path takes no lock.
+    waiting: Mutex<Queues>,
+    /// The agents the owner stopped. A talk turn hears them from before its admission and a schedule's turn from when
+    /// it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
@@ -62,6 +66,8 @@ struct App {
 
 /// A turn that waits, with the channel of its response's frames and the stops it hears.
 type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
+
+type Queues = HashMap<Uuid, VecDeque<Waiting>>;
 
 enum Refusal {
     Unauthorized,
@@ -142,7 +148,8 @@ pub async fn serve(
                 require_socket_token,
             )),
         )
-        .with_state(app);
+        .with_state(Arc::clone(&app));
+    tokio::spawn(schedules(app));
     axum::serve(listener, router).await
 }
 
@@ -256,15 +263,35 @@ async fn enqueue(
         session_id: turn.conversation.to_string(),
         message_id: turn.message.clone(),
     });
-    let conversation = turn.conversation;
+    push(app, &mut waiting, (turn, frames, stops));
+    Ok((receiver, envelope))
+}
+
+/// Queues a turn behind the earlier turns of its conversation, starting the conversation's task when it has none.
+fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
+    let conversation = turn.0.conversation;
     match waiting.entry(conversation) {
-        Entry::Occupied(mut queue) => queue.get_mut().push_back((turn, frames, stops)),
+        Entry::Occupied(mut queue) => queue.get_mut().push_back(turn),
         Entry::Vacant(entry) => {
-            entry.insert(VecDeque::from([(turn, frames, stops)]));
+            entry.insert(VecDeque::from([turn]));
             tokio::spawn(work(Arc::clone(app), conversation));
         }
     }
-    Ok((receiver, envelope))
+}
+
+/// Fires the due schedules every TICK, the first at once, and queues their turns. The lock is held from before the
+/// tick to the last push, as in [`enqueue`], so a queue's order is `seq` order.
+async fn schedules(app: Arc<App>) {
+    let mut interval = tokio::time::interval(TICK);
+    loop {
+        interval.tick().await;
+        let mut waiting = app.waiting.lock().await;
+        for turn in tick::tick(&app.store, SystemTime::now().into()).await {
+            // A fire has no client to read its frames.
+            let (frames, _) = mpsc::unbounded_channel();
+            push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
+        }
+    }
 }
 
 /// Runs a conversation's turns one at a time, in `seq` order. It finds its queue empty and removes it under the lock
