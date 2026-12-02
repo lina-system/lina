@@ -53,11 +53,15 @@ const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM work.tasks t
       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
     ORDER BY t.n";
 
-/// A to-do of the goal the person ended since its session's last turn was admitted.
-const ANSWERED: &str = "SELECT EXISTS (SELECT FROM work.todos w
-    WHERE w.goal_id = $1 AND w.state = 'done' AND w.ended_by = 'person'
-      AND w.state_at > coalesce((SELECT max(created_at) FROM memory.turns WHERE conversation_id = $2),
-                                '-infinity'))";
+/// A to-do of the goal answered since its session last read the record: ended by the person after the session's last
+/// turn was admitted, since that turn's digest did not carry it, or by an agent after that turn ended, since an agent's
+/// close inside the turn is the session's own. The core's own ends never count.
+const ANSWERED: &str = "SELECT EXISTS (SELECT FROM work.todos w,
+        (SELECT coalesce(max(created_at), '-infinity') AS admitted,
+                coalesce(max(coalesce(ended_at, created_at)), '-infinity') AS ended
+         FROM memory.turns WHERE conversation_id = $2) t
+    WHERE w.goal_id = $1 AND w.state = 'done'
+      AND (w.ended_by = 'person' AND w.state_at > t.admitted OR w.ended_by = 'agent' AND w.state_at > t.ended))";
 
 /// Why the goal session's last turn that failed failed.
 const FAILED: &str =
@@ -71,7 +75,7 @@ const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM work.todos
 
 const SAID: &str = "the person said something about this goal";
 
-const ANSWER: &str = "the person answered a to-do of this goal, which is stopped";
+const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
 
 const STUCK: &str = "its session made no progress in three tries";
 
@@ -198,7 +202,7 @@ async fn drive(
         .await?
         .get(0);
     // The person's word is the one rule a stopped goal gets, so it can resume it: what they said about it elsewhere,
-    // or their answer to its to-do.
+    // or an answer to its to-do, through the record or in the chat.
     if !pending && goal::untold(transaction, goal).await? {
         return Ok(Some(goal::admit_wake(transaction, goal, &row, SAID).await?));
     }

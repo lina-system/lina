@@ -24,7 +24,8 @@ store migrated with `lina-core migrate`, or on a store whose core is stopped. It
 row for each conversation it holds, with that row's app conversation, turns and messages. Each row is named
 `voice-<tag>-<label>`, where `<tag>` is 8 hex characters new for each run and `<label>` is `fresh-<situation id>`,
 `taste-<situation id>` or `long`. A row has the set's model, reasoning effort, display name and specialty, and the
-persona of `persona.md`.
+persona of `persona.md`. A to-do or a goal that a turn opened before the check stopped it stays too, and the next
+`serve` on the store drives that goal.
 
 Both folders stay outside every repository. A folder is refused when it, or one of its ancestors, holds an entry named
 `.git`, a folder or a file as in a worktree. The folder is judged where the system would make it: a link is followed,
@@ -114,9 +115,9 @@ this order:
    and each answer is judged. These are the `after` scores.
 
 A turn whose model asks for tools makes one more call for each round. A turn that ends in an error, a turn that asks
-the person a question (nobody answers one in a check, so the check stops the turn), a model error of the judge and a
-judge reply that does not parse each end the check with an error that names the situation's id, never its text. A
-failed check writes nothing.
+the person a question (nobody answers one in a check, so the check stops the turn), a turn that opens a to-do or a goal
+(work a check must not make, so the check stops the turn), a model error of the judge and a judge reply that does not
+parse each end the check with an error that names the situation's id, never its text. A failed check writes nothing.
 
 ## The output
 
