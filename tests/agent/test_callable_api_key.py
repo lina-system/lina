@@ -59,10 +59,29 @@ class TestCreateOpenAIClientCallable:
         assert client is not None
 
 # ---------------------------------------------------------------------------
-# Auxiliary runtime normalization
+# Auxiliary runtime preserves the callable
 # ---------------------------------------------------------------------------
 
-class TestNormalizeMainRuntime:
+class TestNormalizeMainRuntimePreservesCallable:
+    """The aux client orchestrator must keep the callable on the
+    runtime dict so compression / vision / embedding / title-gen clients
+    inherit the main agent's ``key_cmd`` auth."""
+
+    def test_callable_api_key_survives_normalization(self):
+        from agent.auxiliary_client import _normalize_main_runtime
+
+        def provider():
+            return "jwt"
+
+        normalized = _normalize_main_runtime({
+            "provider": "custom",
+            "model": "gpt-4o",
+            "base_url": "https://relay.example.test/v1",
+            "api_key": provider,
+            "api_mode": "chat_completions",
+        })
+        assert normalized["api_key"] is provider
+
     def test_string_api_key_still_works(self):
         from agent.auxiliary_client import _normalize_main_runtime
         normalized = _normalize_main_runtime({
