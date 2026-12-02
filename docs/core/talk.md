@@ -28,8 +28,9 @@ its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of
 `GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)).
 
 The shell hooks ([hooks.md](hooks.md)) fire at three points of a turn: `pre_llm_call` before its first request,
-which may veto the turn or add context that is never stored; `pre_verify` before a reply ends a turn that edited
-files, which may keep it going with a `[LINA hook]` user row; and `post_llm_call` after a completed turn's stream ends.
+which may veto the turn or add context; `pre_verify` before a reply ends a turn that edited files, which may keep it
+going; and `post_llm_call` after a completed turn's stream ends. A hook's words to the model are stored as a
+`[LINA hook]` user row of the turn, which every later request carries and the history does not show.
 
 ## A message while a turn runs
 

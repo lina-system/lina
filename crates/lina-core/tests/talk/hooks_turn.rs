@@ -12,7 +12,7 @@ use crate::support;
 use super::hooks::{answers, configure, home, lines, script, terminal};
 use super::mcp::core;
 use super::patch::folders;
-use super::{alpha, data, events, post, stored, turns};
+use super::{alpha, data, events, history, post, said, stored, turns};
 
 /// The user messages of a request body, by their content.
 fn users(body: &Value) -> Vec<String> {
@@ -93,16 +93,23 @@ async fn a_pre_llm_call_hook_that_blocks_ends_the_turn_with_its_message_before_a
 }
 
 #[tokio::test]
-async fn a_pre_llm_call_hook_adds_its_context_to_the_opening_message_of_every_request_and_the_store_keeps_none()
+async fn a_pre_llm_call_hooks_context_is_a_row_of_its_turn_that_every_later_request_carries_and_the_history_hides()
  {
     let name = "hooks_context";
     let database = support::database(name);
     alpha(&database);
     let home = home(name);
+    let runs = home.join("runs");
     let context = script(
         &home,
         "context",
-        r#"cat > /dev/null; printf '{"context":"The build is green."}'"#,
+        &format!(
+            r#"cat > /dev/null
+run=$(( $(cat '{runs}' 2>/dev/null || echo 0) + 1 ))
+echo "$run" > '{runs}'
+printf '{{"context":"Context %s."}}' "$run""#,
+            runs = runs.display()
+        ),
     );
     configure(
         &home,
@@ -112,24 +119,47 @@ async fn a_pre_llm_call_hook_adds_its_context_to_the_opening_message_of_every_re
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![terminal("call_echo", "echo hello")]),
         answers(),
+        answers(),
     ]);
     let core = core(&database, &magpie, &home);
 
     post(&core, "alpha", "Say hello.").await;
+    post(&core, "alpha", "Say goodbye.").await;
 
     let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    let first = users(&sent[0].body);
-    assert_eq!(first.len(), 1);
-    assert!(
-        first[0].ends_with("Say hello.\n\nThe build is green."),
-        "{first:?}"
+    assert_eq!(sent.len(), 3);
+    for request in &sent[..2] {
+        let users = users(&request.body);
+        assert_eq!(users.len(), 2, "{users:?}");
+        assert!(users[0].ends_with("Say hello."), "{users:?}");
+        assert_eq!(users[1], "[LINA hook]\n\nContext 1.");
+    }
+    let before = sent[1].body["messages"].as_array().unwrap();
+    let after = sent[2].body["messages"].as_array().unwrap();
+    assert_eq!(
+        after[..before.len()],
+        before[..],
+        "an already-sent prefix changed"
     );
-    assert_eq!(users(&sent[1].body), first);
+    let users = users(&sent[2].body);
+    assert_eq!(users.len(), 4, "{users:?}");
+    assert!(users[2].ends_with("Say goodbye."), "{users:?}");
+    assert_eq!(users[3], "[LINA hook]\n\nContext 2.");
     let (_, messages) = stored(&database).await;
     let (role, opening, ..) = &messages[0];
     assert_eq!(role, "user");
     assert!(opening.ends_with("Say hello."), "{opening}");
+    let shown: Vec<Value> = said(&history(&core, "alpha").await)
+        .into_iter()
+        .map(|(_, _, content)| content)
+        .collect();
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .all(|content| !content.as_str().unwrap().contains("Context")),
+        "{shown:?}"
+    );
 }
 
 #[tokio::test]
@@ -183,10 +213,13 @@ esac"#,
         (&json!("assistant"), &json!("Written."))
     );
     assert_eq!(nudge["role"], "user");
-    let nudge = nudge["content"].as_str().unwrap();
+    assert_eq!(nudge["content"], "[LINA hook]\n\nRun the tests first.");
+    let shown = said(&history(&core, "alpha").await);
     assert!(
-        nudge.starts_with("[LINA hook] ") && nudge.ends_with("\n\nRun the tests first."),
-        "{nudge}"
+        shown
+            .iter()
+            .all(|(_, _, content)| !content.as_str().unwrap().contains("Run the tests first.")),
+        "{shown:?}"
     );
     let (turns, stored) = stored(&database).await;
     assert_eq!(turns, ["complete"]);

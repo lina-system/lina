@@ -272,7 +272,7 @@ impl Hooks {
     }
 
     /// Fires pre_llm_call before the turn's first model request, with its opening message: Ok holds the context its
-    /// hooks add to that message, joined by a blank line, and Err the message of the first hook that vetoed the turn.
+    /// hooks tell the model, joined by a blank line, and Err the message of the first hook that vetoed the turn.
     pub async fn pre_llm_call(
         &self,
         at: &At<'_>,
