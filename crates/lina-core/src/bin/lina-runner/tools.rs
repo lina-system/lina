@@ -40,7 +40,7 @@ pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "codex",
         binary: "codex",
-        args: &["exec", "--full-auto", "-"],
+        args: &["exec", "--full-auto", "--skip-git-repo-check", "-"],
         brief: Brief::Stdin,
         continued: &[],
     },
