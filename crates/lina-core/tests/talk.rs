@@ -465,14 +465,14 @@ async fn turns(database: &Database) -> Vec<String> {
         .unwrap()
 }
 
-/// Magpie got `count` requests, each with the key, the conversation and the agent's default effort.
-fn sent(magpie: &Magpie, frames: &[Frame], count: usize) {
+/// Magpie got `count` requests, each with the key, the conversation and the agent's effort.
+fn sent(magpie: &Magpie, frames: &[Frame], count: usize, effort: &str) {
     let requests = magpie.requests();
     assert_eq!(requests.len(), count);
     for request in &requests {
         assert_eq!(request.headers["authorization"], format!("Bearer {KEY}"));
         assert_eq!(request.headers["session-id"], frames[0].data["session_id"]);
-        assert_eq!(request.body["reasoning_effort"], "medium");
+        assert_eq!(request.body["reasoning_effort"], effort);
     }
 }
 
@@ -491,7 +491,7 @@ async fn completes_after(name: &str, first: Reply) {
         ["assistant.completed", "run.completed", "done"]
     );
     assert_eq!(turns(&database).await, ["complete"]);
-    sent(&magpie, &frames, 2);
+    sent(&magpie, &frames, 2, "medium");
 }
 
 #[tokio::test]
@@ -514,7 +514,15 @@ async fn a_stream_cut_before_any_text_is_called_again() {
 #[tokio::test]
 async fn three_refusals_fail_the_turn() {
     let database = support::database("talk_retry_spent");
-    alpha(&database);
+    database.lina_core(&[
+        "agent",
+        "set",
+        "alpha",
+        "--model",
+        "test-model",
+        "--reasoning-effort",
+        "high",
+    ]);
     let magpie = Magpie::start(vec![Reply::Busy(0), Reply::Busy(0), Reply::Busy(0)]);
     let core = Core::start(&database, &magpie);
 
@@ -525,7 +533,7 @@ async fn three_refusals_fail_the_turn() {
         ["talk.started", "run.started", "error", "done"]
     );
     assert_eq!(turns(&database).await, ["failed"]);
-    sent(&magpie, &frames, 3);
+    sent(&magpie, &frames, 3, "high");
 }
 
 #[tokio::test]
