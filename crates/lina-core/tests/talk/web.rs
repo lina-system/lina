@@ -7,6 +7,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,8 +16,10 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
 use crate::support;
 
-use super::mcp::{call, content, core, home, offered, parsed, post_raw, read_request, respond};
-use super::{Frame, alpha, data, frames, turns};
+use super::mcp::{
+    call, content, core, home, offered, parsed, post_raw, read_request, respond, stop,
+};
+use super::{Frame, alpha, data, frames, send, turns};
 
 const SEARCH: &str = "mcp__exa__web_search_exa";
 const FETCH: &str = "mcp__exa__web_fetch_exa";
@@ -238,34 +241,41 @@ async fn without_a_web_server_no_web_tool_is_offered() {
 }
 
 /// An HTTPS proxy on a local port that answers nothing: the first line of every connection to it, the target of a
-/// `CONNECT`, so a test sees where the core would go without anything leaving the machine.
-fn proxy() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+/// `CONNECT`, so a test sees where the core would go without anything leaving the machine. The first `hold`
+/// connections stay open, so their connect waits; any later one is closed, so its connect fails at once.
+fn proxy(hold: usize) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let targets = Arc::<Mutex<Vec<String>>>::default();
     let seen = Arc::clone(&targets);
     thread::spawn(move || {
+        let mut held = Vec::new();
         for socket in listener.incoming().flatten() {
+            let mut reader = BufReader::new(socket);
             let mut line = String::new();
-            let _ = BufReader::new(socket).read_line(&mut line);
+            let _ = reader.read_line(&mut line);
             seen.lock().unwrap().push(line.trim().to_owned());
+            if held.len() < hold {
+                held.push(reader);
+            }
         }
     });
     (address, targets)
 }
 
-#[tokio::test]
-async fn the_seeded_web_servers_are_connected_on_the_first_turn_not_at_start() {
-    let database = support::database("web_seeded");
-    alpha(&database);
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web_seeded");
+/// A core whose home gets the default web servers, reaching them only through this proxy.
+fn seeded_core(
+    database: &support::Database,
+    magpie: &Magpie,
+    name: &str,
+    proxy: SocketAddr,
+) -> Core {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&home);
-    let (proxy, targets) = proxy();
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
     let proxy = format!("http://{proxy}");
     let core = Core::launch(
-        &database,
-        &magpie,
+        database,
+        magpie,
         &[
             ("LINA_HOME", home.to_str().unwrap()),
             ("HTTPS_PROXY", &proxy),
@@ -273,19 +283,55 @@ async fn the_seeded_web_servers_are_connected_on_the_first_turn_not_at_start() {
         ],
         &["--web-seed", "on"],
     );
-
     assert!(home.join("mcp.json").exists());
-    assert_eq!(*targets.lock().unwrap(), Vec::<String>::new());
+    core
+}
+
+/// The proxy's targets so far, sorted.
+fn sorted(targets: &Mutex<Vec<String>>) -> Vec<String> {
+    let mut targets = targets.lock().unwrap().clone();
+    targets.sort();
+    targets
+}
+
+const EXA: &str = "CONNECT mcp.exa.ai:443 HTTP/1.1";
+const PARALLEL: &str = "CONNECT search.parallel.ai:443 HTTP/1.1";
+
+#[tokio::test]
+async fn the_seeded_web_servers_are_connected_on_the_first_turn_not_at_start() {
+    let database = support::database("web_seeded");
+    alpha(&database);
+    let (proxy, targets) = proxy(0);
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
+    let core = seeded_core(&database, &magpie, "web_seeded", proxy);
+
+    assert_eq!(sorted(&targets), Vec::<String>::new());
 
     answered(&frames(&post_raw(&core, "alpha", "Hello.").await));
 
-    let mut targets = targets.lock().unwrap().clone();
-    targets.sort();
-    assert_eq!(
-        targets,
-        [
-            "CONNECT mcp.exa.ai:443 HTTP/1.1",
-            "CONNECT search.parallel.ai:443 HTTP/1.1",
-        ]
-    );
+    assert_eq!(sorted(&targets), [EXA, PARALLEL]);
+}
+
+#[tokio::test]
+async fn a_first_turn_stopped_while_the_seeded_servers_connect_leaves_them_to_the_next() {
+    let database = support::database("web_seeded_stop");
+    alpha(&database);
+    let (proxy, targets) = proxy(2);
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
+    let core = seeded_core(&database, &magpie, "web_seeded_stop", proxy);
+    let first = send(&core, "alpha", "Hello.").await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while targets.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(stop(&core, "alpha").await.status().is_success());
+    drop(first.text().await);
+
+    answered(&frames(&post_raw(&core, "alpha", "Hello again.").await));
+
+    assert_eq!(sorted(&targets), [EXA, EXA, PARALLEL, PARALLEL]);
 }
