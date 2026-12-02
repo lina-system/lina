@@ -864,8 +864,8 @@ def test_persist_nous_credentials_mirrors_to_shared_store(
     tmp_path, monkeypatch, shared_store_env,
 ):
     """persist_nous_credentials must populate BOTH per-profile auth.json
-    AND the shared store, so a future profile's `hermes auth add nous
-    --type oauth` can one-tap import instead of redoing device-code.
+    AND the shared store, so a future profile's `hermes auth add nous`
+    can one-tap import instead of redoing device-code.
     """
     from hermes_cli.auth import (
         _nous_shared_store_path,
