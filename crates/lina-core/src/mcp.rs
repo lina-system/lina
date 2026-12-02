@@ -15,6 +15,7 @@ use futures_util::future;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::mpsc;
 
 use crate::tools::{Entry, Sharing, Tools};
 
@@ -56,11 +57,29 @@ enum Transport {
     Http(http::Http),
 }
 
+/// Where a transport hands a request the server sends while a call waits, so that call's own future answers it.
+type Asked = mpsc::UnboundedSender<Value>;
+
 impl Transport {
-    async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+    /// Sends one request and waits for its response; each request of the server meanwhile goes to `asked`, or with none
+    /// is answered `unasked`.
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        asked: Option<&Asked>,
+    ) -> Result<Value, String> {
         match self {
-            Self::Stdio(transport) => transport.request(method, params).await,
-            Self::Http(transport) => transport.request(method, params).await,
+            Self::Stdio(transport) => transport.request(method, params, asked).await,
+            Self::Http(transport) => transport.request(method, params, asked).await,
+        }
+    }
+
+    /// Sends the server the response to one of its requests.
+    async fn respond(&self, response: &Value) -> Result<(), String> {
+        match self {
+            Self::Stdio(transport) => transport.respond(response).await,
+            Self::Http(transport) => transport.respond(response).await,
         }
     }
 
@@ -253,13 +272,13 @@ async fn handshake(transport: &Transport) -> Result<Vec<Listed>, String> {
         "capabilities": {},
         "clientInfo": {"name": "lina-core", "version": env!("CARGO_PKG_VERSION")},
     });
-    transport.request("initialize", params).await?;
+    transport.request("initialize", params, None).await?;
     transport.notify("notifications/initialized").await?;
     let mut listed = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
         let params = cursor.map_or_else(|| json!({}), |cursor| json!({"cursor": cursor}));
-        let page = transport.request("tools/list", params).await?;
+        let page = transport.request("tools/list", params, None).await?;
         let tools = page["tools"]
             .as_array()
             .ok_or("tools/list answered without tools")?;
@@ -363,17 +382,30 @@ fn entry(server: &Arc<Server>, tool: &Listed) -> Entry {
 
 impl Server {
     /// The result object of one tools/call; a failure of any kind is an "error" the model reads, and the turn goes on.
+    /// The server may ask the client things while the call runs; each answer restarts the call's timer, so the time it
+    /// took does not count against the call.
     async fn call(&self, tool: &str, arguments: Value) -> Value {
         let params = json!({"name": tool, "arguments": arguments});
-        let answer =
-            tokio::time::timeout(self.timeout, self.transport.request("tools/call", params))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(format!(
-                        "the call timed out after {}s",
-                        self.timeout.as_secs_f64()
-                    ))
-                });
+        let (asked, mut requests) = mpsc::unbounded_channel();
+        let response = self.transport.request("tools/call", params, Some(&asked));
+        let timer = tokio::time::sleep(self.timeout);
+        tokio::pin!(response, timer);
+        let answer = loop {
+            tokio::select! {
+                answer = &mut response => break answer,
+                Some(request) = requests.recv() => {
+                    let reply = self.answer(&request).await;
+                    if let Err(reason) = self.transport.respond(&reply).await {
+                        break Err(reason);
+                    }
+                    timer.as_mut().reset(tokio::time::Instant::now() + self.timeout);
+                }
+                () = &mut timer => break Err(format!(
+                    "the call timed out after {}s",
+                    self.timeout.as_secs_f64()
+                )),
+            }
+        };
         match answer {
             Ok(result) => mask_value(&self.secrets, outcome_of(&result)),
             Err(reason) => json!({"error": mask(
@@ -381,6 +413,30 @@ impl Server {
                 &format!("mcp server '{}': {reason}", self.name),
             )}),
         }
+    }
+
+    /// The response to a request the server sent during a call.
+    async fn answer(&self, request: &Value) -> Value {
+        unasked(request)
+    }
+}
+
+/// The whole response to a request of the server that nobody is asked about: a ping gets an empty result, any other
+/// method is refused.
+fn unasked(request: &Value) -> Value {
+    let id = &request["id"];
+    match request["method"].as_str().unwrap_or_default() {
+        "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+        method => json!({"jsonrpc": "2.0", "id": id,
+            "error": {"code": -32601, "message": format!("{method} is not supported")}}),
+    }
+}
+
+/// Hands a request of the server to the call that waits, if any; the request comes back when no call took it.
+fn hand(asked: Option<&Asked>, request: Value) -> Option<Value> {
+    match asked {
+        Some(asked) => asked.send(request).err().map(|refused| refused.0),
+        None => Some(request),
     }
 }
 

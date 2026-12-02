@@ -8,7 +8,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -167,10 +167,18 @@ const SESSION: &str = "fixture-session";
 /// A Streamable HTTP MCP server on a local port, in this process. It refuses (401) a request without the header it was
 /// started with, and a request after `initialize` without the session id it handed out (400). It answers `echo` as one
 /// server-sent `message` event and the other calls as JSON; `crash` closes the connection, `hang` never answers.
+/// `sample` streams a sampling/createMessage request first and its result only once the client posted its answer.
 struct Http {
     address: SocketAddr,
     calls: Arc<Mutex<Vec<String>>>,
     refused: Arc<AtomicUsize>,
+}
+
+/// The responses the client posted to the server's own requests, from whichever connection got them to the call that
+/// waits for one.
+struct Answers {
+    posted: mpsc::Sender<Value>,
+    received: Mutex<mpsc::Receiver<Value>>,
 }
 
 impl Http {
@@ -181,10 +189,16 @@ impl Http {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let refused = Arc::new(AtomicUsize::new(0));
         let (seen, turned) = (Arc::clone(&calls), Arc::clone(&refused));
+        let (posted, received) = mpsc::channel();
+        let answers = Arc::new(Answers {
+            posted,
+            received: Mutex::new(received),
+        });
         thread::spawn(move || {
             for socket in listener.incoming().flatten() {
-                let (seen, turned) = (Arc::clone(&seen), Arc::clone(&turned));
-                thread::spawn(move || connection(socket, header, &seen, &turned));
+                let (seen, turned, answers) =
+                    (Arc::clone(&seen), Arc::clone(&turned), Arc::clone(&answers));
+                thread::spawn(move || connection(socket, header, &seen, &turned, &answers));
             }
         });
         Self {
@@ -215,6 +229,7 @@ fn connection(
     header: (&str, &str),
     calls: &Mutex<Vec<String>>,
     refused: &AtomicUsize,
+    answers: &Answers,
 ) {
     let mut reader = BufReader::new(socket);
     while let Some((method, headers, body)) = read_request(&mut reader) {
@@ -241,6 +256,12 @@ fn connection(
         {
             refused.fetch_add(1, Ordering::SeqCst);
             respond(socket, 400, "application/json", &[], "{}");
+            continue;
+        }
+        // A response to the server's own request goes to the call that waits for it.
+        if message.get("method").is_none() {
+            let _ = answers.posted.send(message);
+            respond(socket, 202, "text/plain", &[], "");
             continue;
         }
         // A notification has no id and no answer.
@@ -289,6 +310,26 @@ fn connection(
                         let name = params["arguments"]["name"].as_str().unwrap_or_default();
                         let value = std::env::var(name).unwrap_or_default();
                         json_reply(socket, content(&value), &[]);
+                    }
+                    // The stream has no length, so closing the connection ends it.
+                    "sample" => {
+                        let asked = json!({"jsonrpc": "2.0", "id": "asked-1",
+                            "method": "sampling/createMessage", "params": {}});
+                        let _ = write!(
+                            socket,
+                            "HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                             event: message\ndata: {asked}\n\n"
+                        );
+                        let answer = answers.received.lock().unwrap().recv().unwrap();
+                        let text = answer["error"]["message"]
+                            .as_str()
+                            .map_or_else(|| answer["result"].to_string(), str::to_owned);
+                        let _ = write!(
+                            socket,
+                            "event: message\ndata: {}\n\n",
+                            reply(content(&text))
+                        );
+                        return;
                     }
                     // The connection closes with the answer unsent.
                     "crash" => return,
@@ -366,6 +407,7 @@ fn tools() -> Value {
             "inputSchema": schema(json!({"name": {"type": "string"}}))},
         {"name": "crash", "description": "Ends this server mid-call.", "inputSchema": schema(json!({}))},
         {"name": "hang", "description": "Never answers.", "inputSchema": schema(json!({}))},
+        {"name": "sample", "description": "Asks the client for a sampling message.", "inputSchema": schema(json!({}))},
     ])
 }
 
@@ -455,6 +497,50 @@ async fn a_crash_or_a_timeout_is_an_error_result() {
         assert!(error.contains(server), "{error:?} does not name {server}");
     }
     assert_eq!(data(&frames, "assistant.completed").len(), 1);
+    assert_eq!(data(&frames, "run.completed").len(), 1);
+    assert!(data(&frames, "error").is_empty());
+    assert_eq!(turns(&database).await, ["complete"]);
+}
+
+#[tokio::test]
+async fn a_request_of_the_server_during_a_call_is_answered() {
+    let database = support::database("mcp_sample");
+    alpha(&database);
+    let files = log("mcp_sample");
+    let web = Http::start(("x-fixture-key", "key-1"));
+    // A call that never gets its answer fails within seconds. The stdio fixture reads its lines in order, so the ping
+    // goes to a server of its own.
+    let home = home(
+        "mcp_sample",
+        json!({
+            "files": stdio(&files, json!({"timeout": 5})),
+            "pinger": stdio(&log("mcp_sample_ping"), json!({"timeout": 5})),
+            "web": {"url": web.url(), "headers": {"X-Fixture-Key": "key-1"}, "timeout": 5},
+        }),
+    );
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![
+            call("call_files", "mcp__files__sample", json!({})),
+            call("call_web", "mcp__web__sample", json!({})),
+            call("call_ping", "mcp__pinger__ping", json!({})),
+        ]),
+        Reply::Stream(vec!["Neither sampled.".into()], None),
+    ]);
+    let core = core(&database, &magpie, &home);
+
+    let frames = frames(&post_raw(&core, "alpha", "Sample on both.").await);
+
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let refusal = json!({"result": "sampling/createMessage is not supported"});
+    assert_eq!(
+        parsed(&sent[1].body),
+        [
+            ("call_files".to_owned(), refusal.clone()),
+            ("call_web".to_owned(), refusal),
+            ("call_ping".to_owned(), json!({"result": "{}"})),
+        ]
+    );
     assert_eq!(data(&frames, "run.completed").len(), 1);
     assert!(data(&frames, "error").is_empty());
     assert_eq!(turns(&database).await, ["complete"]);
