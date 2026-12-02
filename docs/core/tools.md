@@ -32,6 +32,20 @@ and the turn's usage is that of its last call. A turn that fails mid-round keeps
 later request carries them, and its staged calls become `unknown`; the history shows the owner's messages and the
 assistant rows with text of complete and interrupted turns, never a tool row.
 
+## Results with images
+
+A result object may have an `images` member, a list of data URLs; the image blocks of an MCP tool's answer become
+one. The round takes it out of the object, and the rest is the result's text, shortened by the budget like any other
+while each image is kept whole. The row keeps the content parts in `native.parts`, in the chat-completions shape: one
+`text` part, then one `image_url` part for each image. Its content is their summary, the text and an `[image]` line for
+each image, so no image data reaches the search indexes. A request sends such a result as its parts, the same ones
+after a restart.
+
+The core has no list of which models take images; magpie knows. When magpie refuses a request that carries image
+parts (a 4xx other than 408 and 429), the same request goes once more with each result's summary in place of its
+parts. When magpie takes that one, the model's later requests carry the summaries straight away until the core
+restarts. The rows keep their parts.
+
 ## The tools
 
 Each tool has its own file under `tools/`. A new tool adds its file and one line here, in name order.
