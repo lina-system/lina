@@ -3,6 +3,7 @@
 
 mod checks;
 mod guard;
+mod scores;
 mod set;
 
 use std::io;
