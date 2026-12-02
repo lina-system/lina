@@ -290,20 +290,6 @@ class CLIAgentSetupMixin:
             not self.model or self.model == self.provider or self.model == runtime.get("name")):
             self.model = runtime_model
 
-        # Still empty (e.g. `hermes auth add` without `hermes model`): fall back to the
-        # provider's first catalog model so the API doesn't reject an empty model.
-        if not self.model and resolved_provider:
-            try:
-                from hermes_cli.models import get_default_model_for_provider
-                _default = get_default_model_for_provider(resolved_provider)
-                if _default:
-                    self.model = _default
-                    logger.info(
-                        "No model configured — defaulting to %s for provider %s",
-                        _default, resolved_provider)
-            except Exception:
-                pass
-
         # Normalize model for the resolved provider. Fixes #651.
         model_changed = self._normalize_model_for_provider(resolved_provider)
 
@@ -700,13 +686,6 @@ class CLIAgentSetupMixin:
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
             from hermes_cli.gateway_tools import bind
             bind(self.agent)  # main's dock / status bar / /stop read this session's gateway processes
-            # Hydrate credits notices at session OPEN (parity with the TUI) so a depletion
-            # warning shows before the first message. Idempotent + fail-open in the helper.
-            try:
-                from agent.credits_tracker import seed_credits_at_session_start
-                seed_credits_at_session_start(self.agent)
-            except Exception:
-                pass
             self._active_agent_route_signature = _route_signature(effective_model, runtime)
             if getattr(self.agent, "reasoning_pushed", False):
                 # The session holds the pick now; later rebuilds (/fast, /personality, a route change)

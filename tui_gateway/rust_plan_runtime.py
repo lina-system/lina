@@ -75,7 +75,6 @@ def _project_route(state, model, runtime, cfg) -> bool:
     from agent.auxiliary_client import _to_openai_base_url
     from agent.reasoning_promotion import answer_in_reasoning_capability
     from hermes_cli.config import get_compatible_custom_providers
-    from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
     from hermes_cli.timeouts import get_provider_request_timeout
     from providers import ProviderProfile, get_provider_profile, profile_for_host
     from tui_gateway.rust_turn_plan import _model_environment
@@ -86,7 +85,7 @@ def _project_route(state, model, runtime, cfg) -> bool:
         return False
     state.provider = provider
     state.requested_provider = runtime.get("requested_provider") or state.provider
-    state.model = model if provider in _AGGREGATOR_PROVIDERS else normalize_model_for_provider(model, provider)
+    state.model = model
     state.api_mode = runtime["api_mode"]
     state.base_url = runtime.get("base_url") or ""
     state.api_key = runtime.get("api_key")

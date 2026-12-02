@@ -3007,37 +3007,6 @@ class TestDirectModelRequestsGate:
 
 
 class TestCreateAgentModelRecovery:
-    def test_create_agent_defaults_to_provider_catalog_model_when_empty(self, monkeypatch):
-        """api_server.py had no equivalent of run.py's provider-catalog
-        default when model resolves empty but a provider did resolve (e.g.
-        `hermes auth add openrouter` without `hermes model`) —
-        AIAgent(model="") 400s every call."""
-        captured = {}
-
-        class FakeAgent:
-            def __init__(self, **kwargs):
-                captured.update(kwargs)
-
-        _patch_create_agent_runtime(monkeypatch, captured, FakeAgent)
-        monkeypatch.setattr(
-            "gateway.run._resolve_runtime_agent_kwargs",
-            lambda: {"provider": "openrouter", "base_url": "https://example.test/v1",
-                     "api_mode": "chat_completions"},
-        )
-        monkeypatch.setattr("gateway.run._resolve_gateway_model", lambda: "")
-        monkeypatch.setattr(
-            "hermes_cli.models.get_default_model_for_provider",
-            lambda provider: "openai/gpt-5.5" if provider == "openrouter" else None,
-        )
-
-        adapter = APIServerAdapter(PlatformConfig(enabled=True))
-        monkeypatch.setattr(adapter, "_ensure_session_db", lambda: None)
-
-        agent = adapter._create_agent(session_id="api-session")
-
-        assert isinstance(agent, FakeAgent)
-        assert captured["model"] == "openai/gpt-5.5"
-
     def test_create_agent_recovers_last_known_good_model_when_empty(self, monkeypatch):
         """Last-known-good recovery (#35314): a transient config-cache miss
         producing an empty model would build AIAgent(model="") and fail every

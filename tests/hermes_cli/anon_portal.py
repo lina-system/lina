@@ -159,14 +159,3 @@ def off_local_desktop(monkeypatch) -> None:
     from contextvars import ContextVar
     from hermes_cli import process_identity
     monkeypatch.setattr(process_identity, "_SERVING_LOCAL_DESKTOP", ContextVar("serving_local_desktop_test", default=False))
-
-
-def claimed_trial(monkeypatch) -> dict:
-    """A guest that claimed the welcome trial, read on the desktop's local backend: the state every
-    free-model surface needs. Mints through the fake portal installed by ``install_portal``."""
-    from hermes_cli import welcome_trial
-
-    as_local_desktop_backend(monkeypatch)
-    state = welcome_trial.claim_desktop_free_tier()
-    assert state is not None, welcome_trial.claim_blocker()
-    return state

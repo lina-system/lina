@@ -74,24 +74,6 @@ def test_model_not_found_chat_text_points_at_model_picker_not_http():
 
 
 
-def test_oauth_rejection_chat_text_names_the_provider_slug_and_the_failing_profile(tmp_path, monkeypatch):
-    """A revoked OAuth grant must send the user to THAT profile's own sign-in (profiles are
-    islands, 93889b770da) and put the provider slug in the text the goal judge reads (#114012)."""
-    profile_home = tmp_path / ".hermes" / "profiles" / "work"
-    profile_home.mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("HERMES_HOME", str(profile_home))
-
-    result = _nonretryable(
-        401, "HTTP 401: Encountered invalidated oauth token for user, failing request (code: token_revoked)",
-        provider="qwen-oauth", model="qwen3-coder-plus",
-    )
-    text = result["final_response"]
-    assert "`hermes -p work auth add qwen-oauth`" in text
-    assert "<provider>" not in text
-    assert "token_revoked" in text  # the raw error survives for the judge to quote
-
-
 def test_max_retries_exhausted_chat_text_has_next_step_and_no_mechanism_lead():
     error = _Http(503, "HTTP 503: upstream unavailable")
     classified = classify_api_error(error, provider="openrouter", model="m")

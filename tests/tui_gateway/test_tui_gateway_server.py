@@ -3912,7 +3912,7 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
             return {
                 "id": target,
                 "model": "gpt-5.4",
-                "billing_provider": "xai",
+                "billing_provider": "magpie",
                 "model_config": '{"reasoning_config":{"enabled":true,"effort":"high"},"service_tier":"priority","base_url":"https://custom.example/v1","api_mode":"chat_completions"}',
             }
 
@@ -3933,7 +3933,7 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
 
     def fake_make_agent(sid, key, session_id=None, session_db=None, **kwargs):
         captured.update(kwargs)
-        return types.SimpleNamespace(model="gpt-5.4", provider="xai")
+        return types.SimpleNamespace(model="gpt-5.4", provider="magpie")
 
     monkeypatch.setattr(server, "_get_db", lambda: FakeDB())
     monkeypatch.setattr(server, "_enable_gateway_prompts", lambda: None)
@@ -3956,11 +3956,11 @@ def test_session_resume_passes_stored_runtime_to_agent(monkeypatch):
 
     assert captured["model_override"] == {
         "model": "gpt-5.4",
-        "provider": "xai",
+        "provider": "magpie",
         "base_url": "https://custom.example/v1",
         "api_mode": "chat_completions",
     }
-    assert captured["provider_override"] == "xai"
+    assert captured["provider_override"] == "magpie"
     assert captured["reasoning_config_override"] == {"enabled": True, "effort": "high"}
     assert captured["service_tier_override"] == "priority"
     runtime_sid = resp["result"]["session_id"]
@@ -4116,8 +4116,7 @@ def test_stored_session_runtime_overrides_skips_bare_billing_provider(monkeypatc
     """A bare billing bucket ("custom"/"auto") must not be restored as the provider
     identity on resume. A custom endpoint that never used `/model` persists only
     `billing_provider="custom"`; restoring that broke `session.resume` with "No LLM provider
-    configured" (agent_init treats it as non-routable). ``"openrouter"`` is NOT a bare bucket
-    — it is a fully routable provider; see #57588. A real provider, or an explicit
+    configured" (agent_init treats it as non-routable). A real provider, or an explicit
     `model_config.provider`, is still restored.
     """
     # Bare "custom" bucket, no explicit model_config.provider: no provider override restored.
@@ -4130,9 +4129,9 @@ def test_stored_session_runtime_overrides_skips_bare_billing_provider(monkeypatc
         assert "provider_override" not in ov
 
     # A real provider in billing_provider is still restored.
-    ov = server._stored_session_runtime_overrides({"model": "m", "billing_provider": "anthropic"})
-    assert ov["provider_override"] == "anthropic"
-    assert ov["model_override"]["provider"] == "anthropic"
+    ov = server._stored_session_runtime_overrides({"model": "m", "billing_provider": "magpie"})
+    assert ov["provider_override"] == "magpie"
+    assert ov["model_override"]["provider"] == "magpie"
 
     # An explicit ROUTABLE provider in model_config wins over the bare billing
     # bucket. It must actually resolve in the registry — a stale/renamed
@@ -4168,33 +4167,6 @@ def test_stored_session_runtime_overrides_restores_explicit_normal_tier():
 
     assert "service_tier_override" in overrides
     assert overrides["service_tier_override"] == ""
-
-
-def test_openrouter_session_resume_restores_provider():
-    """OpenRouter is a fully routable provider — sessions that used OpenRouter must
-    restore the "openrouter" provider override on resume, not fall through to whatever
-    the current global model is.  (#57588)
-    """
-    # OpenRouter session with no explicit model_config.provider (the common case
-    # for sessions that never used /model): billing_provider="openrouter" should
-    # be restored as the provider override.
-    ov = server._stored_session_runtime_overrides(
-        {"model": "anthropic/claude-opus-4.8", "billing_provider": "openrouter"}
-    )
-    assert ov["provider_override"] == "openrouter"
-    assert ov["model_override"]["provider"] == "openrouter"
-    assert ov["model_override"]["model"] == "anthropic/claude-opus-4.8"
-
-    # When an explicit model_config.provider exists, it takes precedence over
-    # billing_provider (this path was already correct).
-    ov = server._stored_session_runtime_overrides(
-        {
-            "model": "anthropic/claude-opus-4.8",
-            "billing_provider": "openrouter",
-            "model_config": {"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"},
-        }
-    )
-    assert ov["provider_override"] == "openrouter"
 
 
 def test_persist_live_session_runtime_preserves_resume_metadata(monkeypatch):
@@ -4517,10 +4489,6 @@ def test_apply_model_switch_persist_override_false_never_persists(monkeypatch):
         "hermes_cli.model_switch.persist_model_selection",
         lambda _r: pytest.fail("persist_override=False must not persist"),
     )
-    monkeypatch.setattr(
-        "hermes_cli.model_cost_guard.expensive_model_warning",
-        lambda *a, **k: None,
-    )
     session = {"agent": None}
 
     out = server._apply_model_switch(
@@ -4543,10 +4511,6 @@ def test_startup_runtime_does_not_treat_inference_provider_as_explicit(monkeypat
     monkeypatch.setenv("HERMES_MODEL", "nous/hermes-test")
     monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
     monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "nous")
-    monkeypatch.setattr(
-        "hermes_cli.models.detect_static_provider_for_model",
-        lambda model, provider: None,
-    )
 
     assert server._resolve_startup_runtime() == ("nous/hermes-test", None)
 
@@ -4852,35 +4816,11 @@ def test_background_agent_kwargs_falls_back_to_config_disabled_toolsets(monkeypa
     assert kwargs["disabled_toolsets"] == ["browser"]
 
 
-def test_startup_runtime_resolves_short_alias_without_network(monkeypatch):
-    monkeypatch.setenv("HERMES_MODEL", "sonnet")
-    monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
-    monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "auto"}})
-    monkeypatch.setattr(
-        "hermes_cli.models.fetch_openrouter_models",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("network lookup should not run")
-        ),
-    )
-
-    model, provider = server._resolve_startup_runtime()
-
-    assert provider
-    assert model.startswith("claude-sonnet")
-
-
 def test_startup_runtime_does_not_call_network_detector(monkeypatch):
     monkeypatch.setenv("HERMES_MODEL", "sonnet")
     monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
     monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
     monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "auto"}})
-    monkeypatch.setattr(
-        "hermes_cli.models.detect_provider_for_model",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("network detector called")
-        ),
-    )
 
     model, _provider = server._resolve_startup_runtime()
 
@@ -9418,7 +9358,7 @@ def test_setup_status_answers_from_the_bootstrap_record_once_it_exists(monkeypat
     def slow_bootstrap():
         release.wait(5)
         with fb._lock:
-            fb._record = fb.SetupRecord(provider_configured=True, inference_provider="nous", free_tier_account=True,
+            fb._record = fb.SetupRecord(provider_configured=True, inference_provider="nous",
                                         has_identity=True, other_providers=False)
             fb._done.set()
     with fb._lock:
@@ -9428,7 +9368,7 @@ def test_setup_status_answers_from_the_bootstrap_record_once_it_exists(monkeypat
         release.set()
         resp = server.handle_request({"id": "1", "method": "setup.status", "params": {}})
         assert resp["result"]["provider_configured"] is True
-        assert resp["result"]["ready"] is True and resp["result"]["free_tier_account"] is True
+        assert resp["result"]["ready"] is True
         assert resp["result"]["inference_provider"] == "nous"
     finally:
         fb.reset_for_tests()
@@ -9661,7 +9601,6 @@ def test_setup_runtime_check_scopes_launch_profile_in_multiplex_backend(monkeypa
         "provider": "xai",
         "model": "gpt-5.3",
         "source": "credential-pool",
-        "free_tier_route": False,
     }
 
 
@@ -10053,73 +9992,6 @@ def test_config_set_model_waits_for_lazy_agent_before_switch(monkeypatch):
         server._sessions.pop("sid", None)
 
 
-def test_config_set_model_requires_confirmation_for_expensive_model(monkeypatch):
-    class _Agent:
-        provider = "openrouter"
-        model = "old/model"
-        base_url = ""
-        api_key = "sk-or"
-        switched = False
-
-        def switch_model(self, **_kwargs):
-            self.switched = True
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="openai/gpt-5.5-pro",
-        target_provider="openrouter",
-        api_key="sk-or",
-        base_url="https://openrouter.ai/api/v1",
-        api_mode="chat_completions",
-        warning_message="",
-        model_info=types.SimpleNamespace(
-            has_cost_data=lambda: True,
-            cost_input=25.0,
-            cost_output=125.0,
-        ),
-    )
-
-    agent = _Agent()
-    server._sessions["sid"] = _session(agent=agent)
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
-    )
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "openai/gpt-5.5-pro --provider openrouter",
-            },
-        }
-    )
-
-    assert resp["result"]["confirm_required"] is True
-    assert agent.switched is False
-
-    confirmed = server.handle_request(
-        {
-            "id": "2",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "openai/gpt-5.5-pro --provider openrouter",
-                "confirm_expensive_model": True,
-            },
-        }
-    )
-
-    assert confirmed["result"]["confirm_required"] is False
-    assert confirmed["result"]["value"] == "openai/gpt-5.5-pro"
-    assert agent.switched is True
-
-
 def test_config_set_model_global_persists(monkeypatch):
     from hermes_cli.config import get_config_path, read_user_config_raw
 
@@ -10186,11 +10058,11 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
         seen["requested"].append((requested, target_model))
         if requested is None:
             raise RuntimeError("broken default provider should not be initialized")
-        if requested == "deepseek":
+        if requested == "magpie":
             return {
-                "api_key": "sk-deepseek",
+                "api_key": "sk-magpie",
                 "api_mode": "chat_completions",
-                "base_url": "https://api.deepseek.com/v1",
+                "base_url": "http://127.0.0.1:9/v1",  # closed port: no live listing
             }
         raise RuntimeError(f"unexpected provider {requested}")
 
@@ -10204,7 +10076,7 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
                 "params": {
                     "session_id": "sid",
                     "key": "model",
-                    "value": "deepseek-v4-pro --provider deepseek",
+                    "value": "deepseek-v4-pro --provider magpie",
                 },
             }
         )
@@ -10212,8 +10084,8 @@ def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatc
         assert resp["result"]["value"] == "deepseek-v4-pro"
         assert seen["build"] == 0
         assert seen["wait"] == 0
-        assert seen["requested"] == [("deepseek", "deepseek-v4-pro")]
-        assert session["model_override"]["provider"] == "deepseek"
+        assert seen["requested"] == [("magpie", "deepseek-v4-pro")]
+        assert session["model_override"]["provider"] == "magpie"
         assert session["model_override"]["model"] == "deepseek-v4-pro"
     finally:
         server._sessions.pop("sid", None)
@@ -10501,8 +10373,8 @@ def test_config_set_model_explicit_provider_surfaces_selected_provider_errors(mo
     def fake_runtime_provider(*, requested=None, **_kwargs):
         if requested is None:
             raise RuntimeError("broken default provider should not be initialized")
-        if requested == "anthropic":
-            raise RuntimeError("missing anthropic API key")
+        if requested == "magpie":
+            raise RuntimeError("missing magpie API key")
         raise RuntimeError(f"unexpected provider {requested}")
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_runtime_provider)
@@ -10515,14 +10387,14 @@ def test_config_set_model_explicit_provider_surfaces_selected_provider_errors(mo
                 "params": {
                     "session_id": "sid",
                     "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic",
+                    "value": "claude-sonnet-4.6 --provider magpie",
                 },
             }
         )
 
         assert resp["error"]["code"] == 5001
-        assert "anthropic" in resp["error"]["message"].lower()
-        assert "missing anthropic api key" in resp["error"]["message"].lower()
+        assert "magpie" in resp["error"]["message"].lower()
+        assert "missing magpie api key" in resp["error"]["message"].lower()
         assert seen["build"] == 0
         assert seen["wait"] == 0
     finally:
@@ -17084,7 +16956,6 @@ def test_model_options_preserves_canonical_custom_row_after_agent_init(monkeypat
         lambda _slug: False,
     )
     # A host signed in to Claude Code / Anthropic OAuth would otherwise keep the anthropic row.
-    monkeypatch.setattr("hermes_cli.inventory._apply_pricing", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("hermes_cli.inventory._apply_capabilities", lambda *_args, **_kwargs: None)
 
     resp = server._methods["model.options"](
@@ -17170,7 +17041,7 @@ def test_model_save_key_reconciles_the_launch_profiles_stale_setup_record(monkey
     other_home.mkdir(parents=True)
     monkeypatch.setattr(server, "_profile_home", lambda name: other_home if name == "other" else None)
     fb.reset_for_tests()
-    stale = fb.SetupRecord(provider_configured=False, inference_provider="", free_tier_account=False,
+    stale = fb.SetupRecord(provider_configured=False, inference_provider="",
                            has_identity=False, other_providers=False)
     with fb._lock:
         fb._record, fb._started = stale, True
@@ -19489,226 +19360,6 @@ def test_reset_session_agent_clears_session_overrides(monkeypatch):
     assert session["agent"] is new_agent
 
 
-@pytest.mark.parametrize(
-    "card,expected",
-    [
-        ("canonical", {"kind": "canonical"}),
-        (
-            "distinct",
-            {
-                "kind": "distinct",
-                "payment_method_id": "pm_auto",
-                "brand": None,
-                "last4": None,
-            },
-        ),
-        ("none", {"kind": "none"}),
-    ],
-)
-def test_billing_state_serializes_auto_reload_card_union(monkeypatch, card, expected):
-    from agent.billing_view import AutoReload, AutoReloadCard, BillingState
-
-    monkeypatch.setattr(server, "_usage_payload", lambda state: {"available": False})
-    auto_reload_card = AutoReloadCard(
-        kind=card,
-        payment_method_id="pm_auto" if card == "distinct" else None,
-    )
-    state = BillingState(
-        logged_in=True,
-        auto_reload=AutoReload(enabled=True, card=auto_reload_card),
-    )
-
-    result = server._serialize_billing_state(state)
-
-    assert result["auto_reload"]["card"] == expected
-
-
-def test_billing_state_serializes_server_plan_capability(monkeypatch):
-    from agent.billing_view import BillingState
-
-    monkeypatch.setattr(server, "_usage_payload", lambda state: {"available": False})
-    state = BillingState(
-        logged_in=True,
-        role="MEMBER",
-        can_change_plan_raw=True,
-    )
-
-    result = server._serialize_billing_state(state)
-
-    assert result["is_admin"] is False
-    assert result["can_change_plan"] is True
-
-
-class _BillingHeaders:
-    def __init__(self, values):
-        self._values = values
-
-    def get(self, key):
-        return self._values.get(key)
-
-
-@pytest.mark.parametrize(
-    "status,error,retry_after",
-    [
-        (503, "stripe_unavailable", 75),
-        (429, "upgrade_cap_exceeded", None),
-        (429, "rate_limited", None),
-    ],
-)
-def test_billing_error_serialization_preserves_server_code(
-    status, error, retry_after
-):
-    import hermes_cli.nous_billing as nb
-
-    headers = _BillingHeaders({"Retry-After": str(retry_after)}) if retry_after else None
-    with pytest.raises(nb.BillingTransient) as ei:
-        nb._raise_for_error(status, {"error": error}, headers)
-
-    result = server._serialize_billing_error(ei.value)
-
-    assert result["error"] == error
-    assert ei.value.error == error
-    assert result["retry_after"] == retry_after
-
-
-def test_billing_rate_limit_without_error_defaults_wire_code():
-    import hermes_cli.nous_billing as nb
-
-    exc = nb.BillingRateLimited("slow down", status=429, retry_after=10)
-
-    result = server._serialize_billing_error(exc)
-
-    assert result["error"] == "rate_limited"
-
-
-# ── subscription change RPCs (V3): preview + pending-change + upgrade ──
-
-
-def _sub_rpc(method, params):
-    # These RPCs are in _LONG_HANDLERS (pool-routed → dispatch returns None and the
-    # worker writes via the transport), so drive the inline handler directly.
-    return server.handle_request({"id": "1", "method": method, "params": params})["result"]
-
-
-def test_subscription_preview_serializes_quote(monkeypatch):
-    import hermes_cli.nous_billing as nb
-
-    monkeypatch.setattr(
-        nb,
-        "post_subscription_preview",
-        lambda subscription_type_id: {
-            "effect": "charge_now",
-            "reason": None,
-            "currentTierId": "plus",
-            "currentTierName": "Plus",
-            "targetTierId": "ultra",
-            "targetTierName": "Ultra",
-            "monthlyCreditsDelta": "6000",
-            "amountDueNowCents": 1234,
-            "effectiveAt": None,
-        },
-    )
-    res = _sub_rpc("subscription.preview", {"subscription_type_id": "ultra"})
-    assert res["ok"] is True
-    assert res["effect"] == "charge_now"
-    assert res["amount_due_now_cents"] == 1234
-    assert res["target_tier_name"] == "Ultra"
-    assert res["monthly_credits_delta"] == "6000"
-
-
-def test_subscription_preview_requires_tier():
-    res = _sub_rpc("subscription.preview", {})
-    assert res["ok"] is False
-    assert res["error"] == "invalid_request"
-
-
-def test_subscription_preview_scope_error_maps_to_step_up(monkeypatch):
-    import hermes_cli.nous_billing as nb
-
-    def _raise(subscription_type_id):
-        raise nb.BillingScopeRequired("billing:manage required")
-
-    monkeypatch.setattr(nb, "post_subscription_preview", _raise)
-    res = _sub_rpc("subscription.preview", {"subscription_type_id": "ultra"})
-    assert res["ok"] is False
-    assert res["error"] == "insufficient_scope"
-
-
-def test_subscription_change_cancellation(monkeypatch):
-    import hermes_cli.nous_billing as nb
-
-    seen = {}
-
-    def _put(*, subscription_type_id=None, cancel=False):
-        seen["tier"] = subscription_type_id
-        seen["cancel"] = cancel
-        return {"rail": "stripe", "cancelAtPeriodEnd": True, "message": "Scheduled to cancel."}
-
-    monkeypatch.setattr(nb, "put_subscription_pending_change", _put)
-    res = _sub_rpc("subscription.change", {"cancel": True})
-    assert res["ok"] is True
-    assert seen == {"tier": None, "cancel": True}
-    assert res["message"] == "Scheduled to cancel."
-
-
-def test_subscription_change_tier_downgrade(monkeypatch):
-    import hermes_cli.nous_billing as nb
-
-    seen = {}
-
-    def _put(*, subscription_type_id=None, cancel=False):
-        seen["tier"] = subscription_type_id
-        seen["cancel"] = cancel
-        return {"rail": "stripe", "changeType": "downgrade", "targetTierName": "Plus", "message": "Scheduled."}
-
-    monkeypatch.setattr(nb, "put_subscription_pending_change", _put)
-    res = _sub_rpc("subscription.change", {"subscription_type_id": "plus"})
-    assert res["ok"] is True
-    assert seen == {"tier": "plus", "cancel": False}
-
-
-def test_subscription_change_requires_tier_or_cancel():
-    res = _sub_rpc("subscription.change", {})
-    assert res["ok"] is False
-    assert res["error"] == "invalid_request"
-
-
-def test_subscription_upgrade_echoes_status_and_idempotency(monkeypatch):
-    import hermes_cli.nous_billing as nb
-
-    seen = {}
-
-    def _upgrade(*, subscription_type_id, idempotency_key):
-        seen["key"] = idempotency_key
-        return {"status": "upgraded", "targetTierId": "ultra", "targetTierName": "Ultra"}
-
-    monkeypatch.setattr(nb, "post_subscription_upgrade", _upgrade)
-    res = _sub_rpc("subscription.upgrade", {"subscription_type_id": "ultra", "idempotency_key": "k-1"})
-    assert res["ok"] is True
-    assert res["status"] == "upgraded"
-    assert res["target_tier_name"] == "Ultra"
-    assert res["idempotency_key"] == "k-1"
-    assert seen["key"] == "k-1"
-
-
-def test_subscription_upgrade_requires_action_surfaces_recovery(monkeypatch):
-    import hermes_cli.nous_billing as nb
-
-    monkeypatch.setattr(
-        nb,
-        "post_subscription_upgrade",
-        lambda *, subscription_type_id, idempotency_key: {
-            "status": "requires_action",
-            "reason": "authentication_required",
-            "recoveryUrl": "https://portal.example/subscription?org_id=o",
-        },
-    )
-    res = _sub_rpc("subscription.upgrade", {"subscription_type_id": "ultra"})
-    # The RPC succeeds; the CHARGE needs 3DS → status + recovery_url for the portal.
-    assert res["ok"] is True
-    assert res["status"] == "requires_action"
-    assert res["recovery_url"].startswith("https://portal.example")
-    assert res["idempotency_key"]  # minted when the caller omits one
 # ── _get_usage active_subagents (TUI status-bar ⛓ indicator) ──────────────
 # Mirrors the classic CLI status bar: _get_usage embeds a live count of
 # background/async subagents from tools.async_delegation.active_count() so the

@@ -286,31 +286,18 @@ def _forbid_wizard(monkeypatch, shell):
                         lambda: (_ for _ in ()).throw(AssertionError("wizard must not be offered")))
 
 
-def test_auth_json_only_login_explains_instead_of_wizard(monkeypatch, capsys, tmp_path):
-    """auth.json-only shape: logged into Nous but no ``model.provider`` (requested "auto"). The
-    ladder swallows the AuthError and falls through to a keyless OpenRouter fallback; the gate
-    must still explain the real failure rather than treat the profile as a blank install.
-    Control: the resolver's ``no_provider_configured`` still reaches the wizard."""
-    import dataclasses
-
-    import hermes_cli.runtime_provider as rp
-
+def test_unusable_configured_provider_explains_instead_of_wizard(monkeypatch, capsys, tmp_path):
+    """A configured profile whose provider cannot resolve (here ``model.provider`` names a removed
+    provider) is not a blank install: the gate must explain the real failure rather than offer the
+    wizard. Control: the resolver's ``no_provider_configured`` still reaches the wizard."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "config.yaml").write_text("model:\n  default: some-model\n", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("model:\n  provider: nous\n  default: some-model\n", encoding="utf-8")
     for key in [k for k in os.environ if k.endswith("_API_KEY")]:
         monkeypatch.delenv(key, raising=False)
 
-    def _nous_fail():
-        raise AuthError("Hermes is not logged into Nous Portal.", provider="nous",
-                        code="nous_auth_missing", relogin_required=True)
-
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **kw: "nous")
-    monkeypatch.setitem(rp._OAUTH_RUNTIME_PROVIDERS, "nous",
-                        dataclasses.replace(rp._OAUTH_RUNTIME_PROVIDERS["nous"], resolve=_nous_fail))
-
     cli = _import_cli()
     shell = _make_shell(cli, monkeypatch)
-    shell.requested_provider = "auto"
+    shell.requested_provider = "nous"  # what init reads from model.provider
     shell._explicit_api_key = None
     shell._explicit_base_url = None
     _forbid_wizard(monkeypatch, shell)
@@ -318,7 +305,7 @@ def test_auth_json_only_login_explains_instead_of_wizard(monkeypatch, capsys, tm
 
     shell._maybe_offer_first_run_setup()
     out = capsys.readouterr().out
-    assert "not logged into Nous Portal" in out
+    assert "Provider 'nous' was removed" in out
     assert t("cli.startup.first_run_no_provider") not in out
 
     offered = []
@@ -327,4 +314,4 @@ def test_auth_json_only_login_explains_instead_of_wizard(monkeypatch, capsys, tm
         AuthError("Hermes is not connected to any AI provider yet.", code="no_provider_configured")))
     shell._maybe_offer_first_run_setup()
     assert offered == [True]
-    assert "not logged into" not in capsys.readouterr().out
+    assert "was removed" not in capsys.readouterr().out

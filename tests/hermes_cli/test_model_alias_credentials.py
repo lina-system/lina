@@ -390,18 +390,6 @@ class TestProviderLabelCannotSelectAKeyForAnArbitraryHost:
         assert result.api_key != secret
         assert probed.get("api_key") != secret
 
-    def test_authoritative_host_still_resolves_its_vendor_key(self, monkeypatch):
-        """Host gating is the point, not a blanket refusal: an alias whose URL
-        IS authoritative for the vendor still authenticates."""
-        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek-SECRET")
-        result, _ = self._switch(
-            monkeypatch,
-            {"model": "c", "provider": "deepseek",
-             "base_url": "https://api.deepseek.com/v1"},
-        )
-        assert result.api_key == "sk-deepseek-SECRET"
-
-
 class TestSessionCredentialIsScopedToTheOrigin:
     """Reusing the session key across a scheme or port change is a downgrade.
 

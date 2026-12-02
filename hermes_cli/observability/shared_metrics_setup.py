@@ -317,11 +317,6 @@ def note_provider_setup_failure(failure_class: str) -> None:
         hints["failure"] = failure_class
 
 
-def note_sign_in_failure(exc: BaseException) -> None:
-    with contextlib.suppress(Exception):
-        note_provider_setup_failure(setup_failure_class(exc))
-
-
 def _model_route() -> tuple[Any, ...]:
     from hermes_cli.config import load_config
 

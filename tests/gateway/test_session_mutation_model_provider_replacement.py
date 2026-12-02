@@ -179,8 +179,6 @@ def test_removed_provider_key_is_not_sent_to_retargeted_endpoint(tmp_path):
                                       'models':{'original':{}, 'switched':{}}}},
                'auxiliary': {'title_generation':{'enabled':False}}, 'platform_toolsets':{'cli':[]}}
         (home / 'config.yaml').write_text(json.dumps(cfg))
-        (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id':'custom','models':{
-            name:{'id':name,'name':name,'limit':{'context':100000,'output':4000}} for name in ('original','switched')}}}))
         env = child_env()
         env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                    XDG_CONFIG_HOME=str(user / '.config'), HERMES_GATEWAY_LOCK_DIR=str(home / 'locks'),

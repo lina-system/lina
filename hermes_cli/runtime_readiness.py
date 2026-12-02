@@ -2,7 +2,7 @@
 
 Answers with the legacy ``tui_gateway/methods_config.py`` handler's payload so a client reads one
 contract whichever backend it reached: ``ok``/``provider``/``model``/``source``, ``error`` on
-failure (naming the configured pin, never the fallback chain's tail), ``free_tier_route`` on success.
+failure (naming the configured pin, never the fallback chain's tail).
 """
 
 import logging
@@ -80,8 +80,4 @@ def check_runtime_readiness(requested=None, *, resolve=None):
     if not (callable(api_key) or api_key_text == 'no-key-required'
             or has_usable_secret(api_key_text)):
         return fail(f'No usable credentials found for {blamed}.{missing_credentials_suffix(blamed)}', runtime.get('source'))
-    from hermes_cli.anon_auth import route_is_welcome_host
-    # free_tier_route is keyed on the SELECTED route (the welcome host serves only nous/welcome), not
-    # on profile state: a paid Nous key beside a free-tier identity must not read as free.
-    return {'ok': True, 'provider': runtime.get('provider'), 'model': model, 'source': runtime.get('source'),
-            'free_tier_route': provider == 'nous' and route_is_welcome_host(runtime.get('base_url'))}
+    return {'ok': True, 'provider': runtime.get('provider'), 'model': model, 'source': runtime.get('source')}

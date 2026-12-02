@@ -140,7 +140,7 @@ def test_oneshot_wires_session_db_for_recall(monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "hermes_cli.models",
-        mod("hermes_cli.models", detect_provider_for_model=lambda *_args, **_kwargs: None),
+        mod("hermes_cli.models"),
     )
     monkeypatch.setitem(
         sys.modules,
@@ -210,7 +210,7 @@ def test_oneshot_closes_its_relay_root_before_agent_teardown(monkeypatch, run_fa
     monkeypatch.setitem(sys.modules, "hermes_state_registry", mod("hermes_state_registry", acquire=lambda db_path=None: None))
     monkeypatch.setitem(sys.modules, "hermes_cli.config", mod("hermes_cli.config", load_config=lambda: {"model": {"default": "m"}}))
     monkeypatch.setitem(sys.modules, "hermes_cli.models",
-                        mod("hermes_cli.models", detect_provider_for_model=lambda *_a, **_k: None))
+                        mod("hermes_cli.models"))
     monkeypatch.setitem(sys.modules, "hermes_cli.runtime_provider", mod(
         "hermes_cli.runtime_provider",
         resolve_runtime_with_fallback=lambda _cfg, **_k: ({"api_key": "k", "base_url": "u", "provider": "p",
