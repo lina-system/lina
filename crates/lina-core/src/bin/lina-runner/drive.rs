@@ -58,12 +58,7 @@ enum Ending {
 
 /// Pushes the task's branch every `every`, and never returns: the wait for the tool drops it, which ends a push that
 /// is under way.
-async fn pushes(
-    checkout: Option<&Checkout>,
-    log: &File,
-    every: Duration,
-    head: &mut Option<String>,
-) -> Infallible {
+async fn pushes(checkout: Option<&Checkout>, log: &File, every: Duration) -> Infallible {
     match checkout {
         None => future::pending().await,
         Some(checkout) => {
@@ -71,9 +66,7 @@ async fn pushes(
             pushes.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 pushes.tick().await;
-                if let Some(pushed) = checkout.push(log).await {
-                    *head = Some(pushed);
-                }
+                checkout.push(log).await;
             }
         }
     }
@@ -126,12 +119,16 @@ async fn watch(
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
-    let mut head = None;
+    // What origin had before this run: the head it reports is only a commit it pushed itself.
+    let before = match &checkout {
+        Some(checkout) => checkout.pushed().await,
+        None => None,
+    };
     let ending = tokio::select! {
         status = tool.child.wait() => Ending::Exit(status.ok().and_then(|status| status.code())),
         () = time::sleep_until(wall) => Ending::Wall,
         _ = &mut *stop => Ending::Stop,
-        never = pushes(checkout.as_ref(), &folder.log, limits.push_every, &mut head) => match never {},
+        never = pushes(checkout.as_ref(), &folder.log, limits.push_every) => match never {},
     };
     let (cause, exit_code) = match ending {
         Ending::Exit(exit_code) => (Cause::Exit, exit_code),
@@ -145,12 +142,18 @@ async fn watch(
             return None;
         }
     };
+    let mut head = None;
     if let Some(checkout) = &checkout {
         tokio::select! {
-            pushed = checkout.push(&folder.log) => head = pushed.or(head),
+            () = checkout.push(&folder.log) => {}
             () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
             _ = &mut *stop => return None,
         }
+        // Read from the clone, so a push that was cut off after origin took it still counts.
+        head = checkout
+            .pushed()
+            .await
+            .filter(|pushed| Some(pushed) != before.as_ref());
     }
     Some(Report {
         cause,
@@ -178,12 +181,14 @@ pub async fn drive(
     };
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
-        started = start(&folder, &given, tool) => started,
+        // First, so a run that was stopped while it waited for the task's last drive starts no tool.
+        biased;
+        _ = &mut stop => return None,
         () = time::sleep_until(wall) => {
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        _ = &mut stop => return None,
+        started = start(&folder, &given, tool) => started,
     };
     match started {
         Ok((tool, checkout)) => watch(&folder, tool, checkout, limits, wall, &mut stop).await,

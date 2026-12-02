@@ -585,9 +585,9 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     assert_eq!(state, "cancelled");
 }
 
-/// Commits behind a pre-push hook that stalls, then hangs: every push of the branch stalls.
+/// Commits behind a pre-push hook that stalls and says who it is, then hangs: every push of the branch stalls.
 const STALLED_PUSH: &str = "echo $$ > ../tool.pid
-printf '#!/bin/sh\\ntouch ../pushing\\nsleep 20\\n' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
+printf '#!/bin/sh\\necho $$ > ../hook.pid\\nsleep 20\\n' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
 echo a > a.txt; git add a.txt; git commit -qm a; sleep 20
 ";
 
@@ -614,12 +614,20 @@ async fn a_push_that_stalls_does_not_hold_back_the_stop() {
     );
     let folder = scratch.0.join(format!("machine/tasks/{}", task.0));
     let tool = tool_pid(&folder).await;
-    eventually(|| folder.join("pushing").exists().then_some(())).await;
+    let hook = eventually(|| {
+        fs::read_to_string(folder.join("hook.pid"))
+            .ok()
+            .filter(|pid| pid.ends_with('\n'))
+    })
+    .await;
+    let hook = Pid::from_raw(hook.trim().parse().unwrap()).unwrap();
 
     let stop = async |transaction: &Transaction<'_>| work::goal_stop(transaction, goal, "no").await;
     assert!(shared(&store, stop).await);
     let stopping = Instant::now();
     eventually(|| test_kill_process(tool).is_err().then_some(())).await;
+    // The push that was under way ends with what it started.
+    eventually(|| test_kill_process(hook).is_err().then_some(())).await;
     assert!(stopping.elapsed() < Duration::from_secs(10));
     let (state, _, _, _, _) = run(&store, run_id.0).await;
     assert_eq!(state, "cancelled");

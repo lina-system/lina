@@ -7,7 +7,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use tokio::process::Command;
+use rustix::process::{self, Pid, Signal};
+use tokio::process::{Child, Command};
 use uuid::Uuid;
 
 use crate::protocol::Given;
@@ -46,36 +47,73 @@ pub fn note(mut log: &File, line: impl Display) {
     let _ = writeln!(log, "lina-runner: {line}");
 }
 
-/// One git command. It dies with the future that waits for it, so a run that is stopped leaves no git behind.
-async fn git(dir: &Path, log: &File, command: &str, args: &[&str]) -> Result<(), SetUp> {
-    let status = Command::new("git")
-        .arg(command)
-        .args(args)
+/// The process group of a git command that runs. Dropped before the command ended, which is what a stop or the wall
+/// time does to the future that waits for it, it kills the group, so a hook or a transport that git started ends with
+/// git. The command is not reaped yet then, so the group's id is still its own.
+struct Group(Option<Pid>);
+
+impl Group {
+    fn of(child: &Child) -> Self {
+        Self(
+            child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(Pid::from_raw),
+        )
+    }
+
+    /// The command ended by itself.
+    fn ended(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            let _ = process::kill_process_group(group, Signal::KILL);
+        }
+    }
+}
+
+/// git in `dir`, in a process group of its own.
+fn command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
         .current_dir(dir)
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
+        .process_group(0)
+        .stdin(Stdio::null());
+    command
+}
+
+async fn git(dir: &Path, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
+    let mut child = command(dir)
+        .arg(name)
+        .args(args)
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?)
-        .status()
-        .await?;
+        .spawn()?;
+    let mut group = Group::of(&child);
+    let status = child.wait().await?;
+    group.ended();
     if status.success() {
         Ok(())
     } else {
-        Err(SetUp::Git(command.to_owned()))
+        Err(SetUp::Git(name.to_owned()))
     }
 }
 
 /// What a git query printed, or None when it failed.
 async fn read(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let child = command(dir)
         .args(args)
-        .current_dir(dir)
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .await
+        .spawn()
         .ok()?;
+    let mut group = Group::of(&child);
+    let output = child.wait_with_output().await.ok()?;
+    group.ended();
     output
         .status
         .success()
@@ -178,9 +216,8 @@ impl Checkout {
         Ok(())
     }
 
-    /// Pushes the branch when it has commits origin does not have, and returns the commit origin's branch has then. A
-    /// refused push is logged, and the run goes on.
-    pub async fn push(&self, log: &File) -> Option<String> {
+    /// Pushes the branch when it has commits origin does not have. A refused push is logged, and the run goes on.
+    pub async fn push(&self, log: &File) {
         let local = format!("refs/heads/{}", self.branch);
         let ahead = read(
             &self.work,
@@ -188,13 +225,16 @@ impl Checkout {
         )
         .await;
         if ahead.is_none_or(|count| count == "0") {
-            return None;
+            return;
         }
         if let Err(error) = git(&self.work, log, "push", &["origin", &self.branch]).await {
             note(log, error);
-            return None;
         }
+    }
+
+    /// The commit this clone last saw origin's branch of the task at, if origin has the branch.
+    pub async fn pushed(&self) -> Option<String> {
         let pushed = format!("refs/remotes/origin/{}", self.branch);
-        read(&self.work, &["rev-parse", &pushed]).await
+        read(&self.work, &["rev-parse", "--verify", "--quiet", &pushed]).await
     }
 }
