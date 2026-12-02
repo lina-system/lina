@@ -1,15 +1,14 @@
 //! The write rules of the core's file tools: where a path the model gave may be written, which writes always ask the
 //! person, and the write itself.
 
-use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::file_policy::{Identity, normalize, resolve};
+use super::file_policy::{Identity, is_device, normalize, resolve};
 use crate::redact;
 
 /// Credentials and keys under the person's own home. A directory denies everything under it. `.ssh/config` alone is
@@ -84,6 +83,9 @@ pub struct Target {
     pub display: String,
     /// None when the file does not exist yet.
     pub before: Option<Identity>,
+    /// The permission bits the written file gets: the existing file's, or those of a file moved here. None leaves a
+    /// new file the process default.
+    pub mode: Option<u32>,
 }
 
 /// Decides whether `raw`, the path the model gave, may be written. A refusal is the tool result itself, before any
@@ -95,6 +97,16 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Targe
         return refuse("This agent has no working directory, so a relative path cannot be resolved. Use an absolute path.".into());
     };
     let resolved = settle(&path);
+    // A link settle could not follow is dangling or loops: an earlier write could make it whole and lead it into a
+    // denied place, so where it lands cannot be judged now.
+    if resolved
+        .ancestors()
+        .any(|part| fs::symlink_metadata(part).is_ok_and(|metadata| metadata.is_symlink()))
+    {
+        return refuse(format!(
+            "Cannot write '{display}': a symlink on its path leads nowhere, so where the write would land cannot be checked."
+        ));
+    }
     if is_system(&resolved) {
         return refuse(format!(
             "Refusing to write to sensitive system path: {display}"
@@ -105,15 +117,31 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Targe
             "Write denied: '{display}' is a protected system/credential file."
         ));
     }
-    let before = match fs::symlink_metadata(&resolved) {
-        Ok(metadata) => Some(Identity::of(&metadata)),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
+    // Refused before any read: a FIFO would wait for a writer and a device may never end.
+    let (before, mode) = match fs::symlink_metadata(&resolved) {
+        Ok(metadata) if metadata.is_file() => (
+            Some(Identity::of(&metadata)),
+            Some(metadata.mode() & 0o7777),
+        ),
+        Ok(_) => {
+            return refuse(format!(
+                "Cannot write '{display}': not a regular file (directory, FIFO, socket, or device)."
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => (None, None),
         Err(error) => return refuse(format!("Cannot write '{display}': {error}")),
     };
+    // Some /proc files stat as empty regular files and never end.
+    if is_device(&resolved) {
+        return refuse(format!(
+            "Cannot write '{display}': this is a device file that would block or produce infinite output."
+        ));
+    }
     Ok(Target {
         resolved,
         display,
         before,
+        mode,
     })
 }
 
@@ -137,17 +165,14 @@ pub fn asks(raw: &str, workdir: Option<&Path>) -> bool {
 }
 
 /// Writes `content` through a temporary file in the same folder and a rename, so a reader sees the old file or the
-/// new one. Missing folders are made and an existing file keeps its mode. The rename happens only while the file is
+/// new one. Missing folders are made and the file gets the target's mode. The rename happens only while the file is
 /// still the one `authorize` saw; otherwise the target is left as it is.
 pub fn commit(target: &Target, content: &str) -> Result<(), Value> {
     let fail = |error: &dyn std::fmt::Display| json!({ "error": format!("Cannot write '{}': {error}", target.display) });
     let parent = target.resolved.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent).map_err(|e| fail(&e))?;
-    let mode = fs::metadata(&target.resolved)
-        .ok()
-        .map(|metadata| metadata.mode() & 0o7777);
     let temporary = parent.join(format!(".lina-tmp.{}", uuid::Uuid::new_v4().simple()));
-    let written = write_temporary(&temporary, content, mode).and_then(|()| {
+    let written = write_temporary(&temporary, content, target.mode).and_then(|()| {
         if still_checked(target) {
             fs::rename(&temporary, &target.resolved).map_err(|e| fail(&e))
         } else {
@@ -190,22 +215,26 @@ fn still_checked(target: &Target) -> bool {
     }
 }
 
-/// The path with every symlink followed, for a file that need not exist yet: the deepest existing ancestor is
-/// canonicalized and the rest is appended. A link into a denied place is then denied as the place itself.
+/// The path as the system would walk it, for a file that need not exist yet: a symlink is followed before a later
+/// `..` is folded, and what does not exist is kept as named. A link into a denied place is then denied as the place
+/// itself.
 fn settle(path: &Path) -> PathBuf {
-    let mut head = normalize(path);
-    let mut rest: Vec<OsString> = Vec::new();
-    let base = loop {
-        if let Ok(base) = fs::canonicalize(&head) {
-            break base;
+    let mut settled = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                settled.pop();
+            }
+            other => {
+                settled.push(other);
+                if let Ok(real) = fs::canonicalize(&settled) {
+                    settled = real;
+                }
+            }
         }
-        let Some(name) = head.file_name().map(OsString::from) else {
-            break head;
-        };
-        rest.push(name);
-        head.pop();
-    };
-    rest.iter().rev().fold(base, |path, name| path.join(name))
+    }
+    settled
 }
 
 fn is_system(path: &Path) -> bool {
@@ -245,7 +274,8 @@ fn is_credential(path: &Path, home: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{FileTypeExt, symlink};
+    use std::process::Command;
 
     use super::*;
 
@@ -308,6 +338,69 @@ mod tests {
             );
         }
         assert!(!home.join("vault/new.txt").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_path_through_a_dangling_symlink_is_refused() {
+        let root = folder();
+        let home = root.join("home");
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        // Absent now; an earlier Add of the same patch could create it and make the link lead into the store.
+        symlink(home.join("auth"), work.join("dangling")).unwrap();
+        for raw in ["dangling/google_oauth.json", "dangling"] {
+            let message = refused(authorize(raw, Some(&work), &home));
+            assert!(message.contains("leads nowhere"), "{message}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dots_after_a_symlink_lead_where_the_system_would_go() {
+        let root = folder();
+        let home = root.join("home");
+        let work = root.join("work");
+        fs::create_dir_all(home.join("vault/sub")).unwrap();
+        fs::create_dir_all(work.join("a")).unwrap();
+        symlink(home.join("vault/sub"), work.join("link")).unwrap();
+        for raw in ["link/../secret.txt", "missing/../link/new.txt"] {
+            let message = refused(authorize(raw, Some(&work), &home));
+            assert!(
+                message.contains("protected system/credential file"),
+                "{raw}: {message}"
+            );
+        }
+        commit(&authorize("a/../b.txt", Some(&work), &home).unwrap(), "b").unwrap();
+        assert_eq!(fs::read_to_string(work.join("b.txt")).unwrap(), "b");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_target_that_is_not_a_regular_file_is_refused_before_it_is_opened() {
+        let root = folder();
+        let home = root.join("home");
+        fs::create_dir_all(root.join("dir")).unwrap();
+        let pipe = root.join("pipe");
+        let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        for raw in ["pipe", "/dev/zero", "dir"] {
+            let message = refused(authorize(raw, Some(&root), &home));
+            assert!(message.contains("not a regular file"), "{raw}: {message}");
+        }
+        assert!(fs::symlink_metadata(&pipe).unwrap().file_type().is_fifo());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_proc_file_that_never_ends_is_refused_though_it_stats_as_regular() {
+        let root = folder();
+        let message = refused(authorize(
+            "/proc/self/pagemap",
+            Some(&root),
+            &root.join("home"),
+        ));
+        assert!(message.contains("device file"), "{message}");
         fs::remove_dir_all(root).unwrap();
     }
 

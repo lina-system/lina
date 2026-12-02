@@ -208,7 +208,7 @@ pub(super) fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-fn is_device(path: &Path) -> bool {
+pub(super) fn is_device(path: &Path) -> bool {
     let path = path.to_string_lossy();
     DEVICES.contains(&path.as_ref())
         || path.starts_with("/proc/") && PROC_SUFFIXES.iter().any(|s| path.ends_with(s))
