@@ -1,5 +1,6 @@
 import type { SceneReport } from "./reports";
 import type { AgentCard, GoalItem, Item, Routes, Run, Settings, SettingsAuditLine, SettingsDevice, SettingsModel, StatusChecks, TaskItem, TodoItem } from "../api/client";
+import type { GoalCounts } from "../model/card";
 import { diffSettings } from "../model/settings";
 
 /**
@@ -142,7 +143,11 @@ function common(fields: Fields, onPerson: boolean) {
   };
 }
 
-const goalRow = (fields: Fields & { direction: string }): GoalItem => ({ ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { direction: fields.direction, decided: [] } });
+/** A goal with the ring's two counts (lina-system/lina#1400), null unless given; the spread keeps the generated type satisfied. */
+const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts }): GoalItem => {
+  const counts: GoalCounts = fields.counts ?? { tasks_verified: null, tasks_planned: null };
+  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { direction: fields.direction, decided: [], ...counts } };
+};
 
 const taskRow = (fields: Fields & { n: number; doneWhen: string; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, done_when: fields.doneWhen, after: [], runs: fields.runs } });
 
