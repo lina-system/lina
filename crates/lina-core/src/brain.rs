@@ -7,46 +7,41 @@ mod page;
 
 use tokio_postgres::types::Json;
 
-use crate::forge::{BRAIN, Forge};
-use crate::store::Store;
-use crate::turn;
+use crate::forge::{BRAIN, Forge, ForgeError};
+use crate::store::{Store, StoreError};
 
 const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'";
 
+#[derive(Debug, thiserror::Error)]
+pub enum IndexError {
+    #[error("the brain repository")]
+    Forge(#[from] ForgeError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
 /// Brings the index to the head of the brain repository; a repository with no commit has nothing to index.
-pub async fn sync(store: &Store, forge: &impl Forge) {
-    let head = match forge.head(BRAIN).await {
-        Ok(Some(head)) => head,
-        Ok(None) => return,
-        Err(error) => return eprintln!("lina-core: the head of the brain repository: {error}"),
+pub async fn sync(store: &Store, forge: &impl Forge) -> Result<(), IndexError> {
+    let Some(head) = forge.head(BRAIN).await? else {
+        return Ok(());
     };
     let mark = store
         .shared(async |transaction| {
             let mark = transaction.query_opt(MARK, &[]).await?;
             Ok(mark.map(|row| row.get::<_, String>(0)))
         })
-        .await;
-    match mark {
-        Ok(mark) if mark.as_deref() == Some(head.as_str()) => return,
-        Ok(_) => {}
-        Err(error) => return turn::report(&error),
+        .await?;
+    if mark.as_deref() == Some(head.as_str()) {
+        return Ok(());
     }
-    let files = match forge.files(BRAIN, &head, ".md").await {
-        Ok(files) => files,
-        Err(error) => {
-            return eprintln!("lina-core: the page files of the brain repository: {error}");
-        }
-    };
-    let pages = page::pages(files);
-    let indexed = store
+    let pages = page::pages(forge.files(BRAIN, &head, ".md").await?);
+    store
         .shared(async |transaction| {
             transaction
                 .execute("SELECT brain.index($1, $2)", &[&head, &Json(&pages)])
                 .await?;
             Ok(())
         })
-        .await;
-    if let Err(error) = indexed {
-        turn::report(&error);
-    }
+        .await?;
+    Ok(())
 }

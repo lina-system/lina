@@ -136,12 +136,10 @@ END $$;
 
 -- Converges the index of the file pages to the brain repository at commit *head*. *pages* holds every page file
 -- there: {slug, path, type (null when the file names none), title, compiled, sha256, lines: [{at, grade, text}]}. A
--- page whose file did not change is left alone, its lines included. In a changed one, a line keeps its row, and with
--- it its id, grade and sources, for as long as its text stays in the file.
+-- line keeps its row, and with it its id and sources, for as long as its text stays in the file; its date and grade
+-- are the file's, so a line moved here from the timeline is graded as its file reads now.
 CREATE FUNCTION brain.index(head text, pages jsonb) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    touched text[];
 BEGIN
     -- A page whose file is gone goes with its lines. Its atoms, which nothing reads any more, go too: their deferred
     -- key (0014) would refuse the commit.
@@ -165,29 +163,30 @@ BEGIN
             type = coalesce(files.type, p.type), compiled_at = now()
         FROM files
         WHERE p.slug = files.slug AND p.content_sha256 IS DISTINCT FROM files.sha256
-        RETURNING p.slug
-    ), added AS (
-        INSERT INTO brain.pages (slug, path, type, title, compiled_truth, content_sha256)
-        SELECT files.slug, files.path, coalesce(files.type, 'concept'), files.title, files.compiled, files.sha256
-        FROM files
-        WHERE NOT EXISTS (SELECT 1 FROM brain.pages AS p WHERE p.slug = files.slug)
-        RETURNING slug
     )
-    SELECT ARRAY(SELECT changed.slug FROM changed UNION ALL SELECT added.slug FROM added) INTO touched;
+    INSERT INTO brain.pages (slug, path, type, title, compiled_truth, content_sha256)
+    SELECT files.slug, files.path, coalesce(files.type, 'concept'), files.title, files.compiled, files.sha256
+    FROM files
+    WHERE NOT EXISTS (SELECT 1 FROM brain.pages AS p WHERE p.slug = files.slug);
 
-    -- The file's lines, one for each text (the first one's date and grade), against the page's rows of its file.
+    -- The files' lines, one for each text of a page (the first one's date and grade), against the rows of the files'
+    -- lines. A line with no date keeps the day it was first indexed.
     WITH wanted AS (
         SELECT DISTINCT ON (f.slug, l.line->>'text') f.slug, l.line->>'text' AS text,
             (l.line->>'at')::date AS at, l.line->>'grade' AS grade, f.n, l.n AS m
         FROM (SELECT normalize(e.page->>'slug', NFC) AS slug, e.page->'lines' AS lines, e.n
               FROM jsonb_array_elements(index.pages) WITH ORDINALITY AS e(page, n)) AS f,
             jsonb_array_elements(f.lines) WITH ORDINALITY AS l(line, n)
-        WHERE f.slug = ANY (touched)
         ORDER BY f.slug, l.line->>'text', l.n
     ), left_file AS (
         DELETE FROM brain.lines AS b
-        WHERE b.page_slug = ANY (touched) AND b.in_file
+        WHERE b.in_file
             AND NOT EXISTS (SELECT 1 FROM wanted WHERE wanted.slug = b.page_slug AND wanted.text = b.text)
+    ), stayed AS (
+        UPDATE brain.lines AS b SET at = coalesce(wanted.at, b.at), grade = wanted.grade
+        FROM wanted
+        WHERE b.page_slug = wanted.slug AND b.in_file AND b.text = wanted.text
+            AND (b.at, b.grade) IS DISTINCT FROM (coalesce(wanted.at, b.at), wanted.grade)
     )
     INSERT INTO brain.lines (page_slug, at, grade, text, in_file)
     SELECT wanted.slug, coalesce(wanted.at, current_date), wanted.grade, wanted.text, true
@@ -276,7 +275,9 @@ BEGIN ATOMIC
         SELECT 'sum:' || s.summary_id, 'sum', s.made_at, s.grade, s.text, summed.terms, s.summary_id
         FROM summed JOIN memory.summaries AS s USING (summary_id)
         UNION ALL
-        SELECT 'line:' || l.line_id, 'line', l.at::timestamptz, l.grade, l.text, lined.terms, l.line_id
+        -- Midnight UTC, whatever the session's time zone: the tool prints the date in UTC.
+        SELECT 'line:' || l.line_id, 'line', l.at::timestamp AT TIME ZONE 'UTC', l.grade, l.text, lined.terms,
+            l.line_id
         FROM lined JOIN brain.lines AS l USING (line_id)
         UNION ALL
         SELECT 'page:' || p.slug, 'page', p.compiled_at, 'agent', p.title || ' ' || p.compiled_truth, paged.terms,
