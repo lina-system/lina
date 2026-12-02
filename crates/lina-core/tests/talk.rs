@@ -1868,7 +1868,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
         .await
         .unwrap();
     assert_eq!(source, "core");
-    assert!(uid.starts_with("core:alpha:"), "{uid}");
+    assert!(uid.starts_with("core:alpha:"));
 
     let before = text().await;
     let history: Value = serde_json::from_str(&before).unwrap();
