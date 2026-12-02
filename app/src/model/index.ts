@@ -21,7 +21,7 @@ import { clockAt } from "../time";
 import { checksView, type ChecksView } from "./checks";
 import { foldReason, holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutLatin, withoutRefs } from "./fold";
 import { cardKind, type CardKind } from "./kind";
-import { dueGroups, type RecordView } from "./items";
+import { dueGroups, todoList, type RecordView, type TodoList } from "./items";
 import { ocxView, type OcxView } from "./usage";
 
 export interface ModelInput {
@@ -266,6 +266,8 @@ export interface Model {
   readonly names: ReadonlyMap<string, string>;
   /** The person's open to-dos: how many, and since when the oldest of each agent's has waited. */
   readonly todos: { readonly open: number; readonly waitingSince: ReadonlyMap<string, number> };
+  /** The to-do list (lina-app#295): the person's to-dos by when, the agents' open goals and the finished rows. */
+  readonly todoList: TodoList;
   /** The agent that keeps each row of the record, by the row's id. */
   readonly keepers: ReadonlyMap<string, string>;
   readonly inbox: { readonly sections: readonly Section<InboxRow>[]; readonly rows: readonly InboxRow[] };
@@ -914,6 +916,7 @@ export function buildModel(input: ModelInput, now: number): Model {
       finished: { ...section("finished", W.done, finished), count: finishedCount },
     },
     todos: { open: input.record?.todos?.length ?? 0, waitingSince },
+    todoList: todoList(input.record, today, input.finalMore ?? false),
     keepers: input.record?.keepers ?? new Map(),
     summariesStopped: false,
     goals,
