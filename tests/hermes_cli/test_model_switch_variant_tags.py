@@ -21,13 +21,10 @@ _MOCK_VALIDATION = {"accepted": True, "persist": True, "recognized": True, "mess
 def _run_switch(raw_input: str, current_provider: str = "openrouter") -> str:
     """Run switch_model with mocked dependencies, return the resolved model name."""
     with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
-         patch("hermes_cli.model_switch.list_provider_models", return_value=[]), \
+         patch("hermes_cli.models.provider_model_ids", return_value=[]), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                return_value={"api_key": "test", "base_url": "", "api_mode": "chat_completions"}), \
-         patch("hermes_cli.models_validate.validate_requested_model", return_value=_MOCK_VALIDATION), \
-         patch("hermes_cli.model_switch.get_model_info", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=None):
+         patch("hermes_cli.models_validate.validate_requested_model", return_value=_MOCK_VALIDATION):
         result = switch_model(
             raw_input=raw_input,
             current_provider=current_provider,

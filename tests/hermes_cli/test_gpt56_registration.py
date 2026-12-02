@@ -1,23 +1,11 @@
 """Behavior contracts for the GPT-5.6 (Sol/Terra/Luna) registration.
 
 Invariant tests only — no list snapshots (per the no-change-detector-tests
-policy). These pin the two behaviors that would silently regress:
-
-1. Version/tier sorting: the flagship Sol must outrank Terra/Luna and the
-   whole 5.6 series must outrank 5.5, so `/model gpt` resolves to the
-   flagship rather than an alphabetical-first cheap tier.
-2. Pricing reachability: the ("openai", <model>) official-docs pricing keys
-   must be reachable from BOTH the bare "openai" provider and the
-   "openai" picker slug (resolve_billing_route normalizes the latter).
+policy). Version/tier sorting: the flagship Sol must outrank Terra/Luna and the
+whole 5.6 series must outrank 5.5, so `/model gpt` resolves to the flagship
+rather than an alphabetical-first cheap tier.
 """
 
-from decimal import Decimal
-
-from agent.usage_pricing import (
-    _OFFICIAL_DOCS_PRICING,
-    _lookup_official_docs_pricing,
-    resolve_billing_route,
-)
 from hermes_cli.model_switch import _model_sort_key
 
 
@@ -34,33 +22,3 @@ class TestGpt56SortInvariants:
         models = ["gpt-5.6-sol-pro", "gpt-5.6-sol"]
         models.sort(key=lambda m: _model_sort_key(m, "gpt"))
         assert models[0] == "gpt-5.6-sol"
-
-
-class TestGpt56PricingRoute:
-    def test_official_pricing_reachable_from_openai(self):
-        route = resolve_billing_route("gpt-5.6-sol", provider="openai")
-        entry = _lookup_official_docs_pricing(route)
-        assert entry is not None
-        assert entry.input_cost_per_million is not None
-
-
-    def test_cache_write_is_1_25x_input_for_56_series(self):
-        for slug in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"):
-            entry = _OFFICIAL_DOCS_PRICING[("openai", slug)]
-            assert entry.input_cost_per_million is not None, slug
-            assert entry.cache_write_cost_per_million == (
-                entry.input_cost_per_million * Decimal("1.25")
-            ), slug
-            assert entry.cache_read_cost_per_million == (
-                entry.input_cost_per_million * Decimal("0.10")
-            ), slug
-
-    def test_pro_variants_alias_to_base_tier_pricing(self):
-        # -pro high-effort modes bill at the same per-token rates as their
-        # base tiers; the snapshot aliases them rather than duplicating rows.
-        for base in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"):
-            assert (
-                _OFFICIAL_DOCS_PRICING[("openai", f"{base}-pro")]
-                is _OFFICIAL_DOCS_PRICING[("openai", base)]
-            ), base
-

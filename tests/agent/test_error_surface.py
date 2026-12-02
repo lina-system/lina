@@ -69,10 +69,10 @@ def test_auth_surface_names_oauth_vs_api_key_recovery():
 
 
 def test_every_provider_surface_carries_the_display_label():
-    """Card copy names the provider ("OpenCode Go did not answer…"); without the
+    """Card copy names the provider ("Nous Portal did not answer…"); without the
     label on non-auth layers clients fell back to the config slug."""
-    surface = build_error_surface_from_result(_failed_result("timeout"), provider="opencode-go")
-    assert surface["provider_label"] == "OpenCode Go"
+    surface = build_error_surface_from_result(_failed_result("timeout"), provider="nous")
+    assert surface["provider_label"] == "Nous Portal"
     assert "provider_label" not in build_error_surface_from_result(_failed_result("timeout"))
 
 

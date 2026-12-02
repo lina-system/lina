@@ -213,7 +213,7 @@ _EXHAUSTED_FIRST_ATTEMPT_LEADS: dict[str, str] = {
 _NONRETRYABLE_COPY: dict[str, str] = {
     FailoverReason.model_not_found.value: (
         "Model '{model}' isn't available on {label}. Pick a different model with /model "
-        "(or `hermes model` in a terminal).{prefix_hint}"
+        "(or `hermes model` in a terminal)."
     ),
     FailoverReason.format_error.value: (
         "{label} rejected this request as malformed, so the model didn't answer. Start a clean "
@@ -463,7 +463,7 @@ def relogin_command_hint(provider: Any) -> str:
 
 
 def nonretryable_copy(
-    classified: Any, *, provider: Any, model: Any, summary: str, prefix_suggestion: Optional[str] = None,
+    classified: Any, *, provider: Any, model: Any, summary: str,
 ) -> str:
     """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx)."""
     label = provider_label_for(provider)
@@ -473,12 +473,7 @@ def nonretryable_copy(
         template = _AUTH_COPY[auth_kind(str(provider or ""))]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
-    prefix_hint = (
-        f" If you typed the name yourself it may be missing its vendor prefix — did you mean "
-        f"'{prefix_suggestion}'?"
-        if prefix_suggestion else ""
-    )
-    body = template.format(label=label, model=model, home=display_hermes_home(), prefix_hint=prefix_hint,
+    body = template.format(label=label, model=model, home=display_hermes_home(),
                            relogin=oauth_relogin_command(provider))
     return f"{body}\n\nProvider said: {summary}"
 

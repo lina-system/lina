@@ -16,7 +16,7 @@ from hermes_cli.config import clear_model_endpoint_credentials
 from hermes_cli.model_setup_flows_common import (
     _HTTP, _activate_provider_model, _ask, _commit_model_config, _curses_choice,
     _ensure_flow_api_key, _finish_model,
-    _load_config_model_section, _models_dev_merged, _persist_model, _pick_model_or_prompt,
+    _load_config_model_section, _persist_model, _pick_model_or_prompt,
     _print_numbered,
     _note_setup_failure, _run_login, _say, _show_curated)
 from hermes_cli.model_setup_flows_custom import _model_flow_custom, _model_flow_named_custom
@@ -522,10 +522,6 @@ def _novita_models(pconfig, curated, api_key, base_url):
     if live_models:
         _report_live_models(live_models, f"{pconfig.name} API")
         return live_models
-    model_list = _models_dev_merged("novita", curated)
-    if model_list:
-        _report_live_models(model_list, "models.dev registry")
-        return model_list
     _show_curated(curated)
     return curated
 
@@ -550,12 +546,6 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
     special = _SPECIAL_MODEL_LISTS.get(provider_id)
     if special is not None:
         return special(pconfig, curated, api_key_for_probe, effective_base)
-    # models.dev first (tool-capable, noise-filtered), merged with curated so newly added
-    # models still appear.
-    model_list = _drop_delisted_opencode_models(provider_id, _models_dev_merged(provider_id, curated))
-    if model_list:
-        _report_live_models(model_list, "models.dev registry")
-        return model_list
     if curated and len(curated) >= 8:
         # Substantial curated list — use it directly, skip live probe
         _show_curated(curated)

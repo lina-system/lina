@@ -155,7 +155,7 @@ def test_build_models_payload_hides_moa_without_raw_preset():
 
 
 def test_include_unconfigured_appends_canonical_skeletons():
-    """include_unconfigured=True adds CANONICAL_PROVIDERS rows that
+    """include_unconfigured=True adds registered provider rows that
     list_authenticated_providers didn't emit. Skeleton rows have empty
     models and source='canonical'. MoA is a virtual routing mode, not a
     canonical provider, so it is excluded — see issue #63353."""
@@ -170,13 +170,13 @@ def test_include_unconfigured_appends_canonical_skeletons():
     # All canonical providers other than openrouter should appear as
     # skeleton rows. MoA is virtual/opt-in and excluded from unconfigured;
     # so is a pre-release provider the user has not signed into.
-    from hermes_cli.models_catalog_static import listed_canonical_providers
+    from providers import list_providers, unlisted_provider_names
 
     seen_slugs = {r["slug"] for r in payload["providers"]}
-    for entry in listed_canonical_providers():
-        if entry.slug == "moa":
-            continue  # virtual; only shown when explicitly configured
-        assert entry.slug in seen_slugs, f"missing {entry.slug}"
+    hidden = unlisted_provider_names()
+    for profile in list_providers():
+        if profile.name not in hidden:
+            assert profile.name in seen_slugs, f"missing {profile.name}"
     assert "solstice" not in seen_slugs
     # Skeletons have empty models and source='canonical'.
     skeletons = [r for r in payload["providers"]
@@ -239,22 +239,6 @@ def test_picker_hints_marks_authed_rows_authenticated():
     assert payload["providers"][0]["authenticated"] is True
 
 
-def test_picker_hints_api_key_warning_format():
-    """For api_key providers with a defined env var, the warning must
-    point to that env var."""
-    rows = []
-    ctx = _empty_ctx()
-    with _list_auth_returning(rows):
-        payload = build_models_payload(
-            ctx, include_unconfigured=True, picker_hints=True,
-        )
-    # deepseek uses api_key + DEEPSEEK_API_KEY.
-    deepseek = next(
-        r for r in payload["providers"] if r["slug"] == "deepseek"
-    )
-    assert "DEEPSEEK_API_KEY" in deepseek["warning"]
-
-
 # ─── canonical_order ───────────────────────────────────────────────────
 
 
@@ -265,9 +249,9 @@ def test_canonical_order_uses_slug_not_is_user_defined_flag():
     canonical providers configured via the keyed schema get demoted to
     the tail.
     """
-    from hermes_cli.models import CANONICAL_PROVIDERS
+    from providers import list_providers
 
-    canonical_slug = CANONICAL_PROVIDERS[2].slug  # any canonical
+    canonical_slug = list_providers()[0].name  # any registered provider
     rows = [
         # A truly-custom row (correct: is_user_defined=True)
         {"slug": "custom:Ollama", "name": "Ollama", "models": [],
@@ -296,11 +280,11 @@ def test_canonical_order_uses_slug_not_is_user_defined_flag():
 def test_canonical_order_with_unconfigured_preserves_full_universe():
     """Combined picker call: include_unconfigured + picker_hints +
     canonical_order is the production TUI shape. Verify the result
-    has CANONICAL_PROVIDERS in declaration order, hints applied,
+    has the registered providers in registry order, hints applied,
     custom rows trailing. MoA is excluded from unconfigured skeletons
     (virtual, opt-in only — issue #63353).
     """
-    from hermes_cli.models import CANONICAL_PROVIDERS
+    from providers import list_providers, unlisted_provider_names
 
     rows = [
         {"slug": "custom:Ollama", "name": "Ollama", "models": [],
@@ -316,15 +300,12 @@ def test_canonical_order_with_unconfigured_preserves_full_universe():
             canonical_order=True,
         )
     slugs = [r["slug"] for r in payload["providers"]]
-    # First row: first canonical provider in declaration order.
-    assert slugs[0] == CANONICAL_PROVIDERS[0].slug
-    # Custom row trails all visible canonical rows. MoA is virtual/opt-in
-    # so it is excluded from the unconfigured skeleton set, and so is an
-    # unlisted pre-release provider.
-    from hermes_cli.models_catalog_static import listed_canonical_providers
-    visible_canonical_count = sum(
-        1 for e in listed_canonical_providers() if e.slug != "moa"
-    )
+    hidden = unlisted_provider_names()
+    visible = [p.name for p in list_providers() if p.name not in hidden]
+    # First row: first registered provider in registry order.
+    assert slugs[0] == visible[0]
+    # Custom row trails all visible registered rows; an unlisted pre-release provider is excluded.
+    visible_canonical_count = len(visible)
     assert slugs.index("custom:Ollama") >= visible_canonical_count
 
 
@@ -533,136 +514,3 @@ def test_build_models_payload_no_max_models_returns_full_list():
 # ─── refresh flag (cache-bust) ─────────────────────────────────────────
 
 
-def test_list_authenticated_providers_refresh_busts_cache():
-    """refresh=True clears the provider-model disk cache exactly once;
-    refresh=False leaves it untouched (so normal picker opens stay snappy)."""
-    from hermes_cli import model_switch
-
-    with patch("hermes_cli.models.clear_provider_models_cache") as clear:
-        model_switch.list_authenticated_providers(refresh=False)
-        assert clear.call_count == 0
-        model_switch.list_authenticated_providers(refresh=True)
-        assert clear.call_count == 1
-
-
-def test_picker_metadata_uses_one_config_read_for_real_models_dev_lookups(tmp_path, monkeypatch):
-    """Custom-provider metadata stays constant-read as its model count grows (#119048).
-
-    ``get_model_capabilities`` and ``get_model_info`` deliberately stay real:
-    each lookup resolves ``providers.lab.catalog_provider`` before consulting
-    the seeded models.dev catalog.  Removing snapshot threading from that
-    path makes the larger payload re-open config.yaml once per lookup.
-    """
-    from agent import models_dev
-    from hermes_cli import config as config_module
-
-    home = tmp_path / "hermes"
-    home.mkdir()
-    (home / "config.yaml").write_text(
-        "providers:\n"
-        "  lab:\n"
-        "    catalog_provider: openrouter\n"
-        "model_overrides: {}\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    config_module._LOAD_CONFIG_CACHE.clear()
-    config_module._RAW_CONFIG_CACHE.clear()
-
-    models = [
-        "openai/model-a", "anthropic/model-b", "openai/model-c",
-        "anthropic/model-d", "openai/model-e", "anthropic/model-f",
-        "openai/model-g", "anthropic/model-h",
-    ]
-    registry = {
-        "openrouter": {
-            "models": {
-                model: {
-                    "id": model,
-                    "tool_call": True,
-                    "reasoning": model.startswith("openai/"),
-                    "release_date": f"2026-01-{index:02d}",
-                    "limit": {"context": 200000, "output": 8192},
-                }
-                for index, model in enumerate(models, start=1)
-            },
-        },
-    }
-    monkeypatch.setattr(models_dev, "_models_dev_cache", registry)
-    monkeypatch.setattr(models_dev, "_models_dev_cache_time", float("inf"))
-
-    snapshot = config_module.load_config_readonly()
-    baseline = [
-        (
-            models_dev.get_model_capabilities("custom:lab", model),
-            models_dev.get_model_info("custom:lab", model),
-        )
-        for model in models
-    ]
-    snapshot_result = [
-        (
-            models_dev.get_model_capabilities("custom:lab", model, config=snapshot),
-            models_dev.get_model_info("custom:lab", model, config=snapshot),
-        )
-        for model in models
-    ]
-    assert snapshot_result == baseline
-
-    def _rows(model_ids):
-        return [{
-            "slug": "custom:lab",
-            "name": "Lab",
-            "models": model_ids,
-            "total_models": len(model_ids),
-            "is_current": False,
-            "is_user_defined": True,
-            "source": "user-config",
-        }]
-
-    def _build_and_count(model_ids):
-        cfg_get_calls = 0
-        real_cfg_get = models_dev._cfg_get
-
-        def counted_cfg_get(*keys, **kwargs):
-            nonlocal cfg_get_calls
-            cfg_get_calls += 1
-            return real_cfg_get(*keys, **kwargs)
-
-        with (
-            _list_auth_returning(_rows(model_ids)),
-            patch("hermes_cli.inventory._moa_provider_row", return_value=None),
-            patch("hermes_cli.models.model_supports_fast_mode", return_value=False),
-            patch("hermes_cli.inventory._reasoning_catalog_reader", return_value=None),
-            patch.object(models_dev, "_cfg_get", side_effect=counted_cfg_get),
-            patch.object(
-                config_module, "load_config_readonly",
-                wraps=config_module.load_config_readonly,
-            ) as readonly_load,
-            patch.object(
-                config_module, "_load_config_impl", wraps=config_module._load_config_impl,
-            ) as config_impl,
-        ):
-            payload = build_models_payload(
-                _empty_ctx(), capabilities=True, featured=True,
-            )
-        return payload, cfg_get_calls, readonly_load.call_count, config_impl.call_count
-
-    small_payload, small_cfg_get, small_reads, small_impls = _build_and_count(models[:3])
-    large_payload, large_cfg_get, large_reads, large_impls = _build_and_count(models)
-
-    # Snapshot threading leaves _cfg_get's cheap dict traversals proportional
-    # to model count, while eliminating config/signature reads from the hot path.
-    assert small_cfg_get < large_cfg_get
-    assert (small_reads, large_reads) == (1, 1)
-    assert (small_impls, large_impls) == (1, 1)
-
-    small_row = small_payload["providers"][0]
-    large_row = large_payload["providers"][0]
-    assert small_row["capabilities"] == {
-        model: {"fast": False, "reasoning": model.startswith("openai/")}
-        for model in models[:3]
-    }
-    # #120217: ``providers.lab`` is a user-defined row, so its models: list is an explicit
-    # allow-list and is never shortlisted — the constant-read invariant above is now carried
-    # by the capabilities lookups alone.
-    assert large_row["featured_models"] == []

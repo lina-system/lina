@@ -14,7 +14,6 @@ def test_legacy_user_caps_do_not_change_runtime(tmp_path, monkeypatch):
     from gateway.run import _resolve_runtime_agent_kwargs
     from gateway.platforms.api_server import _resolve_request_runtime_agent_kwargs
     from hermes_cli.moa_config import _normalize_preset
-    from agent.models_dev import _override_to_catalog_shape
 
     runtime = _resolve_runtime_agent_kwargs()
     assert runtime.get("max_tokens") is None
@@ -23,8 +22,6 @@ def test_legacy_user_caps_do_not_change_runtime(tmp_path, monkeypatch):
     assert request.get("max_tokens") is None
     preset = _normalize_preset({"max_tokens": 23, "reference_max_tokens": 29})
     assert "max_tokens" not in preset and "reference_max_tokens" not in preset
-    patch, _ = _override_to_catalog_shape({"context_window": 10000, "max_output_tokens": 31})
-    assert patch["limit"] == {"context": 10000}
     from agent.auxiliary_client import _compression_fast_lane_controls
     route = {"provider": "custom", "model": "fixture", "reasoning_effort": "none", "max_output_tokens": 47}
     cap, body = _compression_fast_lane_controls(

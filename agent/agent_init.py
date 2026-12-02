@@ -30,9 +30,7 @@ from agent.iteration_budget import IterationBudget
 from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
-from agent.model_metadata import (
-    MINIMUM_CONTEXT_LENGTH, fetch_model_metadata, is_local_endpoint
-)
+from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, is_local_endpoint
 from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
@@ -266,26 +264,9 @@ def _finalize_routing(agent, api_mode):
             from hermes_cli.nous_auth_keepalive import start_nous_auth_keepalive
             start_nous_auth_keepalive()
 
-    with suppress(Exception):
-        from hermes_cli.model_normalize import (
-            _AGGREGATOR_PROVIDERS, normalize_model_for_provider
-        )
-
-        if agent.provider not in _AGGREGATOR_PROVIDERS:
-            agent.model = normalize_model_for_provider(agent.model, agent.provider)
-
     # Nous model policy follows the ROUTE (the welcome host serves one model).
     from hermes_cli.anon_auth import pin_model_for_route
     agent.model = pin_model_for_route(agent.provider, agent.base_url, agent.model)
-
-    # Pre-warm the OpenRouter metadata cache (1h TTL) off-thread so the first pricing estimate
-    # doesn't block. Process-level Event guard: an unguarded spawn leaks a thread per message.
-    if (agent.provider == "openrouter" or agent._is_openrouter_url()) and \
-            not _ra()._openrouter_prewarm_done.is_set():
-        _ra()._openrouter_prewarm_done.set()
-        threading.Thread(
-            target=fetch_model_metadata, daemon=True, name="openrouter-prewarm",
-        ).start()
 
 
 def _set_defaults(agent, table: dict[str, Any]) -> None:
@@ -1237,13 +1218,6 @@ def _scope_context_length_to_default_runtime(
     _configured_default_model = str(_default or "").strip()
     _configured_default_runtime_model = _configured_default_model
     _active_runtime_model = agent.model
-    if _configured_default_model:
-        with suppress(Exception):
-            from hermes_cli.model_normalize import normalize_model_for_provider
-            _configured_default_runtime_model = normalize_model_for_provider(
-                _configured_default_model, agent.provider
-            )
-            _active_runtime_model = normalize_model_for_provider(agent.model, agent.provider)
     _configured_base_url = _configured_default_base_url(_agent_cfg, _model_cfg, _custom_providers)
     _active_base_url = _active_route_url(agent, base_url)
     _route_mismatch = _context_route_mismatch(

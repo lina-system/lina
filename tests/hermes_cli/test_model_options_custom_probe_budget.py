@@ -5,7 +5,6 @@ from hermes_cli.inventory import build_model_options_payload, load_picker_contex
 
 def test_picker_visibility_keeps_the_full_custom_probe_budget(monkeypatch):
     """The picker build keeps the full live-probe budget for the current custom endpoint."""
-    monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_kw: [])
     monkeypatch.setattr("hermes_cli.models.provider_model_ids", lambda *_a, **_kw: [])
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
 

@@ -781,7 +781,7 @@ def _radiolist_with_headings(
 
 
 _ANSI_STYLE = {"yellow": Colors.YELLOW, "dim": Colors.DIM, "green": Colors.GREEN, "red": Colors.RED}
-# Exactly the ``render_bar`` shape (``model_picker_usage.BAR_WIDTH`` = 10 cells of ``|`` then spaces), so
+# Exactly the ``render_bar`` shape (``agent.account_usage.render_bar``: 10 cells of ``|`` then spaces), so
 # an unrelated ``[]`` / ``[ ]`` in a description is never painted as a gauge.
 _GAUGE_BAR_RE = re.compile(r"\[(?=[| ]{10}\])\|* *\]")
 

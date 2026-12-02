@@ -428,16 +428,6 @@ class CLIModelSwitchMixin:
                 current_model = canonical
                 changed = True
 
-        try:
-            from hermes_cli.model_normalize import (
-                _AGGREGATOR_PROVIDERS, normalize_model_for_provider)
-            if resolved_provider not in _AGGREGATOR_PROVIDERS:
-                _adopt(
-                    normalize_model_for_provider(current_model, resolved_provider),
-                    lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
-        except Exception:
-            pass
-
         from providers import get_provider_profile
         profile = get_provider_profile(resolved_provider)
         try:
@@ -809,12 +799,6 @@ class CLIModelSwitchMixin:
             # Disk-cached like the gateway pickers: the live probe can walk several api-version
             # fallbacks with a 6 s timeout each, which must not block the REPL on every select.
             model_list = provider_data.get("models", [])
-            if not model_list:
-                try:
-                    from hermes_cli.models import cached_provider_model_ids
-                    model_list = cached_provider_model_ids(provider_data["slug"]) or model_list
-                except Exception:
-                    pass
             from hermes_cli.models_validate import offered_model_ids
             model_list = offered_model_ids(
                 model_list, provider_data.get("slug"), provider_data.get("api_url"))
@@ -922,15 +906,6 @@ class CLIModelSwitchMixin:
         persist_global = not request.is_reset and resolve_persist_behavior(
             request.is_global, request.is_session, is_once=one_turn,
             explicit_provider=request.explicit_provider)
-
-        # --refresh: wipe the picker cache so every authed provider's /v1/models is re-fetched.
-        if request.force_refresh:
-            try:
-                from hermes_cli.models import clear_provider_models_cache
-                clear_provider_models_cache()
-                _cprint(f"  {t('cli.model.cleared_picker_cache')}")
-            except Exception:
-                pass
 
         # Live session state is overlaid truthy-only so empty self.* attrs don't clobber config.
         from hermes_cli.inventory import load_picker_context

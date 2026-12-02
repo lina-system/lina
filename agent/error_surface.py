@@ -108,10 +108,10 @@ def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: 
 def _api_key_env(provider: str) -> str:
     """The env var holding ``provider``'s API key, so the client can open that row."""
     try:
-        from hermes_cli.provider_catalog import provider_catalog_by_slug
+        from providers import get_provider_profile
 
-        descriptor = provider_catalog_by_slug().get(provider.strip().lower())
-        return descriptor.api_key_env_vars[0] if descriptor and descriptor.api_key_env_vars else ""
+        profile = get_provider_profile(provider.strip().lower())
+        return next((v for v in profile.env_vars if not v.endswith("_URL")), "") if profile else ""
     except Exception:  # pragma: no cover — advisory only
         return ""
 
@@ -129,10 +129,10 @@ def auth_kind(provider: Optional[str]) -> str:
     """``"oauth"`` for providers whose credential is an OAuth/subscription grant
     (desktop Accounts tab), ``"api_key"`` for everything else."""
     try:
-        from hermes_cli.provider_catalog import provider_catalog_by_slug
+        from hermes_cli.auth import PROVIDER_REGISTRY
 
-        descriptor = provider_catalog_by_slug().get((provider or "").strip().lower())
-        return "oauth" if descriptor is not None and descriptor.tab == "accounts" else "api_key"
+        pconfig = PROVIDER_REGISTRY.get((provider or "").strip().lower())
+        return "oauth" if pconfig is not None and pconfig.auth_type in {"oauth_device_code", "oauth_external"} else "api_key"
     except Exception:  # pragma: no cover — advisory only
         return "api_key"
 

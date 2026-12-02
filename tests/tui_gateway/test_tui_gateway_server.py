@@ -4517,10 +4517,6 @@ def test_apply_model_switch_persist_override_false_never_persists(monkeypatch):
         "hermes_cli.model_switch.persist_model_selection",
         lambda _r: pytest.fail("persist_override=False must not persist"),
     )
-    monkeypatch.setattr(
-        "hermes_cli.model_cost_guard.expensive_model_warning",
-        lambda *a, **k: None,
-    )
     session = {"agent": None}
 
     out = server._apply_model_switch(
@@ -4543,10 +4539,6 @@ def test_startup_runtime_does_not_treat_inference_provider_as_explicit(monkeypat
     monkeypatch.setenv("HERMES_MODEL", "nous/hermes-test")
     monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
     monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "nous")
-    monkeypatch.setattr(
-        "hermes_cli.models.detect_static_provider_for_model",
-        lambda model, provider: None,
-    )
 
     assert server._resolve_startup_runtime() == ("nous/hermes-test", None)
 
@@ -4852,35 +4844,11 @@ def test_background_agent_kwargs_falls_back_to_config_disabled_toolsets(monkeypa
     assert kwargs["disabled_toolsets"] == ["browser"]
 
 
-def test_startup_runtime_resolves_short_alias_without_network(monkeypatch):
-    monkeypatch.setenv("HERMES_MODEL", "sonnet")
-    monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
-    monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "auto"}})
-    monkeypatch.setattr(
-        "hermes_cli.models.fetch_openrouter_models",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("network lookup should not run")
-        ),
-    )
-
-    model, provider = server._resolve_startup_runtime()
-
-    assert provider
-    assert model.startswith("claude-sonnet")
-
-
 def test_startup_runtime_does_not_call_network_detector(monkeypatch):
     monkeypatch.setenv("HERMES_MODEL", "sonnet")
     monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
     monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
     monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "auto"}})
-    monkeypatch.setattr(
-        "hermes_cli.models.detect_provider_for_model",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("network detector called")
-        ),
-    )
 
     model, _provider = server._resolve_startup_runtime()
 
@@ -10051,73 +10019,6 @@ def test_config_set_model_waits_for_lazy_agent_before_switch(monkeypatch):
         assert calls == [("start", "sid"), ("apply", "sid", agent, "new/model")]
     finally:
         server._sessions.pop("sid", None)
-
-
-def test_config_set_model_requires_confirmation_for_expensive_model(monkeypatch):
-    class _Agent:
-        provider = "openrouter"
-        model = "old/model"
-        base_url = ""
-        api_key = "sk-or"
-        switched = False
-
-        def switch_model(self, **_kwargs):
-            self.switched = True
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="openai/gpt-5.5-pro",
-        target_provider="openrouter",
-        api_key="sk-or",
-        base_url="https://openrouter.ai/api/v1",
-        api_mode="chat_completions",
-        warning_message="",
-        model_info=types.SimpleNamespace(
-            has_cost_data=lambda: True,
-            cost_input=25.0,
-            cost_output=125.0,
-        ),
-    )
-
-    agent = _Agent()
-    server._sessions["sid"] = _session(agent=agent)
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
-    )
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "openai/gpt-5.5-pro --provider openrouter",
-            },
-        }
-    )
-
-    assert resp["result"]["confirm_required"] is True
-    assert agent.switched is False
-
-    confirmed = server.handle_request(
-        {
-            "id": "2",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "openai/gpt-5.5-pro --provider openrouter",
-                "confirm_expensive_model": True,
-            },
-        }
-    )
-
-    assert confirmed["result"]["confirm_required"] is False
-    assert confirmed["result"]["value"] == "openai/gpt-5.5-pro"
-    assert agent.switched is True
 
 
 def test_config_set_model_global_persists(monkeypatch):
@@ -17084,7 +16985,6 @@ def test_model_options_preserves_canonical_custom_row_after_agent_init(monkeypat
         lambda _slug: False,
     )
     # A host signed in to Claude Code / Anthropic OAuth would otherwise keep the anthropic row.
-    monkeypatch.setattr("hermes_cli.inventory._apply_pricing", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("hermes_cli.inventory._apply_capabilities", lambda *_args, **_kwargs: None)
 
     resp = server._methods["model.options"](

@@ -75,9 +75,6 @@ def test_manual_compress_uses_configured_plugin_engine(tmp_path, resident):
            'platform_toolsets': {'cli': []}, 'compression': {'in_place': True},
            'plugins': {'enabled': ['recording_engine']}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
-    (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
-        name: {'id': name, 'name': name, 'limit': {'context': 1000000, 'output': 4000}}
-        for name in ('original', 'summary')}}}))
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1', ENGINE_LOG=str(log),

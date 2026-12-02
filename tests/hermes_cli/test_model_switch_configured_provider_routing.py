@@ -10,8 +10,7 @@ configured provider model lists, so the name stayed on the current provider and 
 soft-accepted as an unknown hidden model.
 
 The fix adds an exact-match configured-provider detection step in
-``switch_model`` that runs before ``detect_provider_for_model`` and before
-common-path validation.  These tests pin its precedence rules and prove the
+``switch_model`` that runs before common-path validation.  These tests pin its precedence rules and prove the
 deliberately-supported hidden-model soft-accept (#16172 / #19729) is left
 intact when nothing in config matches.
 
@@ -54,18 +53,13 @@ def _run_switch(
     """Drive ``switch_model`` with the resolution chain mocked out.
 
     Every external lookup that would otherwise hit catalogs/network is patched:
-    alias resolution, aggregator catalog, ``detect_provider_for_model`` (so step
-    e is a no-op and cannot accidentally reroute), validation, credential
-    resolution, normalization, and model metadata.  This isolates the new
+    alias resolution, aggregator catalog, validation and credential
+    resolution.  This isolates the new
     configured-provider detection step.
     """
     with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
-         patch("hermes_cli.model_switch.list_provider_models", return_value=[]), \
-         patch("hermes_cli.model_switch.normalize_model_for_provider", side_effect=lambda model, provider: model), \
+         patch("hermes_cli.models.provider_model_ids", return_value=[]), \
          patch("hermes_cli.models_validate.validate_requested_model", return_value=validation), \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_info", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
          patch(
              "hermes_cli.runtime_provider.resolve_runtime_provider",
              return_value={

@@ -62,14 +62,6 @@ def test_claimed_hosts_drive_url_inference_and_aux_routing(fake_profile):
     assert _provider_for_host("https://catalog.fake-meta.test", _PROVIDER_BY_HOST) is None
 
 
-def test_live_context_length_answers_after_cache_with_credentials(fake_profile):
-    from agent.model_metadata import _resolve_provider_aware_context_length
-
-    ctx = _resolve_provider_aware_context_length("m-1", "https://api.fake-llm.test/v1", "sk-x", NAME, NAME)
-    assert ctx == 777_000
-    assert fake_profile.calls == [("m-1", "sk-x", "https://api.fake-llm.test/v1")]
-
-
 def test_profile_for_host_answers_follow_registry_changes(request):
     """Host answers are memoized for the wire hot path, but a profile registered later is seen at once."""
     host = "https://api.late-claim.test/v1"

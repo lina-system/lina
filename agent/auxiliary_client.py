@@ -640,15 +640,14 @@ def _model_recency_key(model_id: str) -> tuple:
 
 
 def _fast_model_from_catalog(provider_id: str) -> str:
-    """Newest ``_FAST_MODEL_FAMILIES`` match from the provider's live (cached) catalog.
+    """Newest ``_FAST_MODEL_FAMILIES`` match from the provider's live ``/models`` listing.
 
     "" when the catalog is unavailable or holds no small model (caller falls through to the
-    curated default). Never raises; the fetch is memory+disk cached.
+    curated default). Never raises; ``fetch_endpoint_model_metadata`` memoizes the listing.
     """
-    is_nous = provider_id.strip().lower() == "nous"
     try:
+        from agent.model_metadata import fetch_endpoint_model_metadata
         from hermes_cli.auth import resolve_api_key_provider_credentials
-        from hermes_cli.models_pricing import fetch_models_with_pricing
         from providers import get_provider_profile
         # Most /v1/models endpoints are authenticated; an anonymous 401 would read as "no small
         # model" and pin the curated default forever.
@@ -660,38 +659,16 @@ def _fast_model_from_catalog(provider_id: str) -> str:
         except Exception:
             # Not an API-key provider, or nothing configured; anonymous fetch may still work.
             logger.debug("No credentials for %s catalog", provider_id, exc_info=True)
-        if not api_key and is_nous:
-            # Nous is OAuth (resolver raises); anonymous reads return the full catalog.
-            try:
-                from hermes_cli.models_pricing import _resolve_nous_pricing_credentials
-                api_key, base_url = _resolve_nous_pricing_credentials()
-            except Exception:
-                logger.debug("No Nous credentials for catalog", exc_info=True)
         if not base_url:
             base_url = str(getattr(get_provider_profile(provider_id), "base_url", "") or "")
         base_url = base_url.rstrip("/")
         if not base_url:
             return ""
-        base_url = base_url.removesuffix("/v1")
-        # Nous-only args must match the pickers' or the seeded cache loses sale chrome and
-        # policy-catalog expiry.
-        _nous_kwargs = {}
-        if is_nous:
-            from hermes_cli.models_pricing import _NOUS_CATALOG_TTL_SECONDS
-            _nous_kwargs = {"include_sale_original": True, "cache_ttl_seconds": _NOUS_CATALOG_TTL_SECONDS}
-        catalog = fetch_models_with_pricing(
-            api_key=api_key or None, base_url=base_url, timeout=3.0, **_nous_kwargs) or {}
+        catalog = fetch_endpoint_model_metadata(base_url, api_key=api_key)
     except Exception:
         logger.debug("Fast-model catalog lookup failed for %s", provider_id, exc_info=True)
         return ""
     ids = sorted((str(m) for m in catalog), key=_model_recency_key, reverse=True)
-    if is_nous:
-        # Narrow catalog ids by org policy, as the pickers do.
-        try:
-            from hermes_cli.models_pricing import nous_policy_allowed_ids, restrict_to_nous_policy
-            ids = restrict_to_nous_policy(ids, nous_policy_allowed_ids())
-        except Exception:
-            logger.debug("Nous policy filter unavailable", exc_info=True)
     for family in _FAST_MODEL_FAMILIES:
         for model_id in ids:
             lowered = model_id.lower()
@@ -724,16 +701,6 @@ def _get_aux_model_for_provider(provider_id: str, *, prefer_fast: bool = False) 
         picked = profile.default_aux_model
     if not picked:
         picked = _API_KEY_PROVIDER_AUX_MODELS_FALLBACK.get(provider_id, "")
-    # Rungs 2-4 are policy-blind; a blocked pick is refused at request time, so drop it and
-    # let the caller keep the main model.
-    if picked and provider_id.strip().lower() == "nous":
-        try:
-            from hermes_cli.models_pricing import nous_policy_allowed_ids, restrict_to_nous_policy
-            allowed = nous_policy_allowed_ids()
-            if allowed and not restrict_to_nous_policy([picked], allowed):
-                return ""
-        except Exception:
-            logger.debug("Nous policy check unavailable", exc_info=True)
     return picked
 
 
@@ -3224,17 +3191,6 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     return AsyncOpenAI(**async_kwargs), model
 
 
-def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
-    """Normalize a resolved model for the provider that will receive it."""
-    if not model_name:
-        return model_name
-    try:
-        from hermes_cli.model_normalize import normalize_model_for_provider
-        return normalize_model_for_provider(model_name, provider)
-    except Exception:
-        return model_name
-
-
 def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_base: str) -> Any:
     """Credential for a named custom provider: inline api_key → key_env → key_cmd → placeholder.
     Aux resolves named custom providers here, not via _resolve_named_custom_runtime, so key_cmd must be
@@ -3318,7 +3274,7 @@ def _route_or_warn(req: _ResolveRequest, client: Any, default: Optional[str], un
     if client is None:
         logger.warning(unavailable_msg, *args)
         return None, None
-    return _route_client(req, client, _normalize_resolved_model(req.model or default, req.provider))
+    return _route_client(req, client, req.model or default)
 
 
 def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
@@ -3351,7 +3307,7 @@ def _resolve_openrouter_branch(req: _ResolveRequest) -> _ResolveResult:
         logger.warning("resolve_provider_client: openrouter requested but %s",
                        _describe_openrouter_unavailable(model=req.model))
         return None, None
-    return _route_client(req, client, _normalize_resolved_model(req.model or default, req.provider))
+    return _route_client(req, client, req.model or default)
 
 
 def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
@@ -3363,7 +3319,7 @@ def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     if client is None:
         logger.warning("resolve_provider_client: nous requested but Nous Portal not configured (run: hermes auth)")
         return None, None
-    return _route_client(req, client, _normalize_resolved_model(model or default, req.provider))
+    return _route_client(req, client, model or default)
 
 
 def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
@@ -3404,9 +3360,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         if _is_actual_auxiliary_route(req, custom_base):
             from hermes_cli.auth import normalize_actual_base_url
             custom_base = normalize_actual_base_url(custom_base)
-        final_model = _normalize_resolved_model(
-            model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini", provider,
-        )
+        final_model = model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini"
         _clean_base, _dq = _extract_url_query_params(custom_base)
         extra = {"default_query": _dq} if _dq else {}
         from hermes_cli.config import get_custom_provider_extra_headers  # this endpoint's entry, as agent_init
@@ -3421,7 +3375,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
     for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
         client, default = try_fn()
         if client is not None:
-            final_model = _normalize_resolved_model(model or default, provider)
+            final_model = model or default
             client = _tag_actual_route(req, client, str(getattr(client, "base_url", "") or ""))
             return _route_client(req, client, final_model)
     logger.warning("resolve_provider_client: custom/main requested but no endpoint credentials found")
@@ -3477,13 +3431,12 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         return None, None
     from hermes_cli.config import normalize_extra_headers
     entry_headers = normalize_extra_headers(custom_entry.get("extra_headers"))
-    final_model = _normalize_resolved_model(
+    final_model = (
         req.model
         or custom_entry.get("model")
         or (req.main_runtime.get("model") if req.main_runtime else None)
         or _read_main_model_for_aux()
-        or "gpt-4o-mini",
-        provider,
+        or "gpt-4o-mini"
     )
     # An OpenCode-family entry (``opencode-go-bridge``, #85589) persisted the api_mode of whichever
     # model was selected at save time; the relay picks the wire per model (#98799).
@@ -3549,7 +3502,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     # Explicit base_url override: a fallback_model/custom_providers entry pointing a built-in name elsewhere.
     if req.explicit_base_url and provider != "actual":
         base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
-    final_model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
+    final_model = req.model or _get_aux_model_for_provider(provider)
     # Consulted before the built-in OpenAI client so a registered native transport wins (#112384).
     profile_client = _api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url)
     if profile_client is not None:

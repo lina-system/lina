@@ -1081,10 +1081,9 @@ def _status_404(c: _Ctx) -> Verdict:
     verdict = _first_match(c.msg, _404_RULES)
     if verdict is not None:
         return verdict
-    # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404
-    # page not found", #78796). A generic 404 (wrong path, proxy glitch) stays
-    # unknown so the real error surfaces instead of a silent misreported fallback.
-    return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
+    # A generic 404 (wrong path, proxy glitch) stays unknown so the real error surfaces instead of
+    # a silent misreported fallback.
+    return _V_UNKNOWN
 
 
 def _status_429(c: _Ctx) -> Verdict:
@@ -1334,22 +1333,6 @@ def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> O
     if (seconds := parse_retry_after_seconds(response_headers)) is not None:
         return seconds
     return reset_delay_from_message(error_msg)
-
-
-def _model_id_missing_known_prefix(model: str, provider: str) -> bool:
-    """True when a bare model id is only known to the provider as ``vendor/id``.
-
-    Never guesses: an id absent from the curated catalogue returns False so real
-    endpoint problems keep their retryable ``unknown`` classification.
-    """
-    name = (model or "").strip()
-    if not name or "/" in name:
-        return False
-    try:
-        from hermes_cli.model_normalize import suggest_prefixed_model_id
-        return bool(suggest_prefixed_model_id((provider or "").strip(), name))
-    except Exception:
-        return False
 
 
 def _is_server_injected_param_rejection(error_msg: str, provider: str) -> bool:

@@ -131,9 +131,6 @@ def test_bound_launch_key_builds_without_the_providers_login(tmp_path, monkeypat
 
 def _constructed_agent(frame, monkeypatch):
     from run_agent import AIAgent
-    prewarmed = threading.Event()
-    prewarmed.set()
-    monkeypatch.setattr('run_agent._openrouter_prewarm_done', prewarmed)
     made = []
 
     class Recorded(AIAgent):

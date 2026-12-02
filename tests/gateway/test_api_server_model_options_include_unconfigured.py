@@ -1,8 +1,6 @@
 """GET /api/model/options must forward ``include_unconfigured`` from the query
 string (default true) to ``build_model_options_payload`` instead of hardcoding
-it — external API consumers need a way to request the explicit-only view, and the
-unconfigured-row path must honor ``model_catalog.excluded_providers``
-(#68816)."""
+it — external API consumers need a way to request the explicit-only view (#68816)."""
 
 from unittest.mock import patch
 

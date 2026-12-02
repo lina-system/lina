@@ -141,7 +141,6 @@ def _approval_config(home, workspace, model, impl, timeout):
     _config(home, workspace, model.url, impl)
     config = home / "config.yaml"
     config.write_text(json.dumps({**json.loads(config.read_text()), "approvals": {"timeout": timeout}}))
-    (home / "models_dev_cache.json").write_text('{"parity":{"models":{}}}')
 
 
 def _submit(ws, workspace):

@@ -9,7 +9,6 @@ from unittest.mock import patch, MagicMock, AsyncMock
 import pytest
 
 from agent.auxiliary_client import (
-    _NOUS_MODEL,
     get_text_auxiliary_client,
     get_available_vision_backends,
     resolve_vision_provider_client,
@@ -23,7 +22,6 @@ from agent.auxiliary_client import (
     _is_model_not_found_error,
     _is_model_incompatible_error,
     _is_statusless_structured_provider_error,
-    _refresh_nous_recommended_model,
     _normalize_aux_provider,
     _try_payment_fallback,
     _try_openrouter,
@@ -65,7 +63,6 @@ class TestResolveTaskProviderModel:
     @pytest.mark.parametrize(
         "provider",
         [
-            "anthropic",
             "nous",
             "qwen-oauth",
         ],
@@ -761,31 +758,6 @@ class TestIsModelIncompatibleError:
         exc = Exception("insufficient credits: model is not supported on free tier")
         exc.status_code = 400
         assert _is_model_incompatible_error(exc) is False
-
-
-class TestRefreshNousRecommendedModel:
-    """_refresh_nous_recommended_model picks a fresh model after a stale 404."""
-
-
-    def test_falls_back_to_default_when_portal_unavailable(self, monkeypatch):
-        def _boom(**kw):
-            raise RuntimeError("portal down")
-        monkeypatch.setattr(
-            "hermes_cli.models.get_nous_recommended_aux_model", _boom)
-        out = _refresh_nous_recommended_model(
-            vision=False, stale_model="some/dead-model")
-        assert out == _NOUS_MODEL
-
-    def test_returns_none_when_no_distinct_alternative(self, monkeypatch):
-        """When the failed model IS the default and the Portal has nothing
-        else, there's no usable alternative."""
-        monkeypatch.setattr(
-            "hermes_cli.models.get_nous_recommended_aux_model",
-            lambda **kw: _NOUS_MODEL,
-        )
-        out = _refresh_nous_recommended_model(
-            vision=False, stale_model=_NOUS_MODEL)
-        assert out is None
 
 
 class TestIsRateLimitError:
@@ -3038,8 +3010,8 @@ class TestFastModelTier:
             "~openai/gpt-mini-latest": {},
             "stepfun/step-3.7-flash:free": {},
         }
-        with patch("hermes_cli.models_pricing.fetch_models_with_pricing", return_value=catalog):
-            assert ac._fast_model_from_catalog("nous") == "~openai/gpt-mini-latest"
+        with patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=catalog):
+            assert ac._fast_model_from_catalog("magpie") == "~openai/gpt-mini-latest"
 
     def test_catalog_match_skips_reasoning_batch_and_embedding_lookalikes(self):
         """Substring matching must not pick a thinker, a queue, or an encoder."""
@@ -3051,8 +3023,8 @@ class TestFastModelTier:
             "sentence-transformers/all-minilm-l6-v2": {},
             "google/gemini-3.6-flash": {},
         }
-        with patch("hermes_cli.models_pricing.fetch_models_with_pricing", return_value=catalog):
-            assert ac._fast_model_from_catalog("nous") == "google/gemini-3.6-flash"
+        with patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=catalog):
+            assert ac._fast_model_from_catalog("magpie") == "google/gemini-3.6-flash"
 
     def test_catalog_match_skips_the_non_chat_siblings_of_a_chat_model(self):
         """A provider names its speech and image endpoints after the chat model
@@ -3065,8 +3037,8 @@ class TestFastModelTier:
             "openai/gpt-4o-mini-search-preview": {},
             "openai/gpt-4o-mini": {},
         }
-        with patch("hermes_cli.models_pricing.fetch_models_with_pricing", return_value=catalog):
-            assert ac._fast_model_from_catalog("nous") == "openai/gpt-4o-mini"
+        with patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=catalog):
+            assert ac._fast_model_from_catalog("magpie") == "openai/gpt-4o-mini"
 
     def test_catalog_match_takes_the_newest_of_a_family(self):
         """The bare family rungs must land on the current generation.
@@ -3082,8 +3054,8 @@ class TestFastModelTier:
             "openai/gpt-9-mini": {},
             "openai/gpt-10-mini": {},
         }
-        with patch("hermes_cli.models_pricing.fetch_models_with_pricing", return_value=catalog):
-            assert ac._fast_model_from_catalog("nous") == "openai/gpt-10-mini"
+        with patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=catalog):
+            assert ac._fast_model_from_catalog("magpie") == "openai/gpt-10-mini"
 
     def test_catalog_fetch_is_authenticated(self):
         """Most /v1/models endpoints need a key; anonymously they 401.
@@ -3097,12 +3069,12 @@ class TestFastModelTier:
             "hermes_cli.auth.resolve_api_key_provider_credentials",
             return_value={"api_key": "sk-test", "base_url": "https://api.example.com/v1"},
         ), patch(
-            "hermes_cli.models_pricing.fetch_models_with_pricing", return_value={}
+            "agent.model_metadata.fetch_endpoint_model_metadata", return_value={}
         ) as fetch:
             ac._fast_model_from_catalog("openai")
 
         assert fetch.call_args.kwargs["api_key"] == "sk-test"
-        assert fetch.call_args.kwargs["base_url"] == "https://api.example.com"
+        assert fetch.call_args.args[0] == "https://api.example.com/v1"
 
     def test_falls_back_to_curated_default_when_catalog_unavailable(self):
         """An offline catalog degrades to the provider's pinned default."""

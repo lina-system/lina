@@ -89,11 +89,50 @@ def _reset_phrase(dt: Optional[datetime]) -> str:
     if not dt:
         return "resets soon"
     try:
-        from hermes_cli.model_picker_usage import format_resets_in
         return format_resets_in(int(dt.timestamp() * 1000))
     except Exception:
         logger.debug("Reset phrase formatting failed", exc_info=True)
         return f"resets {_format_reset(dt)}"
+
+
+def format_resets_in(resets_at_ms: Optional[int], now_ms: Optional[int] = None) -> str:
+    """``"resets in 5h"`` / ``"resets in 2d 3h"`` / ``"resets soon"`` (past, under a minute or unknown)."""
+    if not isinstance(resets_at_ms, int):
+        return "resets soon"
+    now = int(time.time() * 1000) if now_ms is None else now_ms
+    seconds = max(0, (resets_at_ms - now) // 1000)
+    if seconds < 60:
+        return "resets soon"
+    days, rem = divmod(seconds, 86_400)
+    hours, rem = divmod(rem, 3_600)
+    if days:
+        return f"resets in {days}d {hours}h" if hours else f"resets in {days}d"
+    return f"resets in {hours}h" if hours else f"resets in {rem // 60}m"
+
+
+def render_bar(fraction: float, width: int = 10) -> str:
+    """``[||||      ]`` — filled cells are the USED *fraction*. Any non-zero value shows at least one
+    cell and a non-full one always leaves one empty, so "barely used" never reads as untouched and
+    "almost out" never reads as exhausted."""
+    value = 0.0 if fraction < 0.0 else min(fraction, 1.0)
+    filled = round(value * width)
+    if value > 0.0 and filled == 0:
+        filled = 1
+    if value < 1.0 and filled == width:
+        filled = width - 1
+    return f"[{'|' * filled}{' ' * (width - filled)}]"
+
+
+def format_percent_used(used_fraction: float) -> str:
+    """Whole-percent used: floor, any sliver reads ``<1%`` (never ``0%``), and ``100%`` only once the
+    allowance is actually exhausted."""
+    # round() first: used = 1 - left can land a hair under an exact basis point (0.00999…).
+    bp = int(round((0.0 if used_fraction < 0.0 else min(used_fraction, 1.0)) * 10_000, 6))
+    if bp <= 0:
+        return "0%"
+    if bp < 100:
+        return "<1%"
+    return f"{bp // 100}%"
 
 
 def render_account_usage_lines(snapshot: Optional[AccountUsageSnapshot], *, markdown: bool = False) -> list[str]:
@@ -135,12 +174,7 @@ def _render_usage_window_lines(snapshot: AccountUsageSnapshot) -> list[str]:
             base = f"{label}  unavailable"
         else:
             used = max(0.0, min(100.0, float(window.used_percent))) / 100.0
-            try:
-                from hermes_cli.model_picker_usage import format_percent_used, render_bar
-                bar, pct = render_bar(used), format_percent_used(used)
-            except Exception:
-                logger.debug("Usage bar rendering failed", exc_info=True)
-                bar, pct = "", f"{int(used * 100)}%"
+            bar, pct = render_bar(used), format_percent_used(used)
             base = f"{label}  {bar}  {pct} used" if bar else f"{label}  {pct} used"
         if window.reset_at:
             base += f"  ·  {_reset_phrase(window.reset_at)}"

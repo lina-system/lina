@@ -16,7 +16,6 @@ from hermes_cli.model_switch import list_authenticated_providers
 @pytest.fixture(autouse=True)
 def _no_builtin_catalog_fetches(monkeypatch):
     """Keep the row builder independent of provider credentials and network."""
-    monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_kw: [])
     monkeypatch.setattr("hermes_cli.models.provider_model_ids", lambda *_a, **_kw: [])
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
 

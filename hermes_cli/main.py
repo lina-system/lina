@@ -1026,92 +1026,6 @@ def _has_any_provider_configured(*, strict_profile_scope: bool = False) -> bool:
     return False
 
 
-def _confirm_startup_expensive_model_override(args) -> None:
-    """Guard startup -m/--provider overrides before the first API call."""
-    explicit_model = (getattr(args, "model", None) or "").strip()
-    explicit_provider = (getattr(args, "provider", None) or "").strip()
-    if not explicit_model and not explicit_provider:
-        return
-
-    try:
-        from hermes_cli.config import load_config
-        from hermes_cli.model_selection_guards import (
-            combined_message,
-            selection_warnings,
-        )
-    except Exception as exc:
-        logger.warning("startup model cost guard unavailable: %s", exc)
-        return
-
-    try:
-        config = load_config()
-    except Exception as exc:
-        logger.warning("startup model cost guard could not load config: %s", exc)
-        config = {}
-    _dict = lambda v: v if isinstance(v, dict) else {}
-    config = _dict(config)
-    model_cfg = _dict(config.get("model"))
-    security_cfg = _dict(config.get("security"))
-
-    model = explicit_model or (model_cfg.get("default") or "").strip()
-    if not model:
-        return
-    provider = (explicit_provider or model_cfg.get("provider") or "").strip()
-    try:
-        # Unified registry: cost guard + id-keyed guards (e.g. the
-        # data-training-tier warning) all fire at startup too.
-        warnings = selection_warnings(
-            model,
-            provider=provider,
-            base_url=(model_cfg.get("base_url") or ""),
-            api_key=(model_cfg.get("api_key") or ""),
-        )
-    except Exception as exc:
-        logger.warning("startup model cost guard failed for %s/%s: %s", provider, model, exc)
-        return
-    if not warnings:
-        return
-
-    # Intentionally independent of --yolo / --accept-hooks: those approve local
-    # command risk, not paid aggregator spend or a surprising provider route.
-    is_interactive = sys.stdin.isatty()
-    if not is_interactive and security_cfg.get("allow_data_training_tiers_noninteractive") is True:
-        acknowledged = [w for w in warnings if w.kind == "data_policy"]
-        if acknowledged:
-            sys.stderr.write(combined_message(acknowledged) + "\n")
-            sys.stderr.write(
-                "Proceeding in non-interactive mode because "
-                "security.allow_data_training_tiers_noninteractive is true.\n"
-            )
-            warnings = [w for w in warnings if w.kind != "data_policy"]
-            if not warnings:
-                return
-
-    message = combined_message(warnings)
-    if not is_interactive:
-        sys.stderr.write(message + "\n")
-        if any(warning.kind == "data_policy" for warning in warnings):
-            sys.stderr.write(
-                "To acknowledge data-training tiers for unattended runs, set "
-                "security.allow_data_training_tiers_noninteractive to true "
-                "in config.yaml.\n"
-            )
-        sys.stderr.write(
-            "Refusing this startup model override in non-interactive mode. "
-            "Run interactively and confirm if you intend to use it.\n"
-        )
-        raise SystemExit(1)
-
-    sys.stderr.write(message + "\n")
-    try:
-        reply = input("Use this model for this invocation? [y/N] ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        reply = ""
-    if reply not in {"y", "yes"}:
-        sys.stderr.write("Model override cancelled.\n")
-        raise SystemExit(1)
-
-
 def _resolve_workspace_key() -> Optional[str]:
     """The current workspace identity for cwd-scoped resume.
 
@@ -1569,7 +1483,6 @@ def cmd_chat(args):
     # undecided, so it is asked on the first launch with a provider.
     if provider_configured:
         offer_consent_before_chat(args)
-    _confirm_startup_expensive_model_override(args)
 
     passthrough = {k: getattr(args, k, d) for k, d in _CHAT_PASSTHROUGH}
     if use_tui:
@@ -1689,13 +1602,6 @@ cmd_mcp = _forward_command("cmd_mcp", "hermes_cli.mcp_config", "mcp_command", fo
 def cmd_model(args):
     """Select default model — starts with provider selection, then model picker."""
     _require_tty("model")
-    if getattr(args, "refresh", False):
-        try:
-            from hermes_cli.models import clear_provider_models_cache
-            clear_provider_models_cache()
-            print("  Cleared model picker cache.")
-        except Exception:
-            pass
     from hermes_cli.observability.shared_metrics_setup import provider_setup_surface
     from hermes_cli.setup import run_setup_action_with_navigation
 
@@ -1834,9 +1740,9 @@ def select_provider_and_model(args=None):
     _custom_provider_map = _named_custom_provider_map(config)
     active = _resolve_active_provider(config, model_cfg, effective_provider, _custom_provider_map)
 
-    from hermes_cli.models import _PROVIDER_LABELS
+    from hermes_cli.models import provider_label
 
-    provider_labels = dict(_PROVIDER_LABELS)  # derive from canonical list
+    provider_labels = {p: provider_label(p) for p in ([active] if active else [])}
     if active and active in _custom_provider_map:
         active_label = _custom_provider_map[active]["name"]
     else:

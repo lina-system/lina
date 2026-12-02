@@ -271,12 +271,6 @@ class GatewayAgentCacheMixin:
             )
         else:
             model = _resolve_gateway_model()
-        # Vendor prefix stripped on native providers, else the cached agent is evicted every turn,
-        # destroying prompt caching.
-        with suppress(Exception):
-            from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
-            if provider and provider not in _AGGREGATOR_PROVIDERS:
-                model = normalize_model_for_provider(model, provider)
         # The Nous welcome host runs its one model whatever the chat configured (pin_model_for_route).
         with suppress(Exception):
             from hermes_cli.anon_auth import pin_model_for_route

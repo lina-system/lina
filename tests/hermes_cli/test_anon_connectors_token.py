@@ -213,14 +213,6 @@ class TestNoInferenceIntent:
         assert refresh_nous_auth_keepalive_once() is False
         assert _purposes(nas) == ["connectors"]
 
-    def test_a_model_catalog_read_never_waits_on_a_challenge(self, nas, presented):
-        from hermes_cli.models import _nous_catalog, get_curated_nous_model_ids
-        nas.challenge_required = True
-        nas.challenge_never_clears = True
-        assert _nous_catalog("nous", False) == (get_curated_nous_model_ids() or None)
-        assert "/api/anonymous/challenge/status" not in [p for _, p in nas.calls]
-
-
 class TestOlderNas:
     """A NAS from before #1516 drops the unknown ``purpose`` key and mints today's token."""
 

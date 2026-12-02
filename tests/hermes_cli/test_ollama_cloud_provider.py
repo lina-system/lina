@@ -1,10 +1,8 @@
 """Tests for Ollama Cloud provider integration."""
 
 import pytest
-from unittest.mock import patch
 
 from hermes_cli.auth import resolve_provider, resolve_api_key_provider_credentials
-from agent.models_dev import list_agentic_models
 
 
 # ── Provider Aliases ──
@@ -60,58 +58,7 @@ class TestOllamaCloudCredentials:
 
 # ── Model Catalog (dynamic — no static list) ──
 
-class TestOllamaCloudModelCatalog:
-
-
-    def test_provider_model_ids_returns_dynamic_models(self, tmp_path, monkeypatch):
-        """provider_model_ids('ollama-cloud') should call fetch_ollama_cloud_models()."""
-        from hermes_cli.models import provider_model_ids
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setenv("OLLAMA_API_KEY", "test-key")
-
-        mock_mdev = {
-            "ollama-cloud": {
-                "models": {
-                    "qwen3.5:397b": {"tool_call": True},
-                    "glm-5": {"tool_call": True},
-                }
-            }
-        }
-        with patch("hermes_cli.models.fetch_api_models", return_value=["qwen3.5:397b"]), \
-             patch("agent.models_dev.fetch_models_dev", return_value=mock_mdev):
-            result = provider_model_ids("ollama-cloud", force_refresh=True)
-
-        assert len(result) > 0
-        assert "qwen3.5:397b" in result
-
-
-# ── Model Picker (list_authenticated_providers) ──
-
 class TestOllamaCloudModelPicker:
-    def test_ollama_cloud_shows_model_count(self, tmp_path, monkeypatch):
-        """Ollama Cloud should show non-zero model count in provider picker."""
-        from hermes_cli.model_switch import list_authenticated_providers
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setenv("OLLAMA_API_KEY", "test-key")
-
-        mock_mdev = {
-            "ollama-cloud": {
-                "models": {
-                    "qwen3.5:397b": {"tool_call": True},
-                    "glm-5": {"tool_call": True},
-                }
-            }
-        }
-        with patch("hermes_cli.models.fetch_api_models", return_value=["qwen3.5:397b"]), \
-             patch("agent.models_dev.fetch_models_dev", return_value=mock_mdev):
-            providers = list_authenticated_providers(current_provider="ollama-cloud")
-
-        ollama = next((p for p in providers if p["slug"] == "ollama-cloud"), None)
-        assert ollama is not None, "ollama-cloud should appear when OLLAMA_API_KEY is set"
-        assert ollama["total_models"] > 0, "ollama-cloud should show non-zero model count"
-
     def test_ollama_cloud_not_shown_without_creds(self, monkeypatch):
         """Ollama Cloud should not appear without credentials."""
         from hermes_cli.model_switch import list_authenticated_providers
@@ -123,108 +70,6 @@ class TestOllamaCloudModelPicker:
         assert ollama is None, "ollama-cloud should not appear without OLLAMA_API_KEY"
 
 
-# ── Merged Model Discovery ──
-
-class TestOllamaCloudMergedDiscovery:
-    def test_merges_live_and_models_dev(self, tmp_path, monkeypatch):
-        """Live API models appear first, models.dev additions fill gaps."""
-        from hermes_cli.models import fetch_ollama_cloud_models
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setenv("OLLAMA_API_KEY", "test-key")
-
-        mock_mdev = {
-            "ollama-cloud": {
-                "models": {
-                    "glm-5": {"tool_call": True},
-                    "kimi-k2.5": {"tool_call": True},
-                    "nemotron-3-super": {"tool_call": True},
-                }
-            }
-        }
-        with patch("hermes_cli.models.fetch_api_models", return_value=["qwen3.5:397b", "glm-5"]), \
-             patch("agent.models_dev.fetch_models_dev", return_value=mock_mdev):
-            result = fetch_ollama_cloud_models(force_refresh=True)
-
-        # Live models first, then models.dev additions (deduped)
-        assert result[0] == "qwen3.5:397b"  # from live API
-        assert result[1] == "glm-5"          # from live API (also in models.dev)
-        assert "kimi-k2.5" in result         # from models.dev only
-        assert "nemotron-3-super" in result  # from models.dev only
-        assert result.count("glm-5") == 1    # no duplicates
-
-    def test_falls_back_to_models_dev_without_api_key(self, tmp_path, monkeypatch):
-        """Without API key, only models.dev results are returned."""
-        from hermes_cli.models import fetch_ollama_cloud_models
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
-
-        mock_mdev = {
-            "ollama-cloud": {
-                "models": {
-                    "glm-5": {"tool_call": True},
-                }
-            }
-        }
-        with patch("agent.models_dev.fetch_models_dev", return_value=mock_mdev):
-            result = fetch_ollama_cloud_models(force_refresh=True)
-
-        assert result == ["glm-5"]
-
-    def test_cache_only_serves_stale_cache_without_rewriting_disk(self, tmp_path, monkeypatch):
-        """cache_only (GUI read path) must not persist a live-less list: that stamps it fresh, drops the
-        live-only ids, and makes the next probing call serve the trimmed list for an hour."""
-        import json
-        import time
-        from hermes_cli.models import fetch_ollama_cloud_models
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setenv("OLLAMA_API_KEY", "test-key")
-        cache = tmp_path / "ollama_cloud_models_cache.json"
-        cache.write_text(json.dumps({"models": ["live-only", "shared"], "cached_at": time.time() - 7200}))
-        before = (cache.read_text(), cache.stat().st_mtime_ns)
-
-        mock_mdev = {"ollama-cloud": {"models": {"shared": {"tool_call": True}, "mdev-only": {"tool_call": True}}}}
-        with patch("agent.models_dev.fetch_models_dev", return_value=mock_mdev), \
-             patch("hermes_cli.models.fetch_api_models", side_effect=AssertionError("network probe ran")):
-            result = fetch_ollama_cloud_models(cache_only=True)
-
-        assert result == ["live-only", "shared"]
-        assert (cache.read_text(), cache.stat().st_mtime_ns) == before
-
-        with patch("agent.models_dev.fetch_models_dev", return_value=mock_mdev), \
-             patch("hermes_cli.models.fetch_api_models", return_value=["live-only", "shared", "new-live"]) as live:
-            assert fetch_ollama_cloud_models() == ["live-only", "shared", "new-live", "mdev-only"]
-        assert live.called  # the stale cache still triggers a probe on the next non-cache_only call
-
-
-# ── models.dev Integration ──
-
-class TestOllamaCloudModelsDev:
-
-    def test_list_agentic_models_with_mock_data(self):
-        """list_agentic_models filters correctly from mock models.dev data."""
-        mock_data = {
-            "ollama-cloud": {
-                "models": {
-                    "qwen3.5:397b": {"tool_call": True},
-                    "glm-5": {"tool_call": True},
-                    "nemotron-3-nano:30b": {"tool_call": True},
-                    "some-embedding:latest": {"tool_call": False},
-                }
-            }
-        }
-        with patch("agent.models_dev.fetch_models_dev", return_value=mock_data):
-            result = list_agentic_models("ollama-cloud")
-        assert "qwen3.5:397b" in result
-        assert "glm-5" in result
-        assert "nemotron-3-nano:30b" in result
-        assert "some-embedding:latest" not in result  # no tool_call
-
-
-# ── providers.py New System ──
-
 class TestOllamaCloudProvidersNew:
 
     def test_alias_resolves(self):
@@ -235,36 +80,7 @@ class TestOllamaCloudProvidersNew:
 # ── Cloud Suffix Stripping ──
 
 class TestOllamaCloudSuffixStripping:
-    """models.dev appends :cloud / -cloud suffixes that the live API omits.
-
-    fetch_ollama_cloud_models() must normalise these before the dedup merge so
-    users never see broken IDs like 'kimi-k2.6:cloud' in the model picker.
-    """
-
-
-    def test_no_duplicate_when_live_clean_and_mdev_suffixed(self, tmp_path, monkeypatch):
-        """Live API returns clean ID; mdev has :cloud variant — result has exactly one entry."""
-        from hermes_cli.models import fetch_ollama_cloud_models
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setenv("OLLAMA_API_KEY", "test-key")
-
-        mock_mdev = {
-            "ollama-cloud": {
-                "models": {
-                    "kimi-k2.6:cloud": {"tool_call": True},
-                    "glm-5.1:cloud": {"tool_call": True},
-                }
-            }
-        }
-        with patch("hermes_cli.models.fetch_api_models", return_value=["kimi-k2.6", "glm-5.1"]), \
-             patch("agent.models_dev.fetch_models_dev", return_value=mock_mdev):
-            result = fetch_ollama_cloud_models(force_refresh=True)
-
-        assert result.count("kimi-k2.6") == 1
-        assert result.count("glm-5.1") == 1
-        assert "kimi-k2.6:cloud" not in result
-        assert "glm-5.1:cloud" not in result
+    """``/api/show`` takes bare ids; ``:cloud`` / ``-cloud`` suffixes are stripped first."""
 
 
     def test_strip_suffix_helper(self):

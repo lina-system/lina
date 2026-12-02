@@ -137,20 +137,6 @@ def test_copilot_launch_names_stay_refused_and_its_base_url_writable(tmp_path, m
     validate_env_var_name_for_write("COPILOT_ACP_BASE_URL")
 
 
-def test_models_dev_never_stands_in_for_a_provider_whose_plugin_left_core(acme_row, monkeypatch):
-    """models.dev lists the vendor's endpoint under the same id: resolving it there would send the user's
-    raw token to that endpoint through a generic client the plugin never was."""
-    from types import SimpleNamespace
-    import hermes_cli.providers as hp
-    monkeypatch.setattr(hp, "_models_dev_info", lambda name, allow_network=True: SimpleNamespace(
-        env=("ACME_TOKEN",), name="Acme", api="https://api.acme.test", doc="") if name == "acme" else None)
-    assert hp.get_provider("acme") is None
-    assert hp.get_provider("acme-acp") is None
-    import providers
-    monkeypatch.setattr(providers, "get_provider_profile", lambda name: object())  # the plugin is loaded
-    assert hp.get_provider("acme").base_url == "https://api.acme.test"
-
-
 # ── hosts: a route at the plugin's host is use, whatever provider name it goes by ─────────────────
 
 

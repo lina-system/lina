@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from agent.usage_pricing import CanonicalUsage, estimate_usage_cost, format_cost_label, format_duration_compact, has_known_pricing
+from agent.usage_pricing import CanonicalUsage, estimate_usage_cost, format_cost_label, format_duration_compact
 from hermes_cli.timefmt import coerce_epoch
 from hermes_time import safe_strftime
 import itertools
@@ -302,15 +302,12 @@ class InsightsEngine:
         total_tool_calls = sum(s.get("tool_call_count") or 0 for s in sessions)
         total_messages = sum(s.get("message_count") or 0 for s in sessions)
         total_cost = actual_cost = 0.0
-        models_with_pricing, models_without_pricing, status_counts = set(), set(), Counter()
+        status_counts = Counter()
         for s in sessions:
-            model = s.get("model") or ""
             estimated, status = _estimate_cost(s)
             total_cost += estimated
             actual_cost += s.get("actual_cost_usd") or 0.0
             status_counts[status] += 1
-            known = has_known_pricing(model, s.get("billing_provider"), s.get("billing_base_url"))
-            (models_with_pricing if known else models_without_pricing).add(_short_model(model))
         if models:
             total_cost = sum(float(m.get("cost") or 0.0) for m in models)
         # Guard against negative durations from clock drift.
@@ -332,8 +329,6 @@ class InsightsEngine:
             "tool_messages": message_stats.get("tool_messages") or 0,
             "date_range_start": min(started) if started else None,
             "date_range_end": max(started) if started else None,
-            "models_with_pricing": sorted(models_with_pricing),
-            "models_without_pricing": sorted(models_without_pricing),
             "unknown_cost_sessions": status_counts["unknown"],
             "included_cost_sessions": status_counts["included"],
         }
@@ -365,7 +360,6 @@ class InsightsEngine:
             d["cost"] += estimate
             d["actual_cost"] += float(actual_cost or 0.0)
             d["cost_status"] = status
-            d["has_pricing"] = has_known_pricing(model, provider or None, base_url) or d.get("has_pricing", False)
         usage_totals = defaultdict(lambda: dict.fromkeys(count_keys, 0) | {"estimated_cost_usd": 0.0, "actual_cost_usd": 0.0})
         for r in self._get_model_usage(cutoff, source):
             totals: dict[str, Any] = usage_totals[r["session_id"]]
@@ -393,8 +387,8 @@ class InsightsEngine:
             if s.get("tool_call_count"):
                 model_data[_short_model(s.get("model"))]["tool_calls"] += s["tool_call_count"]
         # Models seen only via tool-call attribution never hit _accumulate —
-        # default has_pricing/cost_status so the output shape is uniform for JSON consumers.
-        defaults = (("has_pricing", False), ("cost_status", "unknown"))
+        # default cost_status so the output shape is uniform for JSON consumers.
+        defaults = (("cost_status", "unknown"),)
         result = [{"model": model, **data, "sessions": len(data["sessions"]), **{k: v for k, v in defaults if k not in data}}
                   for model, data in model_data.items()]
         return sorted(result, key=lambda x: (x["total_tokens"], x["sessions"]), reverse=True)
@@ -526,7 +520,7 @@ class InsightsEngine:
         lines += [f"  Avg msgs/session:  {o['avg_messages_per_session']:.1f}", ""]
         # Cost buckets: show included/unknown sessions instead of collapsing to $0.
         cost_lines = self._cost_lines(o, ("  Estimated:          {}", "  Included:           {} session(s) (subscription — no provider invoice)",
-                                          "  Unknown:            {} session(s) (no pricing data)"))
+                                          "  Unknown:            {} session(s) (real cost: lina models usage)"))
         if cost_lines:
             lines += self._section("💰 Cost") + cost_lines + [""]
         if report["models"]:

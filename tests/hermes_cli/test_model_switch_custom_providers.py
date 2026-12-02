@@ -10,15 +10,10 @@ local model server. The live-probe cases set it separately when discovery is
 the behavior under test.
 """
 
-import time
 
 import hermes_cli.providers as providers_mod
 import pytest
-import hermes_yaml as yaml
 from hermes_cli.model_switch import list_authenticated_providers, switch_model
-from hermes_cli.model_switch_providers import (
-    _save_discovered_models_to_config,
-)
 from hermes_cli.providers import resolve_provider_full
 
 
@@ -35,15 +30,11 @@ def _disable_live_custom_provider_model_probe(monkeypatch):
     """Keep custom-provider picker fixtures independent of local model servers."""
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        "hermes_cli.models.cached_provider_model_ids", lambda *_a, **_kw: []
-    )
-    monkeypatch.setattr(
         "hermes_cli.models.provider_model_ids", lambda *_a, **_kw: []
     )
 
 
 def test_list_authenticated_providers_includes_custom_providers(monkeypatch):
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: [])
 
@@ -69,10 +60,8 @@ def test_list_authenticated_providers_includes_custom_providers(monkeypatch):
     )
 
 
-
 def test_list_authenticated_providers_numeric_yaml_provider_dict_key(monkeypatch):
     """Unquoted YAML `providers: {2070: ...}` must not 500 the Model tab."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: [])
 
@@ -99,7 +88,6 @@ def test_list_authenticated_providers_numeric_yaml_provider_dict_key(monkeypatch
 
 def test_list_authenticated_providers_numeric_custom_provider_name(monkeypatch):
     """Legacy custom_providers list with name: 2070 (int) must not .strip() crash."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: [])
 
@@ -132,7 +120,6 @@ def test_list_splits_comma_chain_custom_provider_model(monkeypatch):
     and previously rendered the whole fallback chain as one dropdown entry. The raw chain
     stays first so the server-side fallback behaviour remains the default pick.
     """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -160,7 +147,6 @@ def test_list_splits_comma_chain_custom_provider_model(monkeypatch):
 
 
 def test_list_authenticated_providers_can_skip_custom_provider_live_probe(monkeypatch):
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     fetch = lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected probe"))
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", fetch)
@@ -181,9 +167,6 @@ def test_list_authenticated_providers_can_skip_custom_provider_live_probe(monkey
     row = next(p for p in providers if p["slug"] == "custom:slow-local")
     assert row["models"] == ["local-model"]
     assert row["total_models"] == 1
-
-
-
 
 
 def test_resolve_provider_full_finds_named_custom_provider():
@@ -283,7 +266,6 @@ def test_list_authenticated_providers_includes_active_bare_custom_endpoint(monke
     must surface that active endpoint rather than looking like config was
     ignored.
     """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -304,7 +286,6 @@ def test_list_authenticated_providers_includes_active_bare_custom_endpoint(monke
 
 
 def test_list_authenticated_providers_can_probe_active_bare_custom_endpoint(monkeypatch):
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     monkeypatch.setattr(
         "hermes_cli.models.fetch_api_models",
@@ -329,8 +310,6 @@ def test_list_authenticated_providers_can_probe_active_bare_custom_endpoint(monk
 def test_switch_model_accepts_explicit_bare_custom_current_endpoint(monkeypatch):
     """Picker selections for bare custom endpoints should route to current base_url."""
     monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **k: _MOCK_VALIDATION)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
 
     result = switch_model(
         raw_input="gpt-4o-mini",
@@ -362,8 +341,6 @@ def test_switch_to_bare_custom_from_another_provider_resolves_the_configured_end
     )
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **k: _MOCK_VALIDATION)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
 
     result = switch_model(
         raw_input="qwen3:8b",
@@ -392,8 +369,6 @@ def test_switch_to_bare_custom_with_no_configured_endpoint_keeps_the_current_one
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env")
     monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **k: _MOCK_VALIDATION)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
 
     result = switch_model(
         raw_input="m2",
@@ -438,8 +413,6 @@ def test_switch_to_bare_custom_ignores_an_openrouter_mirror(monkeypatch, tmp_pat
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("OPENROUTER_BASE_URL", "https://mirror.example.com/v1")
     monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **k: _MOCK_VALIDATION)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
 
     result = switch_model(
         raw_input="m2",
@@ -477,8 +450,6 @@ def test_is_aggregator_recognizes_named_custom_provider():
     assert providers_mod.is_aggregator("custom:litellm") is True
 
 
-
-
 def test_picker_selection_resolves_named_custom_provider_model_id(monkeypatch):
     """Picker prefixes must not leak into a named custom provider API model id."""
     monkeypatch.setattr(
@@ -492,11 +463,6 @@ def test_picker_selection_resolves_named_custom_provider_model_id(monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.models_validate.validate_requested_model",
         lambda *a, **k: _MOCK_VALIDATION,
-    )
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.get_model_capabilities",
-        lambda *a, **k: None,
     )
 
     result = switch_model(
@@ -521,14 +487,9 @@ def test_picker_selection_resolves_named_custom_provider_model_id(monkeypatch):
     assert result.new_model == "deepseek-v4-flash"
 
 
-
-
-
-
 def test_list_groups_same_name_custom_providers_into_one_row(monkeypatch):
     """Multiple custom_providers entries sharing a name should produce one row
     with all models collected, not N duplicate rows."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: [])
 
@@ -560,7 +521,6 @@ def test_list_groups_same_name_custom_providers_into_one_row(monkeypatch):
 def test_list_deduplicates_same_model_in_group(monkeypatch):
     """Duplicate model entries under the same provider name should not produce
     duplicate entries in the models list."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: [])
 
@@ -587,7 +547,6 @@ def test_custom_provider_no_key_singular_model_still_probes_live_models(monkeypa
     No-key local OpenAI-compatible endpoints should still be probed so /model
     matches the terminal ``hermes model`` flow.
     """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     calls = []
@@ -617,11 +576,8 @@ def test_custom_provider_no_key_singular_model_still_probes_live_models(monkeypa
     assert row["total_models"] == 3
 
 
-
-
 def test_custom_provider_group_explicit_duplicate_skips_probe(monkeypatch):
     """A later grouped entry can explicitly narrow to an existing model."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     calls = []
 
@@ -655,7 +611,6 @@ def test_custom_provider_group_explicit_duplicate_skips_probe(monkeypatch):
 
 def test_custom_provider_current_only_probe_respects_explicit_catalog(monkeypatch):
     """Normal GUI opens probe only the active singular-only provider."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     calls = []
 
@@ -700,7 +655,6 @@ def test_custom_provider_current_only_probe_respects_explicit_catalog(monkeypatc
 
 def test_custom_provider_current_explicit_catalog_skips_probe(monkeypatch):
     """Current-only GUI probing must still honor an explicit catalog."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     calls = []
 
@@ -734,7 +688,6 @@ def test_custom_provider_current_explicit_catalog_skips_probe(monkeypatch):
 
 def test_custom_provider_empty_explicit_list_allows_probe(monkeypatch):
     """An empty ``models:`` declaration is not an explicit catalog."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     calls = []
 
@@ -771,7 +724,6 @@ def test_list_enumerates_dict_format_models_alongside_default(monkeypatch):
     singular ``model:`` field, so multi-model custom providers appeared
     to have only the active model.
     """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -801,7 +753,6 @@ def test_list_enumerates_dict_format_models_alongside_default(monkeypatch):
 def test_list_enumerates_dict_format_models_without_singular_model(monkeypatch):
     """Dict-format ``models:`` with no singular ``model:`` should still
     enumerate every dict key (previously the picker reported 0 models)."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -831,11 +782,6 @@ def test_list_enumerates_dict_format_models_without_singular_model(monkeypatch):
     assert thor_rows[0]["total_models"] == 3
 
 
-
-
-
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # #9210: group custom_providers by (base_url, api_key) in /model picker
 # ─────────────────────────────────────────────────────────────────────────────
@@ -844,7 +790,6 @@ def test_list_enumerates_dict_format_models_without_singular_model(monkeypatch):
 def test_list_authenticated_providers_groups_same_endpoint(monkeypatch):
     """Multiple custom_providers entries sharing a base_url+api_key must be
     returned as a single picker row with all their models merged."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -880,7 +825,6 @@ def test_list_authenticated_providers_current_endpoint_uses_current_slug(monkeyp
     equal current_provider so picker selection routes through the live
     credential pipeline — provided current_provider is a real slug, not
     the corrupt bare "custom" (see #17478)."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -906,7 +850,6 @@ def test_list_authenticated_providers_bare_custom_slug_recovers(monkeypatch):
     literal "custom" in model.provider, the picker must NOT propagate
     that broken slug. It must fall back to the canonical
     ``custom:<name>`` form so the picker stays usable."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -932,7 +875,6 @@ def test_compatible_keyed_provider_uses_stable_key_and_accepts_legacy_current_na
     monkeypatch,
 ):
     """The merged providers view keeps the config key while old IDs stay current."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -957,7 +899,6 @@ def test_compatible_keyed_provider_uses_stable_key_and_accepts_legacy_current_na
 
 def test_user_provider_row_recognizes_stable_custom_key_as_current(monkeypatch):
     """Section 3 keeps its legacy row slug but recognizes the stable ID."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -982,7 +923,6 @@ def test_user_provider_row_recognizes_stable_custom_key_as_current(monkeypatch):
 def test_list_authenticated_providers_distinct_endpoints_stay_separate(monkeypatch):
     """Entries with different base_urls must produce separate picker rows
     even if some display names happen to be similar."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -1012,7 +952,6 @@ def test_list_authenticated_providers_same_url_different_keys_disambiguated(monk
     """Two custom_providers entries with the same base_url but different
     api_keys (and identical cleaned names) must both stay visible in the
     picker — slug is suffixed to disambiguate."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -1039,7 +978,6 @@ def test_list_authenticated_providers_same_url_different_keys_disambiguated(monk
 
 def test_list_authenticated_providers_same_url_different_key_env_and_api_mode_stay_separate(monkeypatch):
     """Same gateway host but different key_env/api_mode entries are distinct providers."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
     providers = list_authenticated_providers(
@@ -1075,8 +1013,6 @@ def test_list_authenticated_providers_same_url_different_key_env_and_api_mode_st
     assert by_slug["custom:claude"]["is_current"] is False
 
 
-
-
 def test_custom_providers_uses_live_models_for_multi_model_endpoint(monkeypatch):
     """Custom providers with api_key + base_url should prefer live /models.
 
@@ -1086,7 +1022,6 @@ def test_custom_providers_uses_live_models_for_multi_model_endpoint(monkeypatch)
     a stale subset.  Live discovery fills the picker with all available
     models from the endpoint.
     """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
 
     calls = []
@@ -1143,7 +1078,6 @@ def test_same_endpoint_different_extra_headers_not_collapsed(monkeypatch):
     extra_headers must NOT collapse into one picker row — each is a distinct
     header-authenticated endpoint (e.g. per-tenant routing behind one proxy)
     and must probe /models with its own headers."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
 
     calls = []
@@ -1192,10 +1126,6 @@ def test_same_endpoint_different_extra_headers_not_collapsed(monkeypatch):
     assert models_by_row == {("model-a",), ("model-b",)}
 
 
-
-
-
-
 def test_resolve_custom_provider_passes_key_env():
     """resolve_custom_provider should propagate key_env into api_key_env_vars.
 
@@ -1228,7 +1158,6 @@ def test_discovered_models_auto_saved_to_cache(monkeypatch):
     When a successful probe returns live models, ``_save_discovered_models_to_config``
     must be called with the provider's base_url and the discovered model list.
     """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
 
     save_calls = []
@@ -1273,8 +1202,6 @@ def test_discovered_models_auto_saved_to_cache(monkeypatch):
     )
     assert gateway_prov is not None
     assert gateway_prov["models"] == ["discovered-a", "discovered-b", "discovered-c"]
-
-
 
 
 def test_save_discovered_models_preserves_dict_form(monkeypatch):
@@ -1395,7 +1322,6 @@ def test_shared_url_different_display_names_are_separate_rows(monkeypatch):
     but with *different* display-name prefixes (e.g. a proxy fronting
     cerebras, groq and perplexity at one URL) must each get their own picker
     row, not collapse into one."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     # Stub live discovery so the test is deterministic regardless of network.
     monkeypatch.setattr(
@@ -1433,7 +1359,6 @@ def test_shared_url_different_display_names_are_separate_rows(monkeypatch):
 def test_excluded_providers_hides_builtin_row(monkeypatch):
     """``excluded_providers`` must hide a built-in provider row that would
     otherwise surface when its credentials are present."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
 
@@ -1468,7 +1393,6 @@ def test_custom_provider_context_length_models_dict_still_probes(monkeypatch):
     local Ollama. That must not suppress live /v1/models discovery — otherwise
     Desktop/Telegram only show the saved default and Refresh does nothing.
     """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     calls = []
 
@@ -1505,7 +1429,6 @@ def test_custom_provider_context_length_models_dict_still_probes(monkeypatch):
 
 def test_custom_provider_dict_models_pin_requires_discover_false(monkeypatch):
     """Dict-shaped catalogs pin only when ``discover_models: false``."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     calls = []
 
@@ -1548,27 +1471,10 @@ _LOCAL_CATALOG = [f"omlx-model-{i}" for i in range(1, 9)]
 _SHARED_PROXY_URL = "https://proxy.example.com/v1"
 
 
-def _seed_custom_model_cache(monkeypatch, models, *, age_seconds=10):
-    """Put *models* on disk for ``_LOCAL_ENDPOINT`` under the no-credential
-    fingerprint the picker probes local endpoints with."""
-    import hermes_cli.models as models_mod
-
-    fp = models_mod._custom_endpoint_fingerprint("", None, None)
-    cache = {
-        f"custom:{_LOCAL_ENDPOINT}#{fp}": {
-            "fp": fp,
-            "at": time.time() - age_seconds,
-            "models": list(models),
-        }
-    }
-    monkeypatch.setattr(models_mod, "_load_provider_models_cache", lambda: cache)
-
-
 def _no_probe_local_row(monkeypatch, *, custom_providers=None, user_providers=None,
                         current_provider="nous", **kwargs):
     """Run the GUI picker path (no live probing) and return the local row
     plus every base_url a live fetch was attempted against."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
     fetched = []
 
@@ -1592,413 +1498,6 @@ def _no_probe_local_row(monkeypatch, *, custom_providers=None, user_providers=No
         (p for p in providers if _LOCAL_ENDPOINT in str(p.get("api_url", ""))), None
     )
     return row, fetched
-
-
-def test_no_probe_open_serves_cached_catalog_for_custom_provider(monkeypatch):
-    """A ``custom_providers`` endpoint that is not the current provider still
-    shows its full discovered catalog, from cache, with no network call."""
-    _seed_custom_model_cache(monkeypatch, _LOCAL_CATALOG)
-
-    row, fetched = _no_probe_local_row(
-        monkeypatch,
-        custom_providers=[
-            {
-                "name": "Local (127.0.0.1:8000)",
-                "base_url": _LOCAL_ENDPOINT,
-                "model": "omlx-model-1",
-            }
-        ],
-    )
-
-    assert row is not None
-    assert row["is_current"] is False
-    assert row["models"] == _LOCAL_CATALOG
-    assert row["total_models"] == len(_LOCAL_CATALOG)
-    assert fetched == []
-
-
-def test_no_probe_open_serves_cached_catalog_for_user_provider(monkeypatch):
-    """Same contract for a ``providers:`` entry (section 3)."""
-    _seed_custom_model_cache(monkeypatch, _LOCAL_CATALOG)
-
-    row, fetched = _no_probe_local_row(
-        monkeypatch,
-        user_providers={
-            "local-8000": {
-                "name": "Local (127.0.0.1:8000)",
-                "base_url": _LOCAL_ENDPOINT,
-                "default_model": "omlx-model-1",
-            }
-        },
-    )
-
-    assert row is not None
-    assert row["models"] == _LOCAL_CATALOG
-    assert fetched == []
-
-
-def test_no_probe_open_serves_cached_catalog_for_bare_custom_endpoint(monkeypatch):
-    """Same contract for the bare ``provider: custom`` shape (section 3b),
-    where the fallback would otherwise be the single active model."""
-    _seed_custom_model_cache(monkeypatch, _LOCAL_CATALOG)
-
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-    fetched = []
-    monkeypatch.setattr(
-        "hermes_cli.models.fetch_api_models",
-        lambda _k, base_url, **_kw: (fetched.append(base_url), None)[1],
-    )
-
-    providers = list_authenticated_providers(
-        current_provider="custom",
-        current_base_url=_LOCAL_ENDPOINT,
-        current_model="omlx-model-1",
-        user_providers={},
-        custom_providers=[],
-        for_picker=True,
-        refresh=False,
-        probe_custom_providers=False,
-        probe_current_custom_provider=False,
-    )
-
-    row = next(p for p in providers if p["slug"] == "custom")
-    assert row["models"] == _LOCAL_CATALOG
-    assert fetched == []
-
-
-def test_no_probe_open_without_cache_keeps_configured_models_and_stays_offline(
-    monkeypatch,
-):
-    """The #58183 guarantee: a cold cache must not trigger a live probe. The
-    row degrades to its configured list rather than stalling on a dead port."""
-    _seed_custom_model_cache(monkeypatch, [], age_seconds=10)
-
-    row, fetched = _no_probe_local_row(
-        monkeypatch,
-        custom_providers=[
-            {
-                "name": "Local (127.0.0.1:8000)",
-                "base_url": _LOCAL_ENDPOINT,
-                "model": "omlx-model-1",
-            }
-        ],
-    )
-
-    assert row is not None
-    assert row["models"] == ["omlx-model-1"]
-    assert fetched == []
-
-
-def test_no_probe_open_respects_discover_models_false(monkeypatch):
-    """A user who pinned their catalog must not have it replaced from cache."""
-    _seed_custom_model_cache(monkeypatch, _LOCAL_CATALOG)
-
-    row, fetched = _no_probe_local_row(
-        monkeypatch,
-        custom_providers=[
-            {
-                "name": "Local (127.0.0.1:8000)",
-                "base_url": _LOCAL_ENDPOINT,
-                "model": "pinned-model",
-                "models": ["pinned-model"],
-                "discover_models": False,
-            }
-        ],
-    )
-
-    assert row is not None
-    assert row["models"] == ["pinned-model"]
-    assert fetched == []
-
-
-def test_cached_catalog_is_not_written_back_to_config(monkeypatch):
-    """Only a real probe persists discovered models; a cache hit is already
-    the product of the probe that saved it."""
-    _seed_custom_model_cache(monkeypatch, _LOCAL_CATALOG)
-    saves = []
-    monkeypatch.setattr(
-        "hermes_cli.model_switch_providers._save_discovered_models_to_config",
-        lambda api_url, model_ids, **kwargs: saves.append((api_url, model_ids)),
-    )
-
-    row, _ = _no_probe_local_row(
-        monkeypatch,
-        custom_providers=[
-            {
-                "name": "Local (127.0.0.1:8000)",
-                "base_url": _LOCAL_ENDPOINT,
-                "model": "omlx-model-1",
-            }
-        ],
-    )
-
-    assert row["models"] == _LOCAL_CATALOG
-    assert saves == []
-
-
-def test_keyless_endpoint_with_saved_catalog_still_reads_cache(monkeypatch):
-    """A keyless local server must not be pinned by Hermes' own auto-save.
-
-    ``_save_discovered_models_to_config()`` writes a plain list into
-    ``models:``, which ``_models_config_is_allowlist()`` reads back as an
-    explicit allowlist. Combined with the no-key discovery gate, a keyless
-    endpoint (the common local-model-server shape) froze on the catalog of
-    its first probe and could never widen again — the exact "lineup changes
-    after config was written" case. The cache read must not be subject to the
-    probe's network-cost gate.
-    """
-    _seed_custom_model_cache(monkeypatch, _LOCAL_CATALOG)
-
-    row, fetched = _no_probe_local_row(
-        monkeypatch,
-        custom_providers=[
-            {
-                "name": "Local (127.0.0.1:8000)",
-                "base_url": _LOCAL_ENDPOINT,
-                "model": "omlx-model-1",
-                # No api_key, and a models: list of the shape our own
-                # auto-save writes after a successful probe.
-                "models": ["omlx-model-1"],
-            }
-        ],
-    )
-
-    assert row is not None
-    assert row["models"] == _LOCAL_CATALOG
-    assert fetched == []
-
-
-def test_keyless_endpoint_with_saved_catalog_is_still_not_probed(monkeypatch):
-    """...but the network-cost gate it rides on must survive intact.
-
-    The no-key + declared-catalog combination exists to keep Hermes from
-    probing an endpoint it cannot authenticate to. Serving that endpoint from
-    a warm cache is free; hitting the network is not. With a cold cache and
-    live probing fully enabled, this row must still make zero fetches.
-    """
-    _seed_custom_model_cache(monkeypatch, [])  # cold: only a probe could answer
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-
-    fetched = []
-
-    def fetch(_api_key, base_url, **_kwargs):
-        fetched.append(base_url)
-        return ["should-not-be-reached"]
-
-    monkeypatch.setattr("hermes_cli.models.fetch_api_models", fetch)
-
-    providers = list_authenticated_providers(
-        current_provider="nous",
-        user_providers={},
-        custom_providers=[
-            {
-                "name": "Local (127.0.0.1:8000)",
-                "base_url": _LOCAL_ENDPOINT,
-                "model": "omlx-model-1",
-                "models": ["omlx-model-1"],
-            }
-        ],
-        for_picker=True,
-        refresh=False,
-        probe_custom_providers=True,  # live probing fully enabled
-    )
-    row = next(
-        (p for p in providers if _LOCAL_ENDPOINT in str(p.get("api_url", ""))), None
-    )
-
-    assert row is not None
-    assert row["models"] == ["omlx-model-1"]
-    assert fetched == []
-
-
-def test_api_mode_rows_do_not_share_a_cached_catalog(monkeypatch):
-    """Two rows differing only by ``api_mode`` must not share a cache entry.
-
-    ``api_mode`` selects the wire protocol — ``x-api-key`` +
-    ``anthropic-version`` versus ``Authorization: Bearer`` — so it is part of
-    both the picker's group identity and
-    ``_custom_endpoint_fingerprint()``. The cache read has to pass it through
-    or an ``plugin_dialect`` row renders whatever the OpenAI-mode row
-    cached against the same base_url.
-    """
-    import hermes_cli.models as models_mod
-
-    openai_catalog = ["gpt-oss-a", "gpt-oss-b"]
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-
-    fetched = []
-
-    def fetch(_api_key, base_url, **_kwargs):
-        fetched.append(base_url)
-        return ["should-not-be-reached"]
-
-    monkeypatch.setattr("hermes_cli.models.fetch_api_models", fetch)
-
-    # Only the OpenAI-mode probe (api_mode=None) is on disk.
-    fp = models_mod._custom_endpoint_fingerprint("sk-shared", None, None)
-    cache = {
-        f"custom:{_SHARED_PROXY_URL}#{fp}": {
-            "fp": fp,
-            "at": time.time() - 10,
-            "models": list(openai_catalog),
-        }
-    }
-    monkeypatch.setattr(models_mod, "_load_provider_models_cache", lambda: cache)
-
-    def _row(entry):
-        providers = list_authenticated_providers(
-            current_provider="nous",
-            user_providers={},
-            custom_providers=[entry],
-            for_picker=True,
-            refresh=False,
-            probe_custom_providers=False,
-            probe_current_custom_provider=True,
-        )
-        return next(
-            (p for p in providers if _SHARED_PROXY_URL in str(p.get("api_url", ""))),
-            None,
-        )
-
-    anthropic_row = _row(
-        {
-            "name": "Proxy Anthropic",
-            "base_url": _SHARED_PROXY_URL,
-            "api_key": "sk-shared",
-            "api_mode": "plugin_dialect",
-            "model": "claude-via-proxy",
-        }
-    )
-    openai_row = _row(
-        {
-            "name": "Proxy OpenAI",
-            "base_url": _SHARED_PROXY_URL,
-            "api_key": "sk-shared",
-            "model": "gpt-via-proxy",
-        }
-    )
-
-    assert anthropic_row is not None and openai_row is not None
-    assert anthropic_row["models"] == ["claude-via-proxy"], (
-        "an plugin_dialect row must not render the OpenAI-mode catalog "
-        "cached against the same base_url"
-    )
-    # ...while the row the entry actually belongs to still resolves.
-    assert openai_row["models"] == openai_catalog
-    assert fetched == []
-
-
-def test_auto_saved_catalog_round_trips_without_pinning(tmp_path, monkeypatch):
-    """End-to-end: the shape we persist must not read back as a user pin.
-
-    Guards the whole chain rather than one branch — probe saves a catalog,
-    config is reloaded, and the endpoint must still be discoverable. If a
-    future change makes the saved shape look like an intentional allowlist
-    again, this fails even if the gate logic above is refactored away.
-    """
-    import hermes_cli.config as config_mod
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    cfg_path = tmp_path / "config.yaml"
-    cfg_path.write_text(
-        "custom_providers:\n"
-        f"  - name: Local MLX\n    base_url: {_LOCAL_ENDPOINT}\n"
-        "    model: omlx-model-1\n"
-    )
-    monkeypatch.setattr(config_mod, "CONFIG_PATH", str(cfg_path), raising=False)
-
-    _save_discovered_models_to_config(_LOCAL_ENDPOINT, list(_LOCAL_CATALOG))
-
-    saved = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))["custom_providers"][0]
-    assert saved["models_discovered"] is True
-    assert list(saved["models"]) == _LOCAL_CATALOG
-    assert not any(m.startswith("__") for m in saved["models"]), (
-        "sentinel keys must never appear inside the user-facing models mapping"
-    )
-
-    # The persisted shape is what the picker will read on the next open. It
-    # must not, on a keyless entry, suppress discovery of a wider catalog.
-    _seed_custom_model_cache(monkeypatch, [*_LOCAL_CATALOG, "omlx-model-9"])
-    row, fetched = _no_probe_local_row(
-        monkeypatch, custom_providers=[saved]
-    )
-
-    assert row is not None
-    assert row["models"] == [*_LOCAL_CATALOG, "omlx-model-9"], (
-        "an auto-saved catalog must not pin the endpoint against a newer "
-        "cached lineup"
-    )
-    assert fetched == []
-
-
-def test_legacy_sentinel_catalog_still_resolves_and_migrates(tmp_path, monkeypatch):
-    """Old-shape configs (sentinels inside ``models``) keep working.
-
-    Pre-fix Hermes wrote ``__discovered_model_catalog__: true`` (and
-    ``__explicit_model_allowlist__``) inside the user-facing ``models``
-    mapping. Reading such a config must (a) recognize the catalog as
-    discovered — not a user pin, (b) never list the sentinels as model IDs,
-    and (c) migrate to the clean entry-level ``models_discovered`` shape on
-    the next discovery save.
-    """
-    import hermes_cli.config as config_mod
-    from hermes_cli.model_switch import (
-        _declared_model_ids,
-        _entry_models_discovered,
-        _models_config_is_allowlist,
-    )
-
-    legacy_entry = {
-        "name": "Local MLX",
-        "base_url": _LOCAL_ENDPOINT,
-        "model": "omlx-model-1",
-        "models": {
-            "__discovered_model_catalog__": True,
-            **{m: {} for m in _LOCAL_CATALOG},
-        },
-    }
-
-    # (a) recognized as a discovered catalog, not an allowlist.
-    assert _entry_models_discovered(legacy_entry) is True
-    assert not _models_config_is_allowlist(
-        legacy_entry["models"], _entry_models_discovered(legacy_entry)
-    )
-
-    # (b) sentinels never surface as model IDs.
-    assert _declared_model_ids(legacy_entry["models"]) == _LOCAL_CATALOG
-    normalized = config_mod._normalize_custom_provider_entry(dict(legacy_entry))
-    assert normalized is not None
-    assert normalized["models_discovered"] is True
-    assert list(normalized["models"]) == _LOCAL_CATALOG
-    assert not any(m.startswith("__") for m in normalized["models"])
-
-    # ...and the picker row built from the legacy entry lists no phantoms.
-    _seed_custom_model_cache(monkeypatch, [])
-    row, fetched = _no_probe_local_row(
-        monkeypatch, custom_providers=[legacy_entry]
-    )
-    assert row is not None
-    assert not any(str(m).startswith("__") for m in row["models"])
-    assert fetched == []
-
-    # (c) the next discovery save rewrites to the clean shape.
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    cfg_path = tmp_path / "config.yaml"
-    cfg_path.write_text(
-        yaml.safe_dump({"custom_providers": [legacy_entry]})
-    )
-    monkeypatch.setattr(config_mod, "CONFIG_PATH", str(cfg_path), raising=False)
-
-    _save_discovered_models_to_config(_LOCAL_ENDPOINT, list(_LOCAL_CATALOG))
-
-    saved = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))["custom_providers"][0]
-    assert saved["models_discovered"] is True
-    assert list(saved["models"]) == _LOCAL_CATALOG
-    assert "__discovered_model_catalog__" not in saved["models"]
-    assert "__explicit_model_allowlist__" not in saved["models"]
 
 
 def test_same_provider_switch_on_session_only_custom_endpoint_keeps_endpoint(monkeypatch):

@@ -88,7 +88,6 @@ class _ModelSwitchContext:
     current_api_key: str = ""
     user_provs: Any = None
     custom_provs: Any = None
-    excluded_provs: list = dataclasses.field(default_factory=list)
 
     def read_config(self) -> None:
         """Fill the current route from ``config_path``; fail-open to the defaults."""
@@ -109,9 +108,6 @@ class _ModelSwitchContext:
                 self.custom_provs = get_compatible_custom_providers(cfg)
             except Exception:
                 self.custom_provs = cfg.get("custom_providers")
-            excl = cfg.get("model_catalog", {}).get("excluded_providers")
-            if isinstance(excl, list):
-                self.excluded_provs = excl
         except Exception:
             pass
 
@@ -490,7 +486,7 @@ class GatewayModelCommandsMixin:
         listing_kwargs = dict(
             current_provider=ctx.current_provider, current_base_url=ctx.current_base_url,
             current_model=ctx.current_model, user_providers=ctx.user_provs,
-            custom_providers=ctx.custom_provs, excluded_providers=ctx.excluded_provs,
+            custom_providers=ctx.custom_provs,
             # Chat `/model` is a read path: catalogs come from the disk cache and stale ones warm
             # in the background, and only the selected custom endpoint is probed live, so one
             # degraded provider can't stall the reply (#74003). Mirrors the GUI read path.
@@ -579,10 +575,6 @@ class GatewayModelCommandsMixin:
         request = parse_model_switch_args(event.get_command_args().strip())  # single-owner parser
         if request.errors:
             return f"❌ {request.error_messages()[0]}"  # gateway decoration over canonical copy
-        if request.force_refresh:  # bust the disk cache so the picker shows live data
-            with contextlib.suppress(Exception):
-                from hermes_cli.models import clear_provider_models_cache
-                clear_provider_models_cache()
         # Normalize like a message turn (Telegram DM topic recovery) before deriving the override
         # key, so the override lands under the key the next turn reads.
         # Check for session override. See #30479.

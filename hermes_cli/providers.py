@@ -205,16 +205,6 @@ def is_actual_route(provider: str = "", base_url: str = "") -> bool:
     )
 
 
-def _models_dev_info(canonical: str, allow_network: bool = True):
-    """models.dev entry or None. Single-arg call on the default path: test sites monkeypatch
-    ``get_provider_info`` with single-arg lambdas."""
-    try:
-        from agent.models_dev import get_provider_info as _mdev_provider
-        return _mdev_provider(canonical) if allow_network else _mdev_provider(canonical, allow_network=False)
-    except Exception:
-        return None
-
-
 def _overlay_pdef(canonical, ov: HermesOverlay, name, env_vars, base_url, doc, source) -> ProviderDef:
     return ProviderDef(id=canonical, name=name, transport=ov.transport, api_key_env_vars=env_vars, base_url=base_url,
                        base_url_env_var=ov.base_url_env_var, is_aggregator=ov.is_aggregator, auth_type=ov.auth_type, doc=doc,
@@ -245,22 +235,14 @@ def _plugin_alias_owner(canonical: str) -> str:
 
 
 def get_provider(name: str, *, allow_network: bool = True) -> Optional[ProviderDef]:
-    """Look up a built-in provider by id or alias: models.dev catalog merged with the Hermes overlay;
-    Hermes-only overlay (nous, qwen-oauth, …); plugin provider profiles with a concrete endpoint."""
+    """Look up a built-in provider by id or alias: Hermes overlay (nous, …); plugin provider
+    profiles with a concrete endpoint. ``allow_network`` is accepted for callers' sake; the lookup
+    is offline."""
     canonical = _plugin_alias_owner(normalize_provider(name))
     from hermes_cli.left_core_migration import provider_left_core
-    if provider_left_core(canonical):  # its plugin is not loaded: models.dev must not stand in for it
+    if provider_left_core(canonical):  # its plugin is not loaded
         return None
-    mdev_info = _models_dev_info(canonical, allow_network)
     overlay, overlay_label = _get_overlay(canonical)
-    if mdev_info is not None:
-        ov = overlay or HermesOverlay()
-        env_vars = list(mdev_info.env)
-        for ev in ov.extra_env_vars:
-            if ev not in env_vars:
-                env_vars.append(ev)
-        return _overlay_pdef(canonical, ov, mdev_info.name, tuple(env_vars), ov.base_url_override or mdev_info.api,
-                             mdev_info.doc, "models.dev")
     if overlay is not None:
         return _overlay_pdef(canonical, overlay, overlay_label, overlay.extra_env_vars,
                              overlay.base_url_override, "", "hermes")
@@ -303,7 +285,7 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
 
 
 def get_label(provider_id: str) -> str:
-    """Human-readable display name: label override, else models.dev name, else the id."""
+    """Human-readable display name: label override, else the provider's name, else the id."""
     canonical = normalize_provider(provider_id)
     if canonical in _LABEL_OVERRIDES:
         return _LABEL_OVERRIDES[canonical]
@@ -464,8 +446,8 @@ def _lossy_alias_registry_pdef(raw: str, canonical: str) -> Optional[ProviderDef
 def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = None,
                           custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[ProviderDef]:
     """Full resolution chain: user ``providers.<raw name>`` -> lossy-alias registry id -> built-in
-    (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
-    models.dev directly. User-defined ``providers.<name>`` is tried FIRST on
+    (overlays, plugin profiles) -> user providers (canonical, then raw) -> ``custom_providers``.
+    User-defined ``providers.<name>`` is tried FIRST on
     the raw (pre-alias) name: a configured ``providers.openai`` pointing at api.openai.com must not
     be hijacked by the legacy "openai" -> "openrouter" alias."""
     canonical = normalize_provider(name)
@@ -493,13 +475,6 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
     custom_pdef = resolve_custom_provider(name, custom_providers)
     if custom_pdef is not None:
         return custom_pdef
-    try:
-        mdev_info = _models_dev_info(canonical)
-        if mdev_info is not None:
-            return ProviderDef(id=canonical, name=mdev_info.name, transport="openai_chat", api_key_env_vars=mdev_info.env,
-                               base_url=mdev_info.api, source="models.dev")
-    except Exception:
-        pass
     # Plugin profiles whose endpoint is minted at runtime (empty base_url, e.g. a token exchange
     # that also returns the host) are still real providers: /model --provider, the model picker
     # and `hermes model` must not reject them as unknown. Last rung, so every user-configured

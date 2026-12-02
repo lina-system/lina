@@ -33,14 +33,9 @@ def _run(raw_input, user_providers, validation=_ACCEPTED):
     """Drive PATH A (explicit ``--provider``) with everything hermetic except,
     by default, the real ``validate_requested_model`` (overridden per test)."""
     with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
-         patch("hermes_cli.model_switch.list_provider_models", return_value=[]), \
-         patch("hermes_cli.model_switch.normalize_model_for_provider",
-               side_effect=lambda model, provider: model), \
+         patch("hermes_cli.models.provider_model_ids", return_value=[]), \
          patch("hermes_cli.models_validate.validate_requested_model",
                return_value=validation) as validate, \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_info", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                return_value=dict(_RUNTIME_MINIMAX)):
         result = switch_model(
@@ -81,18 +76,13 @@ def test_settings_only_block_static_catalog_switch_succeeds_without_listing():
     no ``/models``) + settings-only block must soft-accept via the built-in
     static catalog path (#16172 / #19729), not hard-reject via custom."""
     with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
-         patch("hermes_cli.model_switch.list_provider_models", return_value=[]), \
-         patch("hermes_cli.model_switch.normalize_model_for_provider",
-               side_effect=lambda model, provider: model), \
+         patch("hermes_cli.models.provider_model_ids", return_value=[]), \
          patch("hermes_cli.models.provider_model_ids",
                return_value=["MiniMax-M2.7", "MiniMax-M2.5"]), \
          patch("hermes_cli.models.probe_api_models",
                return_value={"models": None,
                              "probed_url": "https://api.minimax.io/v1/models",
                              "suggested_base_url": None}), \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_info", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                return_value=dict(_RUNTIME_MINIMAX)):
         result = switch_model(

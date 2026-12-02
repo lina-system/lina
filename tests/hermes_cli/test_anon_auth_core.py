@@ -279,7 +279,7 @@ class TestModelSwitchCopy:
     def test_switching_away_from_welcome_names_the_account_path_not_another_provider(self, portal, monkeypatch):
         anon_auth.ensure_portal_identity(explicit=True)
         from hermes_cli import model_switch
-        monkeypatch.setattr(model_switch, "list_provider_models", lambda *a, **k: [], raising=False)
+        monkeypatch.setattr("hermes_cli.models.provider_model_ids", lambda *a, **k: [])
         result = model_switch.switch_model("gpt-5", "nous", anon_auth.GUEST_MODEL, WELCOME)
         assert not result.success
 

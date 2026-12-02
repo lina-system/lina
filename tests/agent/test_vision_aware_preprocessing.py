@@ -118,16 +118,14 @@ class TestModelSupportsVision:
 
     def test_none_caps_returns_false(self):
         agent = _make_agent()
-        with patch("agent.models_dev.get_model_capabilities", return_value=None):
-            assert agent._model_supports_vision() is False
+        assert agent._model_supports_vision() is False
 
 
     def test_top_level_model_override_wins(self):
         agent = _make_agent()
         agent.provider = "custom"
         agent.model = "my-llava"
-        with patch("hermes_cli.config.load_config", return_value={"model": {"supports_vision": True}}), \
-             patch("agent.models_dev.get_model_capabilities", return_value=None):
+        with patch("hermes_cli.config.load_config", return_value={"model": {"supports_vision": True}}):
             assert agent._model_supports_vision() is True
 
 
@@ -142,7 +140,6 @@ class TestModelSupportsVision:
             "model": {"provider": "my-vllm", "default": "my-llava"},
             "providers": {"my-vllm": {"models": {"my-llava": {"supports_vision": True}}}},
         }
-        with patch("hermes_cli.config.load_config", return_value=cfg), \
-             patch("agent.models_dev.get_model_capabilities", return_value=None):
+        with patch("hermes_cli.config.load_config", return_value=cfg):
             assert agent._model_supports_vision() is True
 

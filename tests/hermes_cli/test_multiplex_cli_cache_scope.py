@@ -10,9 +10,6 @@ from __future__ import annotations
 import io
 import itertools
 import json
-import os
-import threading
-import time
 
 import httpx
 import pytest
@@ -76,96 +73,9 @@ def test_deepinfra_catalog_is_fetched_with_each_profiles_key(homes, monkeypatch)
 
     monkeypatch.setattr(models, "_urlopen_model_catalog_request", transport)
     with _Scoped(a):
-        assert models._fetch_deepinfra_models() == ["di/model-A"]
+        assert models.deepinfra_model_ids("chat") == ["di/model-A"]
     with _Scoped(b):
-        assert models._fetch_deepinfra_models() == ["di/model-B"]
-
-
-def test_nous_reasoning_caps_follow_each_profiles_portal(homes, monkeypatch):
-    a, b = homes
-    (a / ".env").write_text("NOUS_INFERENCE_BASE_URL=https://portal-a.example/v1\n", encoding="utf-8")
-    (b / ".env").write_text("NOUS_INFERENCE_BASE_URL=https://portal-b.example/v1\n", encoding="utf-8")
-    from hermes_cli import models
-    import hermes_cli.models_reasoning_caps as caps
-
-    for attr, value in (("_nous_reasoning_caps_cache", None), ("_nous_reasoning_caps_failed_at", None),
-                        ("_nous_caps_disk_checked", False), ("_nous_caps_warm_started", False)):
-        monkeypatch.setattr(models, attr, value)
-
-    def transport(req, *, timeout, **kw):
-        effort = "low" if "portal-a" in req.full_url else "high"
-        return _json_resp({"data": [{"id": "nous/m", "supported_parameters": ["reasoning"],
-                                     "reasoning": {"supported_efforts": [effort]}}]})
-
-    monkeypatch.setattr(models, "_urlopen_model_catalog_request", transport)
-    with _Scoped(a):
-        assert caps.nous_model_reasoning_capabilities("nous/m", allow_fetch=True)["supported_efforts"] == ["low"]
-    with _Scoped(b):
-        assert caps.nous_model_reasoning_capabilities("nous/m", allow_fetch=True)["supported_efforts"] == ["high"]
-
-
-def test_swr_refresh_runs_as_the_profile_that_spawned_it(homes):
-    a, b = homes
-    from hermes_cli import models
-
-    seen: dict[str, str] = {}
-    done = threading.Event()
-
-    def refresh():
-        seen["home"] = str(get_hermes_home())
-        done.set()
-        return {"fp": "fp", "at": time.time(), "models": ["m"]}
-
-    with _Scoped(b):
-        models._spawn_swr_refresh("custom:https://gw.example/v1#fp", refresh)
-    assert done.wait(5)
-    assert seen["home"] == str(b)
-    deadline = time.monotonic() + 5
-    while not (b / "provider_models_cache.json").exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert (b / "provider_models_cache.json").exists()
-    assert not (a / "provider_models_cache.json").exists()
-
-
-def _write_manifest(home, model_id: str, mtime: float) -> None:
-    path = home / "cache" / "model_catalog.json"
-    path.write_text(json.dumps({"version": 1, "providers": {"openrouter": {"models": [
-        {"id": model_id, "description": "x", "default": True}]}}}), encoding="utf-8")
-    os.utime(path, (mtime, mtime))
-
-
-def test_model_catalog_in_process_copy_is_bound_to_its_cache_file(homes, monkeypatch):
-    a, b = homes
-    import hermes_cli.model_catalog as mc
-
-    for home in (a, b):
-        (home / "config.yaml").write_text("model_catalog:\n  ttl_minutes: 600\n", encoding="utf-8")
-    same_mtime = time.time() - 5  # identical mtimes: only the path can tell the two files apart
-    _write_manifest(a, "vendor/a-model", same_mtime)
-    _write_manifest(b, "vendor/b-model", same_mtime)
-    mc.reset_cache()
-    with _Scoped(a):
-        assert [m["id"] for m in mc.get_catalog()["providers"]["openrouter"]["models"]] == ["vendor/a-model"]
-    with _Scoped(b):
-        assert [m["id"] for m in mc.get_catalog()["providers"]["openrouter"]["models"]] == ["vendor/b-model"]
-        assert mc.get_default_model_from_cache("openrouter") == "vendor/b-model"
-
-
-def test_openrouter_curated_list_is_per_profile(homes, monkeypatch):
-    a, b = homes
-    from hermes_cli import models
-
-    for home in (a, b):
-        (home / "config.yaml").write_text("model_catalog:\n  ttl_minutes: 600\n", encoding="utf-8")
-    now = time.time()
-    for home, mid in ((a, "vendor/a-model"), (b, "vendor/b-model")):
-        (home / "cache" / "openrouter_curated_catalog.json").write_text(
-            json.dumps({"fetched_at": now, "curated": [[mid, "free"]]}), encoding="utf-8")
-    monkeypatch.setattr(models, "_openrouter_catalog_cache", None)
-    with _Scoped(a):
-        assert [m for m, _ in models.fetch_openrouter_models()] == ["vendor/a-model"]
-    with _Scoped(b):
-        assert [m for m, _ in models.fetch_openrouter_models()] == ["vendor/b-model"]
+        assert models.deepinfra_model_ids("chat") == ["di/model-B"]
 
 
 def test_banner_skills_are_the_routed_profiles(homes):

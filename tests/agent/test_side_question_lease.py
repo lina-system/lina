@@ -267,7 +267,6 @@ def test_post_llm_call_hook_redeems_its_token_end_to_end(monkeypatch):
         patch("model_tools.get_tool_definitions", return_value=[]),
         patch("model_tools.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI", return_value=client),
-        patch("agent.model_metadata.fetch_model_metadata", return_value={}),
     ):
         parent = AIAgent(api_key="k", base_url="https://openrouter.ai/api/v1", model="test/model",
                          quiet_mode=True, skip_context_files=True, skip_memory=True)
@@ -322,7 +321,6 @@ def _observed_turn_with_side_question(monkeypatch, side_reply) -> list[dict]:
         patch("model_tools.get_tool_definitions", return_value=[]),
         patch("model_tools.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI", return_value=client),
-        patch("agent.model_metadata.fetch_model_metadata", return_value={}),
     ):
         parent = AIAgent(api_key="k", base_url="https://openrouter.ai/api/v1", model="test/model",
                          quiet_mode=True, skip_context_files=True, skip_memory=True)

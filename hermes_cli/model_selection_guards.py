@@ -1,22 +1,16 @@
-"""Unified selection-time guard registry for model switching surfaces.
-
-Guard modules (``model_cost_guard``, ``model_data_policy_guard``) keep their public APIs — existing
-tests and mock patch points remain valid; this module only aggregates them.
-"""
+"""Unified selection-time guard registry for model switching surfaces."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, List, Optional
-
-from agent.models_dev import ModelInfo
+from typing import Any, Iterable, List, Optional
 
 
 @dataclass(frozen=True)
 class SelectionWarning:
     """A selection-time warning a surface must confirm before applying."""
 
-    kind: str  # "cost" | "data_policy" | "context_cache" | future guard kinds
+    kind: str  # "context_cache" | future guard kinds
     title: str
     model: str
     provider: str
@@ -25,9 +19,8 @@ class SelectionWarning:
 
 @dataclass(frozen=True)
 class SelectionContext:
-    """Live-session facts a surface threads into the registry. Model-only guards (cost, data-policy)
-    ignore it; guards about the *switch itself* (context-cache) need the size of the conversation at
-    stake and the model it is currently on. Surfaces without a live agent omit it and those guards
+    """Live-session facts a surface threads into the registry. Guards about the *switch itself*
+    (context-cache) need the size of the conversation at stake and the model it is currently on. Surfaces without a live agent omit it and those guards
     stay silent."""
 
     context_tokens: Optional[int] = None
@@ -53,35 +46,6 @@ def selection_context_for_agent(agent: object) -> Optional[SelectionContext]:
     return SelectionContext(context_tokens=tokens, current_model=getattr(agent, "model", "") or None)
 
 
-def _wrap(kind: str, title: str, warning, model_name: str, provider: Optional[str]):
-    """Lift a raw guard payload into a :class:`SelectionWarning` (None passes through). Duck-typed:
-    payloads may carry only ``.message``."""
-    if warning is None:
-        return None
-    return SelectionWarning(
-        kind=kind, title=title, model=getattr(warning, "model", model_name),
-        provider=getattr(warning, "provider", provider or ""), message=warning.message)
-
-
-def _cost_guard(
-    model_name: str, provider: Optional[str], base_url: Optional[str], api_key: Optional[str],
-    model_info: Optional[ModelInfo], ctx: Optional[SelectionContext] = None) -> Optional[SelectionWarning]:
-    from hermes_cli.model_cost_guard import expensive_model_warning
-
-    warning = expensive_model_warning(
-        model_name, provider=provider, base_url=base_url, api_key=api_key, model_info=model_info)
-    return _wrap("cost", "Expensive Model Warning", warning, model_name, provider)
-
-
-def _data_policy_guard(
-    model_name: str, provider: Optional[str], base_url: Optional[str], api_key: Optional[str],
-    model_info: Optional[ModelInfo], ctx: Optional[SelectionContext] = None) -> Optional[SelectionWarning]:
-    from hermes_cli.model_data_policy_guard import data_training_warning
-
-    warning = data_training_warning(model_name, provider=provider, base_url=base_url)
-    return _wrap("data_policy", "Data-Training Tier Warning", warning, model_name, provider)
-
-
 # Context-token threshold above which a mid-session switch asks for confirmation: providers key
 # prompt caches per model, so the first call after a switch re-reads the whole context uncached.
 DEFAULT_CONTEXT_CACHE_SWITCH_THRESHOLD = 100_000
@@ -103,7 +67,7 @@ def _context_cache_threshold() -> int:
 
 def _context_cache_guard(
     model_name: str, provider: Optional[str], base_url: Optional[str], api_key: Optional[str],
-    model_info: Optional[ModelInfo], ctx: Optional[SelectionContext] = None) -> Optional[SelectionWarning]:
+    model_info: Any, ctx: Optional[SelectionContext] = None) -> Optional[SelectionWarning]:
     """Confirm a mid-session switch that abandons a large cached context. Fires only when the surface
     supplied live facts showing the active context at/above the threshold; smaller sessions, sessions
     with no measured size and same-model re-selects (cache stays warm) are silent."""
@@ -133,12 +97,12 @@ def _context_cache_guard(
 
 # Registry, evaluated in order. Add new guard classes here — never at the
 # individual surfaces.
-_GUARDS = (_cost_guard, _data_policy_guard, _context_cache_guard)
+_GUARDS = (_context_cache_guard,)
 
 
 def selection_warnings(
     model_name: str, *, provider: Optional[str] = None, base_url: Optional[str] = None,
-    api_key: Optional[str] = None, model_info: Optional[ModelInfo] = None,
+    api_key: Optional[str] = None, model_info: Any = None,
     include_kinds: Optional[Iterable[str]] = None,
     selection_context: Optional[SelectionContext] = None) -> list[SelectionWarning]:
     """Warnings from every registered guard (empty in the common case). ``include_kinds`` restricts
@@ -163,11 +127,10 @@ def combined_message(warnings: list[SelectionWarning]) -> str:
 
 def combined_selection_warning(
     model_name: str, *, provider: Optional[str] = None, base_url: Optional[str] = None,
-    api_key: Optional[str] = None, model_info: Optional[ModelInfo] = None,
+    api_key: Optional[str] = None, model_info: Any = None,
     selection_context: Optional[SelectionContext] = None,
 ) -> Optional[SelectionWarning]:
-    """Drop-in for ``expensive_model_warning`` call sites: ``None``, the single warning, or a merged
-    ``kind="multiple"`` warning stacking every message."""
+    """``None``, the single warning, or a merged ``kind="multiple"`` warning stacking every message."""
     warnings = selection_warnings(
         model_name, provider=provider, base_url=base_url, api_key=api_key, model_info=model_info,
         selection_context=selection_context)

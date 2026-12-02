@@ -15,10 +15,7 @@ from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
     ProviderDef, custom_provider_aliases, get_label, is_aggregator, normalize_provider, resolve_provider_full)
-from hermes_cli.model_normalize import normalize_model_for_provider
-from agent.models_dev import (
-    ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
-from utils import base_url_host_matches, base_url_hostname, base_url_origin
+from utils import base_url_host_matches, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import list_authenticated_providers
 
@@ -411,16 +408,6 @@ def resolve_startup_model_route(
     if not prefix or not model:
         return None
 
-    if current_provider:
-        try:
-            from hermes_cli.providers import is_routing_aggregator, normalize_provider as _norm_prov
-            if is_routing_aggregator(_norm_prov(current_provider)):
-                from hermes_cli.models import _find_openrouter_slug
-                if _find_openrouter_slug(raw):
-                    return None
-        except Exception:
-            pass
-
     configured = {str(name).strip().lower() for name in (user_providers or {}) if str(name).strip()}
     configured.update(
         f"custom:{entry.get('name', '').strip().lower()}"
@@ -461,8 +448,8 @@ class ModelSwitchResult:
     usage_notice: str = ""
     provider_label: str = ""
     resolved_via_alias: str = ""
-    capabilities: Optional[ModelCapabilities] = None
-    model_info: Optional[ModelInfo] = None
+    capabilities: Any = None
+    model_info: Any = None
     is_global: bool = False
     # The resolved direct alias's own ``base_url`` (and the credential decided for it) replaced the
     # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
@@ -805,14 +792,8 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
 
     vendor, family = identity
 
-    # models.dev catalog merged with static _PROVIDER_MODELS entries it may be missing.
-    catalog = list_provider_models(current_provider)
-    try:
-        from hermes_cli.models import static_catalog
-        seen = {m.lower() for m in catalog}
-        catalog.extend(m for m in static_catalog(current_provider) if m.lower() not in seen)
-    except Exception:
-        pass
+    from hermes_cli.models import provider_model_ids
+    catalog = provider_model_ids(current_provider)
 
     prefix = f"{vendor}/{family}" if is_aggregator(current_provider) else family
     matches = [mid for mid in catalog if mid.lower().startswith(prefix.lower())]
@@ -855,7 +836,7 @@ def _resolve_alias_fallback(
 
 def resolve_display_context_length(
     model: str, provider: str, base_url: str = "", api_key: str = "",
-    model_info: Optional[ModelInfo] = None, custom_providers: list | None = None,
+    model_info: Any = None, custom_providers: list | None = None,
     config_context_length: int | None = None, configured_model: str | None = None,
     configured_provider: str | None = None,
     configured_base_url: str | None = None) -> Optional[int]:
@@ -1050,13 +1031,12 @@ def _aggregator_alias_error(
     """Guard against silent aggregator hops: a vendor alias like bare "openai" resolves to an
     aggregator ("openrouter"); if that aggregator has no credentials, refuse instead of switching
     the user onto an unauthed endpoint (HTTP 401) and point at the real direct provider."""
-    from hermes_cli.models import _AGGREGATOR_PROVIDERS
     from hermes_cli.providers import ALIASES
     explicit_norm = explicit_provider.strip().lower()
     alias_target = ALIASES.get(explicit_norm)
     if not (
         alias_target and alias_target == target_provider and target_provider != explicit_norm
-        and target_provider in _AGGREGATOR_PROVIDERS):
+        and is_aggregator(target_provider)):
         return ""
     authed = get_authenticated_provider_slugs(
         current_provider=current_provider, user_providers=user_providers, custom_providers=custom_providers)
@@ -1285,9 +1265,8 @@ def _names_known_provider(name: str, st: _Switch) -> bool:
 
 
 def _route_configured_provider(st: _Switch) -> Optional[ModelSwitchResult] | bool:
-    """Step d.5: a model declared in user/custom provider config routes there BEFORE
-    detect_provider_for_model() guesses from static catalogs and before a soft-accepting current
-    provider can swallow it as an unknown hidden model. Returns a failure result,
+    """Step d.5: a model declared in user/custom provider config routes there before a
+    soft-accepting current provider can swallow it as an unknown hidden model. Returns a failure result,
     ``True`` when routed, else ``False``."""
     cfg_matches = _configured_provider_matches(st.new_model, st.user_providers, st.custom_providers)
     if not cfg_matches:
@@ -1315,8 +1294,7 @@ def _route_configured_provider(st: _Switch) -> Optional[ModelSwitchResult] | boo
 def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
     """PATH B (no ``--provider``): MoA preset / alias on the current provider (a) -> alias
     fallback (b) or ``vendor:model`` conversion (c) -> aggregator catalog search (d) ->
-    configured-provider match (d.5) -> detect_provider_for_model() as last resort (e)."""
-    from hermes_cli.models import detect_provider_for_model
+    configured-provider match (d.5)."""
     raw_input, current_provider = st.raw_input, st.current_provider
     try:
         from hermes_cli.config import load_config
@@ -1346,7 +1324,8 @@ def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
     # ids that coincidentally match native providers' static catalogs.
     resolved_in_current_catalog = False
     if is_aggregator(st.target_provider) and not st.resolved_alias:
-        catalog = list_provider_models(st.target_provider)
+        from hermes_cli.models import provider_model_ids
+        catalog = provider_model_ids(st.target_provider)
         if catalog:
             matched = _aggregator_catalog_match(st.new_model, catalog)
             if matched is not None:
@@ -1366,13 +1345,6 @@ def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
     config_routed = _route_configured_provider(st)  # d.5 — deliberately NOT gated on ``not is_custom``
     if isinstance(config_routed, ModelSwitchResult):
         return config_routed
-    is_custom = (
-        current_provider in {"custom", "local"} or current_provider.startswith("custom:")
-        or base_url_hostname(st.current_base_url or "") in ("localhost", "127.0.0.1"))
-    if not config_routed and not is_custom:  # e
-        detected = detect_provider_for_model(st.new_model, current_provider)
-        if detected:
-            st.target_provider, st.new_model = detected
     return None
 
 
@@ -1533,7 +1505,6 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     accept config-declared models the remote catalog lacks."""
     from hermes_cli.models_validate import validate_requested_model
     st.new_model = _resolve_named_custom_model_id(st.new_model, st.target_provider, st.custom_providers)
-    st.new_model = normalize_model_for_provider(st.new_model, st.target_provider)
 
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if is_known_non_chat_model(st.new_model):
@@ -1584,12 +1555,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     if opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
 
-    capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
-    model_info = get_model_info(st.target_provider, st.new_model, allow_network=True)
-
     warnings = [w for w in (st.validation.get("message"), _check_hermes_model_warning(st.new_model)) if w]
-    from hermes_cli.model_picker_usage import large_model_notice
-    usage_notice = large_model_notice(st.new_model, st.target_provider, fetch=True) or ""
 
     # Carry the switched provider's request_overrides (custom_providers ``extra_body`` such as
     # chat_template_kwargs) so the gateway applies them like the default-provider path does.
@@ -1604,8 +1570,8 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         success=True, new_model=st.new_model, target_provider=st.target_provider,
         provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
-        usage_notice=usage_notice, provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
-        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
+        provider_label=st.provider_label, resolved_via_alias=st.resolved_alias,
+        is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
 
 
 def switch_model(

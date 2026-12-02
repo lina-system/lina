@@ -301,7 +301,6 @@ def test_once_sends_the_alias_it_resolved_through(monkeypatch, session_model):
             model="shared-model", provider="custom", base_url=f"http://127.0.0.1:{port}/v1", api_key=f"sk-{name}"))
     monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *_a, **_k: {
         "accepted": True, "persist": True, "recognized": True, "message": ""})
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     session = {"provider": "custom", "api_key": "sk-session", "base_url": "http://127.0.0.1:7001/v1"}
     stub.model, stub.provider, stub.requested_provider = session_model, "custom", "custom"
     stub.base_url = stub._explicit_base_url = session["base_url"]
@@ -336,7 +335,6 @@ def test_once_through_an_alias_named_like_the_session_model_still_sends_it(monke
         model="shared-model", provider="custom", base_url="http://127.0.0.1:7003/v1", api_key="sk-alias"))
     monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *_a, **_k: {
         "accepted": True, "persist": True, "recognized": True, "message": ""})
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     session = {"provider": "custom", "api_key": "sk-session", "base_url": "http://127.0.0.1:7001/v1"}
     stub.model, stub.provider, stub.requested_provider = "shared-model", "custom", "custom"
     stub.base_url = stub._explicit_base_url = session["base_url"]

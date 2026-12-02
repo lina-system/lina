@@ -229,10 +229,6 @@ def test_declared_child_chain_activates_on_primary_failure():
             "agent.auxiliary_client.resolve_provider_client",
             return_value=(fallback_client, "deepseek-chat"),
         ),
-        patch(
-            "hermes_cli.model_normalize.normalize_model_for_provider",
-            side_effect=lambda model, _provider: model,
-        ),
     ):
         assert child._try_activate_fallback(FailoverReason.rate_limit) is True
 

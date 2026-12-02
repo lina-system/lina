@@ -95,18 +95,6 @@ class TestTencentTokenhubCredentials:
 # Model normalization
 # =============================================================================
 
-class TestTencentTokenhubNormalization:
-    """Model name normalization — Tencent TokenHub is a direct provider
-    not in _MATCHING_PREFIX_STRIP_PROVIDERS, so names pass through as-is.
-    """
-
-    @pytest.mark.parametrize("empty_input", ["", None, "   "])
-    def test_normalize_empty_and_none(self, empty_input):
-        """None, empty, and whitespace-only inputs return empty string."""
-        from hermes_cli.model_normalize import normalize_model_for_provider
-        result = normalize_model_for_provider(empty_input, "tencent-tokenhub")
-        assert result == "" or result.strip() == ""
-
 # =============================================================================
 # Provider label
 # =============================================================================
