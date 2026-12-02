@@ -155,8 +155,7 @@ async fn a_search_finds_the_rows_a_plain_scan_finds_for_short_terms_compound_wor
         let expected = scanned(&owner, term).await;
         assert!(
             (10..50).contains(&expected.len()),
-            "{term} should match a few dozen rows, not {}",
-            expected.len()
+            "{term} should match a few dozen rows"
         );
         // The scan is not vacuous: it holds a shared row and an own row, and none it must hide.
         for visible in ["*:fruit", own] {
