@@ -1,6 +1,9 @@
 mod support;
 
+use std::process::{Command, Output};
+
 use lina_core::store::{AgentId, Store};
+use tokio_postgres::NoTls;
 
 /// The backend process, and how many of the conversation, the turn and the message the scope sees.
 const READ: &str = "SELECT pg_backend_pid(),
@@ -72,4 +75,58 @@ async fn an_agent_never_sees_another_agents_rows() {
 
     assert_eq!(read(&store, &a, &rows).await, (backend, [1, 1, 1]));
     assert_eq!(read(&store, &b, &rows).await, (backend, [0, 0, 0]));
+}
+
+fn migrate(database: &support::Database) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .arg("migrate")
+        .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
+        .output()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_migration_numbered_below_the_highest_applied_one_is_refused() {
+    let database = support::database("migration_order");
+    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let ledger = async || -> Vec<String> {
+        owner
+            .query(
+                "SELECT version FROM memory.schema_migrations ORDER BY version",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    };
+    let applied = ledger().await;
+
+    let again = migrate(&database);
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(ledger().await, applied);
+
+    // Without its ledger row, the file just below the highest stands for one a pull request numbered below it.
+    let (highest, below) = (&applied[applied.len() - 1], &applied[applied.len() - 2]);
+    let name: String = owner
+        .query_one(
+            "DELETE FROM memory.schema_migrations WHERE version = $1 RETURNING name",
+            &[below],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    let refused = migrate(&database);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        stderr.contains(&name) && stderr.contains(highest.as_str()),
+        "{stderr}"
+    );
+    assert!(!ledger().await.contains(below));
 }
