@@ -36,8 +36,10 @@ text and the list of files.
 
 A runner uploads each file its memo names with `PUT /api/lina/runner/runs/{run}/artifacts/{name}` under its claim, with
 the body's sha256 in `x-lina-sha256` ([`docs/api/runner.yaml`](../api/runner.yaml)). A wrong hash is refused, so a row
-of `work.artifacts` means the file arrived with that hash. The core writes the row and the file in one transaction,
-under `LINA_HOME/artifacts/<run>/<name>`. The app reads a file's bytes with `GET /api/lina/runs/{run}/artifacts/{name}`
+of `work.artifacts` means the file arrived with that hash. The core writes the bytes first, to
+`LINA_HOME/artifacts/<run>/<sha256>` through a temporary file and a rename, then the row under the claim in a
+transaction. Bytes are addressed by their hash, so a write never changes bytes another row points at, and a refused
+claim leaves only a file no row names. The app reads a file's bytes with `GET /api/lina/runs/{run}/artifacts/{name}`
 ([`docs/api/work-client.yaml`](../api/work-client.yaml)).
 
 ## The plain subagent

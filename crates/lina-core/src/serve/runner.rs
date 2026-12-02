@@ -15,9 +15,10 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{App, Refusal};
+use crate::artifacts::{self, KeepError};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
-use crate::{artifacts, judge, subagent};
+use crate::{judge, subagent};
 
 #[derive(Deserialize)]
 struct Join {
@@ -282,6 +283,15 @@ fn hash_mismatch() -> Refusal {
     )
 }
 
+fn stage_failed(error: &std::io::Error) -> Refusal {
+    eprintln!("lina-core: a run's file was not staged: {error}");
+    Refusal::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "stage_failed",
+        "the core could not write the file",
+    )
+}
+
 /// A run's file under its claim. A claim that is missing or malformed holds nothing.
 async fn upload(
     State(app): State<Arc<App>>,
@@ -300,7 +310,9 @@ async fn upload(
         return Err(unauthorized());
     }
     let run = RunId(run);
-    artifacts::path(&app.services.home, run, &name).ok_or_else(invalid_name)?;
+    if !artifacts::valid(&name) {
+        return Err(invalid_name());
+    }
     let sha256 = artifacts::sha256(&body);
     let sent = headers
         .get("x-lina-sha256")
@@ -323,7 +335,10 @@ async fn upload(
         body.into(),
     )
     .await
-    .map_err(Refusal::store)?;
+    .map_err(|error| match error {
+        KeepError::Io(error) => stage_failed(&error),
+        KeepError::Store(error) => Refusal::store(error),
+    })?;
     if !added {
         return Err(stale_claim());
     }

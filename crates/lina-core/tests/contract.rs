@@ -557,10 +557,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         .await
         .unwrap()
         .unwrap();
-    let staged = lina_core::artifacts::path(&home, run, "notes.md").unwrap();
+    let sha256 = lina_core::artifacts::sha256(b"the notes");
+    let staged = lina_core::artifacts::blob(&home, run, &sha256);
     fs::create_dir_all(staged.parent().unwrap()).unwrap();
     fs::write(&staged, b"the notes").unwrap();
-    let sha256 = lina_core::artifacts::sha256(b"the notes");
     store
         .shared(async |transaction| {
             transaction
