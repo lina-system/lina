@@ -249,6 +249,25 @@ pub fn send(frames: &UnboundedSender<Frame>, frame: Frame) {
     let _ = frames.send(frame);
 }
 
+/// A pointing message a tool stored in the turn's conversation: it is whole once its commit is done, so it streams
+/// at once with no delta.
+pub fn pointed(frames: &UnboundedSender<Frame>, message: String, pointer: Pointer, content: &str) {
+    send(
+        frames,
+        Frame::MessageStarted {
+            id: message.clone(),
+            pointer: Some(pointer),
+        },
+    );
+    send(
+        frames,
+        Frame::AssistantCompleted {
+            message_id: message,
+            content: content.to_owned(),
+        },
+    );
+}
+
 /// The detail of a store error goes to stderr only; tokio-postgres keeps the server's message in the source.
 pub fn report(error: &StoreError) {
     let message = iter::successors(error.source(), |&cause| cause.source())

@@ -1,6 +1,6 @@
 //! goal_set: the goal session stops, resumes or ends its goal. The record ends a goal only when every task is done or
-//! dropped and every run has a verdict; the end is a card in the person's chat and a report in the goal's conversation,
-//! in the same commit.
+//! dropped and every run has a verdict; the end writes no message: the goal's item reads done with the session's line,
+//! and the finish report is the session's own, written before.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,8 +8,7 @@ use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Tools};
 use crate::goal::{self, Goal};
-use crate::point::{self, NewReport};
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work;
 
@@ -30,7 +29,7 @@ const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still pl
 struct Arguments {
     state: State,
     why: Option<String>,
-    summary: Option<String>,
+    line: Option<String>,
     #[serde(default)]
     worked: Vec<String>,
     #[serde(default)]
@@ -56,15 +55,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Entry {
             description: "Stop, resume or end the goal. stopped holds it with the reason and cancels its runs on the \
                 way, open resumes a stopped goal, done ends it when every task is done or dropped and every run has a \
-                verdict. The end is reported to the person: give a summary of what stands, and what worked and what \
-                failed in how the goal went."
+                verdict. Before done, write your finish report to the person yourself; done takes your one line on \
+                what now stands, and what worked and what failed in how the goal went."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
                     "why": {"type": "string", "description": "For stopped: why the goal stops"},
-                    "summary": {"type": "string", "description": "For done: what stands now that the goal is done, as the person reads it"},
+                    "line": {"type": "string", "description": "For done: one sentence for the person on what now stands"},
                     "worked": {"type": "array", "items": {"type": "string"}, "description": "For done: what worked in how the goal went, one line each"},
                     "failed": {"type": "array", "items": {"type": "string"}, "description": "For done: what failed or cost a redo, one line each"}
                 },
@@ -89,14 +88,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         State::Stopped if blank(&arguments.why) => {
                             return json!({"error": "stopping the goal needs a why"});
                         }
-                        State::Done if blank(&arguments.summary) => {
-                            return json!({"error": "ending the goal needs a summary"});
+                        State::Done if blank(&arguments.line) => {
+                            return json!({"error": "ending the goal needs a line: one sentence for the person on what now stands"});
                         }
                         _ => {}
                     }
                     store
                         .scoped(&agent, async |transaction| {
-                            set(transaction, &agent, conversation, &arguments).await
+                            set(transaction, conversation, &arguments).await
                         })
                         .await
                         .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
@@ -108,7 +107,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 
 async fn set(
     transaction: &Transaction<'_>,
-    agent: &AgentId,
     conversation: Uuid,
     arguments: &Arguments,
 ) -> Result<Value, StoreError> {
@@ -121,7 +119,7 @@ async fn set(
             (work::goal_stop(transaction, goal.id, why).await?, "stopped")
         }
         State::Open => (work::goal_resume(transaction, goal.id).await?, "open"),
-        State::Done => return done(transaction, agent, &goal, arguments).await,
+        State::Done => return done(transaction, &goal, arguments).await,
     };
     if !changed {
         return Ok(json!({"error": format!("the goal is {}", goal.state)}));
@@ -129,16 +127,12 @@ async fn set(
     Ok(json!({"goal": state}))
 }
 
-/// Ends the goal with its retro, its card in the person's chat and its report; a refusal names what is left.
+/// Ends the goal with its retro and the session's line on it; a refusal names what is left.
 async fn done(
     transaction: &Transaction<'_>,
-    agent: &AgentId,
     goal: &Goal,
     arguments: &Arguments,
 ) -> Result<Value, StoreError> {
-    let Some(chat) = goal::chat(transaction, agent).await? else {
-        return Ok(json!({"error": goal::UNSERVED}));
-    };
     if !work::goal_done(transaction, goal.id, &arguments.worked, &arguments.failed).await? {
         if goal.state != "open" {
             return Ok(json!({"error": format!("the goal is {}", goal.state)}));
@@ -150,33 +144,12 @@ async fn done(
             .map(|row| row.get(2))
             .collect();
         return Ok(json!({"error": format!(
-            "The goal is not done yet: {}. Judge each run that waits for a verdict, and finish or drop each planned \
+            "The goal is not done yet: {}. Verify each run that waits for a verdict, and finish or drop each planned \
              task first.",
             left.join("; ")
         )}));
     }
-    point::card(transaction, chat, goal.id.0).await?;
-    let summary = arguments.summary.as_deref().unwrap_or_default().trim();
-    let title = format!("Goal done: {}", goal.title);
-    let report = NewReport {
-        title: &title,
-        summary: &goal::one_line(summary),
-        body: &body(summary, &arguments.worked, &arguments.failed),
-        line: &title,
-        item: Some(goal.id.0),
-    };
-    point::report_save(transaction, goal.conversation, &report).await?;
+    let line = goal::one_line(arguments.line.as_deref().unwrap_or_default());
+    work::line_set(transaction, goal.id.0, &line).await?;
     Ok(json!({"goal": "done"}))
-}
-
-/// The summary, then what worked and what failed as lists; an empty list is left out.
-fn body(summary: &str, worked: &[String], failed: &[String]) -> String {
-    let mut body = summary.to_owned();
-    for (heading, lines) in [("Worked", worked), ("Failed", failed)] {
-        if !lines.is_empty() {
-            let lines: Vec<String> = lines.iter().map(|line| format!("- {line}")).collect();
-            body += &format!("\n\n## {heading}\n\n{}", lines.join("\n"));
-        }
-    }
-    body
 }

@@ -1,15 +1,13 @@
 //! plan: the goal session's change of its plan. It adds tasks, drops planned ones with the reason, records decided
-//! lines and the session's line on the goal, in one commit. When tasks were added or dropped, the plan as the rows now
-//! hold it is a report in the goal's conversation, written in the same commit.
+//! lines and the session's line on the goal, in one commit. It writes no message: the plan is the goal's items, and
+//! what the session says of it is its own reply.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Tools};
 use crate::goal;
-use crate::point::{self, NewReport};
 use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, NewTask, TaskKind};
@@ -17,13 +15,8 @@ use crate::work::{self, NewTask, TaskKind};
 /// Every result is the added tasks' numbers and titles, or one short refusal.
 const BUDGET: usize = 4_000;
 
-/// The plan after the change, in order, as the work view words each task's state.
-const PLAN: &str = "SELECT t.task_id, t.n, t.title, t.done_when, i.state, t.state_why
-    FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id
-    WHERE t.goal_id = $1
-    ORDER BY t.n";
-
-const DECIDED: &str = "SELECT decided FROM work.goals WHERE goal_id = $1";
+/// The added tasks, in plan order.
+const ADDED: &str = "SELECT n, title FROM work.tasks WHERE task_id = ANY($1) ORDER BY n";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -149,8 +142,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
-/// Applies the change in one commit and, when tasks were added or dropped, writes the plan as a report in the goal's
-/// conversation. Returns the added tasks with their numbers.
+/// Applies the change in one commit. Returns the added tasks with their numbers.
 async fn change(
     transaction: &Transaction<'_>,
     conversation: Uuid,
@@ -179,45 +171,12 @@ async fn change(
     if let Some(line) = &arguments.line {
         work::line_set(transaction, goal.id.0, line).await?;
     }
-    let plan = transaction.query(PLAN, &[&goal.id.0]).await?;
-    let new = |row: &&Row| added.iter().any(|task| task.0 == row.get::<_, Uuid>(0));
-    if !add.is_empty() || !dropped.is_empty() {
-        let decided: Vec<String> = transaction.query_one(DECIDED, &[&goal.id.0]).await?.get(0);
-        // A plan is set when every task it holds is new.
-        let set = plan.len() == added.len();
-        let summary = if set {
-            format!("{} tasks, first: {}", plan.len(), title(&plan[0]))
-        } else {
-            let added: Vec<&str> = plan.iter().filter(new).map(title).collect();
-            let dropped: Vec<&str> = plan
-                .iter()
-                .filter(|row| {
-                    arguments
-                        .drop
-                        .iter()
-                        .any(|removal| removal.task == row.get::<_, i32>(1))
-                })
-                .map(title)
-                .collect();
-            changes(&added, &dropped)
-        };
-        let report = NewReport {
-            title: &format!("Plan: {}", goal.title),
-            summary: &goal::one_line(&summary),
-            body: &body(&plan, &decided),
-            line: if set {
-                "The plan is set."
-            } else {
-                "The plan changed."
-            },
-            item: Some(goal.id.0),
-        };
-        point::report_save(transaction, goal.conversation, &report).await?;
-    }
-    let tasks: Vec<Value> = plan
+    let added: Vec<Uuid> = added.iter().map(|task| task.0).collect();
+    let tasks: Vec<Value> = transaction
+        .query(ADDED, &[&added])
+        .await?
         .iter()
-        .filter(new)
-        .map(|row| json!({"n": row.get::<_, i32>(1), "title": title(row)}))
+        .map(|row| json!({"n": row.get::<_, i32>(0), "title": row.get::<_, &str>(1)}))
         .collect();
     Ok(json!({"tasks": tasks}))
 }
@@ -267,48 +226,4 @@ fn refused(arguments: &Arguments) -> Option<&'static str> {
         .iter()
         .any(|removal| removal.why.trim().is_empty())
         .then_some("every dropped task needs a why")
-}
-
-fn title(row: &Row) -> &str {
-    row.get(2)
-}
-
-/// One line on a change to a plan that already stood: the titles added, then the titles dropped.
-fn changes(added: &[&str], dropped: &[&str]) -> String {
-    match (added.is_empty(), dropped.is_empty()) {
-        (false, true) => format!("Added: {}", added.join(", ")),
-        (true, false) => format!("Dropped: {}", dropped.join(", ")),
-        _ => format!(
-            "Added: {}; dropped: {}",
-            added.join(", "),
-            dropped.join(", ")
-        ),
-    }
-}
-
-/// The whole plan in markdown: each task in order with its state and done condition, a dropped one with its reason,
-/// then what is decided. Titles only, never ids.
-fn body(plan: &[Row], decided: &[String]) -> String {
-    let tasks: Vec<String> = plan
-        .iter()
-        .map(|row| {
-            let (n, done_when, state, why): (i32, &str, &str, &str) =
-                (row.get(1), row.get(3), row.get(4), row.get(5));
-            let title = title(row);
-            if state == "dropped" {
-                format!("{n}. {title}: dropped. Why: {why}")
-            } else {
-                format!(
-                    "{n}. {title}: {}. Done when: {done_when}",
-                    state.replace('_', " ")
-                )
-            }
-        })
-        .collect();
-    let mut body = format!("## Tasks\n\n{}", tasks.join("\n"));
-    if !decided.is_empty() {
-        let decided: Vec<String> = decided.iter().map(|line| format!("- {line}")).collect();
-        body += &format!("\n\n## Decided\n\n{}", decided.join("\n"));
-    }
-    body
 }

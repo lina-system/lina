@@ -15,7 +15,8 @@ const PERSON_WAITS: &str =
         created_at
     FROM work.person_waits";
 
-/// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model.
+/// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model. A
+/// goal counts its tasks done of those not dropped, so a proven task moves the goal's item and writes no message.
 macro_rules! item_select {
     () => {
         "SELECT json_build_object(
@@ -24,7 +25,11 @@ macro_rules! item_select {
             'doer', i.doer, 'on_person', i.on_person, 'goal_id', i.goal_id, 'task_id', i.task_id,
             'conversation_id', i.conversation_id, 'due', i.due,
             i.kind, CASE i.kind
-                WHEN 'goal' THEN (SELECT json_build_object('direction', g.direction, 'decided', g.decided)
+                WHEN 'goal' THEN (SELECT json_build_object('direction', g.direction, 'decided', g.decided,
+                                      'tasks', (SELECT json_build_object(
+                                                    'proven', count(*) FILTER (WHERE t.state = 'done'),
+                                                    'total', count(*) FILTER (WHERE t.state <> 'dropped'))
+                                                FROM work.tasks t WHERE t.goal_id = g.goal_id))
                                   FROM work.goals g WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(

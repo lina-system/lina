@@ -127,6 +127,11 @@ pub(crate) async fn brief(
     Ok(brief)
 }
 
+/// The goal's runs on their way, queued or running, which [`LIMITS`] `live` caps.
+pub(crate) async fn live(transaction: &Transaction<'_>, goal: GoalId) -> Result<i64, StoreError> {
+    Ok(transaction.query_one(LIVE, &[&goal.0]).await?.get(0))
+}
+
 /// One pass: the checking runs are checked (rule 1), then each goal that is open or stopped gets the rules in one
 /// transaction of its owner. Returns the turns it admitted, for the caller to run in their conversations' queues. An
 /// error in one goal is reported and the pass moves on.
@@ -210,7 +215,7 @@ async fn drive(
     if limited(transaction, goal, &row, wakes).await? {
         return Ok(None);
     }
-    let mut live: i64 = transaction.query_one(LIVE, &[&goal.id.0]).await?.get(0);
+    let mut live = live(transaction, goal.id).await?;
     for follow_up in transaction
         .query(
             FOLLOW_UPS,

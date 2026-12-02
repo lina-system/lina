@@ -291,7 +291,7 @@ async fn end(
     if report.limit_until.is_some() {
         return Ok(StatusCode::NO_CONTENT);
     }
-    // So the report does not wait for the tick.
+    // So the judgement does not wait for the tick.
     let store = app.services.store.clone();
     tokio::spawn(async move {
         if let Err(error) = judge::judge(&store, RunId(run)).await {

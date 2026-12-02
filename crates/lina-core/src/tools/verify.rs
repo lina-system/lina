@@ -1,6 +1,6 @@
-//! judge: the goal session's verdict on a run the core could not prove, or a retry of a task with a new brief. An
-//! accepted run makes its task done and puts a card in the person's chat; a retry is one more attempt, started by the
-//! owner, within the task's attempts.
+//! verify: the goal session's verdict on a run the core could not prove, or a retry of a task with a new brief. An
+//! accepted run makes its task done, and the goal's item shows it; a retry is one more attempt, started by the owner,
+//! within the task's attempts and the goal's runs on their way.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Tools};
 use crate::drive::{self, LIMITS, Rejected};
+use crate::events;
 use crate::goal::{self, Goal};
-use crate::point;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, NewRun, RunId, StartedBy, TaskId};
@@ -52,19 +52,19 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.conversation,
     );
     tools.register(
-        "judge",
+        "verify",
         Entry {
-            description: "Judge a task's run that the core could not prove (its memo says blocked, or it left no \
+            description: "Verify a task's run that the core could not prove (its memo says blocked, or it left no \
                 readable RESULT.md), or retry a task. accept makes the task done; reject leaves it planned for you to \
                 plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. \
-                Read the run's memo in the digest before you judge."
+                Read the run's memo in the digest before you verify."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "task": {"type": "integer", "description": "The task's number"},
                     "verdict": {"type": "string", "enum": ["accept", "reject", "retry"], "description": "accept when the run did what the task's done condition asks, reject when it did not, retry to run the task again"},
-                    "note": {"type": "string", "description": "Why: the facts you judged by, kept with the run"},
+                    "note": {"type": "string", "description": "Why: the facts you verified by, kept with the run"},
                     "brief": {"type": "string", "description": "For retry: the new brief, with what the last run missed; left out, the task's own brief"},
                     "line": {"type": "string", "description": "Your one sentence on where the goal stands now"}
                 },
@@ -88,11 +88,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 Box::pin(async move {
                     let arguments = match serde_json::from_value::<Arguments>(args) {
                         Ok(arguments) => arguments,
-                        Err(error) => return json!({"error": format!("judge arguments: {error}")}),
+                        Err(error) => return json!({"error": format!("verify arguments: {error}")}),
                     };
                     store
                         .scoped(&agent, async |transaction| {
-                            judge(transaction, &agent, conversation, &arguments).await
+                            verify(transaction, &agent, conversation, &arguments).await
                         })
                         .await
                         .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
@@ -102,7 +102,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
-async fn judge(
+async fn verify(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
@@ -124,23 +124,15 @@ async fn judge(
         Verdict::Reject => work::Verdict::Rejected,
         Verdict::Retry => return retry(transaction, agent, &goal, task, unjudged, arguments).await,
     };
-    // A card goes to the person's chat with an accepted run, so its conversation is read before any change.
-    let chat = goal::chat(transaction, agent).await?;
-    let Some(chat) = chat else {
-        return Ok(json!({"error": goal::UNSERVED}));
-    };
-    let judged = match unjudged {
+    let verified = match unjudged {
         Some(run) => work::run_verdict(transaction, run, agent, verdict, &arguments.note).await?,
         None => false,
     };
-    if !judged {
+    if !verified {
         return Ok(json!({"error": format!("task {n} has no run that waits for a verdict")}));
     }
-    if verdict == work::Verdict::Accepted {
-        point::card(transaction, chat, task.0).await?;
-    }
     line(transaction, &goal, arguments).await?;
-    Ok(json!({"judged": n}))
+    Ok(json!({"verified": n}))
 }
 
 /// Rejects the run that waits for a verdict, if any, and queues the task's next attempt, started by the owner.
@@ -152,6 +144,8 @@ async fn retry(
     unjudged: Option<RunId>,
     arguments: &Arguments,
 ) -> Result<Value, StoreError> {
+    // The driver queues under this lock too, so the count of runs on their way holds until this commits.
+    transaction.execute(events::LOCK, &[]).await?;
     let n = arguments.task;
     let attempts: i64 = transaction.query_one(ATTEMPTS, &[&task.0]).await?.get(0);
     if attempts >= LIMITS.attempts {
@@ -164,6 +158,13 @@ async fn retry(
         return Ok(
             json!({"error": format!("the goal is {}: resume it with goal_set first", goal.state)}),
         );
+    }
+    let live = drive::live(transaction, goal.id).await?;
+    if live >= LIMITS.live {
+        return Ok(json!({"error": format!(
+            "the goal has {live} runs on their way, the most at once: retry task {n} when one of them has ended; if \
+             its run waits for your verdict, reject it now"
+        )}));
     }
     if let Some(run) = unjudged {
         work::run_verdict(

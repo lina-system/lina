@@ -1,6 +1,6 @@
 //! wait_open: a to-do on the person, kept by this agent and recorded only with its reason and a recommendation. In a
 //! goal's conversation it names the goal, and the task when one is given. Its card goes to the person's chat either
-//! way, in the same commit.
+//! way, in the same commit, and streams with the turn when the turn is in that chat.
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Tools};
 use crate::goal;
-use crate::point;
+use crate::point::{self, Pointer, PointerKind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Kind};
 use crate::work::{self, NewWait};
@@ -31,10 +31,11 @@ struct Arguments {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let (store, agent, conversation) = (
+    let (store, agent, conversation, frames) = (
         needs.services.store.clone(),
         needs.agent.clone(),
         needs.conversation,
+        needs.frames.clone(),
     );
     let mut parameters = json!({
         "type": "object",
@@ -67,7 +68,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             budget: Some(BUDGET),
             ask: Box::new(|_| None),
             body: Box::new(move |args, _, _| {
-                let (store, agent) = (store.clone(), agent.clone());
+                let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
                 Box::pin(async move {
                     let arguments = match serde_json::from_value::<Arguments>(args) {
                         Ok(arguments) => arguments,
@@ -77,12 +78,19 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         Ok(due) => due,
                         Err(refusal) => return json!({"error": refusal}),
                     };
-                    store
+                    let opened = store
                         .scoped(&agent, async |transaction| {
                             open(transaction, &agent, conversation, &arguments, due).await
                         })
-                        .await
-                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                        .await;
+                    let (result, streamed) = match opened {
+                        Ok(opened) => opened,
+                        Err(error) => return json!({"error": turn::stored(error)}),
+                    };
+                    if let Some((card, pointer)) = streamed {
+                        turn::pointed(&frames, card, pointer, "");
+                    }
+                    result
                 })
             }),
         },
@@ -113,21 +121,22 @@ fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
         .transpose()
 }
 
+/// The result, and the card with its pointer when the turn streams it.
 async fn open(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
     arguments: &Arguments,
     due: Option<NaiveDate>,
-) -> Result<Value, StoreError> {
+) -> Result<(Value, Option<(String, Pointer)>), StoreError> {
     let Some(chat) = goal::chat(transaction, agent).await? else {
-        return Ok(json!({"error": goal::UNSERVED}));
+        return Ok((json!({"error": goal::UNSERVED}), None));
     };
     let goal = goal::of_conversation(transaction, conversation).await?;
     let task = match (&goal, arguments.task) {
         (Some(goal), Some(n)) => match goal::task(transaction, goal.id, n).await? {
             Some(task) => Some(task),
-            None => return Ok(json!({"error": format!("the goal has no task {n}")})),
+            None => return Ok((json!({"error": format!("the goal has no task {n}")}), None)),
         },
         _ => None,
     };
@@ -146,6 +155,14 @@ async fn open(
     let wait = work::wait_open(transaction, agent, new)
         .await?
         .expect("a to-do with no once key always opens");
-    point::card(transaction, chat, wait.0).await?;
-    Ok(json!({"todo": wait.0}))
+    let card = point::card(transaction, chat, wait.0).await?;
+    // Only a card in the turn's own conversation is the turn's to stream.
+    let streamed = card.filter(|_| chat == conversation).map(|card| {
+        let pointer = Pointer {
+            kind: PointerKind::Item,
+            id: wait.0.to_string(),
+        };
+        (card, pointer)
+    });
+    Ok((json!({"todo": wait.0}), streamed))
 }
