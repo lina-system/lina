@@ -15,9 +15,14 @@ use std::path::{Path, PathBuf};
 use futures_util::future::{self, BoxFuture};
 use serde_json::{Value, json};
 
-/// The body of a tool: the parsed argument object to the result object. It never fails: a refusal is an object with
-/// an "error" string.
-pub type Body = Box<dyn Fn(Value) -> BoxFuture<'static, Value> + Send + Sync>;
+use crate::ask::Question;
+
+/// The body of a tool: the parsed argument object, and the person's answer when the call asked a Clarify question, to
+/// the result object. It never fails: a refusal is an object with an "error" string.
+pub type Body = Box<dyn Fn(Value, Option<String>) -> BoxFuture<'static, Value> + Send + Sync>;
+
+/// The question a call puts to the person before it runs, from its parsed argument object.
+pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
 
 /// What a call touches. It runs beside the other calls of its reply, unless one of them writes a path it touches or
 /// it writes one they touch.
@@ -36,6 +41,8 @@ pub struct Entry {
     pub sharing: Box<dyn Fn(&Value) -> Sharing + Send + Sync>,
     /// The longest result in characters the model reads whole, or None for a tool that pages itself.
     pub budget: Option<usize>,
+    /// The question a call puts to the person before it runs; None for a call that asks nothing.
+    pub ask: Ask,
     pub body: Body,
 }
 
@@ -96,21 +103,27 @@ impl Tools {
             .unwrap_or_default()
     }
 
-    /// Runs the calls of one reply and returns their results in reply order. Calls that may share run together;
-    /// `progress` hears when the call at an index starts and ends.
+    /// The question a call puts to the person before it runs; None for a call that asks nothing or that the table
+    /// refuses.
+    pub fn question(&self, name: &str, arguments: &Value) -> Option<Question> {
+        (self.check(name, arguments).ok()?.ask)(arguments)
+    }
+
+    /// Runs the calls of one reply, each with the person's answer to its Clarify question, and returns their results
+    /// in reply order. Calls that may share run together; `progress` hears when the call at an index starts and ends.
     pub async fn run(
         &self,
-        calls: &[(&str, &Value)],
+        calls: &[(&str, &Value, Option<String>)],
         progress: impl Fn(usize, Progress),
     ) -> Vec<Value> {
         let checked: Vec<Result<&Entry, Value>> = calls
             .iter()
-            .map(|(name, arguments)| self.check(name, arguments))
+            .map(|(name, arguments, _)| self.check(name, arguments))
             .collect();
         let sharing: Vec<Sharing> = checked
             .iter()
             .zip(calls)
-            .map(|(checked, (_, arguments))| match checked {
+            .map(|(checked, (_, arguments, _))| match checked {
                 Ok(entry) => (entry.sharing)(arguments),
                 Err(_) => Sharing {
                     paths: Vec::new(),
@@ -123,7 +136,7 @@ impl Tools {
         for run in plan(&sharing) {
             let started = run.clone().map(|index| {
                 let call: BoxFuture<'static, Value> = match &checked[index] {
-                    Ok(entry) => (entry.body)(calls[index].1.clone()),
+                    Ok(entry) => (entry.body)(calls[index].1.clone(), calls[index].2.clone()),
                     Err(refusal) => Box::pin(future::ready(refusal.clone())),
                 };
                 async move {
@@ -223,6 +236,7 @@ mod tests {
                 writes,
             }),
             budget,
+            ask: Box::new(|_| None),
             body,
         }
     }
@@ -231,7 +245,7 @@ mod tests {
     async fn calls_on_different_paths_run_together_and_answer_in_order() {
         let barrier = Arc::new(Barrier::new(2));
         let mut tools = Tools::new(None, home());
-        let body: Body = Box::new(move |args| {
+        let body: Body = Box::new(move |args, _| {
             let barrier = barrier.clone();
             Box::pin(async move {
                 barrier.wait().await;
@@ -241,7 +255,7 @@ mod tests {
         tools.register("wait", entry(false, None, body));
         let (a, b) = (json!({"path": "/srv/a"}), json!({"path": "/srv/b"}));
 
-        let calls = [("wait", &a), ("wait", &b)];
+        let calls = [("wait", &a, None), ("wait", &b, None)];
         let results = tokio::time::timeout(Duration::from_secs(5), tools.run(&calls, |_, _| {}))
             .await
             .expect("each call waits for the other, so both were in flight");
@@ -255,7 +269,7 @@ mod tests {
         let mut tools = Tools::new(None, home());
         for (name, writes) in [("write", true), ("read", false)] {
             let log = log.clone();
-            let body: Body = Box::new(move |args| {
+            let body: Body = Box::new(move |args, _| {
                 let log = log.clone();
                 Box::pin(async move {
                     log.lock().unwrap().push(format!("start {name}"));
@@ -269,7 +283,7 @@ mod tests {
         let (dir, file) = (json!({"path": "/srv/a"}), json!({"path": "/srv/a/b.txt"}));
 
         tools
-            .run(&[("write", &dir), ("read", &file)], |_, _| {})
+            .run(&[("write", &dir, None), ("read", &file, None)], |_, _| {})
             .await;
 
         assert_eq!(
@@ -289,7 +303,7 @@ mod tests {
     #[test]
     fn a_result_over_its_budget_is_saved_and_shortened() {
         let mut tools = Tools::new(None, home());
-        let body: Body = Box::new(|args| Box::pin(future::ready(args)));
+        let body: Body = Box::new(|args, _| Box::pin(future::ready(args)));
         tools.register("big", entry(false, Some(1_000), body));
         let text = "é line\n".repeat(300);
 

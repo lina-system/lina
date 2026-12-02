@@ -157,7 +157,7 @@ jobs:
         uses: ./.github/actions/setup-pm
         with:
           packages: ripgrep
-          extras: '["all", "anthropic", "bedrock", "mistral", "modal", "daytona", "parallel-web", "keychain"]'
+          extras: '["all", "mistral", "modal", "daytona", "parallel-web", "keychain"]'
           test-environment: 'true'
           prune-python-cache: true
 
@@ -224,7 +224,7 @@ jobs:
         uses: ./.github/actions/setup-pm
         with:
           packages: ripgrep
-          extras: '["all", "anthropic", "bedrock", "mistral", "modal", "daytona", "parallel-web", "keychain"]'
+          extras: '["all", "mistral", "modal", "daytona", "parallel-web", "keychain"]'
           test-environment: 'true'
           prune-python-cache: true
 
@@ -289,7 +289,7 @@ jobs:
         uses: ./.github/actions/setup-pm
         with:
           packages: ripgrep
-          extras: '["all", "telegram", "anthropic", "mistral", "modal", "daytona", "parallel-web", "keychain"]'
+          extras: '["all", "telegram", "mistral", "modal", "daytona", "parallel-web", "keychain"]'
           test-environment: 'true'
           prune-python-cache: true
 
