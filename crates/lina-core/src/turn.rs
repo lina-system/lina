@@ -129,9 +129,10 @@ const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_
 const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at = now()
     WHERE turn_id = $1 AND state IN ('queued', 'running')";
 
-/// The turn's last message as the history shows it, so never its skills note; the owner's message is always there.
+/// The turn's last message as the history shows it, so never its skills note, a note or a goal turn's digest; a goal
+/// session's wake may have none.
 const LAST: &str = "SELECT uid FROM memory.messages
-    WHERE turn_id = $1 AND (native ? 'skills') IS NOT TRUE
+    WHERE turn_id = $1 AND (native ? 'skills') IS NOT TRUE AND (native ? 'note') IS NOT TRUE
         AND (role = 'user' OR (role = 'assistant' AND content <> ''))
     ORDER BY message_id DESC LIMIT 1";
 
@@ -599,18 +600,22 @@ async fn answer(
         .store
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
-            skills::note(transaction, &services.home, turn).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
+            let kind = match row.get(5) {
+                "goal" => Kind::Goal,
+                _ => Kind::App,
+            };
+            // A goal turn stands alone and is offered no skill tool, so a note on skills would name tools it lacks.
+            if kind == Kind::App {
+                skills::note(transaction, &services.home, turn).await?;
+            }
             Ok(Context {
                 system: row.get(0),
                 model: row.get(1),
                 effort: row.get(2),
                 workdir: row.get::<_, Option<String>>(3).map(PathBuf::from),
                 timezone: row.get(4),
-                kind: match row.get(5) {
-                    "goal" => Kind::Goal,
-                    _ => Kind::App,
-                },
+                kind,
             })
         })
         .await
@@ -905,7 +910,8 @@ async fn fail(store: &Store, turn: &Turn, message: &str) {
 
 /// Ends a stopped turn as interrupted and returns its last message that is stored. Its rows stay, `open` gets
 /// their results (crate::round), and the reply that was streaming is not stored. A turn that already ended
-/// another way keeps its state. A store error leaves the owner's message as the last.
+/// another way keeps its state. A store error, or a turn with no message the history shows, leaves its opening
+/// message as the last.
 async fn interrupt(store: &Store, turn: &Turn, open: &[(Call, &'static str)]) -> String {
     let interrupted = store
         .scoped(&turn.agent, async |transaction| {
@@ -913,11 +919,14 @@ async fn interrupt(store: &Store, turn: &Turn, open: &[(Call, &'static str)]) ->
                 round::interrupted(transaction, turn, open).await?;
                 events::append(transaction, &turn.agent).await?;
             }
-            Ok(transaction.query_one(LAST, &[&turn.id]).await?.get(0))
+            Ok(transaction
+                .query_opt(LAST, &[&turn.id])
+                .await?
+                .map(|row| row.get(0)))
         })
         .await;
     match interrupted {
-        Ok(last) => last,
+        Ok(last) => last.unwrap_or_else(|| turn.message.clone()),
         Err(error) => {
             report(&error);
             turn.message.clone()
