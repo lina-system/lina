@@ -61,16 +61,6 @@ pub const TOOLS: [Tool; 5] = [
     },
 ];
 
-/// The user folders that hermes_platform/resolver/known_dirs.py lists for these tools outside PATH: user_local_bin and
-/// node_tool_dirs, under the home folder.
-const USER_DIRS: [&str; 4] = [".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin"];
-
-/// homebrew_dirs of known_dirs.py.
-#[cfg(target_os = "macos")]
-const SYSTEM_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
-#[cfg(not(target_os = "macos"))]
-const SYSTEM_DIRS: &[&str] = &[];
-
 impl Tool {
     /// The arguments of one run: the brief goes in after its flag, and the continue arguments go last.
     pub fn args(&self, brief: &str, continued: bool) -> Vec<String> {
@@ -93,15 +83,13 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-/// The tools whose binary is on PATH or in a known folder, in table order, each with that binary.
+/// The tools whose binary is on the runner's PATH, in table order, each with that binary. PATH is the only place
+/// looked in, as when the system starts a command: the runner is one binary on a machine with no Python, so it cannot
+/// ask hermes_platform's resolver, and it keeps no folder table of its own beside that one.
 pub fn found() -> Vec<(&'static Tool, PathBuf)> {
-    let mut dirs: Vec<PathBuf> = env::var_os("PATH")
+    let dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|path| env::split_paths(&path).collect())
         .unwrap_or_default();
-    if let Some(home) = env::home_dir() {
-        dirs.extend(USER_DIRS.iter().map(|dir| home.join(dir)));
-    }
-    dirs.extend(SYSTEM_DIRS.iter().map(PathBuf::from));
     TOOLS
         .iter()
         .filter_map(|tool| {

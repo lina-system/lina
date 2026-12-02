@@ -584,3 +584,43 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     let (state, _, _, _, _) = run(&store, stopped.0).await;
     assert_eq!(state, "cancelled");
 }
+
+/// Commits behind a pre-push hook that stalls, then hangs: every push of the branch stalls.
+const STALLED_PUSH: &str = "echo $$ > ../tool.pid
+printf '#!/bin/sh\\ntouch ../pushing\\nsleep 20\\n' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
+echo a > a.txt; git add a.txt; git commit -qm a; sleep 20
+";
+
+#[tokio::test]
+async fn a_push_that_stalls_does_not_hold_back_the_stop() {
+    let (database, store, magpie) = core_and_store("runner_stalled_push").await;
+    let scratch = Scratch::new("stalled");
+    let origin = lina_runner::origin(&scratch.0);
+    let code = TaskKind::Code {
+        repo: origin.to_str().unwrap().to_owned(),
+        base: None,
+    };
+    let (goal, task, run_id) = queued_task(&store, code, STALLED_PUSH).await;
+    let (_, token) = machine(&store, "stalled").await;
+    let core = Core::start_args(&database, &magpie, &[], &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner = lina_runner::Runner::start(
+        &scratch.0.join("machine"),
+        &core,
+        &token,
+        1,
+        &bin,
+        &["--push-every", "1"],
+    );
+    let folder = scratch.0.join(format!("machine/tasks/{}", task.0));
+    let tool = tool_pid(&folder).await;
+    eventually(|| folder.join("pushing").exists().then_some(())).await;
+
+    let stop = async |transaction: &Transaction<'_>| work::goal_stop(transaction, goal, "no").await;
+    assert!(shared(&store, stop).await);
+    let stopping = Instant::now();
+    eventually(|| test_kill_process(tool).is_err().then_some(())).await;
+    assert!(stopping.elapsed() < Duration::from_secs(10));
+    let (state, _, _, _, _) = run(&store, run_id.0).await;
+    assert_eq!(state, "cancelled");
+}

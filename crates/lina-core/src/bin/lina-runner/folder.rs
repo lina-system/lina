@@ -46,11 +46,13 @@ pub fn note(mut log: &File, line: impl Display) {
     let _ = writeln!(log, "lina-runner: {line}");
 }
 
+/// One git command. It dies with the future that waits for it, so a run that is stopped leaves no git behind.
 async fn git(dir: &Path, log: &File, command: &str, args: &[&str]) -> Result<(), SetUp> {
     let status = Command::new("git")
         .arg(command)
         .args(args)
         .current_dir(dir)
+        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?)
@@ -68,6 +70,7 @@ async fn read(dir: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
+        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -113,14 +116,19 @@ impl Folder {
                     branch: format!("lina/{}", given.task),
                 };
                 if !continued {
-                    let made = checkout
-                        .make(&self.root, repo, given.base.as_deref(), &self.log)
-                        .await;
-                    if made.is_err() {
-                        // A later run would continue a half-made clone as it is.
-                        let _ = fs::remove_dir_all(&self.work);
+                    // Made beside work/ and renamed into place, so a clone that failed or was cut off is never the
+                    // work/ a later run continues in.
+                    let partial = self.root.join("work.partial");
+                    match fs::remove_dir_all(&partial) {
+                        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                            return Err(error.into());
+                        }
+                        _ => {}
                     }
-                    made?;
+                    checkout
+                        .make(&partial, repo, given.base.as_deref(), &self.log)
+                        .await?;
+                    fs::rename(&partial, &self.work)?;
                 }
                 Some(checkout)
             }
@@ -138,19 +146,20 @@ impl Folder {
 }
 
 impl Checkout {
-    /// Clones the repository and checks the branch out from origin's copy of it when origin has one, which is how a
-    /// new attempt on another machine starts from what the last one pushed; else from origin's base branch, or from the
-    /// clone's default head with no base.
+    /// Clones the repository into `into` and checks the branch out from origin's copy of it when origin has one,
+    /// which is how a new attempt on another machine starts from what the last one pushed; else from origin's base
+    /// branch, or from the clone's default head with no base.
     async fn make(
         &self,
-        root: &Path,
+        into: &Path,
         repo: &str,
         base: Option<&str>,
         log: &File,
     ) -> Result<(), SetUp> {
-        git(root, log, "clone", &["--", repo, "work"]).await?;
+        fs::create_dir(into)?;
+        git(into, log, "clone", &["--", repo, "."]).await?;
         let pushed = format!("refs/remotes/origin/{}", self.branch);
-        let start = if read(&self.work, &["rev-parse", "--verify", "--quiet", &pushed])
+        let start = if read(into, &["rev-parse", "--verify", "--quiet", &pushed])
             .await
             .is_some()
         {
@@ -158,8 +167,8 @@ impl Checkout {
         } else {
             base.map_or_else(|| "HEAD".to_owned(), |base| format!("origin/{base}"))
         };
-        git(&self.work, log, "checkout", &["-b", &self.branch, &start]).await?;
-        let info = self.work.join(".git/info");
+        git(into, log, "checkout", &["-b", &self.branch, &start]).await?;
+        let info = into.join(".git/info");
         fs::create_dir_all(&info)?;
         OpenOptions::new()
             .create(true)
