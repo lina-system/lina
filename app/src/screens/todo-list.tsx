@@ -1,32 +1,30 @@
 import { useState } from "preact/hooks";
+import { finalItems, type Item } from "../api/client";
 import { chatHolding, localDay } from "../model";
+import { cardOf, type Card } from "../model/card";
 import type { FinishedRow, GoalLine, TodoGroup, TodoRow } from "../model/items";
-import { back, navigate, parse, type TodoPanel } from "../router";
+import { back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../time";
+import { useActions } from "../ui/actions";
+import { CardMark, openDetail } from "../ui/card";
 import { QuickAddForm } from "../ui/quick-add";
-import { AgentMark, agentName, Dial, Empty, ErrorLine, useApp } from "../ui/parts";
+import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
 import { ROUND9_WORD, SEP, STATE_WORD, W } from "../words";
 import { CardScreen, GoalScreen } from "./details";
 import { DueDate, MoreRow } from "./lists";
 import { AgentTalk, TalkHead } from "./talk";
 
-/**
- * Opens the panel beside the to-do list (lina-app#295). Opened over the list alone it is a step of its own, so back
- * closes it (on a phone, where it is the whole screen); a panel already open gives way to the next in place.
- */
-function openPanel(panel: TodoPanel): void {
-  const shown = parse(window.location.hash);
-  navigate({ name: "todos", panel }, { replace: shown.name === "todos" && shown.panel !== undefined });
-}
-
 /** An agent's chat in the panel, at the card of `card` when one is named, else at its newest line. */
 export function openChat(agent: string, card?: string): void {
-  openPanel(card ? { kind: "chat", agent, card } : { kind: "chat", agent });
+  openTodoPanel(card ? { kind: "chat", agent, card } : { kind: "chat", agent });
 }
 
-/** A goal's detail in the panel: the one way the list opens one. */
-export function openDetail(id: string): void {
-  openPanel({ kind: "detail", id });
+/** Each row's card (lina-app#293): its mark and status are the ones the same item's card in the chat draws. */
+function useCards(): (item: Item) => Card {
+  const { model, store } = useApp();
+  const actions = useActions();
+  const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? [])];
+  return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
 
 /** Closes the panel: back to the list it was opened over, else the list alone in its place. */
@@ -47,6 +45,7 @@ const GROUP_WORD: Readonly<Record<TodoGroup["id"], string>> = { today: W.dueToda
 export function TodoListScreen() {
   const { model, store } = useApp();
   const [opened, setOpened] = useState<string | null>(null);
+  const cardFor = useCards();
   const { groups, agents, finished } = model.todoList;
   if (store.version === 0 || store.unread()) return <Empty />;
   return (
@@ -63,7 +62,7 @@ export function TodoListScreen() {
           </h2>
           <ul class="rows" aria-label={GROUP_WORD[group.id]}>
             {group.rows.map((row) => (
-              <TodoRowView key={row.id} row={row} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} />
+              <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} />
             ))}
           </ul>
         </section>
@@ -78,37 +77,39 @@ export function TodoListScreen() {
           </h2>
           <ul class="rows" aria-label={agent.name}>
             {goals.map((goal) => (
-              <GoalRowView key={goal.id} goal={goal} />
+              <GoalRowView key={goal.id} goal={goal} card={cardFor(goal.item)} />
             ))}
           </ul>
         </section>
       ))}
-      <FinishedFold />
+      <FinishedFold cardFor={cardFor} />
       {groups.length || agents.length || finished.rows.length ? null : <Empty />}
     </div>
   );
 }
 
 /**
- * A to-do's row: its circle (a question's dashed), its title, then its due day (marked today), its goal and its keeper's
- * face. A question opens its keeper's chat at its card, where it is answered; any other opens in place, with its note,
- * who keeps it and the way to that chat.
+ * A to-do's row: its card's mark (lina-app#293: a question's dashed circle, else the checkbox it is ticked with), its
+ * title, then its due day (marked today), its goal and its keeper's face. A question opens its keeper's chat at its
+ * card, where it is answered; any other opens in place, with its note, who keeps it and the way to that chat.
  */
-function TodoRowView({ row, open, onToggle }: { row: TodoRow; open: boolean; onToggle: () => void }) {
+function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; open: boolean; onToggle: () => void }) {
   const { model } = useApp();
   const name = agentName(model, row.keeper);
   const question = row.kind === "question";
   return (
     <li class="row todo-row" data-testid="todo-row" data-id={row.id}>
-      <button type="button" class="row-button" aria-expanded={question ? undefined : open} onClick={question ? () => openChat(row.keeper, row.id) : onToggle}>
-        <span class={question ? "check todo-mark is-question" : "check todo-mark"} aria-hidden="true" />
-        <span class="lines">
-          <span class="title wrap-line">{row.title}</span>
-        </span>
-        {row.due ? <DueDate day={row.due} /> : null}
-        {row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}
-        <AgentMark id={row.keeper} />
-      </button>
+      <div class="todo-line">
+        <CardMark card={card} />
+        <button type="button" class="row-button" aria-expanded={question ? undefined : open} onClick={question ? () => openChat(row.keeper, row.id) : onToggle}>
+          <span class="lines">
+            <span class="title wrap-line">{row.title}</span>
+          </span>
+          {row.due ? <DueDate day={row.due} /> : null}
+          {row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}
+          <AgentMark id={row.keeper} />
+        </button>
+      </div>
       {open && !question ? (
         <div class="decision-panel" data-testid="todo-open">
           {row.note ? <p class="box-text">{row.note}</p> : null}
@@ -124,17 +125,19 @@ function TodoRowView({ row, open, onToggle }: { row: TodoRow; open: boolean; onT
   );
 }
 
-/** An agent's goal: its ring (empty before its plan), its title and its status; it opens the goal's detail in the panel. */
-function GoalRowView({ goal }: { goal: GoalLine }) {
+/** An agent's goal: its card's ring (empty before its plan), its title and its status; it opens the goal's detail. */
+function GoalRowView({ goal, card }: { goal: GoalLine; card: Card }) {
   return (
-    <li class="row" data-testid="goal-row" data-id={goal.id}>
-      <button type="button" class="row-button" onClick={() => openDetail(goal.id)}>
-        <Dial done={goal.done} totalCount={goal.total} />
-        <span class="lines">
-          <span class="title wrap-line">{goal.title}</span>
-        </span>
-        <span class="sub one-line goal-status">{goal.status}</span>
-      </button>
+    <li class="row todo-row" data-testid="goal-row" data-id={goal.id}>
+      <div class="todo-line">
+        <CardMark card={card} />
+        <button type="button" class="row-button" onClick={() => openDetail(goal.item)}>
+          <span class="lines">
+            <span class="title wrap-line">{goal.title}</span>
+          </span>
+          <span class="sub one-line goal-status">{card.status}</span>
+        </button>
+      </div>
     </li>
   );
 }
@@ -143,7 +146,7 @@ function GoalRowView({ goal }: { goal: GoalLine }) {
  * The finished rows, folded under 완료 and their count. A full page may not be the last: the count says `n+` and the
  * fold's last row reads a page more (Store.readMoreFinal).
  */
-function FinishedFold() {
+function FinishedFold({ cardFor }: { cardFor: (item: Item) => Card }) {
   const { model, store } = useApp();
   const { rows, more } = model.todoList.finished;
   const [open, setOpen] = useState(false);
@@ -167,7 +170,7 @@ function FinishedFold() {
       {open ? (
         <ul class="rows" aria-label={W.done}>
           {rows.map((row) => (
-            <FinishedRowView key={row.id} row={row} />
+            <FinishedRowView key={row.id} row={row} card={cardFor(row.item)} />
           ))}
           {more ? <MoreRow title={W.done} hidden={0} line={W.readMore} loading={reading} onOpen={() => void readMore()} /> : null}
         </ul>
@@ -177,18 +180,20 @@ function FinishedFold() {
   );
 }
 
-/** A finished row: done (checked) or dropped, the day it closed and whose it was; it opens its detail in the panel. */
-function FinishedRowView({ row }: { row: FinishedRow }) {
+/** A finished row: its card's mark, done or dropped, the day it closed and whose it was; it opens its detail. */
+function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
   return (
-    <li class={row.done ? "row is-checked" : "row"} data-testid="finished-row" data-id={row.id}>
-      <button type="button" class="row-button" onClick={() => openDetail(row.id)}>
-        <span class={row.done ? "check todo-mark is-done" : "check todo-mark"} aria-hidden="true" />
-        <span class="lines">
-          <span class="title wrap-line">{row.title}</span>
-        </span>
-        <span class="sub">{[row.done ? "" : STATE_WORD.stopped, dayLabel(localDay(row.at))].filter(Boolean).join(SEP)}</span>
-        <AgentMark id={row.keeper} />
-      </button>
+    <li class="row todo-row" data-testid="finished-row" data-id={row.id}>
+      <div class="todo-line">
+        <CardMark card={card} />
+        <button type="button" class="row-button" onClick={() => openDetail(row.item)}>
+          <span class="lines">
+            <span class="title wrap-line">{row.title}</span>
+          </span>
+          <span class="sub">{[row.done ? "" : STATE_WORD.stopped, dayLabel(localDay(row.at))].filter(Boolean).join(SEP)}</span>
+          <AgentMark id={row.keeper} />
+        </button>
+      </div>
     </li>
   );
 }

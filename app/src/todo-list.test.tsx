@@ -5,6 +5,7 @@ import { routesFor } from "./data/live";
 import { nowSeconds } from "./data/source";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
+import { REPORT_IDS } from "./fixtures/reports";
 import { buildModel } from "./model";
 import { STATE_WORD } from "./words";
 
@@ -83,5 +84,5 @@ test("a finished task opened in the to-do list's panel shows the report that bel
   await waitFor(() => expect(within(panel).getByTestId("screen-card")).not.toBeNull());
   expect(within(panel).getAllByTestId("state")[0].textContent).toBe(STATE_WORD.done);
   const box = await waitFor(() => within(panel).getByTestId("card-reports"));
-  await waitFor(() => expect(within(box).getByTestId("report-card").textContent).toContain("가상 릴리스 변경 정리 · 중간 보고"));
+  await waitFor(() => expect(within(box).getByTestId("report-card").getAttribute("data-report")).toBe(REPORT_IDS.long));
 });

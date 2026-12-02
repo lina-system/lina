@@ -1,5 +1,4 @@
 import type { AgentCard, DevicesView, DueGroups, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemRow, ItemSummary, Machine, MachinesView, MineRow, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
-import { STATE_WORD } from "../words";
 import { openTodos } from "./todos";
 
 /**
@@ -31,11 +30,13 @@ export interface RecordView {
 
 /**
  * One row of the person's to-dos in the to-do list (lina-app#295): an open to-do, or a question when it offers options.
- * `keeper` is the agent that keeps it, whose chat holds its card; `note` what it says beyond its title.
+ * `keeper` is the agent that keeps it, whose chat holds its card; `note` what it says beyond its title; `item` the row
+ * its card (lina-app#293) is drawn from.
  */
 export interface TodoRow {
   readonly kind: "todo" | "question";
   readonly id: string;
+  readonly item: TodoItem;
   readonly title: string;
   readonly keeper: string;
   readonly due: string | null;
@@ -50,26 +51,21 @@ export interface TodoGroup {
   readonly rows: readonly TodoRow[];
 }
 
-/**
- * An agent's open goal (lina-app#295): its ring is its tasks done of all, empty before its plan (`planned` false, no
- * task yet); `status` is the agent's line on it, else its state word.
- */
+/** An agent's open goal (lina-app#295); its card (lina-app#293), drawn from `item`, gives its ring and its status. */
 export interface GoalLine {
   readonly id: string;
   readonly title: string;
   readonly agent: string;
-  readonly planned: boolean;
-  readonly done: number;
-  readonly total: number;
-  readonly status: string;
+  readonly item: GoalItem;
 }
 
 /** Each agent with an open goal and those goals, in the core's agent order. */
 export type AgentGoals = readonly { readonly agent: { readonly id: string; readonly name: string }; readonly goals: readonly GoalLine[] }[];
 
-/** A row of the final read: done, or dropped without being done; `at` is when it closed. */
+/** A row of the final read: done, or dropped without being done; `at` is when it closed; its card is drawn from `item`. */
 export interface FinishedRow {
   readonly id: string;
+  readonly item: Item;
   readonly title: string;
   readonly keeper: string;
   readonly done: boolean;
@@ -224,16 +220,13 @@ export function recordView(rows: readonly Item[], agents: readonly AgentCard[], 
     agentGoals: agents
       .map((agent) => ({
         agent: { id: agent.id, name: agent.name },
-        goals: goals.filter((goal) => open(goal) && goal.agent === agent.id).map((goal): GoalLine => {
-          const own = tasks.filter((task) => task.goal_id === goal.id);
-          return { id: goal.id, title: goal.title, agent: goal.agent, planned: own.length > 0, done: own.filter((task) => task.state === "done").length, total: own.length, status: goal.line || STATE_WORD[workState(goal.state)] };
-        }),
+        goals: goals.filter((goal) => open(goal) && goal.agent === agent.id).map((goal): GoalLine => ({ id: goal.id, title: goal.title, agent: goal.agent, item: goal })),
       }))
       .filter((each) => each.goals.length > 0),
     finished: every
       .filter((item) => !open(item))
       .sort((a, b) => b.since - a.since)
-      .map((item) => ({ id: item.id, title: item.title, keeper: item.kind === "todo" ? item.agent : agentOf(item), done: item.state === "done", at: item.since })),
+      .map((item) => ({ id: item.id, item, title: item.title, keeper: item.kind === "todo" ? item.agent : agentOf(item), done: item.state === "done", at: item.since })),
     items: {
       agents: agents.map((agent) => ({ id: agent.id, name: agent.name })),
       at,
@@ -304,7 +297,7 @@ export function todoList(view: RecordView | undefined, today: string, more: bool
     const kind = todo.todo.options.length > 0 ? "question" : "todo";
     const group: TodoGroup["id"] = todo.due ? (todo.due <= today ? "today" : todo.due <= weekEnd ? "week" : "later") : todo.goal_id || todo.task_id || kind === "question" ? "today" : "later";
     const goal = todo.goal_id ? { id: todo.goal_id, title: titles.get(todo.goal_id) ?? "" } : null;
-    const row: TodoRow = { kind, id: todo.id, title: todo.title, keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal: goal?.title ? goal : null, note: todo.todo.reason || todo.line || todo.detail[0] || null };
+    const row: TodoRow = { kind, id: todo.id, item: todo, title: todo.title, keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal: goal?.title ? goal : null, note: todo.todo.reason || todo.line || todo.detail[0] || null };
     return { group, row };
   });
   const groups = (["today", "week", "later"] as const).map((id) => ({ id, rows: rows.filter((each) => each.group === id).map((each) => each.row) })).filter((group) => group.rows.length > 0);

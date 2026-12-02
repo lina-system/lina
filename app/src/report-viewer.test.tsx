@@ -128,13 +128,13 @@ test("a report has its own address, opens in the detail frame and reads one vers
   expect(routePath("reports", "k-101")).toBe("/api/lina/reports?item=k-101");
 });
 
-test("the chat shows one card per report with its title and agent, no body; the card opens the inspector beside the usable chat, a second replaces it, close returns", async () => {
+test("the chat shows one card per report with its conclusion and agent, no time, no body; the card opens the inspector beside the usable chat, a second replaces it, close returns", async () => {
   const { view } = await open("#/talk/ag-1", true);
   const talk = within(view.getByTestId("agent-talk"));
   await waitFor(() => expect(talk.getAllByTestId("report-card")).toHaveLength(2));
   const [long, legacy] = talk.getAllByTestId("report-card");
-  await waitFor(() => expect(long.textContent).toContain("가상 릴리스 변경 정리 · 중간 보고"));
-  expect(long.querySelector(".report-card-meta")?.textContent).toMatch(/· 업데이트 12분 전$/);
+  await waitFor(() => expect(long.querySelector(".item-card-title")?.textContent).toBe("차트, 흐름도, 확인 기록까지"));
+  expect(long.querySelector(".item-card-status")?.textContent).not.toContain("업데이트");
   expect(view.getByTestId("agent-talk").textContent).not.toContain("묶음별 변경");
   expect(view.getByTestId("agent-talk").textContent).not.toContain("[[report:");
   const depth = stack().length;
@@ -187,7 +187,7 @@ test("an agent's edit updates the open report in place with a small mark, and it
 test("a work card's detail shows the same card for the report that belongs to it", async () => {
   const { view } = await open("#/cards/k-101", true);
   const box = await waitFor(() => view.getByTestId("card-reports"));
-  await waitFor(() => expect(within(box).getByTestId("report-card").textContent).toContain("가상 릴리스 변경 정리 · 중간 보고"));
+  await waitFor(() => expect(within(box).getByTestId("report-card").textContent).toContain("차트, 흐름도, 확인 기록까지"));
 });
 
 test("on a phone the card opens a sheet at half height over the chat; its close returns to the chat", async () => {

@@ -247,6 +247,15 @@ export function navigate(to: Route | string, options: { replace?: boolean; direc
   for (const listener of listeners) listener(direction);
 }
 
+/**
+ * Opens the panel beside the to-do list (lina-app#295). Opened over the list alone it is a step of its own, so back
+ * closes it (on a phone, where it is the whole screen); a panel already open gives way to the next in place.
+ */
+export function openTodoPanel(panel: TodoPanel): void {
+  const shown = parse(currentHash());
+  navigate({ name: "todos", panel }, { replace: shown.name === "todos" && shown.panel !== undefined });
+}
+
 /** Set by our own back (the control or the edge swipe) until its popstate arrives; a browser back is not ours. */
 let ownBack = false;
 
