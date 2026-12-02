@@ -150,3 +150,19 @@ describe("the status head (lina-app#200, #206)", () => {
   });
 });
 
+
+describe("a runner's sign-in on the core's machines (lina-app#284)", () => {
+  test("a runner whose last sign-in did not end signed_in offers 로그인, and it signs that runner in", async () => {
+    const source = fresh();
+    const signIn = vi.spyOn(source, "signInDevice");
+    const view = await open(source);
+    await waitFor(() => expect(view.getAllByTestId("runner-cell").length).toBeGreaterThan(0));
+    const offered = view.getAllByTestId("runner-cell").filter((cell) => cell.querySelector("button"));
+    expect(offered.map((cell) => cell.querySelector("button")?.textContent)).toEqual(["로그인"]);
+    const group = offered[0].closest("[role=group]")?.getAttribute("aria-label") ?? "";
+    offered[0].querySelector("button")?.click();
+    await waitFor(() => expect(signIn).toHaveBeenCalledTimes(1));
+    expect(group.startsWith(`${signIn.mock.calls[0][0]} `)).toBe(true);
+    expect(signIn.mock.calls[0][1]).toBe("탐색");
+  });
+});

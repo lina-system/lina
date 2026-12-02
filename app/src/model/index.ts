@@ -15,6 +15,7 @@ import type {
   WorkState,
 } from "../api/client";
 import { BANNED_WORDS, CRUMB, KIND_TITLE, NOW_WORD, SEP, SOURCE_WORD, STATE_WORD, STOP_WAIT, STOP_WORD, W, reasonWord, stateLabel } from "../words";
+import { WORK_ONLY } from "../mode";
 import { href } from "../router";
 import { clockAt } from "../time";
 import { checksView, type ChecksView } from "./checks";
@@ -756,16 +757,18 @@ export function buildModel(input: ModelInput, now: number): Model {
   const hidden = input.pending?.hidden ?? new Set<string>();
   const decideRows: InboxRow[] = [
     ...(workInbox?.questions ?? []).map((question): InboxRow => {
+      // A work-only install has no card page: the question opens as the wait it is, an item, and is answered there.
+      const target: DecisionTarget = WORK_ONLY ? { kind: "item", id: question.cardId } : { kind: "card", id: question.cardId };
       return {
         type: "decide",
-        key: `question:${question.cardId}:${question.commentId}`,
-        href: href({ name: "card", id: question.cardId }),
+        key: WORK_ONLY ? `decide:${question.cardId}` : `question:${question.cardId}:${question.commentId}`,
+        href: href({ name: target.kind, id: question.cardId }),
         agent: question.agent,
         context: questionContext(question.cardId),
         text: question.body,
         ask: true,
         at: question.askedAt,
-        target: { kind: "card", id: question.cardId },
+        target,
       };
     }),
   ]

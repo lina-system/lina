@@ -2,7 +2,7 @@
  * The work-only build (`VITE_LINA_MODE=work`): no talk, status or agent-ops in the UI or in the reads.
  * Isolated from the default-build tests by mocking `./mode`.
  */
-import { cleanup, render, waitFor } from "@testing-library/preact";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("./mode", () => ({
@@ -189,5 +189,22 @@ describe("work-only mode", () => {
     expect(store.get("items")).toBeDefined();
     expect(store.get("agents")).toBeDefined();
     expect(store.get("devices")).toBeUndefined();
+  });
+
+  test("a goal's question opens as its item and is answered there, its row leaving the inbox, with no card page in the work install", async () => {
+    const { view } = await open("#/inbox");
+    const link = () => view.queryAllByRole("link").find((each) => each.getAttribute("href") === href({ name: "item", id: "k-102-ask" }));
+    expect(link()).toBeTruthy();
+    expect(view.getAllByRole("link").some((each) => each.getAttribute("href")?.startsWith("#/cards/"))).toBe(false);
+    fireEvent.click(link()!);
+    await waitFor(() => expect(window.location.hash).toBe("#/items/k-102-ask"));
+    const box = await waitFor(() => view.getByTestId("decision-answer"));
+    const choice = box.querySelector<HTMLButtonElement>("button.choice");
+    if (choice) fireEvent.click(choice);
+    else {
+      fireEvent.input(box.querySelector("textarea, input")!, { target: { value: "앞 여섯 자리까지" } });
+      fireEvent.submit(box.querySelector("form")!);
+    }
+    await waitFor(() => expect(link()).toBeUndefined());
   });
 });

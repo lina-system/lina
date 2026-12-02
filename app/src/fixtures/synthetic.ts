@@ -262,13 +262,14 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
 
   // Work machines the record holds: one needs nothing, one is busy, one has not reported for hours, then the file machine.
   const filesName = MACHINE_NAMES.find((name) => !machines.includes(name)) ?? MACHINE_NAMES[0];
-  const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, runners: string[]) => ({ name, keeper, joined: seenAt !== null, seenAt, cap, running, runners: runners.map((runner) => ({ name: runner, signIn: null, signingIn: false })) });
+  // Every runner signed in, but the one named in `needs`, whose last sign-in ended needing the person.
+  const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, runners: string[], needs: string | null = null) => ({ name, keeper, joined: seenAt !== null, seenAt, cap, running, runners: runners.map((runner) => ({ name: runner, signIn: runner === needs ? "needs_person" : "signed_in", signingIn: false })) });
   const devices: Scene["devices"] = {
     version: 1,
     at: now,
     machines: [
       machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
-      machineRow(machines[1], agentId(1), now - 25, 4, 1, ["글결", "탐색"]),
+      machineRow(machines[1], agentId(1), now - 25, 4, 1, ["글결", "탐색"], "탐색"),
       machineRow(machines[2], agentId(1), now - 3 * HOUR, 2, 0, ["글결", "탐색"]),
       machineRow(filesName, agentId(2), now - 15, 2, 0, ["보관"]),
     ],

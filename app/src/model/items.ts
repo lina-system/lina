@@ -206,8 +206,8 @@ export function dueGroups(rows: readonly ItemRow[], today: string): DueGroups {
 
 /**
  * The core's machines (`GET /devices`) as the status screen's rows. The record holds a machine's runners and how their
- * sign-ins stand, its room and last report: its readings and proxy are not in the contract, so those stay empty. Of the
- * words a sign-in ends with, a cell reads only signed_in.
+ * sign-ins stand, its room and last report: its readings and proxy are not in the contract, so those stay empty. A runner
+ * whose newest sign-in did not end signed_in (none yet, failed, needs_person) needs one: its cell offers it.
  */
 export function devicesView(view: MachinesView): DevicesView {
   return {
@@ -229,7 +229,10 @@ export function devicesView(view: MachinesView): DevicesView {
         proxy: null,
         reachable: machine.seenAt !== null,
         role: "work",
-        runners: machine.runners.map(({ name, signIn, signingIn }) => ({ fleet: null, installed: null, name, ready: null, signIn: signIn === "signed_in" ? signIn : null, signingIn, type: null, why: null })),
+        runners: machine.runners.map(({ name, signIn, signingIn }) => {
+          const signedIn = signIn === "signed_in";
+          return { fleet: null, installed: null, name, ready: null, signIn: signedIn ? signIn : null, signingIn, type: null, why: signedIn ? null : "sign_in" };
+        }),
         running: machine.running,
         state: ok ? "ok" : "warn",
         temp: null,
