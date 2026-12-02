@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use futures_util::StreamExt as _;
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{self, GoalId, NewTask, NewWait, Reading, TaskId, TaskKind, WaitId};
 use magpie::{Magpie, Reply};
@@ -33,6 +34,12 @@ use reqwest::{Method, RequestBuilder};
 use serde_json::{Map, Value, json};
 use server::{Core, KEY, TOKEN};
 use support::Database;
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use uuid::Uuid;
 
 const FILES: [(&str, &str); 6] = [
@@ -51,18 +58,14 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: [(&str, &str, u32); 11] = [
-    ("approval", "GET /approvals", 1093),
-    ("approval", "POST /approvals/{request_id}", 1093),
+const NOT_YET: &[(&str, &str, u32)] = &[
     ("board", "POST /devices/{name}/restart", 1107),
     ("board", "POST /devices/{name}/sign-in", 1107),
-    ("board", "POST /work/items", 1367),
     ("push", "POST /push/subscriptions", 1107),
     ("push", "POST /push/subscriptions/remove", 1107),
     ("settings", "PATCH /work/settings", 1107),
     ("settings", "POST /work/settings/rollback", 1107),
     ("talk", "POST /work/items/{item_id}/talk", 1080),
-    ("work", "POST /work/inbox/{id}/answer", 1367),
 ];
 
 /// A uuid no row has.
@@ -288,6 +291,32 @@ async fn talk(core: &Core, agent: &str, message: &str) {
     answer.conforms("talk", "POST /agents/{agent}/talk");
 }
 
+/// Posts a message whose turn asks the person, and returns the data of the frame that asks. The turn waits on: a
+/// client that left does not stop it.
+async fn asked(core: &Core, agent: &str, event: &str) -> Value {
+    let mut response = client()
+        .post(url(core, &format!("/agents/{agent}/talk")))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Ask me."}))
+        .send()
+        .await
+        .unwrap();
+    let mut body = String::new();
+    loop {
+        // Only the frames that arrived whole.
+        let whole = body.rsplit_once("\n\n").map_or("", |(whole, _)| whole);
+        if let Some(frame) = frames(whole)
+            .into_iter()
+            .find(|frame| frame["event"] == event)
+        {
+            return frame["data"].clone();
+        }
+        let chunk = response.chunk().await.unwrap();
+        let chunk = chunk.unwrap_or_else(|| panic!("the turn of {agent} ended with no {event}"));
+        body.push_str(&String::from_utf8_lossy(&chunk));
+    }
+}
+
 /// alpha and beta, each with a name and a specialty.
 fn agents(database: &Database) {
     for (id, name, specialty) in [
@@ -363,15 +392,31 @@ async fn plan(store: &Store, goal: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
 
 /// An open wait on the person, kept by `keeper`.
 async fn wait(store: &Store, keeper: &str, goal: Option<GoalId>, what: &str) -> WaitId {
+    ask(store, keeper, goal, what, "", &[], "").await
+}
+
+/// An open wait that offers `options` and recommends one of them, or none when `recommend` is empty.
+async fn ask(
+    store: &Store,
+    keeper: &str,
+    goal: Option<GoalId>,
+    what: &str,
+    why: &str,
+    options: &[&str],
+    recommend: &str,
+) -> WaitId {
+    let options: Vec<String> = options.iter().map(|option| (*option).to_owned()).collect();
     let new = NewWait {
         goal,
         task: None,
         what,
-        why: "",
-        recommend: "",
+        why,
+        recommend,
         material: "",
         awaited: None,
         once_key: None,
+        options: &options,
+        due: None,
     };
     store
         .shared(async |transaction| work::wait_open(transaction, &AgentId::new(keeper), new).await)
@@ -464,7 +509,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let store = store(&database).await;
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     plan(&store, goal, &[task("Book the train", None)]).await;
-    wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    let asked = wait(&store, "alpha", Some(goal), "Which day suits you?").await;
     store::report(
         &store,
         "alpha",
@@ -486,16 +531,6 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         })
         .await
         .unwrap();
-    // The talk row consumes the stream; each magpie read after it takes the next reply, the model check two.
-    let magpie = Magpie::start(vec![
-        Reply::Stream(vec!["Hello.".into()], None),
-        magpie_reads::quotas(),
-        magpie_reads::usage(),
-        magpie_reads::models(),
-        magpie_reads::models(),
-        magpie_reads::quotas(),
-    ]);
-
     // The core's whole output goes to files, so the end of the test can search it.
     let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contract-{}", process::id()));
     fs::create_dir_all(&output).unwrap();
@@ -515,13 +550,45 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     )
     .unwrap();
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
+    // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
+    // until its row answers it. The talk row consumes the stream; each magpie read after it takes the next reply, the
+    // model check two. The question rows come last: an answered turn goes back to the model, for one of the two
+    // streams at the end.
+    database.lina_core(&["agent", "set", "gamma", "--model", "test-model"]);
+    let log = output.join("probe");
+    let probe = |id: &str, question: Value| {
+        let mut arguments = question;
+        arguments["log"] = json!(log);
+        Reply::Calls(vec![(id.into(), "probe".into(), arguments)])
+    };
+    let stream = || Reply::Stream(vec!["Hello.".into()], None);
+    let magpie = Magpie::start(vec![
+        probe("call_approval", json!({"approve": "Send the report."})),
+        probe(
+            "call_clarify",
+            json!({"ask": "Which day suits you?", "choices": ["Friday", "Monday"]}),
+        ),
+        stream(),
+        magpie_reads::quotas(),
+        magpie_reads::usage(),
+        magpie_reads::models(),
+        magpie_reads::models(),
+        magpie_reads::quotas(),
+        stream(),
+        stream(),
+    ]);
     let child = server::command(&database, &magpie)
+        .env("LINA_CORE_PROBE", "1")
         .env("LINA_HOME", &home)
         .stdout(File::create(&stdout).unwrap())
         .stderr(File::create(&stderr).unwrap())
         .spawn()
         .unwrap();
     let core = Core::listening(child, &first_line(&stdout));
+    let approval = asked(&core, "beta", "approval.request").await;
+    let decision = json!({"decision": "approve", "content_version": approval["content_version"]});
+    let clarify = asked(&core, "gamma", "clarify.request").await;
+    let answer = json!({"answer": "Friday"});
 
     let rows = [
         Row {
@@ -591,6 +658,30 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         },
         Row {
             file: "work",
+            operation: "POST /work/items",
+            succeeds: Call::with(
+                "/work/items",
+                json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"}),
+            ),
+            fails: Some(Call::with(
+                "/work/items",
+                json!({"agent": "nobody", "text": "Buy milk"}),
+            )),
+        },
+        Row {
+            file: "work",
+            operation: "POST /work/items/{id}/answer",
+            succeeds: Call::with(
+                format!("/work/items/{}/answer", asked.0),
+                json!({"text": "Tuesday"}),
+            ),
+            fails: Some(Call::with(
+                format!("/work/items/{NO_ITEM}/answer"),
+                json!({"text": "Tuesday"}),
+            )),
+        },
+        Row {
+            file: "work",
             operation: "GET /reports",
             succeeds: Call::to(format!("/reports?item={}", goal.0)),
             // It takes no input it refuses, so with the token it cannot fail.
@@ -656,6 +747,31 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /work/settings/models",
             succeeds: Call::to("/work/settings/models"),
             fails: None,
+        },
+        Row {
+            file: "approval",
+            operation: "GET /approvals",
+            succeeds: Call::to("/approvals"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "approval",
+            operation: "POST /approvals/{request_id}",
+            succeeds: Call::with(
+                format!("/approvals/{}", approval["request_id"].as_str().unwrap()),
+                decision.clone(),
+            ),
+            fails: Some(Call::with("/approvals/nothing", decision)),
+        },
+        Row {
+            file: "approval",
+            operation: "POST /clarify/{request_id}",
+            succeeds: Call::with(
+                format!("/clarify/{}", clarify["request_id"].as_str().unwrap()),
+                answer.clone(),
+            ),
+            fails: Some(Call::with("/clarify/nothing", answer)),
         },
     ];
 
@@ -916,6 +1032,8 @@ async fn a_task_reads_the_wait_it_waits_for_and_the_time_of_that_wait() {
         material: "",
         awaited: None,
         once_key: None,
+        options: &[],
+        due: None,
     };
     let asked = store
         .shared(async |transaction| work::wait_open(transaction, &AgentId::new("alpha"), new).await)
@@ -972,19 +1090,12 @@ async fn at_each_moment_of_a_goal_the_item_reads_its_state_what_it_waits_for_and
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&database, &magpie);
 
-    // No record function writes `line` before lina#1367, so the test writes it.
     let line = async |line: &str| {
-        store
-            .shared(async |transaction| {
-                Ok(transaction
-                    .execute(
-                        "UPDATE work.goals SET line = $2 WHERE goal_id = $1",
-                        &[&goal.0, &line],
-                    )
-                    .await?)
-            })
+        let written = store
+            .shared(async |transaction| work::line_set(transaction, goal.0, line).await)
             .await
             .unwrap();
+        assert!(written);
     };
     let read = async |state: &str, line: &str| {
         let read = item(&core, goal.0).await;
@@ -1012,4 +1123,413 @@ async fn at_each_moment_of_a_goal_the_item_reads_its_state_what_it_waits_for_and
     line("Stopped as asked.").await;
     let stopped = read("stopped", "Stopped as asked.").await;
     assert_eq!(stopped["detail"], json!(["The trip is off."]));
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// A POST with the token, checked against the operation.
+async fn post(core: &Core, file: &str, operation: &str, path: &str, body: Value) -> Answer {
+    let answer = send(
+        client()
+            .post(url(core, path))
+            .header("x-hermes-session-token", TOKEN)
+            .json(&body),
+    )
+    .await;
+    answer.conforms(file, operation);
+    answer
+}
+
+/// Adds an item for alpha and returns it.
+async fn add(core: &Core, text: &str) -> Value {
+    let answer = post(
+        core,
+        "work",
+        "POST /work/items",
+        "/work/items",
+        json!({"agent": "alpha", "text": text}),
+    )
+    .await;
+    assert_eq!(answer.status, 201, "{}", answer.body);
+    answer.json()
+}
+
+async fn answer(core: &Core, id: impl std::fmt::Display, body: Value) -> Answer {
+    post(
+        core,
+        "work",
+        "POST /work/items/{id}/answer",
+        &format!("/work/items/{id}/answer"),
+        body,
+    )
+    .await
+}
+
+/// The ids of the items an answer returns.
+fn answered(answer: &Answer) -> Vec<String> {
+    answer.json()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Opens the events socket with the token in its header.
+async fn connect(core: &Core, since: Option<&str>) -> Socket {
+    let query = since.map_or(String::new(), |since| format!("?since={since}"));
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let address = format!("ws{}/events{query}", base.strip_prefix("http").unwrap());
+    let mut request = address.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("x-hermes-session-token", HeaderValue::from_static(TOKEN));
+    let (socket, _) = timeout(WAIT, connect_async(request))
+        .await
+        .expect("no handshake answer")
+        .unwrap();
+    socket
+}
+
+/// The next message of the socket.
+async fn next(socket: &mut Socket) -> Value {
+    loop {
+        let message = timeout(WAIT, socket.next())
+            .await
+            .expect("no message")
+            .expect("the socket ended")
+            .unwrap();
+        if let Message::Text(text) = message {
+            return serde_json::from_str(text.as_str()).unwrap();
+        }
+    }
+}
+
+/// The next batch that holds a change; an idle socket sends an empty batch at its cursor at any time.
+async fn next_change(socket: &mut Socket) -> Value {
+    loop {
+        let message = next(socket).await;
+        assert!(message.get("resync").is_none(), "{message}");
+        if message["events"] != json!([]) {
+            return message;
+        }
+    }
+}
+
+/// The events of a batch without their time.
+fn changes(batch: &Value) -> Vec<Value> {
+    batch["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            let mut event = event.clone();
+            event.as_object_mut().unwrap().remove("at");
+            event
+        })
+        .collect()
+}
+
+/// The `work` event of a wait.
+fn wait_event(id: impl std::fmt::Display) -> Value {
+    json!({"source": "work", "kind": "wait", "id": id.to_string()})
+}
+
+/// How many rows of `memory.events` the store holds after `cursor`.
+async fn events_after(store: &Store, cursor: i64) -> usize {
+    store.events_after(cursor).await.unwrap().len()
+}
+
+#[tokio::test]
+async fn an_added_item_and_its_answer_each_reach_an_open_socket_once_and_a_reconnect_gets_the_missed_ones_in_order()
+ {
+    let database = support::database("contract_write_events");
+    agents(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let mut socket = connect(&core, None).await;
+    assert_eq!(next(&mut socket).await["events"], json!([]));
+
+    let added = add(&core, "Buy milk").await["id"].clone();
+    let batch = next_change(&mut socket).await;
+    assert_eq!(changes(&batch), [wait_event(added.as_str().unwrap())]);
+
+    answer(&core, added.as_str().unwrap(), json!({"text": ""})).await;
+    let batch = next_change(&mut socket).await;
+    assert_eq!(changes(&batch), [wait_event(added.as_str().unwrap())]);
+    drop(socket);
+
+    let first = add(&core, "Call the bank").await["id"].clone();
+    let second = add(&core, "Book the train").await["id"].clone();
+    let mut missed = connect(&core, batch["cursor"].as_str()).await;
+    let replayed = next_change(&mut missed).await;
+    assert_eq!(
+        changes(&replayed),
+        [
+            wait_event(first.as_str().unwrap()),
+            wait_event(second.as_str().unwrap())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn one_added_item_is_one_new_event_that_a_socket_at_the_old_cursor_gets_and_the_person_s_list_shows()
+ {
+    let database = support::database("contract_write_cursor");
+    agents(&database);
+    let store = store(&database).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let cursor = store.last_event().await.unwrap();
+
+    let added = add(&core, "Buy milk").await["id"].clone();
+
+    assert_eq!(events_after(&store, cursor).await, 1);
+    let mut socket = connect(&core, Some(&cursor.to_string())).await;
+    assert_eq!(
+        changes(&next_change(&mut socket).await),
+        [wait_event(added.as_str().unwrap())]
+    );
+    let held = items(&core, "?on_person=true").await;
+    assert_eq!(ids(&held), [added.as_str().unwrap()]);
+}
+
+#[tokio::test]
+async fn each_write_path_appends_one_event_for_each_wait_it_changes() {
+    let database = support::database("contract_write_counts");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let colours = ask(
+        &store,
+        "alpha",
+        Some(goal),
+        "Which colour?",
+        "",
+        &["Red", "Blue"],
+        "Red",
+    )
+    .await;
+    let sizes = ask(
+        &store,
+        "alpha",
+        Some(goal),
+        "Which size?",
+        "",
+        &["Small", "Large"],
+        "Large",
+    )
+    .await;
+    let day = wait(&store, "alpha", None, "Which day?").await;
+    let note = ask(&store, "alpha", None, "Pick one.", "", &["A", "B"], "").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let mut cursor = store.last_event().await.unwrap();
+    let mut appended = async || {
+        let after = events_after(&store, cursor).await;
+        cursor = store.last_event().await.unwrap();
+        after
+    };
+
+    add(&core, "Buy milk").await;
+    assert_eq!(appended().await, 1);
+
+    answer(&core, note.0, json!({"option": "B"})).await;
+    assert_eq!(appended().await, 1);
+
+    answer(&core, day.0, json!({"text": "Tuesday"})).await;
+    assert_eq!(appended().await, 1);
+
+    let rest = answer(&core, colours.0, json!({"rest": "as_recommended"})).await;
+    assert_eq!(
+        answered(&rest),
+        [colours.0.to_string(), sizes.0.to_string()]
+    );
+    assert_eq!(appended().await, 2);
+}
+
+#[tokio::test]
+async fn an_answered_wait_reads_as_done_with_the_answer_and_the_person_as_who_answered() {
+    let database = support::database("contract_write_answered");
+    agents(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let added = add(&core, "Buy milk").await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(item(&core, added.parse().unwrap()).await["on_person"], true);
+
+    let done = answer(&core, &added, json!({"text": "Tuesday"})).await;
+
+    assert_eq!(done.status, 200, "{}", done.body);
+    let read = item(&core, added.parse().unwrap()).await;
+    assert_eq!(read["state"], "done");
+    assert_eq!(read["wait"]["answer"], "Tuesday");
+    assert_eq!(read["wait"]["answered_by"], "person");
+    assert_eq!(read["on_person"], false);
+}
+
+#[tokio::test]
+async fn a_wait_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as_recommended() {
+    let database = support::database("contract_write_options");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let reason = "A night train costs less.";
+    let train = ask(
+        &store,
+        "alpha",
+        Some(goal),
+        "How do we travel?",
+        reason,
+        &["Train", "Plane"],
+        "Train",
+    )
+    .await;
+    let hotel = ask(
+        &store,
+        "alpha",
+        Some(goal),
+        "Which hotel?",
+        "",
+        &["Inn", "Resort"],
+        "Inn",
+    )
+    .await;
+    let visa = ask(
+        &store,
+        "alpha",
+        Some(goal),
+        "Which visa?",
+        "",
+        &["Tourist", "Work"],
+        "",
+    )
+    .await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let read = item(&core, train.0).await;
+    assert_eq!(read["wait"]["options"], json!(["Train", "Plane"]));
+    assert_eq!(read["wait"]["recommend"], "Train");
+    assert_eq!(read["wait"]["reason"], reason);
+
+    let unknown = answer(&core, train.0, json!({"option": "nope"})).await;
+    assert_eq!(
+        (unknown.status, unknown.json()["error"]["code"].clone()),
+        (400, json!("not_an_option"))
+    );
+    let bare = answer(&core, visa.0, json!({"rest": "as_recommended"})).await;
+    assert_eq!(
+        (bare.status, bare.json()["error"]["code"].clone()),
+        (400, json!("no_recommendation"))
+    );
+
+    for body in [
+        json!({"text": null, "rest": "as_recommended"}),
+        json!({"rest": "as_recommended", "author": "alpha"}),
+        json!({"rest": "later"}),
+        json!({}),
+    ] {
+        let refused = answer(&core, hotel.0, body.clone()).await;
+        assert_eq!(
+            (refused.status, refused.json()["error"]["code"].clone()),
+            (400, json!("invalid_answer")),
+            "{body}"
+        );
+    }
+    assert_eq!(item(&core, hotel.0).await["state"], "waiting");
+
+    let first = answer(&core, train.0, json!({"option": "Plane"})).await;
+    assert_eq!(
+        (first.status, answered(&first)),
+        (200, vec![train.0.to_string()])
+    );
+    let rest = answer(&core, hotel.0, json!({"rest": "as_recommended"})).await;
+    assert_eq!(
+        (rest.status, answered(&rest)),
+        (200, vec![hotel.0.to_string()])
+    );
+
+    assert_eq!(item(&core, train.0).await["wait"]["answer"], "Plane");
+    assert_eq!(item(&core, hotel.0).await["wait"]["answer"], "Inn");
+    assert_eq!(item(&core, visa.0).await["state"], "waiting");
+    let again = answer(&core, train.0, json!({"option": "Train"})).await;
+    assert_eq!(
+        (again.status, again.json()["error"]["code"].clone()),
+        (409, json!("not_open"))
+    );
+}
+
+#[tokio::test]
+async fn a_revised_wait_keeps_its_id_and_card_one_event_arrives_and_a_new_option_ends_it() {
+    let database = support::database("contract_write_revise");
+    agents(&database);
+    let store = store(&database).await;
+    let magpie = Magpie::start(vec![Reply::Stream(
+        vec!["One.\n[next]\nTwo.\n[next]\nThree.".into()],
+        None,
+    )]);
+    let core = Core::start(&database, &magpie);
+
+    talk(&core, "alpha", "Tell me three things.").await;
+    let history = get(
+        &core,
+        "talk",
+        "GET /agents/{agent}/talk",
+        "/agents/alpha/talk",
+    )
+    .await;
+    let roles: Vec<Value> = history.json()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].clone())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "assistant", "assistant"]);
+
+    let asked = ask(
+        &store,
+        "alpha",
+        None,
+        "When do we leave?",
+        "",
+        &["Mon", "Tue", "Wed"],
+        "",
+    )
+    .await;
+    let pushed = answer(&core, asked.0, json!({"text": "Maybe Friday?"})).await;
+    assert_eq!(pushed.status, 200, "{}", pushed.body);
+    let mut socket = connect(&core, None).await;
+    assert_eq!(next(&mut socket).await["events"], json!([]));
+
+    let options = ["Thu".to_owned(), "Fri".to_owned()];
+    let revision = work::Revision {
+        what: "When do we leave?",
+        why: "Friday was asked for.",
+        recommend: "Fri",
+        material: "",
+        options: &options,
+    };
+    let revised = store
+        .shared(async |transaction| work::wait_revise(transaction, asked, revision).await)
+        .await
+        .unwrap();
+    assert!(revised);
+
+    assert_eq!(
+        changes(&next_change(&mut socket).await),
+        [wait_event(asked.0)]
+    );
+    let read = item(&core, asked.0).await;
+    assert_eq!(read["id"], asked.0.to_string());
+    assert_eq!(read["state"], "waiting");
+    assert_eq!(read["wait"]["options"], json!(["Thu", "Fri"]));
+    assert_eq!(read["wait"]["answer"], Value::Null);
+    let ended = answer(&core, asked.0, json!({"option": "Fri"})).await;
+    assert_eq!(
+        (ended.status, answered(&ended)),
+        (200, vec![asked.0.to_string()])
+    );
 }

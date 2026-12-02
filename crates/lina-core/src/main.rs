@@ -10,6 +10,7 @@ use std::{env, iter};
 
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
+use lina_core::serve::Core;
 use lina_core::store::{CoreLock, Store, StoreError};
 use tokio::net::TcpListener;
 use tokio_postgres::{Client, Config, NoTls};
@@ -69,15 +70,21 @@ fn required(name: &'static str) -> Result<String, Error> {
         .ok_or(Error::Unset(name))
 }
 
-fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<(&'a str, Duration), Error> {
-    let mut address = None;
+/// The flags of `lina-core serve`, in name order: a new flag has its own place here and in [`serve_flags`].
+struct ServeFlags<'a> {
+    listen: &'a str,
+    ticket_life: Duration,
+}
+
+fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
+    let mut listen = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     for pair in flags.chunks(2) {
         let &[flag, value] = pair else {
             return Err(Error::Usage);
         };
         match flag {
-            "--listen" => address = Some(value),
+            "--listen" => listen = Some(value),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
                 ticket_life = Duration::from_secs(seconds);
@@ -85,12 +92,13 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<(&'a str, Duration), Error> {
             _ => return Err(Error::Usage),
         }
     }
-    address
-        .map(|address| (address, ticket_life))
-        .ok_or(Error::Usage)
+    Ok(ServeFlags {
+        listen: listen.ok_or(Error::Usage)?,
+        ticket_life,
+    })
 }
 
-async fn serve(address: &str, ticket_life: Duration) -> Result<(), Error> {
+async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let dsn = required("LINA_STORE_DSN")?;
     let token = required("LINA_APP_TOKEN")?;
     let key = required("MAGPIE_API_KEY")?;
@@ -104,12 +112,17 @@ async fn serve(address: &str, ticket_life: Duration) -> Result<(), Error> {
         .ok_or(Error::Unset("LINA_HOME"))?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
-    let listener = TcpListener::bind(address).await?;
+    let listener = TcpListener::bind(flags.listen).await?;
     println!("lina-core: listening on {}", listener.local_addr()?);
+    let core = Core {
+        home,
+        model,
+        store,
+        ticket_life: flags.ticket_life,
+        token,
+    };
     tokio::select! {
-        served = lina_core::serve::serve(listener, store, model, token, home, ticket_life) => {
-            Ok(served?)
-        }
+        served = lina_core::serve::serve(listener, core) => Ok(served?),
         lost = lock.lost() => Err(lost.into()),
     }
 }
@@ -122,10 +135,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             agent::set(&mut owner_client().await?, id, &settings).await
         }
         ["schedule", "set", agent, name, flags @ ..] => schedule_set::set(agent, name, flags).await,
-        ["serve", flags @ ..] => {
-            let (address, ticket_life) = serve_flags(flags)?;
-            serve(address, ticket_life).await
-        }
+        ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         _ => Err(Error::Usage),
     }
 }
