@@ -42,7 +42,6 @@ DEFAULT = {
     "uv_lock": True,
     "npm_lock": True,
     "bootstrap": True,
-    "desktop_updater": True,
     "rust": True,
     "remote_backends": True,
     "helper": True,
@@ -52,7 +51,7 @@ DEFAULT = {
 SLOW_LANES = {"docker", "nix", "e2e_desktop_core", "e2e_desktop_update"}
 
 
-def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, helper=False, macos=False) -> dict[str, bool]:
+def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, helper=False, macos=False) -> dict[str, bool]:
     # python_prod tracks python except for tests-only diffs; default it to
     # python so the majority of cases don't need to spell it out.
     #
@@ -76,7 +75,6 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
         "uv_lock": uv_lock,
         "npm_lock": npm_lock,
         "bootstrap": bootstrap,
-        "desktop_updater": desktop_updater,
         "rust": rust,
         "remote_backends": remote_backends,
         "helper": helper,
@@ -99,13 +97,11 @@ CASES = {
     "root JS tests → frontend": (["tests-js/product-builders.test.mjs"], _lanes(python=True, frontend=True)),
     "docs-only → nothing heavy": (["README.md", "docs/guide.md"], _lanes()),
     "python source → python": (["run_agent.py"], _lanes(python=True, scan=True)),
-    # pyproject.toml declares the pytest markers the OS lanes select on, so it
-    # also re-arms the desktop_updater integration tests (fail-open).
     # The dependency manifests are inputs to the image, the flake and every
     # install, so they start those slow lanes on the PR itself.
     "dep manifest → python": (
         ["pyproject.toml"],
-        _lanes(python=True, scan=True, deps=True, uv_lock=True, desktop_updater=True, docker=True, nix=True),
+        _lanes(python=True, scan=True, deps=True, uv_lock=True, docker=True, nix=True),
     ),
     "uv.lock → python": (["uv.lock"], _lanes(python=True, uv_lock=True, docker=True, nix=True)),
     "ts package → frontend": (["apps/desktop/src/app.tsx"], _lanes(frontend=True)),
@@ -132,10 +128,6 @@ CASES = {
     "gateway OpenRPC document → python + frontend": (
         ["apps/shared/src/gateway-contract.openrpc.json"],
         _lanes(python=True, frontend=True, e2e_desktop_core=True),
-    ),
-    "desktop slash-registry JSON → python + frontend": (
-        ["apps/desktop/src/lib/desktop-slash-registry.json"],
-        _lanes(python=True, frontend=True),
     ),
     "desktop card-tool names → python + frontend": (
         ["apps/desktop/src/lib/tool-render-class.ts"],
@@ -179,34 +171,6 @@ CASES = {
     ),
     # Prose cannot change the closure or the binary.
     "docs-only → no nix": (["README.md"], _lanes()),
-    # install.ps1 and its PowerShell suites are exercised by platforms("windows")
-    # pytest files, so they must turn on python (which gates tests-os).
-    "install.ps1 → python": (["scripts/install.ps1"], _lanes(python=True)),
-    "installer suite → python": (["scripts/tests/test-install-ps1-longpath.ps1"], _lanes(python=True)),
-    # The Windows desktop-update hand-off is a PowerShell integration surface:
-    # its tests spawn the real script and poll its loopback server. They run
-    # when the script, the Electron side that launches it, or their own test
-    # files change — not on every hermes_state.py PR. The script runs a real
-    # `hermes update`.
-    "windows.ps1 → desktop_updater": (
-        ["scripts/desktop-update/windows.ps1"],
-        _lanes(python=True, desktop_updater=True, e2e_desktop_update=True),
-    ),
-    # The shipped updater page is exercised by the desktop Electron suite;
-    # a page-only change must run that suite as well as the server tests.
-    "updater ui.html → frontend + desktop_updater": (
-        ["scripts/desktop-update/ui.html"],
-        _lanes(python=True, frontend=True, desktop_updater=True, e2e_desktop_update=True),
-    ),
-    "desktop-update test → desktop_updater": (
-        ["tests/scripts/desktop_update/test_desktop_update_shim_progress.py"],
-        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True),
-    ),
-    "updater-process.ts → desktop_updater": (
-        ["apps/desktop/electron/updater-process.ts"],
-        _lanes(frontend=True, desktop_updater=True, e2e_desktop_update=True),
-    ),
-    "python source alone → no desktop_updater lane": (["gateway/run.py"], _lanes(python=True, scan=True)),
     # `.rs` lives under apps/, so it matches `frontend` too. That lane builds
     # TypeScript and cannot notice a Rust error — before `rust` existed it was
     # the ONLY lane a Rust change ran, and the crate's tests never executed.
@@ -237,15 +201,13 @@ CASES = {
         ["tests/agent/test_foo.py"],
         _lanes(python=True, python_prod=False, scan=True),
     ),
-    # conftest.py owns the _OS_MARKS skip logic, so it re-arms the
-    # desktop_updater integration tests too (fail-open).
-    "conftest → python + desktop_updater": (
+    "conftest → python": (
         ["tests/conftest.py"],
-        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True),
+        _lanes(python=True, python_prod=False, scan=True),
     ),
-    "conftest fixture module → python + desktop_updater": (
+    "conftest fixture module → python": (
         ["tests/_fixtures/platform_gating.py"],
-        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True),
+        _lanes(python=True, python_prod=False, scan=True),
     ),
     "tests + prod source → both lanes": (
         ["tests/agent/test_foo.py", "agent/x.py"],
@@ -354,17 +316,13 @@ CASES = {
     "cmd_update entry → desktop update": (
         ["hermes_cli/main.py"], _lanes(python=True, scan=True, e2e_desktop_update=True),
     ),
-    "desktop verify → desktop_updater + desktop update": (
-        ["hermes_cli/desktop_update_verify.py"],
-        _lanes(python=True, scan=True, desktop_updater=True, e2e_desktop_update=True),
-    ),
     "electron main → desktop update": (
         ["apps/desktop/electron/main.ts"],
         _lanes(frontend=True, e2e_desktop_update=True),
     ),
-    "handoff result reader → desktop_updater + desktop update": (
+    "handoff result reader → desktop update": (
         ["apps/desktop/electron/handoff-result.ts"],
-        _lanes(frontend=True, desktop_updater=True, e2e_desktop_update=True),
+        _lanes(frontend=True, e2e_desktop_update=True),
     ),
     "desktop backend spawn → desktop core": (
         ["apps/desktop/electron/backend-child.ts"],
@@ -473,9 +431,6 @@ def test_every_slow_lane_path_matches_a_tracked_file():
 # Files on the Desktop update path: a PR that edits only one of these must start the
 # Desktop update suite.
 _DESKTOP_UPDATE_PATH_FILES = (
-    "scripts/desktop-update/windows.ps1",
-    "scripts/desktop-update/posix.sh",
-    "hermes_cli/desktop_update_verify.py",
     "hermes_cli/main_desktop.py",
 )
 
