@@ -99,11 +99,11 @@ paths:
   /runs/{run}/artifacts/{name}:
     put:
       operationId: runnerArtifactPut
-      summary: Uploads one file of a running run under its claim; the run's memo may name it in `artifacts`.
+      summary: Uploads one file of a running run under its claim; the run's result may name it in `artifacts`.
       description: >
         `name` may hold `/` to put the file in a folder of the run's. The core stages the bytes under the run and
         records their sha256, replacing an earlier upload of the same name. When the run ends, the core's check
-        rejects the run if its memo names a file that was not uploaded. A body may be up to 64 MiB.
+        rejects the run if its result names a file that was not uploaded. A body may be up to 64 MiB.
       parameters:
         - name: run
           in: path
@@ -220,7 +220,7 @@ components:
         failing:
           type: array
           description: >
-            The tools that failed their proof run. A failing tool takes no runs. The core raises one wait on the person
+            The tools that failed their proof run. A failing tool takes no runs. The core raises one to-do on the person
             for each machine and tool, kept by the machine's keeper, and ends it itself when the tool is in `tools`
             again. Left out, it is empty.
           items:
@@ -295,7 +295,7 @@ components:
           nullable: true
     EndReport:
       type: object
-      required: [claim, cause, exit_code, memo, head]
+      required: [claim, cause, exit_code, result, head]
       properties:
         claim:
           type: string
@@ -306,7 +306,7 @@ components:
         exit_code:
           type: integer
           nullable: true
-        memo:
+        result:
           type: string
           nullable: true
           description: The text of the run's RESULT.md. `lina-runner` sends its first 64 KiB.

@@ -115,7 +115,7 @@ struct Report {
     claim: Uuid,
     cause: Cause,
     exit_code: Option<i32>,
-    memo: Option<String>,
+    result: Option<String>,
     head: Option<String>,
 }
 
@@ -265,7 +265,7 @@ async fn end(
             let end = End {
                 cause: report.cause.as_str(),
                 exit_code: report.exit_code,
-                memo: report.memo.as_deref(),
+                memo: report.result.as_deref(),
                 head: report.head.as_deref(),
             };
             Ok(Some(

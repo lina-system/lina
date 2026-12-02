@@ -1,5 +1,5 @@
 //! The plain subagent: a worker that needs no install. A run whose tool is `subagent` is never offered to a machine;
-//! the core starts it, asks the goal owner's model for a few replies, and ends it with the last reply as its memo.
+//! the core starts it, asks the goal agent's model for a few replies, and ends it with the last reply as its result.
 
 use std::time::Duration;
 
@@ -15,14 +15,14 @@ use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Services};
 use crate::work::{self, Claimed, End};
 
-const OWNER: &str =
-    "SELECT g.owner FROM work.tasks t JOIN work.goals g USING (goal_id) WHERE t.task_id = $1";
+const AGENT: &str =
+    "SELECT g.agent FROM work.tasks t JOIN work.goals g USING (goal_id) WHERE t.task_id = $1";
 
 /// The most model replies one run may use; a run that is still asking for tools after them ends in error.
 const REPLIES: usize = 8;
 
 const SYSTEM: &str = "You are a plain subagent of LINA, started for one short look-up. Do the task you are given with \
-what you know and the tools you have. When you are done, reply with the memo of your run as your final reply and \
+what you know and the tools you have. When you are done, reply with the result of your run as your final reply and \
 nothing else: header lines of `key: value`, then a blank line, then the notes as free text. The keys are `result` \
 (required: `done`, or `blocked` when you cannot finish), `title`, `stands` (one line saying what now stands), `next`, \
 and `artifacts` (a comma list of the files you made). Save each file you name under `artifacts` with the `artifact` \
@@ -97,19 +97,19 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     }
 }
 
-/// The model's replies: Some(Some(memo)) when it ended with its memo, Some(None) when the model failed or never
+/// The model's replies: Some(Some(memo)) when it ended with its result, Some(None) when the model failed or never
 /// stopped asking for tools, and None when the claim no longer holds the run.
 async fn converse(
     services: &Services,
     claimed: &Claimed,
     lease: Duration,
 ) -> Result<Option<Option<String>>, StoreError> {
-    let owner = services
+    let agent = services
         .store
         .shared(async |transaction| {
             Ok(AgentId::new(
                 transaction
-                    .query_one(OWNER, &[&claimed.task.0])
+                    .query_one(AGENT, &[&claimed.task.0])
                     .await?
                     .get::<_, String>(0),
             ))
@@ -117,8 +117,8 @@ async fn converse(
         .await?;
     let Some((model, effort)) = services
         .store
-        .scoped(&owner, async |transaction| {
-            Ok(turn::agent(transaction, &owner).await?.map(|row| {
+        .scoped(&agent, async |transaction| {
+            Ok(turn::agent(transaction, &agent).await?.map(|row| {
                 (
                     row.get::<_, String>("model"),
                     row.get::<_, String>("reasoning_effort"),

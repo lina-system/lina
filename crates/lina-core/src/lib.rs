@@ -10,6 +10,7 @@ pub mod point;
 mod prompt;
 mod redact;
 mod references;
+mod refine;
 mod round;
 pub mod schedule;
 pub mod serve;
