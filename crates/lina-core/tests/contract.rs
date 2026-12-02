@@ -9,6 +9,8 @@ mod local;
     reason = "these tests only end turns and read one recorded header"
 )]
 mod magpie;
+#[path = "contract/magpie.rs"]
+mod magpie_reads;
 mod server;
 // The crate root looks for a module beside it, so this one names its file.
 #[path = "contract/store.rs"]
@@ -49,20 +51,16 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: [(&str, &str, u32); 15] = [
+const NOT_YET: [(&str, &str, u32); 11] = [
     ("approval", "GET /approvals", 1093),
     ("approval", "POST /approvals/{request_id}", 1093),
     ("board", "POST /devices/{name}/restart", 1107),
     ("board", "POST /devices/{name}/sign-in", 1107),
-    ("board", "GET /quota", 1102),
-    ("board", "GET /usage", 1102),
-    ("board", "GET /models/state", 1102),
     ("board", "POST /work/items", 1367),
     ("push", "POST /push/subscriptions", 1107),
     ("push", "POST /push/subscriptions/remove", 1107),
     ("settings", "PATCH /work/settings", 1107),
     ("settings", "POST /work/settings/rollback", 1107),
-    ("settings", "GET /work/settings/models", 1102),
     ("talk", "POST /work/items/{item_id}/talk", 1080),
     ("work", "POST /work/inbox/{id}/answer", 1367),
 ];
@@ -488,7 +486,15 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         })
         .await
         .unwrap();
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
+    // The talk row consumes the stream; each magpie read after it takes the next reply, the model check two.
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["Hello.".into()], None),
+        magpie_reads::quotas(),
+        magpie_reads::usage(),
+        magpie_reads::models(),
+        magpie_reads::models(),
+        magpie_reads::quotas(),
+    ]);
 
     // The core's whole output goes to files, so the end of the test can search it.
     let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contract-{}", process::id()));
@@ -618,6 +624,31 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 "/work/settings/route",
                 json!({"labels": "docs"}),
             )),
+        },
+        Row {
+            file: "board",
+            operation: "GET /quota",
+            succeeds: Call::to("/quota"),
+            // It takes no input, and an unreadable magpie is a 200.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /usage",
+            succeeds: Call::to("/usage?range=30d"),
+            fails: Some(Call::to("/usage?range=year")),
+        },
+        Row {
+            file: "board",
+            operation: "GET /models/state",
+            succeeds: Call::to("/models/state"),
+            fails: None,
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings/models",
+            succeeds: Call::to("/work/settings/models"),
+            fails: None,
         },
     ];
 

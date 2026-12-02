@@ -3,6 +3,7 @@
 
 mod items;
 mod local;
+mod magpie;
 mod reports;
 mod settings;
 mod view;
@@ -78,6 +79,7 @@ enum Refusal {
     TooLong,
     UnknownAgent(AgentId),
     InvalidFilter,
+    InvalidRange,
     UnknownItem,
     InvalidVersion,
     UnknownReport,
@@ -122,6 +124,11 @@ impl IntoResponse for Refusal {
                 StatusCode::BAD_REQUEST,
                 "invalid_filter",
                 "conversation must be a uuid and limit a whole number above 0".to_owned(),
+            ),
+            Self::InvalidRange => (
+                StatusCode::BAD_REQUEST,
+                "invalid_range",
+                "range must be today, 7d or 30d".to_owned(),
             ),
             Self::UnknownItem => (
                 StatusCode::NOT_FOUND,
@@ -200,6 +207,10 @@ pub async fn serve(
         .route("/work/settings/history", get(settings::history))
         .route("/work/settings/history/{rev}", get(settings::one))
         .route("/work/settings/route", post(settings::route))
+        .route("/models/state", get(magpie::models_state))
+        .route("/quota", get(magpie::quota))
+        .route("/usage", get(magpie::usage))
+        .route("/work/settings/models", get(magpie::models))
         .route("/events", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
