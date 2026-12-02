@@ -38,8 +38,7 @@ def _init_fallback_chain(agent, fallback_model):
 def recompute_init_fallback_api_mode(agent, fb_client) -> None:
     """Give an init-time fallback its own api_mode instead of the unreachable primary's.
 
-    Otherwise a fallback inherits a primary api_mode its own profile does not serve
-    (``api_mode_for_model``) (#46527).
+    Otherwise a fallback inherits a primary api_mode its own profile does not serve (#46527).
     The per-turn path (``try_activate_fallback``) already recomputes via
     ``_fallback_api_mode_resolved``; this keeps init in agreement, and runs before the
     ``_primary_runtime`` snapshot so ``restore_primary_runtime`` replays the recomputed mode.
@@ -51,6 +50,3 @@ def recompute_init_fallback_api_mode(agent, fb_client) -> None:
             agent, agent.provider, agent.model, str(getattr(fb_client, "base_url", "") or ""))
     except Exception:
         logger.debug("Init-time fallback api_mode detection failed for %s", agent.provider, exc_info=True)
-        return
-    if hasattr(agent, "_transport_cache"):
-        agent._transport_cache.clear()

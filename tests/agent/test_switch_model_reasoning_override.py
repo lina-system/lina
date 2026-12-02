@@ -33,7 +33,6 @@ class TestSwitchModelReasoningOverride:
         agent._anthropic_prompt_cache_policy = MagicMock(
             return_value=(False, False)
         )
-        agent._ensure_lmstudio_runtime_loaded = MagicMock()
         agent._create_openai_client = MagicMock(return_value=MagicMock())
         return agent
 
@@ -79,7 +78,6 @@ class TestSwitchModelReasoningOverride:
         # Mock the methods restore_primary_runtime calls
         agent._anthropic_prompt_cache_policy = MagicMock(return_value=(True, False))
         agent._create_openai_client = MagicMock(return_value=MagicMock())
-        agent._ensure_lmstudio_runtime_loaded = MagicMock()
 
         result = restore_primary_runtime(agent)
         assert result is True
