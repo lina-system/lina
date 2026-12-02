@@ -2,6 +2,8 @@
 //! store and a mock magpie. One test holds every operation of the six `docs/api/*-client.yaml` files, served or not
 //! yet; the others drive the item read's boxes. Every answer is checked against the operation the files declare.
 
+#[path = "contract/local.rs"]
+mod local;
 #[expect(
     dead_code,
     reason = "these tests only end turns and read one recorded header"
@@ -44,19 +46,15 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: [(&str, &str, u32); 25] = [
+const NOT_YET: [(&str, &str, u32); 21] = [
     ("approval", "GET /approvals", 1093),
     ("approval", "POST /approvals/{request_id}", 1093),
-    ("board", "GET /devices", 1102),
     ("board", "POST /devices/{name}/restart", 1107),
     ("board", "POST /devices/{name}/sign-in", 1107),
     ("board", "GET /quota", 1102),
     ("board", "GET /usage", 1102),
     ("board", "GET /models/state", 1102),
     ("board", "POST /work/items", 1367),
-    ("board", "GET /agents/{agent}/avatar", 1102),
-    ("board", "GET /status/checks", 1102),
-    ("push", "GET /push/key", 1102),
     ("push", "POST /push/subscriptions", 1107),
     ("push", "POST /push/subscriptions/remove", 1107),
     ("settings", "GET /work/settings", 1102),
@@ -205,6 +203,10 @@ impl Answer {
         let schema = &content
             .get(media)
             .unwrap_or_else(|| panic!("{file}: {operation} {} declares no {media}", self.status))["schema"];
+        // A picture is bytes, not JSON, so its declared media type is all there is to check.
+        if media.starts_with("image/") {
+            return self;
+        }
         let instances = match media {
             "text/event-stream" => frames(&self.body),
             _ => vec![self.json()],
@@ -468,13 +470,36 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     plan(&store, goal, &[task("Book the train", None)]).await;
     wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    store
+        .shared(async |transaction| {
+            let keeper = AgentId::new("alpha");
+            work::machine_invite(transaction, "box", &keeper, "code", Duration::from_secs(60)).await
+        })
+        .await
+        .unwrap();
     let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
 
     // The core's whole output goes to files, so the end of the test can search it.
     let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contract-{}", process::id()));
     fs::create_dir_all(&output).unwrap();
+    // Its LINA home holds a picture of alpha and one status file.
+    let home = output.join("home");
+    fs::create_dir_all(home.join("profiles/alpha/assets")).unwrap();
+    fs::write(
+        home.join("profiles/alpha/assets/avatar.png"),
+        b"\x89PNG\r\n\x1a\n a picture",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join("status")).unwrap();
+    fs::write(
+        home.join("status/backup.json"),
+        json!({"name": "backup", "ok": true, "line": "done", "at": 1, "stale_after": 60})
+            .to_string(),
+    )
+    .unwrap();
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
     let child = server::command(&database, &magpie)
+        .env("LINA_HOME", &home)
         .stdout(File::create(&stdout).unwrap())
         .stderr(File::create(&stderr).unwrap())
         .spawn()
@@ -486,6 +511,33 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             file: "board",
             operation: "GET /agents",
             succeeds: Call::to("/agents"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /devices",
+            succeeds: Call::to("/devices"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /status/checks",
+            succeeds: Call::to("/status/checks"),
+            // A file that cannot be read is a row, not a failure.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /agents/{agent}/avatar",
+            succeeds: Call::to("/agents/alpha/avatar"),
+            fails: Some(Call::to("/agents/nobody/avatar")),
+        },
+        Row {
+            file: "push",
+            operation: "GET /push/key",
+            succeeds: Call::to("/push/key"),
             // It takes no input, so with the token it cannot fail.
             fails: None,
         },

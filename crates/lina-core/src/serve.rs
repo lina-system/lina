@@ -2,6 +2,7 @@
 //! the errors in the contract's `Error` shape.
 
 mod items;
+mod local;
 mod view;
 
 use std::collections::hash_map::Entry;
@@ -60,6 +61,8 @@ struct App {
     waiting: Mutex<Queues>,
     /// The LINA home, whose credential stores the tools never read.
     home: PathBuf,
+    /// The public key of the VAPID key in the environment when the core started; None when push is off.
+    push_key: Option<String>,
 }
 
 /// A turn that waits, with the channel of its response's frames.
@@ -74,6 +77,7 @@ enum Refusal {
     UnknownAgent(AgentId),
     InvalidFilter,
     UnknownItem,
+    UnknownAvatar,
     Store,
 }
 
@@ -117,6 +121,11 @@ impl IntoResponse for Refusal {
                 "unknown_item",
                 "no goal, task or wait has this id".to_owned(),
             ),
+            Self::UnknownAvatar => (
+                StatusCode::NOT_FOUND,
+                "unknown_avatar",
+                "no picture for this agent".to_owned(),
+            ),
             Self::Store => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "store_error",
@@ -141,11 +150,16 @@ pub async fn serve(
         token,
         waiting: Mutex::default(),
         home,
+        push_key: local::push::public_key(),
     });
     // One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
         .route("/agents", get(items::agents))
         .route("/agents/{agent}/talk", post(talk).get(history))
+        .route("/agents/{agent}/avatar", get(local::avatar))
+        .route("/devices", get(local::devices))
+        .route("/status/checks", get(local::status_checks))
+        .route("/push/key", get(local::push_key))
         .route("/work/items", get(items::list))
         .route("/work/items/{id}", get(items::one))
         .route("/events", get(changes))
