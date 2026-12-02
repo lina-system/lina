@@ -1369,7 +1369,7 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided]
+          required: [direction, decided, tasks_verified, tasks_planned]
           properties:
             direction:
               type: string
@@ -1379,6 +1379,14 @@ components:
               description: What is already decided for it.
               items:
                 type: string
+            tasks_verified:
+              type: integer
+              nullable: true
+              description: How many of its tasks the core marked done, or null when none remain that are not dropped.
+            tasks_planned:
+              type: integer
+              nullable: true
+              description: How many of its tasks are not dropped, or null when none remain that are not dropped.
     TaskItem:
       type: object
       additionalProperties: false
