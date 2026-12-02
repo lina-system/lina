@@ -17,7 +17,8 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::ask::Questions;
+use crate::ask::{Questions, todo};
+use crate::compress::compress;
 use crate::events;
 use crate::frames::Frame;
 use crate::goal;
@@ -31,6 +32,7 @@ use crate::split::{Piece, Splitter};
 use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::{Needs, Shells, Tools};
+use crate::work::{self, EndedBy};
 
 /// An agent the core serves: a row with a model that is not deleted.
 const AGENT: &str =
@@ -68,18 +70,28 @@ pub(crate) const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source,
     VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(),
             $7)";
 
+/// What every request of the turn shares, and the prompt tokens of the conversation's last answer before the turn.
 const REQUEST: &str =
-    "SELECT conversations.system_prompt, turns.model, turns.reasoning_effort, agents.workdir,
-        agents.timezone, conversations.kind
+    "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.timezone, agents.context_window,
+        (SELECT (last.usage ->> 'prompt_tokens')::numeric::bigint FROM memory.turns AS last
+         WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
+             AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
+         ORDER BY last.seq DESC LIMIT 1),
+        conversations.kind
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
 
+/// The stored system prompt, the summary block that follows it, and whether the block holds what the store lost.
+const PROMPT: &str =
+    "SELECT system_prompt, summary, stale FROM memory.conversations WHERE conversation_id = $1";
+
 /// Every user row of the conversation, and every row of a complete or interrupted turn or of the running turn `$2`. A
 /// turn that failed mid-round left a call row whose results may be missing, and a request that carries it fails; an
 /// interrupted turn kept each result it stored, and a request drops its calls that have none (`answered`). A request
-/// stops at its own turn: the message of a later turn that waits behind it is not in it. A turn that stands alone
-/// (`$3`, a goal's) carries the rows of its own turn only.
+/// stops at its own turn: the message of a later turn that waits behind it is not in it. It starts after the cut: the
+/// summary block stands for the turns up to it. A turn that stands alone (`$3`, a goal's) carries the rows of its own
+/// turn only, whatever the cut.
 const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
         extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
         messages.native->'parts' AS parts
@@ -87,7 +99,8 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
         AND turns.seq <= (SELECT own.seq FROM memory.turns AS own WHERE own.turn_id = $2)
-        AND (NOT $3::boolean OR turns.turn_id = $2)
+        AND CASE WHEN $3::boolean THEN turns.turn_id = $2
+            ELSE turns.seq > coalesce((SELECT after_turn FROM memory.conversations WHERE conversation_id = $1), 0) END
     ORDER BY turns.seq, messages.message_id";
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
@@ -209,13 +222,25 @@ pub struct Reply {
 
 /// What every request of the turn shares, read once when the turn starts.
 struct Context {
-    system: String,
     model: String,
     effort: String,
     workdir: Option<PathBuf>,
     /// The agent's time zone, for the first line of a steer or a note the turn takes.
     timezone: String,
     kind: Kind,
+    /// The model's context window in tokens.
+    window: i64,
+    /// The prompt tokens of the conversation's last answer before the turn.
+    tokens: Option<i64>,
+}
+
+/// One model request as the store holds it: the system message, which is the stored prompt and the summary block, and
+/// the messages after the cut.
+struct Prompt {
+    system: String,
+    messages: Vec<Message>,
+    /// The block holds what the store no longer has.
+    stale: bool,
 }
 
 /// A committed turn: every message with text it said in any round, its last message, and the usage of its last call.
@@ -460,7 +485,8 @@ pub async fn insert_message(
 }
 
 /// Admits a turn of the owner's under `id` in the target's conversation of the agent, its message with the images sent
-/// with it, as data URLs, pointing at the target's item. In a goal's conversation the turn opens with its digest
+/// with it, as data URLs, pointing at the target's item. Their words answer each question of the conversation that
+/// became their to-do, and the turn carries them. In a goal's conversation the turn opens with its digest
 /// (crate::goal).
 pub async fn admit(
     store: &Store,
@@ -479,6 +505,10 @@ pub async fn admit(
                 Some(conversation) => conversation,
                 None => app_conversation(transaction, agent, &row).await?,
             };
+            // Before the conversation's row lock: a work change takes the events lock first.
+            for raised in work::todos_raised(transaction, &todo::prefix(conversation)).await? {
+                work::todo_close(transaction, raised, words, EndedBy::Person).await?;
+            }
             if let Some(goal) = goal::of_conversation(transaction, conversation).await? {
                 let turn =
                     goal::admit_words(transaction, &goal, &row, id, words, images, target.item)
@@ -601,7 +631,7 @@ async fn answer(
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
-            let kind = match row.get(5) {
+            let kind = match row.get(6) {
                 "goal" => Kind::Goal,
                 _ => Kind::App,
             };
@@ -610,11 +640,12 @@ async fn answer(
                 skills::note(transaction, &services.home, turn).await?;
             }
             Ok(Context {
-                system: row.get(0),
-                model: row.get(1),
-                effort: row.get(2),
-                workdir: row.get::<_, Option<String>>(3).map(PathBuf::from),
-                timezone: row.get(4),
+                model: row.get(0),
+                effort: row.get(1),
+                workdir: row.get::<_, Option<String>>(2).map(PathBuf::from),
+                timezone: row.get(3),
+                window: row.get::<_, i32>(4).into(),
+                tokens: row.get(5),
                 kind,
             })
         })
@@ -632,12 +663,46 @@ async fn answer(
     .await;
     let mut round = Round::new(tools);
     let mut said = Vec::new();
+    let mut tokens = context.tokens;
+    // A goal's turn stands alone, and a compression would put the person's prompt in place of the goal's.
+    let compresses = context.kind == Kind::App;
+    // A request refused as too long is sent once more, after a compression that moved the cut.
+    let mut refused = false;
     loop {
         // A step boundary: the steers that wait join the turn, after every call before them has its result, and then
         // the step's one note.
         steer::take(services, turn, &context.timezone).await?;
         goal::note(services, turn, context.kind, &context.timezone).await?;
-        let mut reply = call(services, &context, &round.tools, turn, frames).await?;
+        let mut prompt = request(&services.store, turn, context.kind)
+            .await
+            .map_err(stored)?;
+        // The trigger: the block lost what it stands for, or the last answer's prompt reached 3/4 of the window.
+        if compresses
+            && (prompt.stale || tokens.is_some_and(|tokens| tokens * 4 >= context.window * 3))
+        {
+            tokens = None;
+            if compressed(services, turn, context.window).await? {
+                prompt = request(&services.store, turn, context.kind)
+                    .await
+                    .map_err(stored)?;
+            }
+        }
+        let mut reply = match call(services, &context, &prompt, &round.tools, turn, frames).await {
+            Ok(reply) => reply,
+            Err(ModelError::TooLong { message }) if compresses && !refused => {
+                refused = true;
+                if compressed(services, turn, context.window).await? {
+                    continue;
+                }
+                // The cut cannot move: the running turn alone is larger than the window.
+                return Err(message);
+            }
+            Err(error) => return Err(error.into_message()),
+        };
+        tokens = reply
+            .usage
+            .as_ref()
+            .and_then(|usage| usage["prompt_tokens"].as_i64());
         if !reply.calls.is_empty() {
             let halt = match round.take(services, turn, &mut reply, frames, open).await? {
                 Outcome::Dropped => continue,
@@ -678,37 +743,57 @@ pub fn stored(error: StoreError) -> String {
     STORE_FAILED.to_owned()
 }
 
-/// Calls the model with the stored conversation and streams the reply's messages as they arrive.
-async fn call(
-    services: &Services,
-    context: &Context,
-    tools: &Tools,
-    turn: &Turn,
-    frames: &UnboundedSender<Frame>,
-) -> Result<Reply, String> {
-    let messages = services
-        .store
+/// Whether a compression of the turn's conversation changed its row.
+async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<bool, String> {
+    compress(services, &turn.agent, turn.conversation, window)
+        .await
+        .map_err(stored)
+}
+
+/// The next model request of the turn, from the conversation's row and its messages after the cut; a goal's turn has
+/// no summary block.
+async fn request(store: &Store, turn: &Turn, kind: Kind) -> Result<Prompt, StoreError> {
+    store
         .scoped(&turn.agent, async |transaction| {
-            Ok(transaction
+            let row = transaction.query_one(PROMPT, &[&turn.conversation]).await?;
+            let system: String = row.get(0);
+            let messages = transaction
                 .query(
                     TRANSCRIPT,
-                    &[&turn.conversation, &turn.id, &(context.kind == Kind::Goal)],
+                    &[&turn.conversation, &turn.id, &(kind == Kind::Goal)],
                 )
                 .await?
                 .iter()
                 .map(message)
-                .collect::<Vec<_>>())
+                .collect();
+            Ok(Prompt {
+                system: match row.get::<_, Option<&str>>(1) {
+                    Some(block) if kind == Kind::App => format!("{system}\n\n{block}"),
+                    _ => system,
+                },
+                messages: answered(messages),
+                stale: row.get(2),
+            })
         })
         .await
-        .map_err(stored)?;
-    let messages = answered(messages);
+}
+
+/// Calls the model with the request and streams the reply's messages as they arrive.
+async fn call(
+    services: &Services,
+    context: &Context,
+    prompt: &Prompt,
+    tools: &Tools,
+    turn: &Turn,
+    frames: &UnboundedSender<Frame>,
+) -> Result<Reply, ModelError> {
     let conversation = turn.conversation.to_string();
     let request = Request {
         model: &context.model,
         effort: &context.effort,
         conversation: &conversation,
-        system: &context.system,
-        messages: &messages,
+        system: &prompt.system,
+        messages: &prompt.messages,
         tools: &tools.definitions(),
     };
     let (text, mut deltas) = mpsc::channel(32);
@@ -721,9 +806,9 @@ async fn call(
             match services.model.complete(request, text.clone()).await {
                 Err(ModelError::Retry { after, message }) => match waits.next() {
                     Some(wait) => tokio::time::sleep(after.unwrap_or(*wait)).await,
-                    None => break Err(message),
+                    None => break Err(ModelError::Final { message }),
                 },
-                result => break result.map_err(ModelError::into_message),
+                result => break result,
             }
         }
     };

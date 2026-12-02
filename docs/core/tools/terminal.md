@@ -25,8 +25,10 @@ the background gets SIGTERM, and SIGKILL when the group has not emptied after on
 group ended.
 
 The core's shutdown (SIGTERM or SIGINT) ends the group of every command still running the same way before the core
-exits. On Linux the shell also asks before it starts to be killed when the core dies, so a core that crashes leaves no
-shell behind; what the shell started by then is not covered by that request.
+exits. On Linux the shell also asks before it starts to be killed when the core dies, so a crash leaves no shell
+behind; what the shell started is still running, and on macOS the shell is too. The next start ends the process
+group recorded for each terminal command that crash left staged, and leaves a process id that now belongs to a
+different process alone.
 
 The shell writes only to the conversation's scratch folder, `scratch/<conversation>` in the LINA home, which is also
 its `TMPDIR`. On Linux with Landlock the operating system holds it there: the rules are set in the shell before it

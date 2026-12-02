@@ -16,7 +16,8 @@ wakes its session.
 
 ## A turn stands alone
 
-A request of a goal turn is the system prompt and the rows of that turn only. Its first message, labelled
+A request of a goal turn is the system prompt and the rows of that turn only, so its conversation is never compressed
+([compress.md](compress.md)). Its first message, labelled
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the decided lines and each answered to-do of
 the goal; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
@@ -140,9 +141,10 @@ The core writes no words of its own into a conversation. What the person sees of
 draws from the item read ([work.md](work.md)); the record changes, and the item changes in place.
 
 - The goal's one card, written by `goal_open` in the conversation the goal was opened from. No task gets a card.
-- The goal's counts: the item's `goal.tasks` is `{proven, total}`, its tasks `done` of its tasks not `dropped`, read
-  from the rows. A task is done when the core proved its run ([judge.md](judge.md)) or the session accepted it with
-  `verify`. A proven run moves the counts and `since` in its own commit.
+- The goal's counts: the item's `goal.tasks_verified` of `goal.tasks_planned`, its tasks `done` of its tasks not
+  `dropped`, read from the rows, both null while no task is left that is not dropped. A task is done when the core
+  proved its run ([judge.md](judge.md)) or the session accepted it with `verify`. A proven run moves the counts and
+  `since` in its own commit.
 - The goal's line, the sentence the session wrote last through `plan`, `verify` or `goal_set`.
 - The finish report, which is the session's own turn. At the goal's end it writes the report in its own words, with
   `report` when it is longer than a few chat messages, else as its reply, then calls `goal_set` with `done`. What it

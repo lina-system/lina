@@ -1,7 +1,9 @@
 pub mod artifacts;
 mod ask;
+mod compress;
 mod drive;
 mod events;
+pub mod forge;
 mod frames;
 mod goal;
 pub mod judge;
@@ -14,6 +16,7 @@ mod redact;
 mod references;
 mod refine;
 mod round;
+pub mod run_skills;
 pub mod schedule;
 pub mod serve;
 pub mod skills;

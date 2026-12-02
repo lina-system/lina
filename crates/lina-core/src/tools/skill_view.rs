@@ -72,7 +72,7 @@ fn entry(view: View) -> Entry {
         }),
         budget: Some(100_000),
         ask: Box::new(move |args| asker.question(args)),
-        body: Box::new(move |args, answer, _| {
+        body: Box::new(move |args, answer, _, _| {
             let view = view.clone();
             Box::pin(async move { view.view(&args, answer) })
         }),

@@ -25,12 +25,15 @@ macro_rules! item_select {
             'doer', i.doer, 'on_person', i.on_person, 'goal_id', i.goal_id, 'task_id', i.task_id,
             'conversation_id', i.conversation_id, 'due', i.due,
             i.kind, CASE i.kind
-                WHEN 'goal' THEN (SELECT json_build_object('direction', g.direction, 'decided', g.decided,
-                                      'tasks', (SELECT json_build_object(
-                                                    'proven', count(*) FILTER (WHERE t.state = 'done'),
-                                                    'total', count(*) FILTER (WHERE t.state <> 'dropped'))
-                                                FROM work.tasks t WHERE t.goal_id = g.goal_id))
-                                  FROM work.goals g WHERE g.goal_id = i.item_id)
+                WHEN 'goal' THEN (SELECT json_build_object(
+                        'direction', g.direction, 'decided', g.decided,
+                        'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
+                        'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END)
+                    FROM work.goals g
+                    CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state = 'done') AS verified,
+                            count(*) FILTER (WHERE state <> 'dropped') AS planned
+                        FROM work.tasks WHERE goal_id = g.goal_id) n
+                    WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'attempt', r.attempt, 'state', r.state, 'cause', r.cause, 'machine', m.name,
@@ -102,6 +105,12 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
 
 const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 
+const RAISED: &str =
+    "SELECT keeper, what, once_key FROM work.todos WHERE todo_id = $1 AND once_key IS NOT NULL";
+
+const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
+    WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
+
 /// One item of the work view, in the contract's `Item` shape.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
@@ -140,6 +149,14 @@ pub struct Machine {
     pub running: i64,
     /// Its runners by name, each `{name, signIn, signingIn}`, built by the SELECT.
     pub runners: serde_json::Value,
+}
+
+/// A to-do the core raised: who keeps it, what it asks and its key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raised {
+    pub keeper: AgentId,
+    pub what: String,
+    pub once_key: String,
 }
 
 /// Where a goal stands, read from its rows (W6).
@@ -291,4 +308,26 @@ pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, Sto
             runners: row.get(6),
         })
         .collect())
+}
+
+/// The to-do when the core raised it with a once_key; None for any other to-do or no such to-do.
+pub async fn todo_raised(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+) -> Result<Option<Raised>, StoreError> {
+    let row = transaction.query_opt(RAISED, &[&todo.0]).await?;
+    Ok(row.map(|row| Raised {
+        keeper: AgentId::new(row.get::<_, String>(0)),
+        what: row.get(1),
+        once_key: row.get(2),
+    }))
+}
+
+/// The open to-dos whose once_key starts with `prefix`, oldest first.
+pub async fn todos_raised(
+    transaction: &Transaction<'_>,
+    prefix: &str,
+) -> Result<Vec<TodoId>, StoreError> {
+    let rows = transaction.query(OPEN_RAISED, &[&prefix]).await?;
+    Ok(rows.iter().map(|row| TodoId(row.get(0))).collect())
 }

@@ -632,7 +632,8 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
 
     // The plan is the items: the goal counts its tasks, and its card is still the one.
     let read = items.iter().find(|item| item["kind"] == "goal").unwrap();
-    assert_eq!(read["goal"]["tasks"], json!({"proven": 0, "total": 2}));
+    assert_eq!(read["goal"]["tasks_verified"], 0);
+    assert_eq!(read["goal"]["tasks_planned"], 2);
     assert_eq!(cards(&core, goal.0).await, 1);
 
     // The goal's talk shows the session's own reply, and neither a report nor the digest.
@@ -739,7 +740,8 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     })
     .await;
     let proven = get(&core, &format!("/work/items/{}", goal.0)).await;
-    assert_eq!(proven["goal"]["tasks"], json!({"proven": 1, "total": 1}));
+    assert_eq!(proven["goal"]["tasks_verified"], 1);
+    assert_eq!(proven["goal"]["tasks_planned"], 1);
     gate.send(()).unwrap();
     let ended = reads(&store, goal, Reading::Done, &[]).await;
     assert!(ended.since > followed.since);
