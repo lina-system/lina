@@ -72,12 +72,43 @@ const NODES: &str = "WITH marked AS (
     SELECT conversation_id, depth, from_turn, to_turn, text, after_held FROM placed WHERE NOT held
     ORDER BY conversation_id, depth, from_turn";
 
-/// The store grades it by the messages under it.
+/// The store grades it by the messages under it. A compression and the loop may make a summary of the same turns at
+/// once: the one stored second is dropped, and the next `next` reads what is due again.
 const INSERT: &str =
     "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
-    VALUES (public.lina_current_agent(), $1, $2, $3, $4, $5)";
+    VALUES (public.lina_current_agent(), $1, $2, $3, $4, $5) ON CONFLICT DO NOTHING";
 
-pub struct Summary;
+/// Which turns the refiner covers. The loop's refiner covers every conversation of the agent and waits for a backlog
+/// of CHUNK; a compression's covers one conversation, leaves it a tail sized to its window, and has no minimum.
+pub struct Summary {
+    conversation: Option<Uuid>,
+    /// The newest turns that stay out of every leaf total at most this, and at least the newest turn.
+    tail: i64,
+    /// The ended turns older than the tail that make a leaf due total at least this.
+    backlog: i64,
+}
+
+impl Summary {
+    pub const LOOP: Self = Self {
+        conversation: None,
+        tail: TAIL,
+        backlog: CHUNK,
+    };
+
+    /// The refiner a compression of `conversation` runs: the tail is a quarter of a window of `window` tokens, at
+    /// three characters to a token, and at most TAIL.
+    pub fn compressing(conversation: Uuid, window: i64) -> Self {
+        Self {
+            conversation: Some(conversation),
+            tail: (window * 3 / 4).min(TAIL),
+            backlog: 1,
+        }
+    }
+
+    fn covers(&self, conversation: Uuid) -> bool {
+        self.conversation.is_none_or(|own| own == conversation)
+    }
+}
 
 /// One summary that is due and the agent's model to make it with.
 pub struct Batch {
@@ -115,9 +146,9 @@ impl Refiner for Summary {
         let Some(row) = turn::agent(transaction, &agent).await? else {
             return Ok(None);
         };
-        let due = match leaf(transaction).await? {
+        let due = match leaf(self, transaction).await? {
             Some(due) => Some(due),
-            None => node(transaction).await?,
+            None => node(self, transaction).await?,
         };
         Ok(due.map(|due| Batch {
             due,
@@ -192,10 +223,13 @@ impl Refiner for Summary {
     }
 }
 
-/// The first leaf due in any of the agent's conversations.
-async fn leaf(transaction: &Transaction<'_>) -> Result<Option<Due>, StoreError> {
+/// The first leaf due in any of the agent's conversations the refiner covers.
+async fn leaf(refiner: &Summary, transaction: &Transaction<'_>) -> Result<Option<Due>, StoreError> {
     let rows = transaction.query(TURNS, &[]).await?;
     for conversation in rows.chunk_by(|a, b| a.get::<_, Uuid>(0) == b.get::<_, Uuid>(0)) {
+        if !refiner.covers(conversation[0].get(0)) {
+            continue;
+        }
         let turns: Vec<Turn> = conversation
             .iter()
             .map(|row| Turn {
@@ -205,7 +239,7 @@ async fn leaf(transaction: &Transaction<'_>) -> Result<Option<Due>, StoreError> 
                 size: row.get(4),
             })
             .collect();
-        let Some((from_turn, to_turn, size)) = chunk(&turns) else {
+        let Some((from_turn, to_turn, size)) = chunk(refiner, &turns) else {
             continue;
         };
         let conversation: Uuid = conversation[0].get(0);
@@ -233,14 +267,17 @@ async fn leaf(transaction: &Transaction<'_>) -> Result<Option<Due>, StoreError> 
     Ok(None)
 }
 
-/// The first node due a depth up in any of the agent's conversations: its input is the texts of the summaries under
-/// it, in order.
-async fn node(transaction: &Transaction<'_>) -> Result<Option<Due>, StoreError> {
+/// The first node due a depth up in any of the agent's conversations the refiner covers: its input is the texts of the
+/// summaries under it, in order.
+async fn node(refiner: &Summary, transaction: &Transaction<'_>) -> Result<Option<Due>, StoreError> {
     let rows = transaction.query(NODES, &[]).await?;
     let same = |a: &tokio_postgres::Row, b: &tokio_postgres::Row| {
         a.get::<_, Uuid>(0) == b.get::<_, Uuid>(0) && a.get::<_, i32>(1) == b.get::<_, i32>(1)
     };
     for level in rows.chunk_by(same) {
+        if !refiner.covers(level[0].get(0)) {
+            continue;
+        }
         let after_held: Vec<bool> = level.iter().map(|row| row.get(5)).collect();
         let Some(start) = fan(&after_held) else {
             continue;
@@ -262,15 +299,15 @@ async fn node(transaction: &Transaction<'_>) -> Result<Option<Due>, StoreError> 
 }
 
 /// The run of turns a leaf is due over and its size, among a conversation's turns no leaf covers, oldest first. The
-/// tail is the newest turns that total at most TAIL, and at least the newest; once the ended turns older than it total
-/// CHUNK, the leaf is the oldest of them that total at most CHUNK, and at least one. It never runs across a turn not
-/// ended or a covered turn, which the store would refuse.
-fn chunk(turns: &[Turn]) -> Option<(i64, i64, i64)> {
+/// tail is the newest turns that total at most the refiner's tail, and at least the newest; once the ended turns older
+/// than it total the refiner's backlog, the leaf is the oldest of them that total at most CHUNK, and at least one. It
+/// never runs across a turn not ended or a covered turn, which the store would refuse.
+fn chunk(refiner: &Summary, turns: &[Turn]) -> Option<(i64, i64, i64)> {
     let mut tail = 0;
     let mut total = 0;
     for turn in turns.iter().rev() {
         total += turn.size;
-        if tail > 0 && total > TAIL {
+        if tail > 0 && total > refiner.tail {
             break;
         }
         tail += 1;
@@ -282,7 +319,7 @@ fn chunk(turns: &[Turn]) -> Option<(i64, i64, i64)> {
         .map(|turn| turn.size)
         .sum();
     let (first, rest) = older.split_first()?;
-    if backlog < CHUNK || !first.ended {
+    if backlog < refiner.backlog || !first.ended {
         return None;
     }
     let (mut last, mut size) = (first.seq, first.size);

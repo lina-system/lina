@@ -1,5 +1,6 @@
 pub mod artifacts;
 mod ask;
+mod compress;
 mod events;
 mod frames;
 pub mod judge;
