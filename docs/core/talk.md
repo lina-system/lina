@@ -35,7 +35,7 @@ on the talk route starts with `talk.started`, and its `delivery` says what the c
 | --- | --- | --- |
 | `steered` | a turn of the conversation runs or waits, and the body has no `after_this` | the turn that runs takes the message at its next step |
 | `queued` | a turn of the conversation runs or waits, and the body has `"after_this": true` | the message is stored at once as a turn of its own, and that turn runs when the turns before it have ended |
-| `answered` | a question to the owner is open in the conversation, and the body has no `after_this` | the message is the answer to that question ([questions.md](questions.md#an-answer-typed-on-the-talk-route)) |
+| `answered` | a question to the owner is open in the conversation, and the body has no `after_this` and no `images` | the message is the answer to that question ([questions.md](questions.md#an-answer-typed-on-the-talk-route)) |
 | absent | no turn of the conversation runs or waits | the message opens a turn that starts at once |
 
 A step is one request to the model. The turn that runs takes the waiting messages right before each request, the
@@ -60,6 +60,21 @@ that dies forgets the messages no turn has taken. Their streams break with no `d
 the message was not stored.
 
 No part of the core sends a message from another agent or from a run yet. A schedule's turn is queued, as before.
+
+## Images with a message
+
+No migration. A talk request may carry `images`, the data URLs of the images sent with the message, in order. The
+owner's message is then stored the way a tool result with images is ([tools.md](tools.md#results-with-images)): the row
+keeps the content parts in `native.parts`, one `text` part with the first line and the words, then one `image_url`
+part for each image, and its content is their summary, the text and an `[image]` line for each image. The history
+and `run.started` show that summary. Every later request of the conversation carries the parts again in the same
+place, so each request only appends to the one before it. A model that refuses image parts reads the summary instead,
+as it does a tool result's, and is remembered until the core restarts.
+
+The images of one message are at most 20 MiB together, as data URLs. More is refused with 413 `image_too_large`
+before anything is stored: no turn, no message, no model call. The message itself is still required and still at
+most 4000 characters. A message with images never answers an open question, since an answer is words alone: it
+steers the turn that runs, or opens a turn, as a message does when no question is open.
 
 ## The stop path
 

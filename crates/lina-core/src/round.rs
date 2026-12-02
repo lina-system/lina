@@ -4,14 +4,13 @@
 //! A call id the conversation already staged never runs again.
 
 use std::collections::HashSet;
-use std::iter;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::ask::{Question, Questions, Verdict};
 use crate::frames::{Frame, ToolCall};
-use crate::model::{Call, Image, Part, summary};
+use crate::model::{Call, with_images};
 use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
@@ -244,7 +243,7 @@ impl Round {
             .fit(texts)
             .into_iter()
             .zip(images)
-            .map(|(text, images)| stored_result(text, images))
+            .map(|(text, images)| with_images(text, images))
             .collect();
         services
             .store
@@ -369,20 +368,6 @@ fn take_images(result: &mut Value) -> Vec<String> {
         .flatten()
         .filter_map(|url| url.as_str().map(str::to_owned))
         .collect()
-}
-
-/// A result's tool row: its content and native column. A result with images is stored as its parts, the fitted text
-/// then the images, with their summary as content; any other is its text alone.
-fn stored_result(text: String, images: Vec<String>) -> (String, Option<Value>) {
-    if images.is_empty() {
-        return (text, None);
-    }
-    let parts: Vec<Part> = iter::once(Part::Text { text })
-        .chain(images.into_iter().map(|url| Part::ImageUrl {
-            image_url: Image { url },
-        }))
-        .collect();
-    (summary(&parts), Some(json!({ "parts": parts })))
 }
 
 /// Empty arguments are the empty object, which a tool with no required parameter takes.
