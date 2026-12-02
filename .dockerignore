@@ -136,10 +136,8 @@ plans/
 .hermes/
 
 # Repo-level dotfiles that are git-only or dev-tooling config
-.envrc
 .gitattributes
 .hadolint.yaml
-.mailmap
 
 # Debug/export artifacts — must never reach image layers (COPY . .)
 /log.txt

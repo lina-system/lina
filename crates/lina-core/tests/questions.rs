@@ -422,13 +422,14 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
     fs::create_dir_all(&home).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
-    tokio::spawn(lina_core::serve::serve(
-        listener,
-        store,
-        model,
-        TOKEN.into(),
+    let core = lina_core::serve::Core {
         home,
-    ));
+        model,
+        store,
+        ticket_life: Duration::from_secs(30),
+        token: TOKEN.into(),
+    };
+    tokio::spawn(lina_core::serve::serve(listener, core));
     let mut stream = send(&api, "Send the report.").await;
     let mut body = String::new();
     let asked = read(&mut stream, &mut body, Some("approval.request")).await;

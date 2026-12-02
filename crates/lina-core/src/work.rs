@@ -10,6 +10,7 @@ mod plan;
 mod read;
 mod run;
 mod schedule;
+mod settings;
 mod wait;
 
 use uuid::Uuid;
@@ -21,13 +22,15 @@ pub use goal::{goal_done, goal_open, goal_resume, goal_stop, goal_wake};
 pub use machine::{machine_invite, machine_join, machine_remove};
 pub use plan::{NewTask, TaskKind, plan_change};
 pub use read::{
-    Agent, Filter, Item, PersonWait, Reading, Stand, agents, item, items, person_waits, stand,
+    Agent, Filter, Item, Machine, PersonWait, Reading, Stand, agents, item, items, machines,
+    person_waits, stand,
 };
 pub use run::{
     Check, Claimed, End, NewRun, StartedBy, Verdict, run_check, run_claim, run_end, run_lost,
     run_queue, run_verdict,
 };
 pub use schedule::{Due, Fire, ScheduleChange, schedule_fire, schedule_set, schedules_due};
+pub use settings::{SettingsRevision, settings_history, settings_revision};
 pub use wait::{EndedBy, NewWait, wait_close, wait_open};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

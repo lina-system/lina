@@ -72,6 +72,15 @@ const FINISHED: &str = concat!(
 
 const ITEM: &str = concat!(item_select!(), " WHERE i.item_id = $1");
 
+/// A machine not removed, with its runs now and the runners its own runner reports, which `tools` names. A `tools` that
+/// is not an object is no list of runners.
+const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
+        floor(extract(epoch FROM m.seen_at))::bigint, m.room,
+        (SELECT count(*) FROM work.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
+        CASE WHEN jsonb_typeof(m.tools) = 'object'
+             THEN ARRAY(SELECT k FROM jsonb_object_keys(m.tools) AS k ORDER BY k) ELSE '{}' END
+    FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
+
 const AGENTS: &str = "SELECT id, name, specialty, reviewer FROM work.agents ORDER BY id";
 
 /// One item of the work view, in the contract's `Item` shape.
@@ -96,6 +105,22 @@ pub struct Agent {
     pub name: String,
     pub specialty: String,
     pub reviewer: bool,
+}
+
+/// One work machine of the record, in the contract's `Machine` shape.
+#[derive(Debug, Serialize)]
+pub struct Machine {
+    pub name: String,
+    pub keeper: String,
+    /// It holds a token: its runner joined.
+    pub joined: bool,
+    #[serde(rename = "seenAt")]
+    pub seen_at: Option<i64>,
+    /// How many runs it has room for.
+    pub cap: i32,
+    /// Its runs in state running.
+    pub running: i64,
+    pub runners: Vec<String>,
 }
 
 /// Where a goal stands, read from its rows (W6).
@@ -218,6 +243,23 @@ pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreEr
             name: row.get(1),
             specialty: row.get(2),
             reviewer: row.get(3),
+        })
+        .collect())
+}
+
+/// Every machine not removed, by name.
+pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
+    let rows = transaction.query(MACHINES, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| Machine {
+            name: row.get(0),
+            keeper: row.get(1),
+            joined: row.get(2),
+            seen_at: row.get(3),
+            cap: row.get(4),
+            running: row.get(5),
+            runners: row.get(6),
         })
         .collect())
 }

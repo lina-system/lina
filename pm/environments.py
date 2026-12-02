@@ -590,24 +590,9 @@ def activation_environment(project_root: Path) -> dict[str, str]:
     return env
 
 
-def _fish_quote(value: str) -> str:
-    """Inside fish single quotes only backslash and the quote itself are special."""
-    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
-# fish refuses to assign these, and each is either inherited unchanged from the
-# invoking shell (PWD, SHLVL, _) or fish's own state, so skipping loses nothing.
-_FISH_READ_ONLY = frozenset({
-    "PWD", "SHLVL", "_", "status", "version", "hostname", "fish_pid", "history",
-    "pipestatus", "status_generation", "umask", "FISH_VERSION",
-})
-
-# dialect -> (export statement, names the shell cannot assign). fish splits
-# values of variables named *PATH on colons when they are set from a single
-# word, so PATH stays a list.
+# dialect -> (export statement, names the shell cannot assign).
 _SHELL_DIALECTS = {
     "sh": (lambda name, value: f"export {name}={shlex.quote(value)}", frozenset()),
-    "fish": (lambda name, value: f"set -gx {name} {_fish_quote(value)}", _FISH_READ_ONLY),
 }
 _SHELL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

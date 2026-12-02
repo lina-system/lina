@@ -1,16 +1,10 @@
 //! Questions to the person through the app: a call that needs approval or an answer asks before it runs and waits,
-//! with no time limit, until the app answers on the routes here or the wait is dropped. The pending questions of the
-//! whole core live in memory, in asked order.
+//! with no time limit, until the app answers on the routes of crate::serve::questions or the wait is dropped. The
+//! pending questions of the whole core live in memory, in asked order.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedSender;
@@ -56,6 +50,14 @@ pub struct Approval {
     content_version: String,
     expires_at: f64,
     state: &'static str,
+}
+
+/// Why a decision on an approval was not taken.
+pub enum Undecided {
+    /// No approval with this id is pending.
+    NotPending,
+    /// The pending request is not the content the decision names.
+    Changed,
 }
 
 /// A pending question with the sender of its answer.
@@ -146,6 +148,62 @@ impl Questions {
         answered.await.expect(WITHDRAWN)
     }
 
+    /// The pending approvals as the app is shown them, in asked order.
+    pub fn approvals(&self) -> Vec<Approval> {
+        self.pending()
+            .iter()
+            .filter_map(|(_, waiting)| match waiting {
+                Waiting::Approval { shown, .. } => Some(shown.clone()),
+                Waiting::Clarify { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Answers a pending approval when the decision was made on the request as it stands, and returns the run id of
+    /// its turn.
+    pub fn decide(
+        &self,
+        request_id: &str,
+        content_version: &str,
+        approved: bool,
+    ) -> Result<String, Undecided> {
+        let mut pending = self.pending();
+        let found = pending
+            .iter()
+            .enumerate()
+            .find_map(|(index, (id, waiting))| match waiting {
+                Waiting::Approval { shown, .. } if id == request_id => Some((index, shown)),
+                _ => None,
+            });
+        let (index, shown) = found.ok_or(Undecided::NotPending)?;
+        if shown.content_version != content_version {
+            return Err(Undecided::Changed);
+        }
+        let (_, Waiting::Approval { run_id, answer, .. }) = pending.remove(index) else {
+            unreachable!("the question at the index is the approval just found");
+        };
+        // A wait dropped while this held the lock hears nothing; its turn has ended.
+        let _ = answer.send(approved);
+        Ok(run_id)
+    }
+
+    /// Answers a pending clarify question; false when none with this id is pending.
+    pub fn answer(&self, request_id: &str, text: String) -> bool {
+        let mut pending = self.pending();
+        let found = pending.iter().position(|(id, waiting)| {
+            id == request_id && matches!(waiting, Waiting::Clarify { .. })
+        });
+        let Some(index) = found else {
+            return false;
+        };
+        let (_, Waiting::Clarify { answer }) = pending.remove(index) else {
+            unreachable!("the question at the index is the clarify question just found");
+        };
+        // A wait dropped while this held the lock hears nothing; its turn has ended.
+        let _ = answer.send(text);
+        true
+    }
+
     /// Lists a question until the returned guard drops.
     fn ask(&self, request_id: String, waiting: Waiting) -> Withdraw<'_> {
         self.pending().push((request_id.clone(), waiting));
@@ -158,136 +216,4 @@ impl Questions {
     fn pending(&self) -> MutexGuard<'_, Vec<(String, Waiting)>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// The app's routes for the pending questions, under the prefix of the app's paths, with their state applied so they
-/// merge into any router.
-pub fn routes<S: Clone + Send + Sync + 'static>(questions: Arc<Questions>) -> Router<S> {
-    Router::new()
-        .route("/approvals", get(approvals))
-        .route("/approvals/{request_id}", post(decide))
-        .route("/clarify/{request_id}", post(answer))
-        .with_state(questions)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Decision {
-    decision: Choice,
-    content_version: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Choice {
-    Approve,
-    Reject,
-}
-
-#[derive(Deserialize)]
-struct Answer {
-    answer: String,
-}
-
-async fn approvals(State(questions): State<Arc<Questions>>) -> Json<Value> {
-    let approvals: Vec<Approval> = questions
-        .pending()
-        .iter()
-        .filter_map(|(_, waiting)| match waiting {
-            Waiting::Approval { shown, .. } => Some(shown.clone()),
-            Waiting::Clarify { .. } => None,
-        })
-        .collect();
-    Json(json!({"approvals": approvals, "biometric": false}))
-}
-
-/// Answers a pending approval when the person saw the request as it stands.
-async fn decide(
-    State(questions): State<Arc<Questions>>,
-    Path(request_id): Path<String>,
-    body: Bytes,
-) -> Response {
-    let Ok(Json(Decision {
-        decision,
-        content_version,
-    })) = Json::from_bytes(&body)
-    else {
-        return refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_decision",
-            r#"the body must be {"decision": "approve" or "reject", "content_version": "<hex>"}"#,
-        );
-    };
-    let mut pending = questions.pending();
-    let found = pending
-        .iter()
-        .enumerate()
-        .find_map(|(index, (id, waiting))| match waiting {
-            Waiting::Approval { shown, .. } if *id == request_id => Some((index, shown)),
-            _ => None,
-        });
-    let Some((index, shown)) = found else {
-        return refusal(
-            StatusCode::NOT_FOUND,
-            "approval_not_pending",
-            "no approval with this id is pending",
-        );
-    };
-    if shown.content_version != content_version {
-        return refusal(
-            StatusCode::CONFLICT,
-            "approval_request_changed",
-            "the pending request is not the one this decision was made on",
-        );
-    }
-    let (_, Waiting::Approval { run_id, answer, .. }) = pending.remove(index) else {
-        unreachable!("the question at the index is the approval just found");
-    };
-    let approved = matches!(decision, Choice::Approve);
-    // A wait dropped while this held the lock hears nothing; its turn has ended.
-    let _ = answer.send(approved);
-    let choice = if approved { "once" } else { "deny" };
-    Json(json!({"request_id": request_id, "run_id": run_id, "choice": choice, "resolved": 1}))
-        .into_response()
-}
-
-/// Answers a pending clarify question.
-async fn answer(
-    State(questions): State<Arc<Questions>>,
-    Path(request_id): Path<String>,
-    body: Bytes,
-) -> Response {
-    let Ok(Json(Answer { answer: text })) = Json::from_bytes(&body) else {
-        return refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_answer",
-            r#"the body must be {"answer": "<text>"}"#,
-        );
-    };
-    let mut pending = questions.pending();
-    let found = pending
-        .iter()
-        .position(|(id, waiting)| *id == request_id && matches!(waiting, Waiting::Clarify { .. }));
-    let Some(index) = found else {
-        return refusal(
-            StatusCode::NOT_FOUND,
-            "clarify_not_pending",
-            "no clarify question with this id is pending",
-        );
-    };
-    let (_, Waiting::Clarify { answer }) = pending.remove(index) else {
-        unreachable!("the question at the index is the clarify question just found");
-    };
-    // A wait dropped while this held the lock hears nothing; its turn has ended.
-    let _ = answer.send(text);
-    Json(json!({"request_id": request_id, "resolved": 1})).into_response()
-}
-
-/// An error in the core's `{"error": {"code", "message"}}` shape.
-fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
-    (
-        status,
-        Json(json!({"error": {"code": code, "message": message}})),
-    )
-        .into_response()
 }
