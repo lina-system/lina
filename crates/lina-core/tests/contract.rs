@@ -2,12 +2,19 @@
 //! store and a mock magpie. One test holds every operation of the six `docs/api/*-client.yaml` files, served or not
 //! yet; the others drive the item read's boxes. Every answer is checked against the operation the files declare.
 
+#[path = "contract/local.rs"]
+mod local;
 #[expect(
     dead_code,
     reason = "these tests only end turns and read one recorded header"
 )]
 mod magpie;
+#[path = "contract/magpie.rs"]
+mod magpie_reads;
 mod server;
+// The crate root looks for a module beside it, so this one names its file.
+#[path = "contract/store.rs"]
+mod store;
 mod support;
 
 use std::collections::BTreeSet;
@@ -44,30 +51,16 @@ const FILES: [(&str, &str); 6] = [
 ];
 
 /// The operations of the six files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: [(&str, &str, u32); 23] = [
-    ("board", "GET /devices", 1102),
+const NOT_YET: &[(&str, &str, u32)] = &[
     ("board", "POST /devices/{name}/restart", 1107),
     ("board", "POST /devices/{name}/sign-in", 1107),
-    ("board", "GET /quota", 1102),
-    ("board", "GET /usage", 1102),
-    ("board", "GET /models/state", 1102),
     ("board", "POST /work/items", 1367),
-    ("board", "GET /agents/{agent}/avatar", 1102),
-    ("board", "GET /status/checks", 1102),
-    ("push", "GET /push/key", 1102),
     ("push", "POST /push/subscriptions", 1107),
     ("push", "POST /push/subscriptions/remove", 1107),
-    ("settings", "GET /work/settings", 1102),
     ("settings", "PATCH /work/settings", 1107),
-    ("settings", "GET /work/settings/history", 1102),
-    ("settings", "GET /work/settings/history/{rev}", 1102),
     ("settings", "POST /work/settings/rollback", 1107),
-    ("settings", "GET /work/settings/models", 1102),
-    ("settings", "POST /work/settings/route", 1102),
     ("talk", "POST /work/items/{item_id}/talk", 1080),
     ("work", "POST /work/inbox/{id}/answer", 1367),
-    ("work", "GET /reports", 1102),
-    ("work", "GET /reports/{id}", 1102),
 ];
 
 /// A uuid no row has.
@@ -203,6 +196,10 @@ impl Answer {
         let schema = &content
             .get(media)
             .unwrap_or_else(|| panic!("{file}: {operation} {} declares no {media}", self.status))["schema"];
+        // A picture is bytes, not JSON, so its declared media type is all there is to check.
+        if media.starts_with("image/") {
+            return self;
+        }
         let instances = match media {
             "text/event-stream" => frames(&self.body),
             _ => vec![self.json()],
@@ -492,12 +489,50 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     plan(&store, goal, &[task("Book the train", None)]).await;
     wait(&store, "alpha", Some(goal), "Which day suits you?").await;
+    store::report(
+        &store,
+        "alpha",
+        "rep_000000000001",
+        Some(goal.0),
+        false,
+        &[("Trip", "The plan.", "Take the train.")],
+    )
+    .await;
+    store::revisions(
+        &database,
+        &[json!({"worker": {"default_runner": "claude"}})],
+    )
+    .await;
+    store
+        .shared(async |transaction| {
+            let keeper = AgentId::new("alpha");
+            work::machine_invite(transaction, "box", &keeper, "code", Duration::from_secs(60)).await
+        })
+        .await
+        .unwrap();
     // The core's whole output goes to files, so the end of the test can search it.
     let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contract-{}", process::id()));
     fs::create_dir_all(&output).unwrap();
+    // Its LINA home holds a picture of alpha and one status file.
+    let home = output.join("home");
+    fs::create_dir_all(home.join("profiles/alpha/assets")).unwrap();
+    fs::write(
+        home.join("profiles/alpha/assets/avatar.png"),
+        b"\x89PNG\r\n\x1a\n a picture",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join("status")).unwrap();
+    fs::write(
+        home.join("status/backup.json"),
+        json!({"name": "backup", "ok": true, "line": "done", "at": 1, "stale_after": 60})
+            .to_string(),
+    )
+    .unwrap();
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
     // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
-    // until its row answers it. Then every turn ends on the same reply, in whatever order the three reach the model.
+    // until its row answers it. The talk row consumes the stream; each magpie read after it takes the next reply, the
+    // model check two. The question rows come last: an answered turn goes back to the model, for one of the two
+    // streams at the end.
     database.lina_core(&["agent", "set", "gamma", "--model", "test-model"]);
     let log = output.join("probe");
     let probe = |id: &str, question: Value| {
@@ -505,17 +540,25 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         arguments["log"] = json!(log);
         Reply::Calls(vec![(id.into(), "probe".into(), arguments)])
     };
-    let mut replies = vec![
+    let stream = || Reply::Stream(vec!["Hello.".into()], None);
+    let magpie = Magpie::start(vec![
         probe("call_approval", json!({"approve": "Send the report."})),
         probe(
             "call_clarify",
             json!({"ask": "Which day suits you?", "choices": ["Friday", "Monday"]}),
         ),
-    ];
-    replies.extend((0..3).map(|_| Reply::Stream(vec!["Hello.".into()], None)));
-    let magpie = Magpie::start(replies);
+        stream(),
+        magpie_reads::quotas(),
+        magpie_reads::usage(),
+        magpie_reads::models(),
+        magpie_reads::models(),
+        magpie_reads::quotas(),
+        stream(),
+        stream(),
+    ]);
     let child = server::command(&database, &magpie)
         .env("LINA_CORE_PROBE", "1")
+        .env("LINA_HOME", &home)
         .stdout(File::create(&stdout).unwrap())
         .stderr(File::create(&stderr).unwrap())
         .spawn()
@@ -531,6 +574,33 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             file: "board",
             operation: "GET /agents",
             succeeds: Call::to("/agents"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /devices",
+            succeeds: Call::to("/devices"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /status/checks",
+            succeeds: Call::to("/status/checks"),
+            // A file that cannot be read is a row, not a failure.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /agents/{agent}/avatar",
+            succeeds: Call::to("/agents/alpha/avatar"),
+            fails: Some(Call::to("/agents/nobody/avatar")),
+        },
+        Row {
+            file: "push",
+            operation: "GET /push/key",
+            succeeds: Call::to("/push/key"),
             // It takes no input, so with the token it cannot fail.
             fails: None,
         },
@@ -564,6 +634,74 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /work/items/{id}",
             succeeds: Call::to(format!("/work/items/{}", goal.0)),
             fails: Some(Call::to(format!("/work/items/{NO_ITEM}"))),
+        },
+        Row {
+            file: "work",
+            operation: "GET /reports",
+            succeeds: Call::to(format!("/reports?item={}", goal.0)),
+            // It takes no input it refuses, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "work",
+            operation: "GET /reports/{id}",
+            succeeds: Call::to("/reports/rep_000000000001"),
+            fails: Some(Call::to("/reports/rep_0000000000ff")),
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings",
+            succeeds: Call::to("/work/settings"),
+            fails: None,
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings/history",
+            succeeds: Call::to("/work/settings/history?limit=5"),
+            fails: Some(Call::to("/work/settings/history?limit=0")),
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings/history/{rev}",
+            succeeds: Call::to("/work/settings/history/r1"),
+            fails: Some(Call::to("/work/settings/history/r9")),
+        },
+        Row {
+            file: "settings",
+            operation: "POST /work/settings/route",
+            succeeds: Call::with(
+                "/work/settings/route",
+                json!({"labels": ["docs"], "size": "S"}),
+            ),
+            fails: Some(Call::with(
+                "/work/settings/route",
+                json!({"labels": "docs"}),
+            )),
+        },
+        Row {
+            file: "board",
+            operation: "GET /quota",
+            succeeds: Call::to("/quota"),
+            // It takes no input, and an unreadable magpie is a 200.
+            fails: None,
+        },
+        Row {
+            file: "board",
+            operation: "GET /usage",
+            succeeds: Call::to("/usage?range=30d"),
+            fails: Some(Call::to("/usage?range=year")),
+        },
+        Row {
+            file: "board",
+            operation: "GET /models/state",
+            succeeds: Call::to("/models/state"),
+            fails: None,
+        },
+        Row {
+            file: "settings",
+            operation: "GET /work/settings/models",
+            succeeds: Call::to("/work/settings/models"),
+            fails: None,
         },
         Row {
             file: "approval",
