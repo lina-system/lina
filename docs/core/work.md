@@ -67,4 +67,7 @@ has one. Each appends one `wait` event for each wait it ends.
   answers `201` with the item, `400 empty_text` or `invalid_due`, or `404 unknown_agent`.
 - `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
   It answers `200 {items}` with the waits it ended, `400 invalid_answer`, `not_an_option` or `no_recommendation`,
-  `404 unknown_item`, or `409 not_open` for an item that is not an open wait.
+  `404 unknown_item`, or `409 not_open` for an item that is not an open wait. A wait whose `once_key` starts with
+  `question:` is a question nobody answered within the question limit; answering it also queues, in the same
+  commit, a turn in the conversation that asked, which carries the answer
+  ([questions.md](questions.md#when-nobody-answers)).
