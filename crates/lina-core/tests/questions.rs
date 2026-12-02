@@ -424,6 +424,7 @@ async fn an_approval_waits_past_any_fixed_time_limit() {
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
     let servers = lina_core::mcp::Servers::start(&home).await;
     let core = lina_core::serve::Core {
+        forge: None,
         home,
         lease: Duration::from_secs(90),
         model,

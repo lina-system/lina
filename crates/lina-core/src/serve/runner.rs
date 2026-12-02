@@ -123,7 +123,7 @@ struct Report {
 const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 
 /// How often the lapsed leases are looked for, and the checking runs judged.
-const TICK: Duration = Duration::from_secs(10);
+pub(super) const TICK: Duration = Duration::from_secs(10);
 
 fn unauthorized() -> Refusal {
     Refusal::new(

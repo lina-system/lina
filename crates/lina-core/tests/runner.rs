@@ -697,9 +697,13 @@ async fn a_runner_uploads_the_files_its_memo_names_before_the_end_report() {
         let stored = shared(&store, async |transaction| {
             work::artifact(transaction, run_id, name).await
         })
-        .await;
+        .await
+        .unwrap();
         let sha256 = lina_core::artifacts::sha256(&bytes).to_vec();
-        assert_eq!(stored, Some((sha256, i64::try_from(bytes.len()).unwrap())));
+        assert_eq!(
+            (stored.sha256, stored.bytes),
+            (sha256, i64::try_from(bytes.len()).unwrap())
+        );
     }
 }
 

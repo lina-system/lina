@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, iter};
 
+use lina_core::forge::Git;
 use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
@@ -25,8 +26,8 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
-       lina-core serve --listen <addr> [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
-                       [--owner-login <login>] [--tailscale <command>] [--ticket-life <seconds>]
+       lina-core serve --listen <addr> [--forge <git url with {repo}>] [--lease <seconds>]
+                       [--owner-agents <a,b>] [--owner-devices <a,b>] [--owner-login <login>] [--tailscale <command>] [--ticket-life <seconds>]
                        [--tool-limit <seconds>] [--web-seed on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
@@ -84,6 +85,8 @@ fn required(name: &'static str) -> Result<String, Error> {
 
 /// The flags of `lina-core serve`, in name order: a new flag has its own place here and in [`serve_flags`].
 struct ServeFlags<'a> {
+    /// The git URL of each area's repository, with `{repo}` for its name.
+    forge: Option<&'a str>,
     lease: Duration,
     listen: &'a str,
     owner: Owner,
@@ -102,6 +105,7 @@ fn names(list: &str) -> Vec<String> {
 }
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
+    let mut forge = None;
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
     let mut owner = Owner {
@@ -118,6 +122,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             return Err(Error::Usage);
         };
         match flag {
+            "--forge" => forge = Some(value),
             "--lease" => {
                 lease = value
                     .parse::<f64>()
@@ -150,6 +155,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         }
     }
     Ok(ServeFlags {
+        forge,
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
@@ -193,7 +199,12 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     println!("lina-core: listening on {}", listener.local_addr()?);
+    let forge = flags.forge.map(|url| Git {
+        url: url.to_owned(),
+        scratch: home.join("forge"),
+    });
     let core = Core {
+        forge,
         home,
         lease: flags.lease,
         model,
