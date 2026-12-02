@@ -21,12 +21,15 @@ export function readToken(storage: TokenStorage | null = deviceStorage()): strin
   }
 }
 
-/** Keeps `token` on this device. Missing storage leaves the previous value where it was. */
-export function writeToken(token: string, storage: TokenStorage | null = deviceStorage()): void {
+/** Keeps `token` on this device. False when storage is missing or refuses the write, and the previous value stays. */
+export function writeToken(token: string, storage: TokenStorage | null = deviceStorage()): boolean {
+  if (!storage) return false;
   try {
-    storage?.setItem(TOKEN_KEY, token);
+    storage.setItem(TOKEN_KEY, token);
+    return true;
   } catch {
-    // A private window or storage turned off: the token cannot be kept.
+    // A private window, storage turned off, or a full quota: the token cannot be kept.
+    return false;
   }
 }
 
