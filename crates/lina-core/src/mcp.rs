@@ -777,8 +777,9 @@ impl Server {
     }
 
     /// The result object of one tools/call; a failure of any kind is an "error" the model reads, and the turn goes on.
-    /// The server may ask the client things while the call runs; each answer restarts the call's timer, so the time it
-    /// took does not count against the call. Sending the answer back is bounded by the timeout on its own.
+    /// The server may ask the client things while the call runs; the call's timer moves later by the time each answer
+    /// took, so only the person's time does not count against the call. Sending the answer back is bounded by the
+    /// timeout on its own.
     async fn call(&self, tool: &str, arguments: Value, asker: &Asker) -> Value {
         let params = json!({"name": tool, "arguments": arguments});
         let (asked, mut requests) = mpsc::unbounded_channel();
@@ -790,13 +791,16 @@ impl Server {
             tokio::select! {
                 answer = &mut response => break answer,
                 Some(request) = requests.recv() => {
+                    let asked = tokio::time::Instant::now();
                     let reply = self.answer(&request, asker).await;
+                    let waited = asked.elapsed();
                     match tokio::time::timeout(self.timeout, self.transport.respond(&reply)).await {
                         Ok(Ok(())) => {}
                         Ok(Err(reason)) => break Err(reason),
                         Err(_) => break Err(timed_out()),
                     }
-                    timer.as_mut().reset(tokio::time::Instant::now() + self.timeout);
+                    let deadline = timer.deadline() + waited;
+                    timer.as_mut().reset(deadline);
                 }
                 () = &mut timer => break Err(timed_out()),
             }
@@ -847,20 +851,14 @@ impl Server {
         }
         for field in fields {
             let secrets = self.secrets_now();
-            let question = mask(&secrets, &field.question);
-            let shown: Vec<String> = field
-                .choices
-                .iter()
-                .map(|choice| mask(&secrets, choice))
-                .collect();
-            let Some(mut answer) = asker.ask(question, shown.clone()).await else {
+            let hide = |text: &str| mask(&secrets, text);
+            let Some(answer) = asker.ask(hide(&field.question), field.shown(hide)).await else {
                 return decline;
             };
-            // A pick of a masked choice goes back to the server as the value it listed.
-            if let Some(place) = shown.iter().position(|choice| choice == answer.trim()) {
-                answer.clone_from(&field.choices[place]);
-            }
-            match field.value(&answer) {
+            match field
+                .picked(&answer, hide)
+                .and_then(|answer| field.value(&answer))
+            {
                 Ok(Some(value)) => {
                     content.insert(field.name, value);
                 }

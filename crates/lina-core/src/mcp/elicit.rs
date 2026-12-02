@@ -8,7 +8,9 @@ pub(super) struct Field {
     pub(super) name: String,
     pub(super) question: String,
     /// The answers offered; when there are any, only these fit.
-    pub(super) choices: Vec<String>,
+    choices: Vec<String>,
+    /// Whether the choices are the server's `enum`, and so may hold a secret; else they are the client's own.
+    listed: bool,
     kind: String,
     required: bool,
 }
@@ -37,6 +39,7 @@ pub(super) fn fields(params: &Value) -> Vec<Field> {
             if let Some(description) = property["description"].as_str() {
                 question.push_str(&format!(": {description}"));
             }
+            let listed = property["enum"].is_array();
             let choices = match property["enum"].as_array() {
                 Some(allowed) => allowed
                     .iter()
@@ -50,6 +53,7 @@ pub(super) fn fields(params: &Value) -> Vec<Field> {
                 name: name.clone(),
                 question,
                 choices,
+                listed,
                 required: required.contains(&name.as_str()),
                 kind,
             }
@@ -58,6 +62,43 @@ pub(super) fn fields(params: &Value) -> Vec<Field> {
 }
 
 impl Field {
+    /// The choices as the person is shown them: the server's through `mask`, the client's own as they are.
+    pub(super) fn shown(&self, mask: impl Fn(&str) -> String) -> Vec<String> {
+        self.choices
+            .iter()
+            .map(|choice| {
+                if self.listed {
+                    mask(choice)
+                } else {
+                    choice.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// The answer as the server listed it: a pick of a choice shown through `mask` is the choice itself, and a pick that
+    /// two different choices are shown as is `Unfit`. Any other answer is itself.
+    pub(super) fn picked(
+        &self,
+        answer: &str,
+        mask: impl Fn(&str) -> String,
+    ) -> Result<String, Unfit> {
+        let answer = answer.trim();
+        let mut picks = self
+            .shown(mask)
+            .into_iter()
+            .zip(&self.choices)
+            .filter(|(shown, _)| shown == answer)
+            .map(|(_, choice)| choice);
+        let Some(pick) = picks.next() else {
+            return Ok(answer.to_owned());
+        };
+        if picks.any(|other| other != pick) {
+            return Err(Unfit);
+        }
+        Ok(pick.clone())
+    }
+
     /// The property's value for this answer, or None when an empty answer skips a property the form does not require.
     pub(super) fn value(&self, answer: &str) -> Result<Option<Value>, Unfit> {
         let answer = answer.trim();
@@ -111,6 +152,41 @@ mod tests {
         assert_eq!(boolean.value("no"), Ok(Some(json!(false))));
         assert_eq!(boolean.value("maybe"), Err(Unfit));
         assert_eq!(string.value("4.5"), Ok(Some(json!("4.5"))));
+    }
+
+    /// A mask that hides each of these words.
+    fn hiding(words: &'static [&'static str]) -> impl Fn(&str) -> String {
+        move |text| {
+            words
+                .iter()
+                .fold(text.to_owned(), |text, word| text.replace(word, "*"))
+        }
+    }
+
+    #[test]
+    fn only_the_servers_choices_are_masked() {
+        let boolean = field(json!({"type": "boolean"}), true);
+        let room = field(json!({"type": "string", "enum": ["yes", "B"]}), true);
+        let mask = hiding(&["yes", "no"]);
+
+        assert_eq!(boolean.shown(&mask), ["yes", "no"]);
+        assert_eq!(boolean.picked("no", &mask), Ok("no".to_owned()));
+        assert_eq!(boolean.value("no"), Ok(Some(json!(false))));
+        assert_eq!(room.shown(&mask), ["*", "B"]);
+        assert_eq!(room.picked("*", &mask), Ok("yes".to_owned()));
+    }
+
+    #[test]
+    fn a_pick_two_choices_are_shown_as_is_unfit() {
+        let room = field(
+            json!({"type": "string", "enum": ["key-1", "key-2", "A"]}),
+            true,
+        );
+        let mask = hiding(&["key-1", "key-2"]);
+
+        assert_eq!(room.shown(&mask), ["*", "*", "A"]);
+        assert_eq!(room.picked("*", &mask), Err(Unfit));
+        assert_eq!(room.picked(" A ", &mask), Ok("A".to_owned()));
     }
 
     #[test]

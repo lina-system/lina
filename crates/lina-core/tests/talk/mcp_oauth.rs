@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -51,7 +52,12 @@ struct State {
     refused: AtomicUsize,
     /// When set, every token and every refresh is refused.
     closed: AtomicBool,
+    /// When set, the token endpoint answers only after `LATE`.
+    late: AtomicBool,
 }
+
+/// How long a late token endpoint takes: longer than the one-second timeout of a call.
+const LATE: Duration = Duration::from_secs(3);
 
 impl Signed {
     fn start(accepted: &str) -> Self {
@@ -130,6 +136,9 @@ fn connection(socket: TcpStream, state: &State) {
 /// gets `FRESH`.
 fn token(socket: &mut TcpStream, state: &State, headers: &BTreeMap<String, String>, body: &[u8]) {
     state.refreshes.fetch_add(1, Ordering::SeqCst);
+    if state.late.load(Ordering::SeqCst) {
+        thread::sleep(LATE);
+    }
     let form: BTreeMap<String, String> = form_urlencoded::parse(body).into_owned().collect();
     let basic = headers
         .get("authorization")
@@ -287,6 +296,50 @@ async fn a_refused_token_is_refreshed_once_and_kept_for_the_next_core() {
     assert_eq!(turns(&database).await, ["complete", "complete"]);
     stderr.extend(core.stderr());
     no_secret(&database, &stderr, &[first, second]).await;
+}
+
+#[tokio::test]
+async fn a_refresh_whose_call_timed_out_is_still_stored() {
+    let database = support::database("mcp_oauth_late");
+    alpha(&database);
+    let server = Signed::start(ACCESS);
+    let mut entry = server.entry();
+    entry["timeout"] = json!(1);
+    let home = home("mcp_oauth_late", json!({"web": entry}));
+    sign_in(
+        &home,
+        json!({"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET}),
+        None,
+    );
+    let magpie = Magpie::start(whoami());
+    let core = core(&database, &magpie, &home);
+    // The stored token expires once the server started, and the refresh outlasts the call.
+    *server.state.accepted.lock().unwrap() = FRESH.to_owned();
+    server.state.late.store(true, Ordering::SeqCst);
+
+    post_raw(&core, "alpha", "Who am I?").await;
+
+    assert_eq!(
+        parsed(&magpie.requests()[1].body),
+        [(
+            "call_who".to_owned(),
+            json!({"error": "mcp server 'web': the call timed out after 1s"})
+        )]
+    );
+    let file = home.join("mcp-tokens/web.json");
+    let deadline = Instant::now() + LATE + Duration::from_secs(5);
+    loop {
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        if stored["access_token"] == FRESH {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the stored access token is still the old one"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(server.refreshes(), 1);
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -84,9 +84,18 @@ impl OAuth {
         .collect()
     }
 
-    /// Replaces the access token the server refused: by the one in the token file when another process stored a new one,
-    /// else by a refresh, whose tokens are stored.
-    pub async fn refused(&self, client: &Client, refused: &str) -> Result<(), String> {
+    /// Replaces the access token the server refused, on its own task: a request dropped by a stop or a timeout leaves it
+    /// to finish, so tokens the endpoint already rotated are never lost.
+    pub async fn refused(self: &Arc<Self>, client: &Client, refused: &str) -> Result<(), String> {
+        let (oauth, client, refused) = (Arc::clone(self), client.clone(), refused.to_owned());
+        tokio::spawn(async move { oauth.replace(&client, &refused).await })
+            .await
+            .unwrap_or_else(|_| Err(REFUSED.to_owned()))
+    }
+
+    /// Replaces the refused access token: by the one in the token file when another process stored a new one, else by a
+    /// refresh, whose tokens are stored.
+    async fn replace(&self, client: &Client, refused: &str) -> Result<(), String> {
         let _replacing = self.replacing.lock().await;
         let stored = read(&self.dir.join(format!("{}.json", self.safe)))
             .filter(|tokens| access(tokens).is_some())

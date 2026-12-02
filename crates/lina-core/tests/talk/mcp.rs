@@ -168,7 +168,8 @@ const SESSION: &str = "fixture-session";
 /// started with, and a request after `initialize` without the session id it handed out (400). It answers `echo` as one
 /// server-sent `message` event and the other calls as JSON; `crash` closes the connection, `hang` never answers.
 /// `sample` streams a sampling/createMessage request first and its result only once the client posted its answer;
-/// `deaf` streams a ping and never answers the client's POST of its answer, nor the call.
+/// `deaf` streams a ping and never answers the client's POST of its answer, nor the call. `chatty` streams a ping again a
+/// moment after each answer and never answers the call.
 struct Http {
     address: SocketAddr,
     calls: Arc<Mutex<Vec<String>>>,
@@ -349,6 +350,28 @@ fn connection(
                             thread::park();
                         }
                     }
+                    // Each ping waits for the answer to the one before; a client that left ends it.
+                    "chatty" => {
+                        let _ = write!(
+                            socket,
+                            "HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                        );
+                        for ping in 1_u64.. {
+                            let asked = json!({"jsonrpc": "2.0", "id": format!("chatty-{ping}"), "method": "ping"});
+                            let answered = write!(socket, "event: message\ndata: {asked}\n\n")
+                                .is_ok()
+                                && answers
+                                    .received
+                                    .lock()
+                                    .unwrap()
+                                    .recv_timeout(Duration::from_secs(5))
+                                    .is_ok();
+                            if !answered {
+                                return;
+                            }
+                            thread::sleep(Duration::from_millis(300));
+                        }
+                    }
                     // The connection closes with the answer unsent.
                     "crash" => return,
                     // Never answered; the thread waits for the end of the test process.
@@ -430,6 +453,8 @@ fn tools() -> Value {
         {"name": "hang", "description": "Never answers.", "inputSchema": schema(json!({}))},
         {"name": "sample", "description": "Asks the client for a sampling message.", "inputSchema": schema(json!({}))},
         {"name": "deaf", "description": "Pings the client and never takes its answer.", "inputSchema": schema(json!({}))},
+        {"name": "chatty", "description": "Pings the client again and again and never answers.",
+            "inputSchema": schema(json!({}))},
     ])
 }
 
@@ -591,6 +616,36 @@ async fn a_reply_the_server_never_takes_times_the_call_out() {
         parsed(&sent[1].body),
         [(
             "call_deaf".to_owned(),
+            json!({"error": "mcp server 'web': the call timed out after 1s"})
+        )]
+    );
+    assert_eq!(data(&frames, "run.completed").len(), 1);
+    assert_eq!(turns(&database).await, ["complete"]);
+}
+
+#[tokio::test]
+async fn a_server_that_keeps_pinging_still_times_the_call_out() {
+    let database = support::database("mcp_chatty");
+    alpha(&database);
+    let web = Http::start(("x-fixture-key", "key-1"));
+    let home = home(
+        "mcp_chatty",
+        json!({"web": {"url": web.url(), "headers": {"X-Fixture-Key": "key-1"}, "timeout": 1}}),
+    );
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![call("call_chatty", "mcp__web__chatty", json!({}))]),
+        Reply::Stream(vec!["It only pinged.".into()], None),
+    ]);
+    let core = core(&database, &magpie, &home);
+
+    let frames = frames(&post_raw(&core, "alpha", "Call it.").await);
+
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        parsed(&sent[1].body),
+        [(
+            "call_chatty".to_owned(),
             json!({"error": "mcp server 'web': the call timed out after 1s"})
         )]
     );
