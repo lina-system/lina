@@ -16,16 +16,18 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work;
+use lina_core::work::{self, GoalId, NewRun, NewTask, StartedBy, TaskKind};
 use magpie::Magpie;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use server::{Core, TOKEN, owner_args};
+use server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
 use support::Database;
 use uuid::Uuid;
 
 /// Who the seeded commits are by unless a test says otherwise.
 const SOMEONE: (&str, &str) = ("Someone", "someone@example.com");
+/// The core itself, as it commits what the agents made.
+const CORE: (&str, &str) = ("LINA", "lina@localhost");
 
 /// A folder of this test, made empty.
 fn folder(name: &str) -> PathBuf {
@@ -107,8 +109,25 @@ fn seed(
     commit.trim().to_owned()
 }
 
+/// `git log` of the default branch of a repository of the forge, one line of `format` for each commit, newest first.
+fn log(forge: &Path, repo: &str, format: &str) -> Vec<String> {
+    let bare = forge.join(format!("{repo}.git"));
+    let log = git(&bare, &["log", &format!("--format={format}")]);
+    String::from_utf8(log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `git show` of one commit of a repository of the forge.
+fn show(forge: &Path, repo: &str, args: &[&str]) -> String {
+    let bare = forge.join(format!("{repo}.git"));
+    String::from_utf8(git(&bare, &[&["show"], args].concat())).unwrap()
+}
+
 /// A store with alpha served and a goal of alpha's in `area`, which makes the area's repository a Desk repository.
-async fn goal_in(database: &Database, area: &str) -> Store {
+async fn goal_in(database: &Database, area: &str) -> (Store, GoalId) {
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
     let owner = AgentId::new("alpha");
@@ -126,7 +145,7 @@ async fn goal_in(database: &Database, area: &str) -> Store {
         })
         .await
         .unwrap();
-    store
+    let goal = store
         .shared(async |transaction| {
             work::goal_open(
                 transaction,
@@ -140,7 +159,7 @@ async fn goal_in(database: &Database, area: &str) -> Store {
         })
         .await
         .unwrap();
-    store
+    (store, goal)
 }
 
 /// The core over the forge at `url`, its writes behind the owner's gate with the fake tailscale in `root`.
@@ -160,6 +179,36 @@ async fn get(core: &Core, path: &str) -> reqwest::Response {
         .send()
         .await
         .unwrap()
+}
+
+/// A write of the app's from the owner's phone, which the gate lets through.
+async fn write(core: &Core, method: Method, path: &str, body: Vec<u8>) -> reqwest::Response {
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    reqwest::Client::new()
+        .request(method, format!("{base}{path}"))
+        .header("x-hermes-session-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// The bytes and `Content-Type` of an answer that must be 200.
+async fn ok_bytes(response: reqwest::Response) -> (Vec<u8>, String) {
+    let status = response.status();
+    let kind = response.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let bytes = response.bytes().await.unwrap().to_vec();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    (bytes, kind)
 }
 
 /// The JSON of an answer that must be 200.
@@ -193,7 +242,7 @@ async fn the_tree_holds_every_folder_and_file_of_each_areas_repository_and_of_th
         SOMEONE,
         "Say hello",
     );
-    let _store = goal_in(&database, "album").await;
+    let _ = goal_in(&database, "album").await;
     let magpie = Magpie::start(Vec::new());
     let core = launch(&database, &magpie, &root, &url);
 
@@ -216,4 +265,229 @@ async fn the_tree_holds_every_folder_and_file_of_each_areas_repository_and_of_th
             "inbox": {"repo": "inbox", "entries": [{"path": "hello.md", "kind": "file"}]},
         })
     );
+}
+
+#[tokio::test]
+async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_restored() {
+    let database = support::database("desk_file");
+    let root = folder("file");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["album", "inbox"]);
+    let draft = "lyrics/draft.md";
+    let (v1, v2, v3) = (
+        "first line\nsecond line\n",
+        "first line\nsecond line, changed\n",
+        "first line\nsecond line, changed\nthird line\n",
+    );
+    let picture = b"\x89PNG\r\n\x1a\n a cover";
+    let c1 = seed(
+        &forge,
+        "album",
+        &[(draft, v1.as_bytes()), ("cover.png", picture)],
+        CORE,
+        "Write the lyrics",
+    );
+    let _ = goal_in(&database, "album").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+    let save = format!("/desk/file?repo=album&path={draft}");
+    let commit = |answer: &Value| answer["commit"].as_str().unwrap().to_owned();
+
+    // A write is one commit that changes only that path, by the person, with a short message; an upload of a new
+    // version is the same path and one more commit.
+    let put1 = commit(&ok_json(write(&core, Method::PUT, &save, v2.into()).await).await);
+    assert_eq!(log(&forge, "album", "%H"), [put1.clone(), c1.clone()]);
+    let put2 = commit(&ok_json(write(&core, Method::PUT, &save, v3.into()).await).await);
+    assert_eq!(
+        log(&forge, "album", "%H"),
+        [put2.clone(), put1.clone(), c1.clone()]
+    );
+    for (put, bytes) in [(&put1, v2), (&put2, v3)] {
+        assert_eq!(
+            show(
+                &forge,
+                "album",
+                &["--format=%an <%ae>%n%s", "--name-only", put]
+            ),
+            format!("owner@example.com <owner@example.com>\nSave {draft}\n\n{draft}\n")
+        );
+        assert_eq!(show(&forge, "album", &[&format!("{put}:{draft}")]), bytes);
+    }
+
+    // A read is the file's bytes at the head or at a given commit, with its type.
+    let at = |commit: Option<&str>, path: &str| {
+        let commit = commit.map(|commit| format!("&commit={commit}"));
+        format!(
+            "/desk/file?repo=album&path={path}{}",
+            commit.unwrap_or_default()
+        )
+    };
+    assert_eq!(
+        ok_bytes(get(&core, &at(None, draft)).await).await,
+        (v3.into(), "text/markdown; charset=utf-8".to_owned())
+    );
+    assert_eq!(
+        ok_bytes(get(&core, &at(Some(&c1), draft)).await).await,
+        (v1.into(), "text/markdown; charset=utf-8".to_owned())
+    );
+    assert_eq!(
+        ok_bytes(get(&core, &at(Some(&c1), "cover.png")).await).await,
+        (picture.to_vec(), "image/png".to_owned())
+    );
+
+    // The history is the file's versions, newest first, with the time and whether a person or an agent wrote it.
+    let times = log(&forge, "album", "%at");
+    let history =
+        ok_json(get(&core, &format!("/desk/history?repo=album&path={draft}")).await).await;
+    let person = json!({"kind": "person", "name": "owner@example.com"});
+    assert_eq!(
+        history,
+        json!({"versions": [
+            {"commit": put2, "at": times[0].parse::<i64>().unwrap(), "author": person,
+             "message": format!("Save {draft}")},
+            {"commit": put1, "at": times[1].parse::<i64>().unwrap(), "author": person,
+             "message": format!("Save {draft}")},
+            {"commit": c1, "at": times[2].parse::<i64>().unwrap(), "author": {"kind": "agent", "name": "LINA"},
+             "message": "Write the lyrics"},
+        ]})
+    );
+    // The diff between two versions holds the line removed and the line added.
+    let diff = ok_json(
+        get(
+            &core,
+            &format!("/desk/diff?repo=album&path={draft}&from={c1}&to={put1}"),
+        )
+        .await,
+    )
+    .await;
+    let lines: Vec<&str> = diff["diff"].as_str().unwrap().lines().collect();
+    assert!(lines.contains(&"-second line"), "{diff}");
+    assert!(lines.contains(&"+second line, changed"), "{diff}");
+
+    // A restore brings the first version back as one new commit on top; the history before it stays as it was.
+    let restore = json!({"repo": "album", "path": draft, "commit": c1});
+    let restored = commit(
+        &ok_json(
+            write(
+                &core,
+                Method::POST,
+                "/desk/restore",
+                restore.to_string().into(),
+            )
+            .await,
+        )
+        .await,
+    );
+    assert_eq!(
+        log(&forge, "album", "%H"),
+        [restored.clone(), put2, put1, c1.clone()]
+    );
+    assert_eq!(
+        show(
+            &forge,
+            "album",
+            &["--format=%an <%ae>%n%s", "--name-only", &restored]
+        ),
+        format!(
+            "owner@example.com <owner@example.com>\nRestore {draft} to {}\n\n{draft}\n",
+            &c1[..12]
+        )
+    );
+    assert_eq!(
+        ok_bytes(get(&core, &at(None, draft)).await).await.0,
+        v1.as_bytes()
+    );
+}
+
+#[tokio::test]
+async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrote_it() {
+    let database = support::database("desk_find");
+    let root = folder("find");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["album", "inbox"]);
+    seed(
+        &forge,
+        "inbox",
+        &[("notes/Umbrella-list.txt", b"pack light\n")],
+        SOMEONE,
+        "Leave a list",
+    );
+    let written = seed(
+        &forge,
+        "album",
+        &[("lyrics/draft.md", b"first line\nbring the UMBRELLA\n")],
+        SOMEONE,
+        "Write the lyrics",
+    );
+    let (store, goal) = goal_in(&database, "album").await;
+    let (task, run) = store
+        .shared(async |transaction| {
+            let new = NewTask {
+                title: "Write the notes".to_owned(),
+                done_when: "written".to_owned(),
+                kind: TaskKind::Other { doer: None },
+                brief: "write".to_owned(),
+                skills: Vec::new(),
+                tool: None,
+                after: Vec::new(),
+            };
+            let task = work::plan_change(transaction, goal, &[new], &[]).await?[0];
+            let new = NewRun {
+                brief: "write",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            let run = work::run_queue(transaction, task, new).await?.unwrap();
+            transaction
+                .execute(
+                    "INSERT INTO work.artifacts (run_id, name, sha256, bytes, commit)
+                     VALUES ($1, 'notes.md', '\\x00', 1, $2)",
+                    &[&run.0, &written],
+                )
+                .await?;
+            Ok((task, run))
+        })
+        .await
+        .unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    // A search finds a file by its name and a line of a file by its text, in two repositories, ignoring case.
+    let found = ok_json(get(&core, "/desk/search?q=umbrella").await).await;
+    assert_eq!(
+        found,
+        json!({"hits": [
+            {"repo": "inbox", "path": "notes/Umbrella-list.txt", "line": null, "text": null},
+            {"repo": "album", "path": "lyrics/draft.md", "line": 2, "text": "bring the UMBRELLA"},
+        ]})
+    );
+
+    // A lookup of a run's file names the run, task and goal that wrote it: a draft, then final once accepted.
+    let path = format!("{}/notes.md", goal.0);
+    let lookup = format!("/desk/lookup?repo=album&path={path}");
+    let looked_up = |kind: &str| {
+        json!({
+            "repo": "album",
+            "path": path,
+            "artifacts": [{"run": run.0, "task": task.0, "goal": goal.0, "repo": "album", "path": path,
+                           "commit": written, "kind": kind}],
+            "runs": [run.0],
+            "tasks": [task.0],
+            "goals": [goal.0],
+        })
+    };
+    assert_eq!(ok_json(get(&core, &lookup).await).await, looked_up("draft"));
+    store
+        .shared(async |transaction| {
+            transaction
+                .execute(
+                    "UPDATE work.runs SET state = 'accepted', judged_by = 'alpha' WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(ok_json(get(&core, &lookup).await).await, looked_up("final"));
 }
