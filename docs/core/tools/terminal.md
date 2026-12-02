@@ -1,0 +1,37 @@
+# `terminal`
+
+`terminal` runs one shell command with `bash -c` on the machine the core runs on, Linux or macOS, in the foreground.
+The first command of a conversation starts in the agent's `workdir`, or in the home folder when the agent has none.
+The folder the shell ends in and its exported variables carry to the next command of the same conversation, also
+after an `exit` in the command; a command that is ended, or that `exec` replaces the shell, carries nothing. If the
+saved folder is gone, the next command starts in the start folder again. The core keeps this in memory, so a restart
+forgets it.
+
+Before a command runs, the guards read it. A command that could do damage is shown to the person in the app, as an
+approval request with the command and the reason, and runs only once they approve it; a rejected command never runs,
+and the model reads that the person rejected it. A refused command never runs, whatever the person says, and the
+model reads why. A command may touch anything, so it never runs beside another call of the same reply, and a stop
+after it started records that its outcome is unknown.
+
+A command runs in its own process group, with no input. Its output and its error output reach the model as one text.
+A command still running at the round's limit (see [The tool round](../tools.md#the-tool-round)), or when the turn is
+stopped, is ended with its whole group: SIGTERM, then SIGKILL after one second. A process it started that left the
+group, with `setsid` for example, is found before the first signal and killed too. The result of a command the limit
+ended has the output so far and an error that says it timed out and hands long work on: a conversation session to the
+goal session, a goal session to a worker. A process a finished command left in the background keeps running, and
+what it writes later is lost.
+
+The result has the output and the exit code; a signal that ended the shell counts as 128 plus its number. For a
+non-zero code, `exit_code_meaning` says what it usually means when that is known, such as no matches for `grep`. An
+output over 50,000 bytes keeps its first 20,000 and its last 30,000, with a notice of how many bytes were left out
+between them. Terminal escapes are removed and secrets are masked before the model reads the output.
+
+The command's environment is the core's own without the credentials of the core (`LINA_APP_TOKEN`,
+`LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`), of model providers, tools and gateways, and without the
+supervisor's `NOTIFY_SOCKET`, `WATCHDOG_PID` and `WATCHDOG_USEC`. Its `PATH` keeps its own entries and gains the usual
+tool folders it lacks, then `~/.local/bin`.
+
+These parts of the Python terminal are not carried: the login shell and the sourcing of rc files, the per-call
+`timeout`, `workdir`, `background` and `pty` parameters, background processes, sudo, remote and container
+environments, the `_HERMES_FORCE_` unwrap (such names are dropped), the virtual environment markers, the `PAGER`
+defaults, the profile and gateway machinery, and the snapshot file.
