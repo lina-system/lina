@@ -7,16 +7,12 @@ does with its verdict, not the verdict itself.
 
 import re
 
-from cron import scheduler
 from cron.scheduler import _compose_run_delivery, _summarize_cron_failure_for_delivery
 
 JOB = {"name": "Morning brief", "id": "ab12cd34"}
 _HTTP_LEAD = re.compile(r"failed: (HTTP|Error code:|provider )")
 
 
-def _no_chain(monkeypatch):
-    monkeypatch.setattr(scheduler, "load_config", dict)
-    monkeypatch.setattr(scheduler, "get_fallback_chain", lambda cfg: [])
 
 
 
@@ -26,7 +22,6 @@ def _no_chain(monkeypatch):
 def test_auth_failure_names_the_pinned_provider_and_the_failing_profile(monkeypatch, tmp_path):
     """A profile's credentials are its own (93889b770da): the notice must send the operator to
     THIS profile's sign-in for the job's pinned provider, never a bare placeholder (#114012)."""
-    _no_chain(monkeypatch)
     profile_home = tmp_path / ".hermes" / "profiles" / "ops"
     profile_home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -42,7 +37,6 @@ def test_auth_failure_names_the_pinned_provider_and_the_failing_profile(monkeypa
 def test_rate_and_usage_limit_phrases_still_yield_a_provider_notice(monkeypatch):
     """The old cron regex ladder matched these substrings; the shared classifier must too, or a
     Nous Portal limit turns into a raw generic notice."""
-    _no_chain(monkeypatch)
     for text in (
         "Nous Portal rate limit active until 15:00",
         "RuntimeError: usage limit reached for this key",
@@ -61,9 +55,9 @@ def test_cron_cause_gloss_is_the_shared_table():
     from cron.scheduler_failure_copy import provider_failure_notice
 
     for reason in FAILURE_CAUSE_GLOSS:
-        notice = provider_failure_notice("Morning brief", "ab12cd34", reason, backup_provider_phrase="x.")
+        notice = provider_failure_notice("Morning brief", "ab12cd34", reason)
         assert notice is not None and "`hermes cron" in notice, reason
-    assert provider_failure_notice("Morning brief", "ab12cd34", "unknown", backup_provider_phrase="x.") is None
+    assert provider_failure_notice("Morning brief", "ab12cd34", "unknown") is None
 
 
 

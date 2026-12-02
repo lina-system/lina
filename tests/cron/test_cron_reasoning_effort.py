@@ -134,9 +134,8 @@ class TestSchedulerJobReasoningPrecedence:
         assert any("turbo" in r.message for r in caplog.records)
 
     def test_job_effort_is_model_independent(self):
-        """Pinned effort governs whichever model actually runs (auth fallback
-        can swap the model after resolution) — the job pins intent, the
-        transport clamps capability."""
+        """Pinned effort governs whichever model actually runs — the job pins
+        intent, the transport clamps capability."""
         from cron.scheduler import _resolve_job_reasoning_config
 
         job = {"reasoning_effort": "ultra"}

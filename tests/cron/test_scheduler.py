@@ -104,11 +104,8 @@ class TestSummarizeCronFailureForDelivery:
         )
 
         assert "rate-limited" in summary
-        # Chain wording is honest (#85508): either "no backup provider succeeded" (chain
-        # configured) or the "no backup provider is configured" guidance.
-        assert "backup provider" in summary.lower()
 
-    def test_no_agent_rate_limit_does_not_claim_a_fallback_chain(self):
+    def test_no_agent_rate_limit_is_not_provider_shaped(self):
         summary = _summarize_cron_failure_for_delivery(
             {"name": "script job", "no_agent": True},
             "HTTP 429: Too Many Requests",
@@ -118,7 +115,6 @@ class TestSummarizeCronFailureForDelivery:
         # classification at all — the generic cleaner reports the script's
         # own error instead.
         assert "ai model service" not in summary.lower()
-        assert "backup provider" not in summary.lower()
 
     def test_no_agent_timeout_is_identified_as_a_script_timeout(self):
         summary = _summarize_cron_failure_for_delivery(
@@ -994,120 +990,6 @@ class TestRunJobConfigEnvVarExpansion:
             "config.yaml ${VAR} was not expanded in the cron execution path."
         )
 
-    def test_transient_dns_fallback_switches_provider_and_model_together(self, tmp_path):
-        """DNS blip during primary OAuth resolve must still walk fallback_providers.
-
-        Regression for Daily Focus Kickoff 2026-08-11: an OAuth token refresh
-        raised httpx.ConnectError ([Errno 8] nodename nor servname provided)
-        and the scheduler only tried fallbacks on AuthError, so the job died
-        before XAI_API_KEY / Anthropic could rescue it. The job follows the
-        main model (unpinned): a pinned job never walks the global chain
-        (#100437, tests/cron/test_cron_pinned_job_fallback.py).
-        """
-        import httpx
-
-        (tmp_path / "config.yaml").write_text(
-            "model:\n"
-            "  default: grok-4.5\n"
-            "  provider: nous\n"
-            "fallback_providers:\n"
-            "  - provider: xai\n"
-            "    model: grok-4.5\n"
-            "  - provider: anthropic\n"
-            "    model: claude-opus-5\n",
-            encoding="utf-8",
-        )
-        job = {
-            "id": "dns-fallback",
-            "name": "dns fallback",
-            "prompt": "hi",
-        }
-        fake_db = MagicMock()
-        requested = []
-
-        def resolve_runtime(**kwargs):
-            requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") in (None, "nous"):
-                raise httpx.ConnectError(
-                    "[Errno 8] nodename nor servname provided, or not known"
-                )
-            # First fallback rung (xai API key) succeeds.
-            assert kwargs["requested"] == "xai"
-            assert kwargs["target_model"] == "grok-4.5"
-            return {**self._RUNTIME, "provider": "xai", "api_mode": "chat_completions"}
-
-        with patch("cron.scheduler._hermes_home", tmp_path), \
-             patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
-             patch("hermes_cli.env_loader.load_hermes_dotenv"), \
-             patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-             patch("hermes_state_registry.acquire", return_value=fake_db), \
-             patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-                   side_effect=resolve_runtime), \
-             patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
-             patch("run_agent.AIAgent") as mock_agent_cls:
-            mock_agent = MagicMock()
-            mock_agent.run_conversation.return_value = {"final_response": "ok"}
-            mock_agent_cls.return_value = mock_agent
-            success, _, _, error = _run_owned_job(job, tmp_path, fake_db)
-
-        assert success is True, error
-        assert error is None
-        assert requested == [None, "xai"]
-        kwargs = mock_agent_cls.call_args.kwargs
-        assert kwargs["provider"] == "xai"
-        assert kwargs["model"] == "grok-4.5"
-
-    def test_auth_fallback_switches_provider_and_model_together(self, tmp_path):
-        """Primary auth failure must produce OpenRouter+GLM, never OpenRouter+GPT (unpinned job:
-        a pinned one does not walk the global chain, #100437)."""
-        from hermes_cli.auth import AuthError
-
-        (tmp_path / "config.yaml").write_text(
-            "model:\n"
-            "  default: gpt-5.6-sol\n"
-            "  provider: deepseek\n"
-            "fallback_providers:\n"
-            "  - provider: anthropic\n"
-            "  - provider: openrouter\n"
-            "    model: z-ai/glm-5.2\n",
-            encoding="utf-8",
-        )
-        job = {
-            "id": "auth-fallback",
-            "name": "auth fallback",
-            "prompt": "hi",
-        }
-        fake_db = MagicMock()
-        requested = []
-
-        def resolve_runtime(**kwargs):
-            requested.append(kwargs.get("requested"))
-            if kwargs.get("requested") in (None, "deepseek"):
-                raise AuthError("No OpenAI credentials stored")
-            assert kwargs["requested"] == "openrouter"
-            assert kwargs["target_model"] == "z-ai/glm-5.2"
-            return {**self._RUNTIME, "provider": "openrouter"}
-
-        with patch("cron.scheduler._hermes_home", tmp_path), \
-             patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
-             patch("hermes_cli.env_loader.load_hermes_dotenv"), \
-             patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-             patch("hermes_state_registry.acquire", return_value=fake_db), \
-             patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-                   side_effect=resolve_runtime), \
-             patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
-             patch("run_agent.AIAgent") as mock_agent_cls:
-            mock_agent = MagicMock()
-            mock_agent.run_conversation.return_value = {"final_response": "ok"}
-            mock_agent_cls.return_value = mock_agent
-            success, _, _, error = _run_owned_job(job, tmp_path, fake_db)
-
-        assert success is True
-        assert error is None
-        assert requested == [None, "openrouter"]
-        kwargs = mock_agent_cls.call_args.kwargs
-        assert kwargs["provider"] == "openrouter"
-        assert kwargs["model"] == "z-ai/glm-5.2"
 
 class TestRunJobModelResolution:
     """Verify defensive model resolution for jobs stored with ``model: null``.
