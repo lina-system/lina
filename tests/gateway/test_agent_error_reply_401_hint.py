@@ -35,9 +35,9 @@ def test_gateway_401_reply_names_the_provider_and_the_profile(monkeypatch, tmp_p
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(profile_home))
 
-    known = _reply_for_401("qwen-oauth")
-    assert "/login" in known
-    assert "`hermes -p codex auth add qwen-oauth`" in known, known
+    known = _reply_for_401("magpie")
+    assert "magpie" in known
+    assert "`hermes -p codex model`" in known, known
     assert "<provider>" not in known and "{relogin}" not in known
 
     # No agent yet (failure before the turn claimed one): keep the placeholder, still profile-pinned.

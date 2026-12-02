@@ -16,7 +16,7 @@ from hermes_state_ids import new_session_id
 from pathlib import Path
 from rich.console import Console
 from typing import Any, Dict, List, Optional
-from utils import base_url_host_matches, base_url_hostname, is_truthy_value
+from utils import base_url_hostname, is_truthy_value
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cli")
@@ -278,19 +278,9 @@ class CLIInitMixin:
         self._provider_source: Optional[str] = None
         self.provider = self.requested_provider
         self.api_mode = "chat_completions"
-        self.base_url = (
-            base_url or _startup_base_url_override or _model_config.get("base_url", "")
-            or os.getenv("OPENROUTER_BASE_URL", "")
-        ) or None
-        # Key matches the resolved base_url; re-resolved by _ensure_runtime_credentials().
-        # This seed can reach /model before the first turn, so openrouter.ai never gets a real OpenAI key here.
-        _keys = [os.getenv("OPENROUTER_API_KEY"), os.getenv("OPENAI_API_KEY")]
-        if not (self.base_url and base_url_host_matches(self.base_url, "openrouter.ai")):
-            _keys = _keys[::-1]
-        else:
-            from hermes_cli.auth import looks_like_openrouter_key
-            _keys[1] = _keys[1] if looks_like_openrouter_key(_keys[1]) else None
-        self.api_key = api_key or _keys[0] or _keys[1]
+        self.base_url = (base_url or _startup_base_url_override or _model_config.get("base_url", "")) or None
+        # A seed only: _ensure_runtime_credentials() re-resolves the key for the resolved route.
+        self.api_key = api_key or os.getenv("OPENAI_API_KEY")
 
     def _init_turn_limits(self, max_turns, run_budget):
         """max_turns: CLI arg > config > env var > default; run budget: CLI flag > config."""

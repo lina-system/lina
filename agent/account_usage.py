@@ -3,15 +3,9 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import Any, Optional
 
-import httpx
-
-from hermes_cli.runtime_provider import resolve_runtime_provider
 from hermes_time import safe_strftime
-
-if TYPE_CHECKING:
-    from typing import TypeGuard
 
 logger = logging.getLogger(__name__)
 
@@ -92,54 +86,8 @@ def render_account_usage_lines(snapshot: Optional[AccountUsageSnapshot], *, mark
     return lines
 
 
-def _is_num(v: Any) -> TypeGuard[float]:
-    return isinstance(v, (int, float))
-
-
-def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
-    runtime = resolve_runtime_provider(requested="openrouter", explicit_base_url=base_url, explicit_api_key=api_key)
-    token = str(runtime.get("api_key", "") or "").strip()
-    if not token:
-        return None
-    normalized = str(runtime.get("base_url", "") or "").rstrip("/")
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-    with httpx.Client(timeout=10.0) as client:
-        def _data(path: str) -> dict:
-            resp = client.get(f"{normalized}/{path}", headers=headers)
-            resp.raise_for_status()
-            return (resp.json() or {}).get("data") or {}
-        credits = _data("credits")
-        try:
-            key_data = _data("key")
-        except Exception:
-            key_data = {}
-    balance = float(credits.get("total_credits") or 0.0) - float(credits.get("total_usage") or 0.0)
-    details = [f"Credits balance: ${max(0.0, balance):.2f}"]
-    windows: list[AccountUsageWindow] = []
-    limit, limit_remaining, usage = key_data.get("limit"), key_data.get("limit_remaining"), key_data.get("usage")
-    limit_reset = str(key_data.get("limit_reset") or "").strip()
-    if _is_num(limit) and float(limit) > 0 and _is_num(limit_remaining) and 0 <= float(limit_remaining) <= float(limit):
-        limit_value, remaining_value = float(limit), float(limit_remaining)
-        detail_parts = [f"${remaining_value:.2f} of ${limit_value:.2f} remaining", *([f"resets {limit_reset}"] if limit_reset else [])]
-        windows.append(AccountUsageWindow(label="API key quota", used_percent=((limit_value - remaining_value) / limit_value) * 100,
-                                          detail=" • ".join(detail_parts)))
-    if _is_num(usage):
-        usage_parts = [f"API key usage: ${float(usage):.2f} total"]
-        for key, label in (("usage_daily", "today"), ("usage_weekly", "this week"), ("usage_monthly", "this month")):
-            value = key_data.get(key)
-            if _is_num(value) and float(value) > 0:
-                usage_parts.append(f"${float(value):.2f} {label}")
-        details.append(" • ".join(usage_parts))
-    return _snapshot("openrouter", "credits_api", windows, details)
-
-
-_USAGE_FETCHERS: dict[str, Callable[[Optional[str], Optional[str]], Optional[AccountUsageSnapshot]]] = {
-    "openrouter": _fetch_openrouter_account_usage,
-}
-
-
-# Wall-clock bound on a plugin profile's ``fetch_account_usage`` hook. The built-in fetchers above carry
-# their own httpx timeouts; a plugin hook is arbitrary code, and the gateway/TUI ``/usage`` paths await
+# Wall-clock bound on a plugin profile's ``fetch_account_usage`` hook. A plugin hook is arbitrary
+# code, and the gateway/TUI ``/usage`` paths await
 # this function with no deadline of their own (only the CLI wraps it in a 10 s future), so the bound
 # lives here where every surface shares it.
 PLUGIN_USAGE_HOOK_DEADLINE_S = 10.0
@@ -165,18 +113,14 @@ def fetch_account_usage(
     from agent.account_usage_cache import remember_account_usage
 
     slug = str(provider or "").strip().lower()
-    fetcher = _USAGE_FETCHERS.get(slug)
     import time as _time
 
     started = _time.monotonic()
     try:
-        if fetcher:
-            snapshot = fetcher(base_url, api_key)
-        else:
-            from providers import get_provider_profile
+        from providers import get_provider_profile
 
-            profile = get_provider_profile(slug)
-            snapshot = _call_plugin_usage_hook(profile, base_url, api_key) if profile else None
+        profile = get_provider_profile(slug)
+        snapshot = _call_plugin_usage_hook(profile, base_url, api_key) if profile else None
     except Exception:
         return None
     # Every fetch (``/usage``, the per-turn ``session.usage``) keeps the picker's cache current.

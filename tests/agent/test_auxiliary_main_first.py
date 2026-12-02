@@ -156,9 +156,7 @@ class TestResolveAutoMainFirst:
             return_value=(task_client, "task-free-model", "fallback_chain[0](openrouter)"),
         ) as mock_task_chain, patch(
             "agent.auxiliary_client._try_main_fallback_chain",
-        ) as mock_main_chain, patch(
-            "agent.auxiliary_client._try_openrouter",
-        ) as mock_openrouter:
+        ) as mock_main_chain:
             from agent.auxiliary_client import _resolve_auto_route
 
             client, model, _provider = _resolve_auto_route(task="title_generation")
@@ -168,7 +166,6 @@ class TestResolveAutoMainFirst:
         mock_task_chain.assert_called_once_with(
             "title_generation", "nvidia", reason="main provider unavailable")
         mock_main_chain.assert_not_called()
-        mock_openrouter.assert_not_called()
 
     def test_resolve_provider_auto_returns_runtime_model_not_stale_config_default(self):
         """Blank auto aux requests must not pair a stale config model with live fallback provider."""

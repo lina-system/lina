@@ -10,7 +10,7 @@ import pytest
 
 from agent.auxiliary_client import (
     get_text_auxiliary_client,
-    resolve_vision_provider_client,
+    get_available_vision_backends,
     resolve_provider_client,
     auxiliary_max_tokens_param,
     call_llm,
@@ -22,8 +22,6 @@ from agent.auxiliary_client import (
     _is_model_incompatible_error,
     _is_statusless_structured_provider_error,
     _normalize_aux_provider,
-    _try_openrouter,
-    _OPENROUTER_MODEL,
     _resolve_task_provider_model,
     _unwrap_data_envelope,
 )
@@ -62,8 +60,6 @@ class TestResolveTaskProviderModel:
         "provider",
         [
             "anthropic",
-            "nous",
-            "qwen-oauth",
         ],
     )
     def test_explicit_base_url_preserves_first_class_provider_identity(self, provider):
@@ -379,160 +375,11 @@ class TestBuildCallKwargsMaxTokens:
 
 
 class TestNormalizeAuxProvider:
-    def test_main_provider_opencode_resolves_an_aux_client(self, monkeypatch):
-        """``model.provider: opencode`` (the alias the main path accepts) must resolve an aux client
-        exactly like ``opencode-zen`` does, instead of ``(None, None)`` (#115006)."""
-        monkeypatch.setenv("OPENCODE_ZEN_API_KEY", "sk-test-not-real")
-        alias_client, alias_model = resolve_provider_client("opencode", model="glm-5.3", task="approval")
-        canon_client, canon_model = resolve_provider_client("opencode-zen", model="glm-5.3", task="approval")
-        assert canon_client is not None
-        assert alias_client is not None
-        assert str(alias_client.base_url) == str(canon_client.base_url)
-        assert alias_model == canon_model
-
     def test_covers_every_alias_the_main_path_resolves(self):
         """Every alias hermes_cli.auth resolves also resolves in aux — drift becomes a red test (#115006)."""
         from hermes_cli.auth import _PROVIDER_ALIASES as auth_table
         for alias, canonical in auth_table.items():
             assert _normalize_aux_provider(alias) == canonical, alias
-
-
-class TestOpenRouterPaidLaneGuard:
-    """Issue #75803: auxiliary auto-chain OpenRouter fallback must be
-    configurable and never silently engage a PAID model."""
-
-    def test_free_only_allows_builtin_default_model(self, monkeypatch):
-        """free_only=true + built-in default → allowed (default is :free now, #81952).
-
-        Before the #81952 purge the built-in default was a PAID SKU and this
-        test asserted the free_only gate skipped it. The default itself is now
-        a :free model, so the gate passes it; the paid-model gating behavior is
-        covered by test_free_only_skips_paid_configured_model below.
-        """
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("hermes_cli.config.load_config_readonly", return_value={"auxiliary": {"free_only": True}}), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            mock_client = MagicMock(name="openrouter_client")
-            mock_openai.return_value = mock_client
-            client, model = _try_openrouter()
-        assert client is mock_client
-        assert model == _OPENROUTER_MODEL
-
-    def test_free_only_skips_paid_configured_model(self, monkeypatch):
-        """free_only=true + user-configured PAID model → OpenRouter skipped."""
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("hermes_cli.config.load_config_readonly",
-                   return_value={"auxiliary": {"free_only": True,
-                                               "openrouter_model": "google/gemini-3.6-flash"}}), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            client, model = _try_openrouter()
-        assert client is None
-        assert model is None
-        mock_openai.assert_not_called()
-
-    def test_free_only_allows_free_model(self, monkeypatch):
-        """free_only=true + :free model → OpenRouter used with that model."""
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("hermes_cli.config.load_config_readonly",
-                   return_value={"auxiliary": {"free_only": True,
-                                              "openrouter_model": "nvidia/nemotron-3-ultra-550b-a55b:free"}}), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            mock_client = MagicMock(name="openrouter_client")
-            mock_openai.return_value = mock_client
-            client, model = _try_openrouter()
-        assert client is mock_client
-        assert model == "nvidia/nemotron-3-ultra-550b-a55b:free"
-
-    def test_configured_model_overrides_hardcoded_default(self, monkeypatch):
-        """auxiliary.openrouter_model replaces _OPENROUTER_MODEL."""
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("hermes_cli.config.load_config_readonly",
-                   return_value={"auxiliary": {"openrouter_model": "some/vendor-model"}}), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            mock_client = MagicMock(name="openrouter_client")
-            mock_openai.return_value = mock_client
-            client, model = _try_openrouter()
-        assert client is mock_client
-        assert model == "some/vendor-model"
-
-    def test_explicit_caller_model_respects_free_only(self, monkeypatch):
-        """Auxiliary.<task>.model (explicit) is also gated by free_only."""
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("hermes_cli.config.load_config_readonly", return_value={"auxiliary": {"free_only": True}}), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            client, model = _try_openrouter(model="google/gemini-3.6-flash")
-        assert client is None
-        assert model is None
-        mock_openai.assert_not_called()
-
-    def test_resolver_forwards_explicit_free_model_to_gate(self, monkeypatch):
-        """The concrete OpenRouter route gates the caller's model, not its default."""
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("hermes_cli.config.load_config_readonly",
-                   return_value={"auxiliary": {"free_only": True}}), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            mock_client = MagicMock(name="openrouter_client")
-            mock_openai.return_value = mock_client
-            client, model = resolve_provider_client(
-                "openrouter", model="nvidia/nemotron-3-ultra-550b-a55b:free"
-            )
-
-        assert client is mock_client
-        assert model == "nvidia/nemotron-3-ultra-550b-a55b:free"
-
-    def test_free_only_gate_does_not_mark_openrouter_unhealthy(self, monkeypatch):
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("hermes_cli.config.load_config_readonly",
-                   return_value={"auxiliary": {"free_only": True}}), \
-             patch("agent.auxiliary_client._mark_provider_unhealthy") as mark_unhealthy:
-            client, model = resolve_provider_client(
-                "openrouter", model="google/gemini-3.6-flash"
-            )
-
-        assert client is None
-        assert model is None
-        mark_unhealthy.assert_not_called()
-
-
-    def test_paid_lane_warns_once(self, monkeypatch, caplog):
-        """Engaging a user-configured PAID model logs a WARNING (once per model).
-
-        (#81952: the BUILT-IN default is a :free SKU now, so the paid lane can
-        only engage via an explicit auxiliary.openrouter_model choice.)
-        """
-        import logging
-        from agent.auxiliary_client import _paid_lane_warned
-        _paid_model = "google/gemini-3.6-flash"
-        _paid_cfg = {"auxiliary": {"openrouter_model": _paid_model}}
-        _paid_lane_warned.discard(_paid_model)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-        with patch("hermes_cli.config.load_config_readonly", return_value=_paid_cfg), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            mock_client = MagicMock(name="openrouter_client")
-            mock_openai.return_value = mock_client
-            with caplog.at_level(logging.WARNING, logger="agent.auxiliary_client"):
-                client, model = _try_openrouter()
-        assert client is mock_client
-        assert model == _paid_model
-        assert any("PAID lane engaged" in r.getMessage() for r in caplog.records)
-        # Second call logs nothing new.
-        with patch("hermes_cli.config.load_config_readonly", return_value=_paid_cfg), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
-            caplog.clear()
-            with caplog.at_level(logging.WARNING, logger="agent.auxiliary_client"):
-                _try_openrouter()
-        assert not any("PAID lane engaged" in r.getMessage() for r in caplog.records)
-        _paid_lane_warned.discard(_paid_model)
-
-    def test_is_free_model(self):
-        from agent.auxiliary_client import _is_free_model
-        assert _is_free_model("nvidia/nemotron-3-ultra-550b-a55b:free")
-        # Stealth-preview SKUs are free-tier without a :free suffix (issue #91843).
-        assert _is_free_model("stealth/ox-alpha")
-        assert not _is_free_model("google/gemini-3.6-flash")
-        assert not _is_free_model("my-stealth/model")
-        assert not _is_free_model("")
-        assert not _is_free_model(None)
 
 
 class TestGetTextAuxiliaryClient:
@@ -542,7 +389,7 @@ class TestGetTextAuxiliaryClient:
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        with patch("agent.auxiliary_client._resolve_api_key_provider", return_value=(None, None)):
+        with patch("agent.auxiliary_client._read_nous_auth", return_value=None):
             client, model = get_text_auxiliary_client()
         assert client is None
         assert model is None
@@ -718,23 +565,6 @@ class TestIsRateLimitError:
         # No status_code set, but class name matches
         assert _is_rate_limit_error(exc) is True
 
-
-class TestTryPaymentFallback:
-    """_try_payment_fallback skips the failed provider and tries alternatives."""
-
-    @pytest.fixture(autouse=True)
-    def _clear_unhealthy_cache(self):
-        """Earlier tests in this file call _mark_provider_unhealthy() which
-        pollutes the module-level ``_aux_unhealthy_until`` dict (10-min TTL).
-        Without this cleanup the fallback chain skips providers we've patched
-        to return valid clients — the patched function is never called.
-        """
-        from agent.auxiliary_client import _aux_unhealthy_until, _aux_unhealthy_logged_at
-        _aux_unhealthy_until.clear()
-        _aux_unhealthy_logged_at.clear()
-        yield
-        _aux_unhealthy_until.clear()
-        _aux_unhealthy_logged_at.clear()
 
 class TestCallLlmPaymentFallback:
     """call_llm() retries with a different provider on 402 / payment / rate-limit errors."""
@@ -1186,34 +1016,6 @@ class TestTryMainAgentModelFallback:
 # ---------------------------------------------------------------------------
 # Gate: _resolve_api_key_provider must skip anthropic when not configured
 # ---------------------------------------------------------------------------
-
-
-def test_resolve_api_key_provider_skips_unconfigured_copilot(monkeypatch):
-    """_resolve_api_key_provider must skip copilot when user never configured it (#114740)."""
-    from collections import OrderedDict
-    from hermes_cli.auth import ProviderConfig
-
-    fake_registry = OrderedDict({
-        "copilot": ProviderConfig(
-            id="copilot",
-            name="Copilot",
-            auth_type="api_key",
-            inference_base_url="https://api.githubcopilot.com",
-            api_key_env_vars=("GITHUB_COPILOT_TOKEN", "GH_TOKEN"),
-        ),
-    })
-
-    monkeypatch.setattr("hermes_cli.auth.PROVIDER_REGISTRY", fake_registry)
-    monkeypatch.setattr(
-        "hermes_cli.auth.is_provider_explicitly_configured",
-        lambda pid: False,
-    )
-
-    from agent.auxiliary_client import _resolve_api_key_provider
-    client, model = _resolve_api_key_provider()
-
-    assert client is None
-    assert model is None
 
 
 # ---------------------------------------------------------------------------
@@ -1924,53 +1726,6 @@ class TestAuxiliaryProviderProfileReasoning:
         assert "reasoning" not in final_kwargs.get("extra_body", {})
 
 
-class TestVisionAutoSkipsKimiCoding:
-    """_resolve_auto_route vision branch skips providers that have no vision on
-    their main endpoint (e.g. Kimi Coding Plan /coding) and falls through
-    to the aggregator chain instead of handing back a client that will 404
-    on every request (#17076).
-    """
-
-    def test_kimi_coding_skipped_falls_through_to_openrouter(self, monkeypatch):
-        """kimi-coding as main + vision auto → OpenRouter (not kimi)."""
-        fake_or_client = MagicMock(name="openrouter_client")
-
-        monkeypatch.setattr(
-            "agent.auxiliary_client._read_main_provider", lambda: "kimi-coding",
-        )
-        monkeypatch.setattr(
-            "agent.auxiliary_client._read_main_model", lambda: "kimi-code",
-        )
-        # Guard: if the skip doesn't fire, _resolve_strict_vision_backend
-        # and resolve_provider_client both would try kimi-coding — detect
-        # either via the main-provider call and fail loud.
-        rpc_mock = MagicMock(side_effect=AssertionError(
-            "resolve_provider_client should NOT be called for kimi-coding "
-            "on the vision auto path"))
-        monkeypatch.setattr(
-            "agent.auxiliary_client.resolve_provider_client", rpc_mock,
-        )
-
-        def fake_strict(provider, model=None):
-            if provider == "openrouter":
-                return fake_or_client, "google/gemini-3-flash-preview"
-            if provider == "nous":
-                return None, None
-            raise AssertionError(
-                f"strict vision backend should not be called for {provider!r} "
-                "when main provider is kimi-coding"
-            )
-        monkeypatch.setattr(
-            "agent.auxiliary_client._resolve_strict_vision_backend",
-            fake_strict,
-        )
-
-        provider, client, model = resolve_vision_provider_client()
-        assert provider == "openrouter"
-        assert client is fake_or_client
-        assert model == "google/gemini-3-flash-preview"
-
-
 # ---------------------------------------------------------------------------
 # Issue #23432 — auxiliary timeout poisons cached client; later aux calls fail
 # ---------------------------------------------------------------------------
@@ -2114,83 +1869,6 @@ class TestBuildCallKwargsToolDedup:
         assert len(result_tools) == 3  # lcm_grep, lcm_describe, lcm_expand
 
 
-class TestNvidiaBillingHeaders:
-    """NVIDIA NIM billing-origin headers are scoped to NVIDIA cloud."""
-
-    def test_resolve_provider_client_cloud_adds_billing_origin_header(self, monkeypatch):
-        monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-key")
-        monkeypatch.delenv("NVIDIA_BASE_URL", raising=False)
-        mock_openai = MagicMock()
-        mock_openai.return_value = MagicMock(name="nvidia-client")
-
-        with patch("agent.auxiliary_client.OpenAI", mock_openai):
-            client, model = resolve_provider_client(
-                provider="nvidia",
-                model="nvidia/test-model",
-            )
-
-        assert client is not None
-        assert model == "nvidia/test-model"
-        call_kwargs = mock_openai.call_args[1]
-        headers = call_kwargs["default_headers"]
-        assert headers["X-BILLING-INVOKE-ORIGIN"] == "HermesAgent"
-
-    def test_resolve_provider_client_local_nim_skips_billing_origin_header(self, monkeypatch):
-        monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-key")
-        monkeypatch.setenv("NVIDIA_BASE_URL", "http://localhost:8000/v1")
-        mock_openai = MagicMock()
-        mock_openai.return_value = MagicMock(name="nvidia-local-client")
-
-        with patch("agent.auxiliary_client.OpenAI", mock_openai):
-            client, model = resolve_provider_client(
-                provider="nvidia",
-                model="nvidia/test-model",
-            )
-
-        assert client is not None
-        assert model == "nvidia/test-model"
-        call_kwargs = mock_openai.call_args[1]
-        headers = call_kwargs.get("default_headers", {})
-        assert "X-BILLING-INVOKE-ORIGIN" not in headers
-
-
-class TestOpenRouterExplicitApiKey:
-    """Test that explicit_api_key is correctly propagated to _try_openrouter()."""
-
-    def test_resolve_provider_client_passes_explicit_api_key_to_openrouter(
-        self, monkeypatch
-    ):
-        """
-        When resolve_provider_client() is called with explicit_api_key for OpenRouter,
-        the explicit key should be passed to the OpenAI client instead of falling back
-        to OPENROUTER_API_KEY env var.
-        """
-        # Set up env var as fallback (should NOT be used when explicit_api_key is provided)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "env-fallback-key")
-
-        # Mock OpenAI to capture the api_key used
-        mock_openai = MagicMock()
-        mock_openai.return_value = MagicMock(name="openrouter-client")
-
-        with patch("agent.auxiliary_client.OpenAI", mock_openai):
-            client, _model = resolve_provider_client(
-                provider="openrouter",
-                explicit_api_key="explicit-pool-key",
-            )
-
-            # Verify a client was created
-            assert client is not None
-            # Verify the explicit key was used, not the env var fallback
-            mock_openai.assert_called_once()
-            call_kwargs = mock_openai.call_args[1]
-            assert call_kwargs["api_key"] == "explicit-pool-key", (
-                f"Expected explicit_api_key to be passed, got: {call_kwargs['api_key']}"
-            )
-            assert call_kwargs["api_key"] != "env-fallback-key", (
-                "Should NOT fall back to OPENROUTER_API_KEY when explicit_api_key is provided"
-            )
-
-
 # ── Auxiliary unhealthy-provider TTL cache (issue #23570) ────────────────
 
 
@@ -2239,45 +1917,6 @@ class TestAuxUnhealthyCache:
         assert _is_provider_unhealthy(
             "custom", "https://example.test/API/v1?token=abc",
         ) is False
-
-    def test_call_llm_marks_provider_unhealthy_on_402(self, monkeypatch):
-        """A 402 from call_llm causes the provider to be marked unhealthy
-        so the next call skips it instead of re-trying the same depleted
-        endpoint."""
-        from agent.auxiliary_client import (
-            call_llm,
-            _is_provider_unhealthy,
-        )
-        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-
-        primary_client = MagicMock()
-        # base_url tells _recoverable_provider() that this is OpenRouter
-        # (resolved_provider="auto" doesn't carry that information by itself).
-        primary_client.base_url = "https://openrouter.ai/api/v1/"
-        err = Exception("Payment Required: insufficient credits")
-        err.status_code = 402
-        primary_client.chat.completions.create.side_effect = err
-
-        nous_client = MagicMock()
-        nous_resp = MagicMock()
-        nous_resp.choices = [MagicMock(message=MagicMock(content="ok"))]
-        nous_client.chat.completions.create.return_value = nous_resp
-
-        with patch("agent.auxiliary_client._get_cached_client",
-                    return_value=(primary_client, "google/gemini-3-flash-preview")), \
-             patch("agent.auxiliary_client._resolve_task_provider_model",
-                    return_value=("auto", "google/gemini-3-flash-preview", None, None, None)), \
-             patch("agent.auxiliary_client._try_payment_fallback",
-                    return_value=(nous_client, "n-model", "nous")), \
-             patch("agent.auxiliary_client._build_call_kwargs",
-                    return_value={"model": "n-model", "messages": [{"role": "user", "content": "hi"}]}):
-            assert _is_provider_unhealthy("openrouter") is False
-            call_llm(
-                task="compression",
-                messages=[{"role": "user", "content": "hi"}],
-            )
-            # After the 402, OpenRouter is in the unhealthy cache.
-            assert _is_provider_unhealthy("openrouter") is True
 
     def test_custom_billing_failure_keeps_distinct_endpoint_eligible(self):
         """A hosted custom endpoint's billing state must not quarantine a local custom endpoint."""

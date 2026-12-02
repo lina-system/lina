@@ -18,7 +18,6 @@ import pytest
 
 from hermes_cli import (
     anon_auth,
-    auth_commands,
     guest_handoff,
     nous_account,
     status_auth,
@@ -71,8 +70,6 @@ def isolated_store(monkeypatch, tmp_path):
 
 def _render_all(capsys) -> dict[str, str]:
     out: dict[str, str] = {}
-    auth_commands.auth_status_command(SimpleNamespace(provider="nous"))
-    out["auth status"] = capsys.readouterr().out
     ctx = SimpleNamespace(config={}, nous_logged_in=False, nous_inference_present=False, nous_account_info=None)
     status_auth._render_auth_providers(ctx)
     out["hermes status"] = capsys.readouterr().out
@@ -85,7 +82,6 @@ def test_real_account_keeps_account_rendering(isolated_store, capsys):
     for surface, text in rendered.items():
         assert "free tier" not in text.lower(), f"{surface} mislabelled a real account:\n{text}"
         assert anon_auth.UPGRADE_HINT not in text, surface
-    assert "logged in" in rendered["auth status"]
     info = nous_account.get_nous_portal_account_info()
     assert not info.is_anonymous_tier
     assert nous_account.format_nous_portal_entitlement_message(info) is None  # paid_access claim entitles

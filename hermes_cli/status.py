@@ -18,8 +18,7 @@ from hermes_cli.models import provider_label
 from hermes_cli.runtime_provider import resolve_requested_provider
 from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_cli.status_auth import (  # renderers wired into _SECTIONS below
-    _render_api_keys, _render_apikey_providers, _render_auth_providers, _render_nous_gateway)
-from hermes_constants import OPENROUTER_MODELS_URL
+    _render_api_keys, _render_auth_providers, _render_nous_gateway)
 
 
 def check_mark(ok: bool) -> str:
@@ -76,17 +75,6 @@ def _effective_provider_label() -> str:
         effective = resolve_provider(requested)
     except AuthError:
         effective = requested or "auto"
-
-    if effective == "openrouter":
-        # A custom endpoint may live in config.yaml (model.base_url, the canonical location) or
-        # the legacy OPENAI_BASE_URL env var; either way labeling it "OpenRouter" is misleading.
-        try:
-            model_cfg = load_config().get("model")
-        except Exception:
-            model_cfg = None
-        config_base_url = (model_cfg.get("base_url") or "").strip() if isinstance(model_cfg, dict) else ""
-        if config_base_url or get_env_value("OPENAI_BASE_URL"):
-            effective = "custom"
     return provider_label(effective)
 
 
@@ -322,14 +310,6 @@ def _render_deep(ctx):
     if not ctx.deep:
         return
     _section("Deep Checks")
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
-    if openrouter_key:
-        try:
-            import httpx
-            response = httpx.get(OPENROUTER_MODELS_URL, headers={"Authorization": f"Bearer {openrouter_key}"}, timeout=10)
-            _kv_flag("OpenRouter:", response.status_code == 200, "reachable", f"error ({response.status_code})")
-        except Exception as e:
-            _kv("OpenRouter:", f"{check_mark(False)} error: {e}")
     try:  # gateway port, informational: in use == gateway likely running
         import socket
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -409,7 +389,7 @@ def _render_summary(ctx):
 # Print order of `hermes status`; each renderer takes the shared _StatusContext.
 _SECTIONS = (
     _render_header, _render_environment, _render_api_keys, _render_auth_providers, _render_nous_gateway,
-    _render_apikey_providers, _render_terminal, _render_platforms, _render_gateway, _render_cron,
+    _render_terminal, _render_platforms, _render_gateway, _render_cron,
     _render_sessions, _render_deep, _render_footer)
 
 
