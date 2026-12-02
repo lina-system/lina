@@ -318,9 +318,13 @@ impl Round {
                     }
                     None
                 }
-                Some(Question::Clarify { question, choices }) => Some(
+                Some(Question::Clarify {
+                    question,
+                    choices,
+                    recommend,
+                }) => Some(
                     questions
-                        .clarify(turn.conversation, question, choices, frames)
+                        .clarify(turn.conversation, question, choices, recommend, frames)
                         .await,
                 ),
             });
