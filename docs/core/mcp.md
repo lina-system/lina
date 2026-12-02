@@ -20,10 +20,10 @@ file means no servers; an unreadable or malformed one is logged and also means n
 - A tool is named `mcp__<server>__<tool>`, each part with every character outside `[A-Za-z0-9_]` made `_`. A name over
   64 characters keeps its first 55 and an 8-character sha256 suffix; a name an earlier tool took gets a suffix hashed
   from the server and tool as listed. Names are fixed at start, so a conversation's tool definitions never change.
-- A call has `timeout` seconds (default 120). The model reads the text of the result's text parts and embedded
-  resources as `{"result": ...}` (with `structuredContent` when given), or `{"error": ...}` when the server says the
-  tool failed, the server crashed or closed the connection, the call timed out, or the server answered an error. Every
-  MCP call counts as one that may have had an effect.
+- A call has `timeout` seconds (default 120). The model reads the result's text parts, its embedded resources' text
+  and its resource links (URI, name, MIME type) as `{"result": ...}` (with `structuredContent` when given), or
+  `{"error": ...}` when the server says the tool failed, the server crashed or closed the connection, the call timed
+  out, or the server answered an error. Every MCP call counts as one that may have had an effect.
 - The values of a server's `env` and `headers` are masked as `«redacted-secret»` in every log line, result and error,
   so none reaches a log, a live event or a stored row.
 
