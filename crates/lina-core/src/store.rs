@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
-use deadpool_postgres::{BuildError, Manager, Pool, PoolError};
+use deadpool_postgres::{BuildError, Manager, Object, Pool, PoolError};
 use serde::Serialize;
+use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, Config, NoTls};
@@ -106,6 +107,27 @@ pub struct EventRow {
     pub at: i64,
 }
 
+/// A pooled connection that goes back to the pool only once its transaction committed. A transaction dropped
+/// mid-statement leaves that statement running on the server with the transaction's locks, and closing the connection
+/// does not stop it, so the connection is closed and the statement cancelled. The connection serves no later
+/// transaction, so the cancel reaches none of theirs. Outside a runtime the cancel is not sent, since spawning there
+/// panics.
+struct Lease(Option<Object>);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(object) = self.0.take() {
+            let cancel = object.cancel_token();
+            drop(Object::take(object));
+            if let Ok(runtime) = Handle::try_current() {
+                runtime.spawn(async move {
+                    let _ = cancel.cancel_query(NoTls).await;
+                });
+            }
+        }
+    }
+}
+
 /// A clone shares the pool and the wake.
 #[derive(Clone)]
 pub struct Store {
@@ -152,8 +174,11 @@ impl Store {
         agent: Option<&AgentId>,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
     ) -> Result<R, StoreError> {
-        let mut client = self.pool.get().await?;
-        // A dropped transaction queues its ROLLBACK ahead of the connection's next use; a raw BEGIN would not.
+        let mut lease = Lease(Some(self.pool.get().await?));
+        let client = lease
+            .0
+            .as_mut()
+            .expect("the lease holds its connection until it ends");
         let transaction = client.transaction().await?;
         if let Some(agent) = agent {
             transaction
@@ -165,6 +190,7 @@ impl Store {
         }
         let result = work(&transaction).await?;
         transaction.commit().await?;
+        drop(lease.0.take());
         Ok(result)
     }
 

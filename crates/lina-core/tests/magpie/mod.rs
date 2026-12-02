@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -47,6 +48,7 @@ pub struct Request {
 pub struct Magpie {
     address: SocketAddr,
     requests: Arc<Mutex<Vec<Request>>>,
+    written: Arc<AtomicUsize>,
 }
 
 impl Magpie {
@@ -55,6 +57,8 @@ impl Magpie {
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
+        let written = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&written);
         std::thread::spawn(move || {
             let mut replies = VecDeque::from(replies);
             let mut held = Vec::new();
@@ -71,12 +75,17 @@ impl Magpie {
                     )
                 });
                 // A client that went away mid-reply must not stop the next one.
-                if let Ok(Some(open)) = write_reply(socket, reply) {
-                    held.push(open);
+                if let Ok(open) = write_reply(socket, reply) {
+                    held.extend(open);
+                    count.fetch_add(1, Ordering::SeqCst);
                 }
             }
         });
-        Self { address, requests }
+        Self {
+            address,
+            requests,
+            written,
+        }
     }
 
     pub fn base_url(&self) -> String {
@@ -85,6 +94,11 @@ impl Magpie {
 
     pub fn requests(&self) -> Vec<Request> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// The replies sent whole so far; a `Hold` counts once its last chunk is sent.
+    pub fn written(&self) -> usize {
+        self.written.load(Ordering::SeqCst)
     }
 }
 
