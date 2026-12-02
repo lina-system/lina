@@ -139,6 +139,18 @@ paths:
                 $ref: "#/components/schemas/ModelsView"
         "304":
           description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the settings cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /work/settings/route:
     post:
       operationId: routeWorkSettings
@@ -237,6 +249,18 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PathError"
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
     SourceError:
       type: object
       additionalProperties: false
@@ -584,9 +608,10 @@ components:
           nullable: true
           description: "<provider>/<id> of the model value, null when none is named."
         state:
-          allOf:
-            - $ref: "#/components/schemas/ModelState"
+          type: string
           nullable: true
+          enum: [ok, "off", out_of_quota, no_account, unknown, null]
+          description: Null when no model is named.
         usable:
           type: boolean
         fallback:
@@ -637,7 +662,7 @@ components:
             type: string
         errors:
           type: array
-          description: "{source: magpie} when magpie could not be read: the models are the last good list (up to 10 min)."
+          description: "{source: magpie} when magpie could not be read: `models` is empty and the state of every named model is unknown."
           items:
             $ref: "#/components/schemas/SourceError"
     RouteRequest:
