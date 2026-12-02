@@ -428,6 +428,18 @@ fn link(part: &Value) -> Option<String> {
     Some(line)
 }
 
+/// The client's reply to a request of the server, or None for a message that is not one. A ping is answered, as the
+/// protocol asks of either side; anything else is "method not found", as the client offers no capability.
+fn reply_to(message: &Value) -> Option<Value> {
+    let method = message["method"].as_str()?;
+    let id = message.get("id").filter(|id| !id.is_null())?;
+    Some(if method == "ping" {
+        json!({"jsonrpc": "2.0", "id": id, "result": {}})
+    } else {
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}})
+    })
+}
+
 /// Whether a JSON-RPC message answers a request rather than asking one or announcing.
 fn is_response(message: &Value) -> bool {
     message.get("method").is_none()
@@ -487,6 +499,20 @@ mod tests {
             outcome_of(&result),
             json!({"result": "summary\nreport contents\n[MCP resource link: uri=https://example.test/r.csv, name=r.csv, mimeType=text/csv]"})
         );
+    }
+
+    #[test]
+    fn a_ping_of_the_server_is_answered_and_other_requests_are_refused() {
+        let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
+        let sample = json!({"jsonrpc": "2.0", "id": "s", "method": "sampling/createMessage"});
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/progress"});
+
+        assert_eq!(
+            reply_to(&ping),
+            Some(json!({"jsonrpc": "2.0", "id": 7, "result": {}}))
+        );
+        assert_eq!(reply_to(&sample).unwrap()["error"]["code"], -32601);
+        assert_eq!(reply_to(&note), None);
     }
 
     #[test]

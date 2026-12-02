@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, oneshot};
 
-use super::{is_response, mask, outcome};
+use super::{is_response, mask, outcome, reply_to};
 
 const CLOSED: &str = "the server closed the connection";
 /// The only variables a server inherits: the core's own hold store DSNs and API keys.
@@ -146,8 +146,7 @@ async fn next_line(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Option<Str
     }
 }
 
-/// Routes each response to its call. A request of the server is answered "method not found", as the client offers no
-/// capability; notifications are dropped. At the end of the stream every call that waits fails.
+/// Routes each response to its call. A request of the server gets [`reply_to`]'s answer; notifications are dropped. At the end of the stream every call that waits fails.
 async fn read(stdout: ChildStdout, stdin: Arc<Mutex<ChildStdin>>, pending: Arc<StdMutex<Pending>>) {
     let mut reader = BufReader::new(stdout);
     while let Some(line) = next_line(&mut reader).await {
@@ -155,13 +154,8 @@ async fn read(stdout: ChildStdout, stdin: Arc<Mutex<ChildStdin>>, pending: Arc<S
             continue;
         };
         if message.get("method").is_some() {
-            if message.get("id").is_some() {
-                let refusal = json!({
-                    "jsonrpc": "2.0",
-                    "id": message["id"],
-                    "error": {"code": -32601, "message": "method not found"},
-                });
-                let _ = send(&stdin, &refusal).await;
+            if let Some(reply) = reply_to(&message) {
+                let _ = send(&stdin, &reply).await;
             }
         } else if is_response(&message) {
             let sender = message["id"]
