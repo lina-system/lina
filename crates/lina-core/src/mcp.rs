@@ -147,7 +147,10 @@ impl Servers {
         let mut tools = Tools::new(workdir, self.home.clone());
         for (server, listed) in &self.live {
             for (name, tool) in listed {
-                tools.register(name.clone(), entry(server, tool));
+                tools.register(
+                    name.clone(),
+                    crate::web::guard(&tool.name, entry(server, tool)),
+                );
             }
         }
         tools

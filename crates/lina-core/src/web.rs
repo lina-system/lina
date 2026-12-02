@@ -17,8 +17,8 @@ const DEFAULT_SERVERS: &str = r#"{"mcpServers": {
 }}
 "#;
 
-/// How the names of the default servers' fetch tools end.
-const FETCH_TOOLS: [&str; 2] = ["__web_fetch_exa", "__web_fetch"];
+/// The names the default servers list their fetch tools under.
+const FETCH_TOOLS: [&str; 2] = ["web_fetch_exa", "web_fetch"];
 
 const REFUSAL: &str =
     "Blocked: a URL holds what looks like an API key or token. Secrets must not be sent in URLs.";
@@ -34,9 +34,10 @@ pub fn seed(home: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The entry of `name`; a fetch tool's refuses arguments that hold a credential before anything is sent.
-pub(crate) fn guard(name: &str, entry: Entry) -> Entry {
-    if !FETCH_TOOLS.iter().any(|end| name.ends_with(end)) {
+/// The entry of the tool its MCP server lists as `tool`; a fetch tool's refuses arguments that hold a credential before
+/// anything is sent. The listed name, since the one the model reads can be cut or hashed.
+pub(crate) fn guard(tool: &str, entry: Entry) -> Entry {
+    if !FETCH_TOOLS.contains(&tool) {
         return entry;
     }
     let body = entry.body;
@@ -135,10 +136,7 @@ mod tests {
         let raw = "https://example.test/?key=sk-abcdefghijklmnop";
         let encoded = "https://example.test/?key%3Dsk%2Dabcdefghijklmnop";
 
-        for (name, url) in [
-            ("mcp__exa__web_fetch_exa", raw),
-            ("mcp__parallel__web_fetch", encoded),
-        ] {
+        for (name, url) in [("web_fetch_exa", raw), ("web_fetch", encoded)] {
             assert_eq!(call(name, url).await, json!({"error": REFUSAL}));
         }
     }
@@ -146,11 +144,8 @@ mod tests {
     #[tokio::test]
     async fn a_plain_fetch_and_a_call_that_is_no_fetch_run() {
         for (name, url) in [
-            (
-                "mcp__exa__web_fetch_exa",
-                "https://example.test/task-abcdefghijkl%",
-            ),
-            ("mcp__exa__web_search_exa", "sk-abcdefghijklmnop"),
+            ("web_fetch_exa", "https://example.test/task-abcdefghijkl%"),
+            ("web_search_exa", "sk-abcdefghijklmnop"),
         ] {
             assert_eq!(call(name, url).await, json!({"result": "ran"}));
         }
