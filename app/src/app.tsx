@@ -890,6 +890,11 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useEffect(() => {
     if (nav.route.name !== "settings" && nav.route.name !== "setting") settingsEdits.editRules(false);
   }, [nav.route.name]);
+  // A refused token still lets the first paint start push, which then stays unknown. The next token reads the key again.
+  useEffect(() => {
+    if (entry || push.state !== "unknown") return;
+    void push.start();
+  }, [entry, push]);
 
   // The row a closed detail was opened from stays highlighted while its screen is the one shown (lina-app#142).
   const base = baseOf(nav.route, nav.state.stack);
