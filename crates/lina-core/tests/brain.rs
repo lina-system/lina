@@ -359,10 +359,7 @@ async fn the_index_follows_the_page_file_and_a_line_keeps_its_row_while_its_text
         ],
     );
     git(&work, &["init", "--quiet", "--initial-branch=main"]);
-    let forge = Git {
-        url: format!("file://{}/{{repo}}.git", root.display()),
-        scratch: root.join("scratch"),
-    };
+    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let a = AgentId::new("a");
 

@@ -103,6 +103,8 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // The home's hooks fire as in `serve`, so the check hears the agent as its home runs it.
         hooks: Hooks::read(&run.home, false),
         home: run.home,
+        // A voice check has no forge.
+        inbox: None,
         model: run.model,
         questions: Arc::new(Questions::new(run.question_limit)),
         // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A

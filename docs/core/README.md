@@ -31,6 +31,9 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
   token ([runner.md](runner.md), [judge.md](judge.md))
 - `GET /api/lina/runs/{run}/artifacts/{name}` of [`docs/api/work-client.yaml`](../api/work-client.yaml)
   ([judge.md](judge.md))
+- `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `GET /api/lina/desk/history`,
+  `GET /api/lina/desk/diff`, `POST /api/lina/desk/restore`, `GET /api/lina/desk/lookup` and
+  `GET /api/lina/desk/search` of [`docs/api/desk-client.yaml`](../api/desk-client.yaml) ([desk.md](desk.md))
 
 `lina-core serve` reads `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`,
 `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live
@@ -38,7 +41,9 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it starts; without one push is off
 ([push.md](push.md)). The flags `--owner-agents <a,b>`, `--owner-devices <a,b>`, `--owner-login <login>` and
 `--tailscale <command>` (default `tailscale`) name the devices the app's writes are taken from; without them nobody
-writes through the app ([settings.md](settings.md)).
+writes through the app ([settings.md](settings.md)). The flag `--forge <git url with {repo}>` names the forge that
+holds the runs' files and the Desk ([judge.md](judge.md#files), [desk.md](desk.md)); without it the files of a run
+stay staged and every Desk path but the lookup answers `502 forge_error`.
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
@@ -49,6 +54,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
 - [brain.md](brain.md): the brain's private and shared pages and lines, the index of the page files, the person refiner
+- [desk.md](desk.md): the Desk's repositories on the forge, its paths, who writes, and the inbox the agents read
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
 - [hooks.md](hooks.md): the shell hooks and outbound webhooks of `LINA_HOME/hooks.json`, and when each fires

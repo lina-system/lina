@@ -161,6 +161,8 @@ pub struct Services {
     pub home: PathBuf,
     /// The shell hooks of the home, run at points of each turn.
     pub hooks: Hooks,
+    /// Where the Desk's inbox is checked out for the agents' file tools; None when the core has no forge.
+    pub inbox: Option<PathBuf>,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,
