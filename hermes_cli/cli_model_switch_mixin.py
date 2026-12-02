@@ -77,15 +77,12 @@ def stored_session_route(session_meta, *, current_model, current_provider):
     if is_foreign_provider_endpoint(provider, base_url):
         # The endpoint and its wire belong to the provider this chat left; resolve the stored one's own.
         base_url = api_mode = None
-    # A row's api_mode/base_url were written for whichever model the session last ran. Providers that
-    # pick the wire per model (OpenCode Zen/Go, plugin profiles) re-derive both from the stored model, or a
-    # resumed session keeps another model's route (#96066) — the CLI/oneshot twin of tui_gateway's
-    # _rederive_per_model_route.
-    from hermes_cli.model_switch import model_derived_api_mode
-    derived = model_derived_api_mode(provider or "", stored_model)
-    if derived is not None:
-        from hermes_cli.models import normalize_opencode_base_url
-        api_mode = derived
+    # A row's api_mode/base_url were written for whichever model the session last ran. OpenCode Zen/Go
+    # re-derive both, or a resumed session keeps another model's relay URL (#96066) — the CLI/oneshot
+    # twin of tui_gateway's _rederive_per_model_route.
+    from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
+    if opencode_provider_family(provider) is not None:
+        api_mode = "chat_completions"
         base_url = normalize_opencode_base_url(provider, api_mode, base_url) or None
     return stored_model, provider, base_url, api_mode, provider_changed
 
@@ -434,19 +431,6 @@ class CLIModelSwitchMixin:
                 current_model = canonical
                 changed = True
 
-        def _adopt_with_mode(normalize, api_mode_of, notice) -> bool:
-            """Provider families that also own the wire protocol: adopt id, then sync api_mode."""
-            nonlocal changed
-            try:
-                _adopt(normalize(current_model), notice)
-                resolved_mode = api_mode_of(current_model)
-                if resolved_mode != self.api_mode:
-                    self.api_mode = resolved_mode
-                    changed = True
-            except Exception:
-                pass
-            return changed
-
         try:
             from hermes_cli.model_normalize import (
                 _AGGREGATOR_PROVIDERS, normalize_model_for_provider)
@@ -464,20 +448,16 @@ class CLIModelSwitchMixin:
         except Exception:  # a plugin hook failing must not block startup: generic repair continues
             logger.debug("normalize_model_id(%s) failed", resolved_provider, exc_info=True)
             native_id = None
-        if native_id is not None:  # a profile-owned id space also re-derives the wire for the new id
-            from hermes_cli.model_switch import model_derived_api_mode
-            return _adopt_with_mode(
-                lambda m: native_id,
-                lambda m: model_derived_api_mode(resolved_provider, m, self.api_key or "") or self.api_mode,
-                lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
+        if native_id is not None:  # a profile-owned id space
+            _adopt(native_id,
+                   lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
+            return changed
 
         from hermes_cli.models import opencode_provider_family
         if opencode_provider_family(resolved_provider) is not None:
-            from hermes_cli.models import normalize_opencode_model_id, opencode_model_api_mode
-            return _adopt_with_mode(
-                lambda m: normalize_opencode_model_id(resolved_provider, m),
-                lambda m: opencode_model_api_mode(resolved_provider, m),
-                lambda new: t("cli.model.stripped_provider_prefix", old=current_model, new=new, provider=resolved_provider))
+            from hermes_cli.models import normalize_opencode_model_id
+            _adopt(normalize_opencode_model_id(resolved_provider, current_model),
+                   lambda new: t("cli.model.stripped_provider_prefix", old=current_model, new=new, provider=resolved_provider))
 
         return changed
 

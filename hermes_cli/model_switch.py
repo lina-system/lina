@@ -1631,37 +1631,8 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     return None
 
 
-def _opencode_api_mode(provider: str, model: str, api_key: str) -> str:
-    # Re-derive api_mode from the effective model rather than the persisted api_mode, so the previous
-    # session's mode never leaks across /model switches. Refs #16878.
-    from hermes_cli.models import opencode_model_api_mode
-    return opencode_model_api_mode(provider, model)
-
-
-# Per-provider api_mode overrides applied after validation, keyed on the final target provider
-# (the key sets are disjoint, so exactly one — or none — fires).
-_PROVIDER_API_MODE_OVERRIDES: dict[str, Any] = {
-    **dict.fromkeys(("opencode-zen", "opencode-go", "opencode"), _opencode_api_mode)}
-
-
-def model_derived_api_mode(provider: str, model: str, api_key: str = "") -> Optional[str]:
-    """api_mode re-derived from the FINAL model for providers that serve several wire formats behind one
-    endpoint (OpenCode Zen/Go and custom providers extending a family slug); None when the provider's
-    wire is fixed by its endpoint. A persisted
-    api_mode from an earlier model of such a provider is never authoritative — resume paths must call this
-    instead of honoring the row (#96066)."""
-    from hermes_cli.models import opencode_provider_family
-    key = str(provider or "").strip().lower()
-    override = _PROVIDER_API_MODE_OVERRIDES.get(opencode_provider_family(key) or key)
-    return override(key, model, api_key) if override is not None else None
-
-
 def _build_switch_result(st: _Switch) -> ModelSwitchResult:
-    """COMMON PATH part 3: final api_mode / base_url shaping, metadata, warnings."""
-    derived = model_derived_api_mode(st.target_provider, st.new_model, st.api_key)
-    if derived is not None:
-        st.api_mode = derived
-
+    """COMMON PATH part 3: final base_url shaping, metadata, warnings."""
     # OpenCode base URLs end with /v1 for OpenAI-compatible models (mirrors resolve_runtime_provider).
     from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
     if opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
