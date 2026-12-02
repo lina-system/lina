@@ -2,14 +2,13 @@
 
 on_delta() queues deltas from the agent's worker thread; the async run() task buffers,
 rate-limits and progressively edits one platform message (send, then editMessageText;
-draft/native transports are optional per adapter).
+the draft transport is optional per adapter).
 Credit: jobless0x (#774, #1312), OutThisLife (#798), clicksingh (#697).
 """
 
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
 import inspect
 import logging
@@ -17,7 +16,6 @@ import queue
 import secrets
 import threading
 import time
-import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -62,23 +60,14 @@ async def await_stream_flush(stream_task: asyncio.Task, consumer: GatewayStreamC
 
 
 # Queue sentinels (see _drain_queue()).  Bare: _DONE, _NEW_SEGMENT (finalize, start a
-# fresh message), _REOPEN_SEED (EAGER native re-seed after a clarify answer — WeCom
-# typing is driven by the seed frame; lazy re-seed measured 48s of dead air).  Tuples:
-# (_COMMENTARY, text); (_TOOL_PROGRESS, line) native-bubble overlay; (_FINAL_TEXT, text)
-# authoritative final_response incl. post-stream augmentation, queued just before _DONE;
-# (_FLUSH, threading.Event) barrier; (_APPROVAL_BOUNDARY, future, cancelled_flag).
+# fresh message).  Tuples: (_COMMENTARY, text); (_FINAL_TEXT, text) authoritative
+# final_response incl. post-stream augmentation, queued just before _DONE;
+# (_FLUSH, threading.Event) barrier.
 _DONE = object()
 _NEW_SEGMENT = object()
 _COMMENTARY = object()
-_TOOL_PROGRESS = object()
 _FINAL_TEXT = object()
 _FLUSH = object()
-_APPROVAL_BOUNDARY = object()
-_REOPEN_SEED = object()
-_FUTURE_TYPES = (asyncio.Future, concurrent.futures.Future)
-
-# Boundary finalize text when nothing has accumulated yet (overridable per boundary).
-_DEFAULT_BOUNDARY_PLACEHOLDER = "⏸ 等待审批中..."
 
 
 @dataclass
@@ -107,8 +96,6 @@ class _Tick:
     got_segment_break: bool = False
     got_flush: bool = False
     flush_event: Any = None
-    got_reopen_seed: bool = False
-    approval_boundary: Optional[tuple] = None  # (future, cancelled_flag)
     commentary_text: Optional[str] = None
     # Set by _push_update for _finalize_turn / _end_segment.
     update_visible: bool = False
@@ -152,7 +139,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._on_new_message = on_new_message
         self._on_before_finalize = on_before_finalize
         self._initial_reply_to_id = initial_reply_to_id
-        self._turn_id = str(uuid.uuid4())  # keys send_stream_frame() per concurrent consumer
         # Returns False after /new or /stop; run() then abandons the stream.
         self._run_still_current = run_still_current or (lambda: True)
         # Whether this consumer is fed the final reply's stream deltas. A consumer built only to
@@ -191,9 +177,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._before_finalize_notified = False
         self._reset_message_state()
 
-        # Transports, resolved in run().  Draft: animated frames via adapter.send_draft;
-        # the final still uses first-send; the first failure disables drafts.  Native
-        # (WeCom msgtype "stream"): the ONLY channel — any failure falls back to edit/send.
+        # Draft transport, resolved in run(): animated frames via adapter.send_draft; the
+        # final still uses first-send; the first failure disables drafts.
         self._use_draft_streaming = False
         self._draft_id: Optional[int] = None
         self._draft_failures = 0
@@ -201,19 +186,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # Per-run state, constructed fresh each turn, so a refusal can never
         # mute a healthy destination on a later turn.
         self._egress_declined = False
-        self._use_native_streaming = False
-        self._native_stream_opened = False  # seed sent: bubble open, zero content
-        self._native_last_pushed_len = 0    # throttle under WeCom's 30 frames/min
-        # Boundary state from close_for_approval_prompt() (boundaries are processed
-        # serially).  reopen=True (clarify) keeps native enabled so post-prompt output
-        # re-opens a fresh stream; approval degrades to send().
-        self._boundary_placeholder = _DEFAULT_BOUNDARY_PLACEHOLDER
-        self._boundary_reason = "Approval"
-        self._boundary_reopen = False
-        # Reopen requested but nothing re-seeded: got_done must not open a stream just
-        # to emit a lone "✅"; an EAGER re-seed opened a bubble that got_done MUST close.
-        self._awaiting_reopen_after_boundary = False
-        self._reopen_seeded_eagerly = False
 
     def _reset_message_state(self) -> None:
         """Per-message (segment) state: fresh at construction and after each segment break."""
@@ -228,9 +200,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # Fallback sends only the missing tail after a partial overflow delivery.
         self._fallback_preserve_partial_messages = False
         self._segment_preview_message_ids: set[str] = set()
-        # Tool-progress overlay (native only): shown in the bubble until text arrives.
-        self._tool_progress_lines: list[str] = []
-        self._tool_progress_active: bool = False
         self._clear_turn_final_flags()
 
     def _clear_turn_final_flags(self) -> None:
@@ -264,21 +233,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             return probe(self.adapter, str(self.chat_id)) is True
         except Exception:
             return False
-
-    @property
-    def accepts_tool_progress(self) -> bool:
-        """True only when native streaming is active (gates in-stream tool progress)."""
-        return self._use_native_streaming
-
-    def on_tool_progress(self, line: str) -> None:
-        """Thread-safe: overlay a tool-progress line in the native bubble until the next delta."""
-        if line:
-            self._queue.put((_TOOL_PROGRESS, line))
-
-    def _compose_frame_content(self) -> str:
-        """Native frame content: text, with any tool-progress lines below a rule."""
-        progress = "\n".join(self._tool_progress_lines)
-        return "\n\n---\n".join(p for p in (self._accumulated, progress) if p)
 
     def _metadata_for_send(self, *, final: bool = False, expect_edits: bool = False) -> dict | None:
         """Per-send metadata.  ``final`` → notify=True (Mattermost treats notify-worthy sends
@@ -314,9 +268,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         """Append to the live buffer and the split-stable stream ledger."""
         if not text:
             return
-        if self._tool_progress_lines:  # real text overwrites the overlay
-            self._tool_progress_lines.clear()
-            self._tool_progress_active = False
         self._accumulated += text
         self._stream_ledger += text
 
@@ -406,31 +357,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         """Finalize the current stream segment and start a fresh message."""
         self._queue.put(_NEW_SEGMENT)
 
-    def close_for_approval_prompt(
-        self, placeholder: str | None = None, reason: str = "Approval", reopen: bool = False,
-    ) -> asyncio.Future:
-        """Queue an interaction boundary (approval / clarify prompt) from sync context.
-        run() finalizes the current native stream (``placeholder`` when empty), then per
-        ``reopen``: False (approval; unbounded waits) degrades to one send() at got_done;
-        True (clarify) keeps native enabled so post-prompt output re-opens a fresh stream.
-        Returns (Future, cancelled_flag); the Future resolves True once processed
-        (cancelled_flag is legacy, no longer read).  Without native streaming returns a
-        bare, already-resolved Future."""
-        loop = None
-        with contextlib.suppress(RuntimeError):
-            loop = asyncio.get_running_loop()
-        boundary_future = loop.create_future() if loop else concurrent.futures.Future()
-        if not self._use_native_streaming:
-            boundary_future.set_result(True)
-            return boundary_future
-        # Instance attributes are race-free: boundaries are processed one at a time.
-        self._boundary_placeholder = placeholder or _DEFAULT_BOUNDARY_PLACEHOLDER
-        self._boundary_reason = reason or "Approval"
-        self._boundary_reopen = bool(reopen)
-        cancelled_flag = {"cancelled": False}
-        self._queue.put((_APPROVAL_BOUNDARY, boundary_future, cancelled_flag))
-        return boundary_future, cancelled_flag
-
     def on_commentary(self, text: str) -> None:
         """Queue a completed interim assistant commentary message."""
         if text:
@@ -446,17 +372,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         except Exception:
             return False
         return evt.wait(timeout=max(0.0, float(timeout)))
-
-    def _reopen_seed_pending(self) -> bool:
-        """Native stream, reopen requested after a boundary, nothing open yet."""
-        return (self._use_native_streaming and self._awaiting_reopen_after_boundary
-                and not self._native_stream_opened)
-
-    def request_reopen_seed(self) -> None:
-        """Thread-safe: request an EAGER native re-seed after a clarify answer.  No-op unless
-        reopen-pending, so a stray call can't open a spurious bubble mid-stream or on approval."""
-        if self._reopen_seed_pending():
-            self._queue.put(_REOPEN_SEED)
 
     def _notify_new_message(self) -> None:
         """Fire the on_new_message callback, swallowing any errors."""
@@ -501,62 +416,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         type(self)._draft_id_counter += 1
         self._draft_id = type(self)._draft_id_counter
 
-    async def _handle_approval_boundary(self, boundary_future, cancelled_flag=None) -> None:
-        """Serially process an interaction boundary dequeued by run().  The stream is never
-        kept open across a prompt: the WeCom finalize ack only confirms server receipt, and
-        after a long idle gap the client may stop tracking the stream."""
-        _reason = self._boundary_reason or "Approval"
-        try:
-            boundary_ok = True
-            if self._native_stream_opened:
-                boundary_ok = await self._finalize_boundary_stream(_reason)
-            if self._boundary_reopen:
-                # Clarify: keep native enabled (NOT buffer_only); the closed stream
-                # makes the next post-prompt delta re-open via the lazy re-seed.  The
-                # gap to the "Re-opened native stream" INFO is the typing latency.
-                self._close_native_state()
-                self._awaiting_reopen_after_boundary = True
-            else:
-                # Approval: post-approval output goes via one send() at got_done.
-                self._degrade_native_to_buffered_send()
-            self._reset_segment_state()
-            if self._boundary_reopen:
-                logger.info("[latency] Clarify boundary finalized, awaiting first "
-                            "post-answer delta to re-seed (chat=%s, turn=%s)",
-                            self.chat_id, self._turn_id)
-        except Exception as e:
-            logger.warning("%s boundary processing failed: %s", _reason, e)
-            boundary_ok = False
-        finally:
-            with contextlib.suppress(Exception):
-                if isinstance(boundary_future, _FUTURE_TYPES) and not boundary_future.done():
-                    boundary_future.set_result(boundary_ok)
-
-    async def _finalize_boundary_stream(self, _reason: str) -> bool:
-        """Close the open native stream at a boundary; send() the pre-prompt text if that
-        fails.  False only when both finalize and the fallback send failed."""
-        finalize_text = self._accumulated or self._boundary_placeholder
-        try:
-            if await self._send_frame(finalize_text, finalize=True):
-                logger.debug("%s boundary: finalized stream (chat=%s, turn=%s)",
-                             _reason, self.chat_id, self._turn_id)
-                return True
-        except Exception as e:
-            logger.warning("%s boundary: finalize failed: %s", _reason, e)
-        # Typing bubble may still show partial content; deliver via send().
-        logger.warning("%s boundary: finalize not confirmed, "
-                       "falling back to send() for pre-prompt text (chat=%s)",
-                       _reason, self.chat_id)
-        try:
-            if getattr(await self.adapter.send(self.chat_id, finalize_text), "success", False):
-                return True
-        except Exception as send_err:
-            logger.warning("%s boundary: fallback send also failed: %s", _reason, send_err)
-        logger.error("%s boundary: both finalize and fallback send failed "
-                     "(chat=%s) — pre-prompt text may not have been delivered",
-                     _reason, self.chat_id)
-        return False
-
     def on_delta(self, text: str) -> None:
         """Thread-safe callback from the agent's worker thread.  ``None`` signals a tool
         boundary: the current message is finalized and subsequent text goes out as a new
@@ -586,15 +445,6 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     return
                 tick = self._drain_queue()
 
-                # Boundary produces its own finalize and resets state, so it must
-                # run before got_done/segment_break processing.
-                if tick.approval_boundary is not None:
-                    await self._handle_approval_boundary(*tick.approval_boundary)
-                    continue
-                if tick.got_reopen_seed:
-                    await self._eager_reopen_seed()
-                    continue
-
                 if tick.got_done:
                     self._flush_think_buffer()
                     # A bare intentional-silence marker (NO_REPLY / [SILENT]): the
@@ -609,17 +459,13 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
                 self.final_send_in_flight = tick.got_done
                 try:
-                    if self._should_edit(tick) and (
-                        self._accumulated or (self._use_native_streaming and self._tool_progress_active)
-                    ):
+                    if self._should_edit(tick) and self._accumulated:
                         # Seal first: it clears the message id, so a remainder still over the limit
                         # is split again below. A plain first send would let the adapter split it and
                         # adopt only the LAST chunk as the preview; the next seal then overwrites that
                         # chunk with the head of the whole remainder (duplicated + lost text, #25349).
                         await self._seal_overflow_heads()
-                        # Overflow split.  Native streaming bypasses this: the adapter
-                        # truncates against the stream protocol's own limit.
-                        if not self._use_native_streaming and self._first_send_overflows():
+                        if self._first_send_overflows():  # overflow split
                             if await self._split_first_send(tick):
                                 return
                             if self._first_send_overflows():
@@ -672,17 +518,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         return len_fn, max(500, self._raw_message_limit() - len_fn(self.cfg.cursor) - 100)
 
     async def _start_transports(self) -> None:
-        """Resolve native/draft transport; native wins (adapters declaring it can't edit).
-        The empty seed frame shows "typing" before the first token; on failure → edit path."""
-        self._use_native_streaming = self._resolve_native_streaming()
-        if self._use_native_streaming:
-            logger.debug("Stream consumer using native-stream transport (chat=%s)", self.chat_id)
-            if await self._try_seed_frame("Native streaming seed frame raised; disabling native",
-                                          exc_info=True):
-                self._native_stream_opened = True
-                self._use_draft_streaming = False
-                return
-            self._use_native_streaming = False
+        """Resolve the draft transport."""
         self._use_draft_streaming = self._resolve_draft_streaming()
         # Native draft streaming: bump the draft_id so the next text segment animates as a fresh preview
         # below the tool-progress bubbles, not over the prior segment's already-finalized draft. This is how
@@ -696,8 +532,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     def _drain_queue(self) -> _Tick:
         """Drain everything queued so far into one tick.  Control sentinels stop the drain
-        (they take effect this tick); _FINAL_TEXT / _TOOL_PROGRESS / text deltas fold into
-        state so simultaneous items batch."""
+        (they take effect this tick); _FINAL_TEXT / text deltas fold into state so
+        simultaneous items batch."""
         tick = _Tick()
         while True:
             try:
@@ -710,19 +546,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             if item is _NEW_SEGMENT:
                 tick.got_segment_break = True
                 return tick
-            if item is _REOPEN_SEED:
-                tick.got_reopen_seed = True
-                return tick
             kind = item[0] if isinstance(item, tuple) and item else None
             if kind is _FINAL_TEXT:
                 self._adopt_final_text(item[1])
-            elif kind is _TOOL_PROGRESS:  # keep draining to batch simultaneous lines
-                if self._use_native_streaming:
-                    self._tool_progress_lines.append(item[1])
-                    self._tool_progress_active = True
-            elif kind is _APPROVAL_BOUNDARY:
-                tick.approval_boundary = (item[1], item[2])
-                return tick
             elif kind is _COMMENTARY:
                 tick.commentary_text = item[1]
                 return tick
@@ -780,41 +606,20 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             self._accumulated += final_raw[len(ledger):]
             self._stream_ledger = final_raw
 
-    async def _eager_reopen_seed(self) -> None:
-        """Eager re-seed after a clarify answer (gate re-checked: state may have advanced).
-        Trade-off: WeCom's ~6-minute stream limit (errcode 846608, from the FIRST frame)
-        now starts at the reply instant; on expiry we degrade to send()."""
-        if not self._reopen_seed_pending():
-            return
-        if await self._try_seed_frame("Eager reopen seed raised, disabling native: %s"):
-            self._native_stream_opened = True
-            self._native_last_pushed_len = 0
-            self._awaiting_reopen_after_boundary = False
-            self._reopen_seeded_eagerly = True
-            logger.info("[latency] Eager re-seed after clarify answer "
-                        "(typing bubble reopened immediately, turn=%s)", self._turn_id)
-        else:
-            # Degrade to a single buffered send(), like the approval path.
-            self._degrade_native_to_buffered_send()
-
     def _should_edit(self, tick: _Tick) -> bool:
         """Decide whether this tick flushes an edit/frame."""
         if not tick.is_interim:
             return True
         if self.cfg.buffer_only:
             return False
-        if self._use_native_streaming:
-            # No platform edit-rate limit: push every delta immediately.
-            should_edit = bool(self._accumulated) or self._tool_progress_active
-        else:
-            elapsed = time.monotonic() - self._last_edit_time
-            # buffer_threshold is a codepoint debounce heuristic, not a
-            # platform-limit check (_len_fn is for overflow).  It must not
-            # override an active flood backoff: while a refusal is being
-            # waited out, only the (server-requested) interval may fire an edit.
-            should_edit = bool((elapsed >= self._current_edit_interval and self._accumulated)
-                               or (len(self._accumulated) >= self.cfg.buffer_threshold
-                                   and not self._flood_strikes))
+        elapsed = time.monotonic() - self._last_edit_time
+        # buffer_threshold is a codepoint debounce heuristic, not a
+        # platform-limit check (_len_fn is for overflow).  It must not
+        # override an active flood backoff: while a refusal is being
+        # waited out, only the (server-requested) interval may fire an edit.
+        should_edit = bool((elapsed >= self._current_edit_interval and self._accumulated)
+                           or (len(self._accumulated) >= self.cfg.buffer_threshold
+                               and not self._flood_strikes))
         # Defer mid-stream edits while the buffer could still resolve to a silence
         # marker ("NO"→"NO_REPLY"), or a reply's last line could still become a trailing one
         # ("answer\n\nNO"); got_done always resolves the buffer.
@@ -904,12 +709,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         """Send/edit this tick's visible text (cursor-suffixed unless finalizing)."""
         display_text = self._accumulated
         if tick.is_interim:
-            if self._use_native_streaming:
-                display_text = self._compose_frame_content()
-                if display_text and self.cfg.cursor:
-                    display_text += self.cfg.cursor
-            else:
-                display_text += self.cfg.cursor
+            display_text += self.cfg.cursor
 
         # A got_done FRESH send via the draft transport already carries finalize=True,
         # unlike an EDIT, which REQUIRES_EDIT_FINALIZE adapters still need a pass for.
@@ -922,33 +722,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             display_text, finalize=tick.got_done or tick.got_segment_break,
             is_turn_final=tick.got_done)
         self._last_edit_time = time.monotonic()
-        # Lines stay in _tool_progress_lines for the next compose.
-        self._tool_progress_active = False
 
     async def _finalize_turn(self, tick: _Tick) -> None:
         """got_done: final edit without cursor, or one continuation send if edits failed."""
         if self._accumulated or self._message_id is not None or self._already_sent:
             await self._notify_before_finalize()
-        if self._reopen_seed_pending() and not self._accumulated:
-            # Lazy reopen, no post-prompt content: nothing is open on screen, so
-            # don't re-seed just to emit a lone "✅".
-            logger.debug("Clarify reopen boundary with no post-prompt content "
-                         "— skipping lone-placeholder finalize (turn=%s)", self._turn_id)
-        elif (self._reopen_seeded_eagerly and self._native_stream_opened
-              and not self._accumulated and not tick.update_visible):
-            # Eager seed, no content: the typing bubble IS on screen and would hang
-            # forever — close it with an empty finalize.  Delivery flags untouched.
-            await self._close_empty_native_bubble("Eager-seed empty finalize failed: %s")
-            logger.debug("Eager reopen seed but no post-answer content — "
-                         "closed empty typing bubble (turn=%s)", self._turn_id)
-        elif self._use_native_streaming:
-            # Native streams MUST close with finish=true even when empty (tool-only
-            # turns) — placeholder if needed.
-            if not tick.update_visible:
-                await self._finalize_edit(self._accumulated or "✅", record=False)
-            else:
-                self._mark_final_delivered()
-        elif self._accumulated:
+        if self._accumulated:
             await self._finalize_edit_path(tick)
         if self._final_content_delivered and self._superseded_reply_ids:
             await self._delete_previews(self._superseded_reply_ids, skip=self._message_id,
@@ -956,7 +735,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             self._superseded_reply_ids.clear()
 
     async def _finalize_edit_path(self, tick: _Tick) -> None:
-        """Edit-transport finalize (the non-native got_done branches, in priority order)."""
+        """The got_done finalize branches, in priority order."""
         if self._fallback_final_send:
             await self._send_fallback_final(self._accumulated)
         elif self._final_response_sent:
@@ -979,17 +758,16 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             # last UNSEALED frame would report success with no transport call.
             await self._finalize_edit(self._accumulated)
 
-    async def _finalize_edit(self, text: str, *, record: bool = True) -> bool:
+    async def _finalize_edit(self, text: str) -> bool:
         """finalize=True send_or_edit; on success mark the turn delivered (+ record payload)."""
         self._final_response_sent = await self._send_or_edit(text, finalize=True)
         if self._final_response_sent:
-            self._mark_final_delivered(record=text if record else None)
+            self._mark_final_delivered(record=text)
         return self._final_response_sent
 
     def _cumulative_transport(self) -> bool:
-        """Stream-is-the-message drafts and WeCom native: one append-only stream per turn."""
-        stream_draft = self._stream_is_message() and self._use_draft_streaming
-        return stream_draft or self._use_native_streaming
+        """Stream-is-the-message drafts: one append-only stream per turn."""
+        return self._stream_is_message() and self._use_draft_streaming
 
     async def _deliver_commentary(self, commentary_text: str) -> None:
         """Post commentary as its own message.  Cumulative transports keep the stream going —

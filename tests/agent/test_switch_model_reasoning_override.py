@@ -28,13 +28,11 @@ class TestSwitchModelReasoningOverride:
         agent._fallback_chain = []
         agent._fallback_model = None
         agent._config_context_length = None
-        agent._transport_cache = {}
         agent.context_compressor = None
         agent._cached_system_prompt = None
         agent._anthropic_prompt_cache_policy = MagicMock(
             return_value=(False, False)
         )
-        agent._ensure_lmstudio_runtime_loaded = MagicMock()
         agent._create_openai_client = MagicMock(return_value=MagicMock())
         return agent
 
@@ -70,7 +68,6 @@ class TestSwitchModelReasoningOverride:
         agent._fallback_index = 0
         agent._fallback_chain = []
         agent._fallback_model = None
-        agent._transport_cache = {}
         agent._config_context_length = None
         agent._rate_limited_until = 0
         agent.model = "fallback-model"
@@ -81,7 +78,6 @@ class TestSwitchModelReasoningOverride:
         # Mock the methods restore_primary_runtime calls
         agent._anthropic_prompt_cache_policy = MagicMock(return_value=(True, False))
         agent._create_openai_client = MagicMock(return_value=MagicMock())
-        agent._ensure_lmstudio_runtime_loaded = MagicMock()
 
         result = restore_primary_runtime(agent)
         assert result is True

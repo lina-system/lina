@@ -533,11 +533,6 @@ def _apply_confirmed_defaults(args: argparse.Namespace) -> None:
         and not getattr(args, "enable", False)
         and not getattr(args, "no_enable", False)):
         args.no_enable = True
-    if getattr(args, "auth_action", None) == "add":
-        auth_type = getattr(args, "auth_type", None)
-        if auth_type in {"api-key", "api_key"} and not getattr(args, "api_key", None):
-            raise ConsoleCommandError(
-                "auth add --type api-key requires --api-key in Hermes Console.")
     if getattr(args, "import_name", None) is not None:
         return  # profile import has no prompt flag; leave it alone.
     if getattr(args, "skills_action", None) in {"install", "reset", "opt-out", "repair-official"}:

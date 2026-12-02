@@ -198,19 +198,6 @@ def test_legacy_snapshot_keys_are_not_a_pin(tmp_path):
     assert agent_kwargs["fallback_model"] == _CHAIN
 
 
-def test_pinned_job_same_provider_credential_pool_still_loads(tmp_path):
-    """Credential-pool rotation stays on the pinned provider; it is not the fallback chain."""
-    pool = MagicMock()
-    pool.has_credentials.return_value = True
-    with patch("agent.credential_pool.load_pool", return_value=pool) as load_pool:
-        success, error, _requested, agent_kwargs = _run(
-            tmp_path, _job(provider="anthropic", model="claude-sonnet-5"))
-    assert (success, error) == (True, None)
-    load_pool.assert_called_once_with("anthropic")
-    assert agent_kwargs["credential_pool"] is pool
-    assert agent_kwargs["fallback_model"] is None
-
-
 def test_pinned_job_failure_notice_does_not_promise_a_backup(monkeypatch):
     monkeypatch.setattr(scheduler, "load_config", lambda: {"fallback_providers": list(_CHAIN)})
     phrase = scheduler._fallback_chain_phrase(_job(provider="anthropic", model="claude-sonnet-5"))

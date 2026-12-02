@@ -73,24 +73,10 @@ class TestLowContextWarning:
         assert len(warning_calls) == 0
 
 
-    def test_ollama_specific_hint(self, cli_obj):
-        """Ollama-specific fix shown when port 11434 detected."""
-        cli_obj.agent.context_compressor.context_length = 4096
-        cli_obj.base_url = "http://localhost:11434/v1"
-        with patch("cli.get_tool_definitions", return_value=[]), \
-             patch("hermes_cli.banner.build_welcome_banner"):
-            cli_obj.show_banner()
-
-        calls = [str(c) for c in cli_obj.console.print.call_args_list]
-        ollama_hints = [c for c in calls if "OLLAMA_CONTEXT_LENGTH" in c]
-        assert len(ollama_hints) == 1
-        assert str(MINIMUM_CONTEXT_LENGTH) in ollama_hints[0]
-
-
     def test_generic_hint_for_other_servers(self, cli_obj):
-        """Generic fix shown for unknown servers."""
+        """Generic fix shown for remote servers."""
         cli_obj.agent.context_compressor.context_length = 4096
-        cli_obj.base_url = "http://localhost:8080/v1"
+        cli_obj.base_url = "https://inference.example.com/v1"
         with patch("cli.get_tool_definitions", return_value=[]), \
              patch("hermes_cli.banner.build_welcome_banner"):
             cli_obj.show_banner()

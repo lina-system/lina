@@ -754,7 +754,7 @@ async def _vision_analyze_native(
 def _aux_call_kwargs(messages: list, model: Optional[str], default_timeout: float, *,
                      min_timeout: Optional[float] = None) -> dict:
     """``async_call_llm`` kwargs with ``auxiliary.vision.timeout`` / ``.temperature`` from config.
-    Local vision models (llama.cpp, ollama) can take well over 30s, hence generous defaults
+    Local vision models can take well over 30s, hence generous defaults
     (temperature 0.1); ``min_timeout`` lets video enforce a floor."""
     timeout, temperature = default_timeout, 0.1
     try:

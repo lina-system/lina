@@ -565,10 +565,6 @@ class ChatCompletionsTransport(ProviderTransport):
             return messages
         return [m if s is None else s for m, s in sanitized_pairs]
 
-    def convert_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Tools are already in OpenAI format — identity."""
-        return tools
-
     def build_kwargs(
         self, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, **params,
     ) -> dict[str, Any]:
@@ -661,15 +657,11 @@ class ChatCompletionsTransport(ProviderTransport):
         # Profiles fronting several backends override get_max_tokens() per model.
         _apply_max_tokens(api_kwargs, model, reasoning_config, params, profile_max=profile.get_max_tokens(model))
 
-        # LM Studio's probed allowed_options ride only when present, so plugin hooks written
-        # against the older keyword set (no ``**context``) keep working.
-        _lm_options = params.get("lmstudio_reasoning_options")
         extra_body_from_profile, top_level_from_profile = profile.build_api_kwargs_extras(
             reasoning_config=reasoning_config, supports_reasoning=params.get("supports_reasoning", False),
             qwen_session_metadata=params.get("qwen_session_metadata"), model=model,
-            base_url=params.get("base_url"), ollama_num_ctx=params.get("ollama_num_ctx"),
+            base_url=params.get("base_url"),
             session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
-            **({"lmstudio_reasoning_options": _lm_options} if _lm_options is not None else {}),
         )
         api_kwargs.update(top_level_from_profile)
 
@@ -791,7 +783,3 @@ class ChatCompletionsTransport(ProviderTransport):
         cached = cached or getattr(usage, "prompt_cache_hit_tokens", 0) or 0  # DeepSeek native
         return {"cached_tokens": cached, "creation_tokens": written} if cached or written else None
 
-
-from agent.transports import register_transport
-
-register_transport("chat_completions", ChatCompletionsTransport)

@@ -44,8 +44,7 @@ BASE_URL_ONLY = {
     "base-url:tokenhub": ("hunyuan-t1", "https://tokenhub.tencentmaas.com/v1"),
     "base-url:nvidia-nim": ("nvidia/nemotron-3-super", "https://integrate.api.nvidia.com/v1"),
     "base-url:qwen-portal": ("qwen3-coder-plus", "https://portal.qwen.ai/v1"),
-    "base-url:lmstudio-port": ("qwen/qwen3-8b", "http://127.0.0.1:1234/v1"),
-    "base-url:ollama": ("qwen3:8b", "http://127.0.0.1:11434/v1"),
+    "base-url:loopback": ("qwen3:8b", "http://127.0.0.1:8000/v1"),
     "base-url:generic": ("my-model", "https://llm.example.com/v1"),
 }
 
@@ -59,7 +58,7 @@ _VOLATILE = (
 
 @pytest.fixture
 def offline(monkeypatch):
-    """No network and no ambient AWS profile. Capability probes (Ollama ``/api/show``, LM Studio,
+    """No network and no ambient AWS profile. Capability probes (Ollama Cloud ``/api/show``,
     catalogs) must take their offline answer, or the recorded wire depends on a live server.
     Name resolution is blocked too: some clients connect through paths ``socket.connect`` misses."""
     real_connect = socket.socket.connect

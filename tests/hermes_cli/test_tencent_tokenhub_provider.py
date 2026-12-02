@@ -160,17 +160,5 @@ class TestTencentTokenhubContextLength:
 # =============================================================================
 
 # =============================================================================
-# determine_api_mode (providers.py)
-# =============================================================================
-
-class TestTencentTokenhubApiMode:
-    """Verify determine_api_mode routes tencent-tokenhub correctly."""
-
-    def test_determine_api_mode_via_alias(self):
-        from hermes_cli.providers import determine_api_mode
-        mode = determine_api_mode("tencent")
-        assert mode == "chat_completions"
-
-# =============================================================================
 # _KNOWN_PROVIDER_NAMES (models.py)
 # =============================================================================

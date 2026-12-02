@@ -112,8 +112,8 @@ def _dotenv_value(env_var: str) -> str:
 
 
 def _env_source_suppressed(provider_id: str, env_var: str) -> bool:
-    """``hermes auth remove <provider>`` records ``env:<VAR>`` in ``suppressed_sources`` and promises
-    the variable is ignored until ``hermes auth add``; a value still living in a long-running
+    """Removing a key from the dashboard records ``env:<VAR>`` in ``suppressed_sources`` and promises
+    the variable is ignored until it is saved again; a value still living in a long-running
     gateway's process environment (inherited across update restarts) must honor that too."""
     if not provider_id:
         return False
@@ -128,13 +128,10 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
                             env_getter=None) -> str:
     """Resolve a voice-provider API key (single owner for STT/TTS lookup). Order: explicit
     ``config_value`` -> profile secret scope / env -> ``.env`` via ``env_getter`` (or
-    ``hermes_cli.config.get_env_value``) -> credential pool for ``provider_id``. Under an
-    active multiplex turn the profile scope is authoritative: a miss returns ``""`` rather
-    than borrowing another profile's env or pool. Never raises. The env/.env tier is skipped
-    entirely while ``env:<env_var>`` is suppressed for ``provider_id`` (#116155).
-
-    Resolution order (fixes #68003 — keys added via ``hermes auth add <provider>`` were invisible to the
-    voice tools, which only consulted env/.env):
+    ``hermes_cli.config.get_env_value``). Under an active multiplex turn the profile scope is
+    authoritative: a miss returns ``""`` rather than borrowing another profile's env. Never raises.
+    The env/.env tier is skipped entirely while ``env:<env_var>`` is suppressed for ``provider_id``
+    (#116155).
     """
     key = str(config_value or "").strip()
     if key:
@@ -150,32 +147,12 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
         pass
     if not env_suppressed:
         key = str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
-    if key or not provider_id:
-        return key
-    try:
-        from agent.credential_pool import load_pool
-        # config.yaml ``providers.<name>`` entries are pooled under ``custom:<name>``.
-        for pool_key in (provider_id, f"custom:{provider_id}"):
-            pool = load_pool(pool_key)
-            entry = pool.peek() if pool is not None and pool.has_credentials() else None
-            key = str(getattr(entry, "runtime_api_key", "") or getattr(entry, "access_token", "")
-                      or "").strip()
-            if key:
-                return key
-    except Exception as exc:
-        logger.debug("Could not read %s credential pool for %s: %s", provider_id, env_var, exc)
-    return ""
+    return key
 
 
 def resolve_openai_audio_api_key() -> str:
-    """Prefer VOICE_TOOLS_OPENAI_KEY, else OPENAI_API_KEY (scope-aware, pool fallback for the
-    latter). Must go through the secret scope: a raw ``os.environ`` read could bill another
-    profile's account under multiplex.
-
-    Outside a multiplexed turn, ``OPENAI_API_KEY`` additionally falls back to the credential pool (``hermes
-    auth add openai-api``) via ``resolve_provider_secret`` — same #68003 fix as the other voice providers.
-    The dedicated voice-tools override remains env/scope-only.
-    """
+    """Prefer VOICE_TOOLS_OPENAI_KEY, else OPENAI_API_KEY (scope-aware). Must go through the secret
+    scope: a raw ``os.environ`` read could bill another profile's account under multiplex."""
     return (resolve_provider_secret("VOICE_TOOLS_OPENAI_KEY", "")
             or resolve_provider_secret("OPENAI_API_KEY", "openai-api"))
 

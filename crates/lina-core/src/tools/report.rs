@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-use super::{Entry, Sharing};
+use super::{Entry, Needs, Sharing, Tools};
 use crate::frames::Frame;
 use crate::point::{self, NewReport, Pointer, PointerKind};
 use crate::store::{AgentId, Store};
@@ -18,9 +18,21 @@ const SUMMARY_MAX: usize = 280;
 /// Every result is a report id or one short refusal, well under this.
 const BUDGET: usize = 200;
 
+pub fn register(tools: &mut Tools, needs: &Needs) {
+    tools.register(
+        "report",
+        entry(
+            needs.services.store.clone(),
+            needs.turn.agent.clone(),
+            needs.turn.conversation,
+            needs.frames.clone(),
+        ),
+    );
+}
+
 /// report in the table for one turn: it writes in the turn's conversation as the turn's agent, and sends the pointing
 /// message on the turn's frames.
-pub fn entry(
+fn entry(
     store: Store,
     agent: AgentId,
     conversation: Uuid,
@@ -45,7 +57,8 @@ pub fn entry(
             writes: true,
         }),
         budget: Some(BUDGET),
-        body: Box::new(move |args| {
+        ask: Box::new(|_| None),
+        body: Box::new(move |args, _| {
             let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
             Box::pin(async move { write(&store, &agent, conversation, &frames, &args).await })
         }),
@@ -118,7 +131,6 @@ async fn write(
             return json!({"error": turn::STORE_FAILED});
         }
     };
-    store.appended();
     turn::send(
         frames,
         Frame::MessageStarted {

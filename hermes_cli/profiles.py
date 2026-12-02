@@ -1055,7 +1055,7 @@ def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional
     # auth.json / .anthropic_oauth.json copied verbatim fork single-use OAuth grants
     # (Anthropic / xAI): one credential with two owners, and the first profile to
     # refresh revokes the pair for every sibling. Drop the copies; the clone reads the root
-    # grant through the credential-pool fallback.
+    # grant through the provider-state root fallback.
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
     stripped = strip_cloned_single_use_oauth_grants(profile_dir)
     if any(stripped.values()):
@@ -1609,7 +1609,7 @@ def _maybe_register_gateway_service(profile_name: str) -> None:
     try:
         mgr.register_profile_gateway(profile_name, start_now=False)
     except ValueError:
-        pass  # already registered (e.g. the container-boot reconciler brought up a stale slot)
+        pass  # already registered (a stale slot)
     except Exception as exc:
         print(f"⚠ Could not register s6 gateway service: {exc}")
 

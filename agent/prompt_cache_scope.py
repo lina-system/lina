@@ -190,11 +190,6 @@ def is_slot_keyed_cache_route(provider: Any, model: Any, base_url: Any = "") -> 
     return str(model or "").strip().lower().startswith(GROK_AGGREGATOR_MODEL_PREFIXES)
 
 
-def is_fork_cache_scope(scope: Any) -> bool:
-    """True when *scope* is a fork-derived scope (``<scope>::<tag>``)."""
-    return isinstance(scope, str) and FORK_SCOPE_SEPARATOR in scope
-
-
 def _apply_fork_tag(agent: Any, scope: str) -> str:
     """``<scope>::<tag>`` for a tagged fork on a slot-keyed route, once the fork's OWN compaction
     committed: before it the fork extends the parent's prefix (warm read, #109964); after it the

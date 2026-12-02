@@ -53,7 +53,7 @@ magpie = MagpieProfile(
     env_vars=("MAGPIE_API_KEY", "MAGPIE_BASE_URL"),
     base_url=MAGPIE_DEFAULT_BASE_URL,
     # URL->provider inference matches this against the host:port, so only magpie's own port maps to
-    # magpie; a bare loopback host would claim every local server (Ollama, llama.cpp, LM Studio).
+    # magpie; a bare loopback host would claim every other local server.
     hostname=urlparse(MAGPIE_DEFAULT_BASE_URL).netloc,
     supports_vision=True,
 )

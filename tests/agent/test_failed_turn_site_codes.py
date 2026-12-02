@@ -51,7 +51,7 @@ def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 50
     st.compression_attempts = 0
     st.agent.max_tokens = None
     st.agent.context_compressor = SimpleNamespace(context_length=window)
-    st.agent.provider, st.agent.base_url, st.agent.tools = "lmstudio", base_url, None
+    st.agent.provider, st.agent.base_url, st.agent.tools = "custom", base_url, None
     st.agent._buffer_vprint = st.agent._buffer_diagnostic_status = lambda *a, **k: None
     compressed = []
     st.agent._compress_context = lambda msgs, *a, **k: (compressed.append(1) or [{"role": "user", "content": "x"}], None)
@@ -128,7 +128,6 @@ def test_advisory_exit_reasons_stamp_a_code_but_never_flip_failed(exit_reason):
 
 @pytest.mark.parametrize("exit_reason, code", [
     ("context_compression_timeout", "context_overflow"),
-    ("ollama_runtime_context_too_small", "context_overflow"),
     ("redirect_restart_limit_exceeded", "loop_error"),
     ("rebuilt_restart_limit_exceeded", "loop_error"),
 ])

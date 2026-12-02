@@ -33,7 +33,6 @@ from agent.session_activity import ActivityProvenance
 from agent.model_metadata import (
     MINIMUM_CONTEXT_LENGTH, fetch_model_metadata, is_local_endpoint
 )
-from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
@@ -249,50 +248,17 @@ class CompressionSettings(SimpleNamespace):
     """Parsed ``compression`` config section (see ``_parse_compression_config``)."""
 
 
-_EXPLICIT_API_MODES = {"chat_completions"}
-
-
 def _resolve_api_mode(agent, api_mode, base_url):
-    """Set ``agent.api_mode`` (and provider rewrites) — ordered ladder, first match wins."""
+    """Set ``agent.api_mode``: chat completions is the only transport."""
+    agent.api_mode = "chat_completions"
+
+
+def _finalize_routing(agent, api_mode):
     from hermes_cli.providers import is_actual_route
-    from agent.transports import registered_api_modes
-    if is_actual_route(agent.provider, base_url):
-        agent.api_mode = "chat_completions"
-    elif api_mode in _EXPLICIT_API_MODES or (api_mode and api_mode in registered_api_modes()):
-        # A provider plugin's own dialect (``register_transport(api_mode, cls)``) is as explicit
-        # as the in-tree modes; rewriting it to chat_completions silently dropped its transport.
-        agent.api_mode = api_mode
-    else:
-        # Host-mandated wire check — LAST, so the provider-slug rewrites above always win.
-        try:
-            from hermes_cli.providers import host_mandated_api_mode as _host_mandated_api_mode
-            _mandated = _host_mandated_api_mode(base_url or "")
-        except Exception:
-            _mandated = None
-        agent.api_mode = _mandated if _mandated is not None else "chat_completions"
-
-
-def _finalize_routing(agent, api_mode, credential_pool):
-    from hermes_cli.providers import is_actual_route
-    # Credential-pool validation runs AFTER provider auto-detection (#63425).
-    if credential_pool is not None:
-        try:
-            from agent.credential_pool import credential_pool_matches_provider
-            if not credential_pool_matches_provider(
-                credential_pool, agent.provider, base_url=agent.base_url,
-            ):
-                agent._credential_pool = None
-        except Exception:
-            agent._credential_pool = None
-
-    # Warm the transport cache so import errors surface at init (non-fatal: some modes lack one).
-    with suppress(Exception):
-        agent._get_transport()
 
     # The Nous agent key lives ~1 h. Without the proactive refresher every agent in the process
     # discovers expiry reactively, on its own next request, all in the same minute: with 200
-    # in-process subagents that was a 401 storm each hour (620 in one run) and the credential
-    # pool benched the provider for all of them. The gateway and web server start this thread
+    # in-process subagents that was a 401 storm each hour (620 in one run). The gateway and web server start this thread
     # at boot; the CLI process (and everything spawned inside it) never did. Idempotent,
     # process-wide, daemon.
     if agent.provider == "nous":
@@ -308,8 +274,7 @@ def _finalize_routing(agent, api_mode, credential_pool):
         if agent.provider not in _AGGREGATOR_PROVIDERS:
             agent.model = normalize_model_for_provider(agent.model, agent.provider)
 
-    # Nous model policy follows the ROUTE (the welcome host serves one model); a credential-pool
-    # swap can change the route later, so ``_swap_credential`` applies the same helper again.
+    # Nous model policy follows the ROUTE (the welcome host serves one model).
     from hermes_cli.anon_auth import pin_model_for_route
     agent.model = pin_model_for_route(agent.provider, agent.base_url, agent.model)
 
@@ -602,12 +567,8 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
         if is_actual_route(effective_provider):
             agent.provider = normalize_provider(effective_provider)
         return _client_kwargs_from_routed(_routed_client, _provider_timeout)
-    # No credentials: try the fallback chain BEFORE failing (an exhausted single-entry pool
-    # must not die with a misleading "No LLM provider configured"); only explicitly named
-    # providers keep the missing-key diagnostic.
-    # An exhausted single-entry pool (typically ``openrouter`` under free-tier daily quotas) must still
-    # reach the chain instead of dying at init with a misleading "No LLM provider configured" error. See
-    # #17929.
+    # No credentials: try the fallback chain BEFORE failing; only explicitly named providers keep
+    # the missing-key diagnostic.
     _explicit = (agent.provider or "").strip().lower()
     _refused_entries = []
     for _fb in _fallback_entries(fallback_model):
@@ -644,43 +605,14 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
         agent.model = _fb_model or _fb["model"]
         recompute_init_fallback_api_mode(agent, _fb_client)
         return _client_kwargs_from_routed(_fb_client, _provider_timeout)
-    # A burned credential pool (#119533) is otherwise indistinguishable from missing config,
-    # so name it even when no fallback entries are configured.
-    _pool_exhausted = False
-    _pool = None
-    if _explicit and _explicit != "auto":
-        with suppress(Exception):
-            from agent.credential_pool import load_pool
-            _pool = load_pool(_explicit)
-            _pool_exhausted = _pool.has_credentials() and not _pool.has_available(model=agent.model)
-    if _refused_entries or _pool_exhausted:
+    if _refused_entries:
         # Neutral wording: the explicit-provider branch below raises the provider-specific
         # missing-credentials message, not the generic "No LLM provider configured" one.
         logger.warning(
-            "Init-time provider resolution failed: primary %r unresolvable (%s); fallback entries refused: %s",
-            agent.provider,
-            "credential pool exhausted" if _pool_exhausted else "no usable credentials",
-            "; ".join(f"{_p} ({_r})" for _p, _r in _refused_entries) or "none configured",
+            "Init-time provider resolution failed: primary %r unresolvable (no usable credentials); "
+            "fallback entries refused: %s",
+            agent.provider, "; ".join(f"{_p} ({_r})" for _p, _r in _refused_entries),
         )
-    # A fully-exhausted pool is a billing/quota failure, NOT a config problem: name it for EVERY
-    # explicit provider. ``openrouter`` / ``custom`` have no provider-specific missing-credentials
-    # branch, so a burned override pool there fell through to the generic "No LLM provider
-    # configured" setup message even though the config default was fine (#94785). Prefer a billing
-    # verdict (402 / classifier "billing") and fall back to the existing cooldown wording (which
-    # names the 429 reset time, #56810); raise before the missing-credentials branch so a genuine
-    # 402 is never described as a missing key or a transient rate limit.
-    if _pool_exhausted:
-        from agent.auxiliary_unavailable import (
-            ProviderCredentialsExhaustedError,
-            pool_billing_message,
-            pool_cooldown_message,
-        )
-        _exhausted_message = (
-            pool_billing_message(_explicit, model=agent.model, pool=_pool)
-            or pool_cooldown_message(_explicit)
-        )
-        if _exhausted_message:
-            raise ProviderCredentialsExhaustedError(_exhausted_message, provider=_explicit)
     if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
         # Explicit non-OpenRouter provider with no creds and no usable fallback: fail fast.
         from agent.auxiliary_unavailable import ProviderNotConfiguredError, missing_provider_credentials_message
@@ -740,8 +672,6 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
     from hermes_cli.providers import is_actual_route
     if is_actual_route(agent.provider, client_kwargs.get("base_url", "")):
         agent.api_mode = "chat_completions"
-        if hasattr(agent, "_transport_cache"):
-            agent._transport_cache.clear()
     agent._client_kwargs = client_kwargs  # stored for rebuilding after interrupt
     _apply_openai_header_policy(agent, client_kwargs)
     agent.api_key = client_kwargs.get("api_key", "")
@@ -934,15 +864,7 @@ def _apply_display_config(agent, _agent_cfg, platform):
     # Window (seconds) for the bounded /fast auto|cold modes (agent.fast_mode).
     agent.fast_auto_seconds = (_agent_cfg.get("agent") or {}).get("fast_auto_seconds", 60)
 
-    # lmstudio_load_mode: "explicit" (preload via management API) or "jit" (Auto-Evict path).
     _model_section = _cfg_dict(_agent_cfg, "model")
-    _load_mode = str(_model_section.get("lmstudio_load_mode", "explicit") or "explicit").strip().lower()
-    agent.lmstudio_load_mode = _load_mode if _load_mode in {"explicit", "jit"} else "explicit"
-    if agent.lmstudio_load_mode != _load_mode:
-        logger.warning(
-            "Invalid model.lmstudio_load_mode=%r; expected 'explicit' or 'jit'. Using explicit.",
-            _model_section.get("lmstudio_load_mode"),
-        )
 
     # model.streaming=false seeds _disable_streaming (the loop's runtime fallback) for
     # backends with broken streaming tool calls. Session-scoped; orthogonal to display.streaming.
@@ -1484,16 +1406,7 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
         from agent.context_pin import warn_once_on_pin_disagreement
         warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length)
 
-    _lmstudio_runtime_context_length = agent._ensure_lmstudio_runtime_loaded(_config_context_length)
-    if agent._lmstudio_load_was_unverified(_lmstudio_runtime_context_length):
-        _ra().logger.warning(
-            "LM Studio model activation was rejected or completed without a "
-            "verifiable active context length; falling back to configured context"
-        )
-    _effective_context_length = agent._effective_lmstudio_context_length(
-        _config_context_length, _lmstudio_runtime_context_length,
-    )
-    return _config_context_length, _custom_providers, _effective_context_length, _model_cfg
+    return _config_context_length, _custom_providers
 
 
 def _select_context_engine(_agent_cfg):
@@ -1547,14 +1460,14 @@ def _select_context_engine(_agent_cfg):
     return _selected_engine
 
 
-def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db):
+def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _config_context_length, session_db):
     _selected_engine = _select_context_engine(_agent_cfg)
     if _selected_engine is not None:
         agent.context_compressor = _selected_engine
         from agent.model_metadata import get_model_context_length
         _plugin_ctx_len = get_model_context_length(
             agent.model, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
-            config_context_length=_effective_context_length, provider=agent.provider,
+            config_context_length=_config_context_length, provider=agent.provider,
             custom_providers=_custom_providers,
         )
         # Per-model overrides BEFORE the initial update_model() so the first threshold
@@ -1572,7 +1485,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             model=agent.model, threshold_percent=cs.threshold, protect_first_n=cs.protect_first,
             protect_last_n=cs.protect_last, summary_target_ratio=cs.target_ratio,
             summary_model_override=None, quiet_mode=agent.quiet_mode, base_url=agent.base_url,
-            api_key=getattr(agent, "api_key", ""), config_context_length=_effective_context_length,
+            api_key=getattr(agent, "api_key", ""), config_context_length=_config_context_length,
             provider=agent.provider, api_mode=agent.api_mode,
             abort_on_summary_failure=cs.abort_on_summary_failure,
             max_tokens=agent.max_tokens, model_thresholds=cs.model_thresholds,
@@ -1611,37 +1524,20 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_checkpoint_required = cs.checkpoint_required
     from agent.conversation_compression_checkpoint import _warn_checkpoint_required_without_capable_provider
     _warn_checkpoint_required_without_capable_provider(agent)
-    agent.runtime_capabilities = {}
     agent.max_compression_attempts = cs.max_attempts
     agent.compression_idle_compact_after_seconds = cs.idle_compact_after_seconds
 
 
 def _enforce_minimum_context(agent):
-    # Reject windows below the 64K floor needed for reliable tool-calling; an explicit
-    # positive model.context_length on LM Studio is allowed below the floor.
+    # Reject windows below the 64K floor needed for reliable tool-calling.
     _ctx = getattr(agent.context_compressor, "context_length", 0)
-    # A local Ollama server serves num_ctx, not the GGUF's advertised window: a Modelfile or
-    # model.ollama_num_ctx at 64K+ is a usable window even when the metadata says 40K (#100437).
-    # Only a local endpoint can honour num_ctx, so a stale override never admits a hosted model.
-    if agent._ollama_num_ctx and agent.base_url and is_local_endpoint(agent.base_url):
-        _ctx = max(_ctx or 0, agent._ollama_num_ctx)
-    _allow_lmstudio_explicit_below_floor = (
-        str(agent.provider or "").strip().lower() == "lmstudio"
-        and isinstance(agent._config_context_length, int)
-        and not isinstance(agent._config_context_length, bool)
-        and agent._config_context_length > 0
-    )
-    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH and not _allow_lmstudio_explicit_below_floor:
+    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH:
         floor_k = MINIMUM_CONTEXT_LENGTH // 1000
         if agent.base_url and is_local_endpoint(agent.base_url):
-            # Any OpenAI-compatible local server (llama.cpp, vLLM, Ollama, ...) — the window is the
-            # server's runtime setting, not the model's; never assume Ollama here (#87075).
+            # The window is the local server's runtime setting, not the model's.
             remedy = (
                 f"Your local server is serving a {_ctx:,}-token window.  Start it with at least "
-                f"{floor_k}K context (llama.cpp: -c {MINIMUM_CONTEXT_LENGTH}; vLLM: --max-model-len; "
-                f"Ollama: OLLAMA_CONTEXT_LENGTH={MINIMUM_CONTEXT_LENGTH} or a Modelfile num_ctx), "
-                f"or set model.ollama_num_ctx in config.yaml to the window it really serves "
-                f"(at least {floor_k}K)."
+                f"{floor_k}K context."
             )
         else:
             remedy = (
@@ -1799,7 +1695,7 @@ def init_agent(
     load_soul_identity: bool = False, skip_memory: bool = False,
     skip_background_review: bool = False, session_db=None, parent_session_id: str | None = None,
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-    fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
+    fallback_model: dict[str, Any] | None = None, checkpoints_enabled: bool = False,
     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
@@ -1848,9 +1744,8 @@ def init_agent(
         key: value for key, value in (capabilities or {}).items()
         if isinstance(key, str) and isinstance(value, bool)
     }
-    agent._credential_pool = credential_pool
     _resolve_api_mode(agent, api_mode, base_url)
-    _finalize_routing(agent, api_mode, credential_pool)
+    _finalize_routing(agent, api_mode)
 
     # Platform callbacks are stored under their parameter names verbatim.
     for _cb in _CALLBACK_PARAMS:
@@ -1902,16 +1797,14 @@ def init_agent(
     _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=memory_manager)
     _apply_agent_section(agent, _agent_cfg)
     cs = _parse_compression_config(agent, _agent_cfg)
-    _config_context_length, _custom_providers, _effective_context_length, _model_cfg = _resolve_context_length(
-        agent, _agent_cfg, base_url
-    )
-    _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db)
-    _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length)
+    _config_context_length, _custom_providers = _resolve_context_length(agent, _agent_cfg, base_url)
+    _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _config_context_length, session_db)
     _enforce_minimum_context(agent)
     _warn_nonagentic_hermes_model(agent)
     _inject_context_engine_tools(agent)
     _init_usage_state(agent)
-    _clamp_compressor_to_ollama_num_ctx(agent)
+    from tools.todo_tool import TodoStore
+    agent._todo_store = TodoStore()
     _emit_compression_summary(agent, cs)
     _snapshot_primary_runtime(agent)
 

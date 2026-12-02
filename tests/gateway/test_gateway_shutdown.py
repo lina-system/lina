@@ -268,11 +268,10 @@ async def test_gateway_stop_kills_tool_subprocesses_before_adapter_disconnect_on
 # ---------------------------------------------------------------------------
 # gateway_state persistence on shutdown (issue #42675)
 #
-# On Docker/s6, container_boot.py only auto-starts gateways whose last
-# persisted gateway_state was "running". An unexpected external signal
+# The persisted gateway_state records run intent. An unexpected external signal
 # (the SIGTERM s6/Docker sends on `docker compose up --force-recreate`,
-# OOM, bare kill) must NOT persist "stopped" — otherwise the gateway
-# stays down after every container restart. An operator-initiated stop
+# OOM, bare kill) must NOT persist "stopped" — that reads as an
+# operator stop. An operator-initiated stop
 # writes a planned-stop marker first, so it is NOT signal-initiated and
 # DOES persist "stopped", respecting the explicit intent.
 # ---------------------------------------------------------------------------
@@ -297,7 +296,7 @@ def _stopped_state_persisted(runner) -> bool:
 async def test_signal_initiated_shutdown_persists_running_not_stopped(tmp_path, monkeypatch):
     """Unexpected SIGTERM (container restart / OOM / kill) must persist
     gateway_state=running — NOT stopped, and NOT leave the mid-shutdown
-    'draining' marker — so container_boot auto-starts on next boot (#42675)."""
+    'draining' marker (#42675)."""
     monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
     runner, adapter = make_restart_runner()
     adapter.disconnect = AsyncMock()
@@ -309,8 +308,7 @@ async def test_signal_initiated_shutdown_persists_running_not_stopped(tmp_path, 
     assert not _stopped_state_persisted(runner), (
         "signal-initiated shutdown must NOT persist gateway_state=stopped"
     )
-    # The FINAL terminal write must be 'running' so container_boot's
-    # _AUTOSTART_STATES check passes (it only auto-starts 'running').
+    # The FINAL terminal write must be 'running'.
     assert _persisted_states(runner)[-1] == "running", (
         f"final state must be 'running', got: {_persisted_states(runner)}"
     )

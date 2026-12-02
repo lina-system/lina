@@ -111,57 +111,17 @@ def _refresh_horizon_seconds(tick_seconds: int, floor_seconds: int) -> int:
     return max(floor_seconds, tick_seconds + ACCESS_TOKEN_REFRESH_SKEW_SECONDS)
 
 
-def _entry_state(entry: object) -> dict:
-    return {k: getattr(entry, k, None) for k in ("agent_key", "agent_key_expires_at", "scope")}
-
-
-def _refresh_selected_pool_entry(*, min_key_ttl_seconds: int, min_access_ttl_seconds: Optional[int] = None) -> Optional[bool]:
-    """Refresh the current pool entry when stale. True = usable/refreshed; False = pool exists but
-    no usable entry; None = no Nous pool.
-    """
-    try:
-        from agent.credential_pool import load_pool
-
-        pool = load_pool("nous")
-    except Exception as exc:
-        logger.debug("Nous auth keepalive: credential pool unavailable: %s", exc)
-        return None
-    if not pool or not pool.has_credentials():
-        return None
-    try:
-        entry = pool.select()
-    except Exception as exc:
-        logger.debug("Nous auth keepalive: credential pool selection failed: %s", exc)
-        return False
-    if entry is None:
-        return False
-    if min_access_ttl_seconds is None:
-        min_access_ttl_seconds = ACCESS_TOKEN_REFRESH_SKEW_SECONDS
-    access_expiring = _is_expiring(getattr(entry, "expires_at", None), min_access_ttl_seconds)
-    key_usable = _agent_key_is_usable(_entry_state(entry), min_key_ttl_seconds)
-    if access_expiring or not key_usable:
-        if pool.try_refresh_current() is None:
-            return False
-        logger.debug("Nous auth keepalive: refreshed credential pool entry")
-    return True
-
-
 def refresh_nous_auth_keepalive_once(
     *, min_key_ttl_seconds: int = NOUS_INVOKE_JWT_MIN_TTL_SECONDS,
     min_access_ttl_seconds: Optional[int] = None, timeout_seconds: Optional[float] = None,
 ) -> bool:
-    """Refresh Nous auth once if credentials are configured (pool entry first, then singleton state)."""
+    """Refresh Nous auth once if credentials are configured."""
     # This runs in a bare daemon thread, so it does not inherit a request's ContextVars. Once a
     # gateway multiplexes profiles, even the launch profile must bind its own scope before a
     # credential read; otherwise the fail-closed routing reader warns on every tick.
     from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
 
     with launch_profile_scope_if_multiplexed():
-        pool_result = _refresh_selected_pool_entry(
-            min_key_ttl_seconds=max(60, int(min_key_ttl_seconds)), min_access_ttl_seconds=min_access_ttl_seconds
-        )
-        if pool_result is not None:
-            return pool_result
         state = get_provider_auth_state("nous")
         if not state:
             return False
@@ -171,12 +131,20 @@ def refresh_nous_auth_keepalive_once(
         from hermes_cli.anon_auth import is_guest_state
         if is_guest_state(state):
             return False
+        # The request path refreshes only inside its own short skew; the keepalive refreshes when the
+        # credential would not outlive the caller's horizon (see the module notes above).
+        if min_access_ttl_seconds is None:
+            min_access_ttl_seconds = ACCESS_TOKEN_REFRESH_SKEW_SECONDS
+        stale = (_is_expiring(state.get("expires_at"), min_access_ttl_seconds)
+                 or not _agent_key_is_usable(state, max(60, int(min_key_ttl_seconds))))
+        if not stale:
+            return True
         try:
             # Nobody is waiting on a keepalive tick: a free-tier browser challenge is announced to the
             # desktop (so it can clear before a token is needed) but never waited on here.
             from hermes_cli.anon_challenge import background_caller
             with background_caller():
-                resolve_nous_runtime_credentials(timeout_seconds=_timeout_seconds(timeout_seconds))
+                resolve_nous_runtime_credentials(timeout_seconds=_timeout_seconds(timeout_seconds), force_refresh=True)
             logger.debug("Nous auth keepalive: refreshed singleton auth state")
             return True
         except Exception as exc:

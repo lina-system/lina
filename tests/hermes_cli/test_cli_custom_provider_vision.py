@@ -28,7 +28,6 @@ class _RuntimeCLI(CLIAgentSetupMixin):
         self._fallback_model = []
         self._explicit_api_key = None
         self._explicit_base_url = None
-        self._credential_pool = None
         self.service_tier = None
 
     def _normalize_model_for_provider(self, _provider: str) -> bool:

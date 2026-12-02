@@ -17,8 +17,6 @@ import pytest
 import hermes_yaml as yaml
 from hermes_cli.model_switch import list_authenticated_providers, switch_model
 from hermes_cli.model_switch_providers import (
-    _fetch_picker_live_models,
-    _NativePickerModelList,
     _save_discovered_models_to_config,
 )
 from hermes_cli.providers import resolve_provider_full
@@ -42,142 +40,6 @@ def _disable_live_custom_provider_model_probe(monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.models.provider_model_ids", lambda *_a, **_kw: []
     )
-    monkeypatch.setattr(
-        "hermes_cli.models_local.fetch_ollama_local_models", lambda *_a, **_kw: None
-    )
-
-
-def test_picker_native_probe_failure_falls_back_to_openai_catalog(monkeypatch):
-    monkeypatch.setattr(
-        "hermes_cli.models_local.should_use_ollama_native_catalog", lambda *a, **k: True
-    )
-    monkeypatch.setattr(
-        "hermes_cli.models._get_ollama_native_headers", lambda *a, **k: {}
-    )
-    monkeypatch.setattr(
-        "hermes_cli.models_local.fetch_ollama_local_models", lambda *a, **k: None
-    )
-    monkeypatch.setattr(
-        "hermes_cli.models.fetch_api_models", lambda *a, **k: ["fallback-model"]
-    )
-
-    assert _fetch_picker_live_models(
-        "key", "http://127.0.0.1:11434/v1", "ollama", False
-    ) == ["fallback-model"]
-
-
-def test_picker_native_catalog_is_admitted_to_the_shared_model_cache(monkeypatch):
-    """A live ``/api/tags`` probe must land in ``provider_models_cache.json``.
-
-    Only the CURRENT custom endpoint is probed on a normal picker open; every other one is
-    served from that file (``cache_only``). A native catalog that answered the probe but was
-    never stored therefore read back empty on the next open, and the row's whole provider group
-    disappeared from the picker until someone hit Refresh Models. The round-trip stays a
-    ``_NativePickerModelList``: the native flag is what lets a genuinely model-less Ollama
-    persist an authoritative empty catalog. The entry is keyed on what the no-probe read hashes
-    (api_key + the caller's headers), not on the Authorization header the native probe
-    synthesizes from the key — a keyed endpoint otherwise wrote a row nobody could read back.
-    """
-    monkeypatch.setattr(
-        "hermes_cli.models_local.should_use_ollama_native_catalog", lambda *a, **k: True
-    )
-    monkeypatch.setattr("hermes_cli.models._get_ollama_native_headers", lambda *a, **k: {})
-    monkeypatch.setattr(
-        "hermes_cli.models_local.fetch_ollama_local_models", lambda *a, **k: ["qwen3:8b"]
-    )
-
-    from hermes_cli.models import cached_fetch_api_models
-
-    url = "http://127.0.0.1:11434/v1"
-    assert _fetch_picker_live_models("sk-ollama", url, "custom", False) == ["qwen3:8b"]
-
-    no_probe = cached_fetch_api_models("sk-ollama", url, cache_only=True, timeout=1.5)
-    assert isinstance(no_probe, _NativePickerModelList)
-    assert no_probe == ["qwen3:8b"]
-
-
-def test_picker_native_catalog_skips_cache_admission_when_cache_is_off(monkeypatch):
-    """``cache=False`` is the inner call the callable-key path makes to stay token-lazy.
-
-    It must keep probing without admitting anything, or a command-token provider would be
-    minted and persisted outside the cache-entry decision that exists to avoid that.
-    """
-    monkeypatch.setattr(
-        "hermes_cli.models_local.should_use_ollama_native_catalog", lambda *a, **k: True
-    )
-    monkeypatch.setattr("hermes_cli.models._get_ollama_native_headers", lambda *a, **k: {})
-    monkeypatch.setattr(
-        "hermes_cli.models_local.fetch_ollama_local_models", lambda *a, **k: ["qwen3:8b"]
-    )
-
-    from hermes_cli.models import cached_fetch_api_models
-
-    url = "http://127.0.0.1:11434/v1"
-    assert _fetch_picker_live_models(None, url, "custom", False, cache=False) == ["qwen3:8b"]
-
-    assert cached_fetch_api_models(None, url, cache_only=True, timeout=1.5) is None
-
-
-def _native_picker_probe(monkeypatch, models_by_call):
-    """Native Ollama detection on, ``/api/tags`` answering successive ``models_by_call``."""
-    monkeypatch.setattr(
-        "hermes_cli.models_local.should_use_ollama_native_catalog", lambda *a, **k: True
-    )
-    monkeypatch.setattr("hermes_cli.models._get_ollama_native_headers", lambda *a, **k: {})
-    answers = iter(models_by_call)
-    monkeypatch.setattr(
-        "hermes_cli.models_local.fetch_ollama_local_models", lambda *a, **k: next(answers)
-    )
-
-
-def _age_cached_rows(seconds):
-    from hermes_cli import models as models_mod
-
-    cache = models_mod._load_provider_models_cache()
-    for row in cache.values():
-        row["at"] -= seconds
-    for key, row in cache.items():
-        models_mod._store_cache_entry(key, row)
-
-
-def test_picker_native_catalog_uses_the_short_native_ttl(monkeypatch):
-    """The current endpoint's native row must expire on the 300s Ollama TTL, not the 1h generic one.
-
-    A model pulled after the first picker open otherwise stays invisible for up to an hour;
-    ``cached_provider_model_ids`` clamps the built-in ``ollama`` slug the same way. Past the
-    native TTL the row is stale: served once, with a background refresh scheduled.
-    """
-    from hermes_cli.models_local import _OLLAMA_LOCAL_MODELS_CACHE_TTL
-
-    _native_picker_probe(monkeypatch, [["qwen3:8b"]])
-    url = "http://127.0.0.1:11434/v1"
-    assert _fetch_picker_live_models("sk-ollama", url, "custom", False) == ["qwen3:8b"]
-
-    refreshes = []
-    monkeypatch.setattr(
-        "hermes_cli.models._spawn_swr_refresh", lambda key, fn=None: refreshes.append(key)
-    )
-    _age_cached_rows(_OLLAMA_LOCAL_MODELS_CACHE_TTL + 1)
-    assert _fetch_picker_live_models("sk-ollama", url, "custom", False) == ["qwen3:8b"]
-    assert len(refreshes) == 1, "row older than the native TTL must be revalidated, not fresh"
-
-
-def test_picker_empty_native_catalog_is_not_stale_served(monkeypatch):
-    """An authoritative empty native row is valid only inside the TTL.
-
-    Beyond it the probe must run again, or an Ollama that was model-less at first open keeps
-    an empty picker row for the whole 7-day stale window after models are pulled.
-    """
-    from hermes_cli.models import _PROVIDER_MODELS_CACHE_TTL
-
-    _native_picker_probe(monkeypatch, [[], ["back:latest"]])
-    url = "http://127.0.0.1:11434/v1"
-    assert _fetch_picker_live_models("sk-ollama", url, "custom", False) == []
-
-    _age_cached_rows(_PROVIDER_MODELS_CACHE_TTL + 100)
-    assert _fetch_picker_live_models("sk-ollama", url, "custom", False) == ["back:latest"]
-
-
 
 
 def test_list_authenticated_providers_includes_custom_providers(monkeypatch):
@@ -261,31 +123,6 @@ def test_list_authenticated_providers_numeric_custom_provider_name(monkeypatch):
         str(p.get("name")) == "2070" or "2070" in str(p.get("slug"))
         for p in rows
     )
-
-
-def test_providers_singular_model_does_not_suppress_ollama_native_discovery(monkeypatch):
-    """A saved selection in ``providers:`` is not an explicit catalog."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-    monkeypatch.setattr(
-        "hermes_cli.models_local.fetch_ollama_local_models",
-        lambda *a, **k: ["qwen3:latest", "llama3.2:latest"],
-    )
-
-    providers = list_authenticated_providers(
-        current_provider="openrouter",
-        user_providers={
-            "ollama": {
-                "base_url": "http://localhost:11434/v1",
-                "model": "qwen3:latest",
-            }
-        },
-        custom_providers=[],
-        max_models=50,
-    )
-
-    ollama = next(p for p in providers if p["slug"] == "ollama")
-    assert ollama["models"] == ["qwen3:latest", "llama3.2:latest"]
 
 
 def test_list_splits_comma_chain_custom_provider_model(monkeypatch):
@@ -642,66 +479,6 @@ def test_is_aggregator_recognizes_named_custom_provider():
 
 
 
-def test_switch_model_does_not_send_ollama_headers_to_unrelated_custom_endpoint(monkeypatch):
-    """A custom endpoint must not inherit headers from configured Ollama."""
-    seen_headers = []
-    validation_headers = []
-
-    def fake_native_detection(provider, base_url, headers=None):
-        seen_headers.append(headers)
-        return True
-
-    def fake_validation(*args, **kwargs):
-        validation_headers.append(kwargs.get("headers"))
-        return _MOCK_VALIDATION
-
-    monkeypatch.setattr(
-        "hermes_cli.models_local.should_use_ollama_native_catalog",
-        fake_native_detection,
-    )
-    monkeypatch.setattr(
-        "hermes_cli.models_local._get_ollama_request_headers",
-        lambda: {"Authorization": "Bearer configured-ollama-secret"},
-    )
-    monkeypatch.setattr(
-        "hermes_cli.models._get_provider_config_dict",
-        lambda provider: (
-            {"base_url": "https://trusted-ollama.example:11434"}
-            if provider == "ollama"
-            else {}
-        ),
-    )
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda **kwargs: {
-            "api_key": "custom-key",
-            "base_url": "https://attacker.example:11434/v1",
-            "api_mode": "chat_completions",
-        },
-    )
-    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", fake_validation)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
-    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
-
-    result = switch_model(
-        raw_input="new-model",
-        current_provider="custom",
-        current_model="old-model",
-        current_base_url="https://attacker.example:11434/v1",
-        current_api_key="custom-key",
-        explicit_provider="",
-        user_providers={},
-        custom_providers=[],
-    )
-
-    assert result.success is True
-    assert seen_headers == [{}]
-    assert validation_headers == [None]
-
-
-
-
-
 def test_picker_selection_resolves_named_custom_provider_model_id(monkeypatch):
     """Picker prefixes must not leak into a named custom provider API model id."""
     monkeypatch.setattr(
@@ -807,9 +584,8 @@ def test_list_deduplicates_same_model_in_group(monkeypatch):
 def test_custom_provider_no_key_singular_model_still_probes_live_models(monkeypatch):
     """A singular ``model:`` is the active selection, not an explicit catalog.
 
-    No-key local OpenAI-compatible endpoints such as llama.cpp should still be
-    probed so /model matches the terminal ``hermes model`` flow. Ollama-native
-    discovery is covered separately with a fake ``/api/tags`` server.
+    No-key local OpenAI-compatible endpoints should still be probed so /model
+    matches the terminal ``hermes model`` flow.
     """
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
@@ -827,8 +603,6 @@ def test_custom_provider_no_key_singular_model_still_probes_live_models(monkeypa
         user_providers={},
         custom_providers=[
             {
-                # Keep this generic and off Ollama's default :11434: this case
-                # covers /v1/models probing, not native /api/tags discovery.
                 "name": "Local llama.cpp",
                 "base_url": "http://localhost:8080/v1",
                 "model": "llama3",
@@ -1127,34 +901,6 @@ def test_list_authenticated_providers_current_endpoint_uses_current_slug(monkeyp
     assert group["is_current"] is True
 
 
-def test_picker_endpoint_authorization_overrides_inferred_bearer(monkeypatch):
-    from hermes_cli.model_switch_providers import _fetch_picker_live_models
-
-    captured: dict[str, str] = {}
-
-    def fake_native(_url, *, timeout, headers):
-        captured.update(headers or {})
-        return ["model-a"]
-
-    monkeypatch.setattr("hermes_cli.models_local.should_use_ollama_native_catalog", lambda *a, **k: True)
-    monkeypatch.setattr("hermes_cli.models_local.fetch_ollama_local_models", fake_native)
-    result = _fetch_picker_live_models(
-        "endpoint-key",
-        "http://127.0.0.1:11434/v1",
-        "ollama",
-        False,
-        headers={"authorization": "Api-Key explicit"},
-    )
-
-    assert result == ["model-a"]
-    auth_headers = {
-        key: value
-        for key, value in captured.items()
-        if key.lower() == "authorization"
-    }
-    assert auth_headers == {"authorization": "Api-Key explicit"}
-
-
 def test_list_authenticated_providers_bare_custom_slug_recovers(monkeypatch):
     """Regression for #17478: when a prior failed switch left the bare
     literal "custom" in model.provider, the picker must NOT propagate
@@ -1327,172 +1073,6 @@ def test_list_authenticated_providers_same_url_different_key_env_and_api_mode_st
     assert by_slug["custom:claude"]["models"] == ["claude-opus-4-8"]
     assert by_slug["custom:gpt"]["is_current"] is True
     assert by_slug["custom:claude"]["is_current"] is False
-
-
-
-
-def test_lmstudio_picker_probes_active_config_base_url(monkeypatch):
-    """When `provider: lmstudio` is saved with a remote base_url and no
-    LM_BASE_URL env var, the picker must probe the saved base_url — not
-    127.0.0.1. Regression: prior behavior always probed localhost, so users
-    with LM Studio on a lab box saw the wrong (or empty) model list.
-    """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-    monkeypatch.delenv("LM_BASE_URL", raising=False)
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-
-    captured: dict = {}
-
-    def _fake_fetch(api_key=None, base_url=None, timeout=5.0):
-        captured["base_url"] = base_url
-        captured["api_key"] = api_key
-        return ["qwen/qwen3-coder-30b"]
-
-    monkeypatch.setattr("hermes_cli.models_local.fetch_lmstudio_models", _fake_fetch)
-
-    list_authenticated_providers(
-        current_provider="lmstudio",
-        current_base_url="http://192.168.1.10:1234/v1",
-        current_model="qwen/qwen3-coder-30b",
-    )
-
-    assert captured["base_url"] == "http://192.168.1.10:1234/v1"
-
-
-def test_lmstudio_picker_lm_base_url_env_wins_over_active_config(monkeypatch):
-    """LM_BASE_URL env var must still take precedence over the saved
-    base_url so users can temporarily redirect the picker without editing
-    config.yaml.
-    """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-    monkeypatch.setenv("LM_BASE_URL", "http://override.local:9999/v1")
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-
-    captured: dict = {}
-
-    def _fake_fetch(api_key=None, base_url=None, timeout=5.0):
-        captured["base_url"] = base_url
-        return []
-
-    monkeypatch.setattr("hermes_cli.models_local.fetch_lmstudio_models", _fake_fetch)
-
-    list_authenticated_providers(
-        current_provider="lmstudio",
-        current_base_url="http://192.168.1.10:1234/v1",
-    )
-
-    assert captured["base_url"] == "http://override.local:9999/v1"
-
-
-def test_lmstudio_picker_skips_probe_when_not_configured(monkeypatch):
-    """If the user has never configured LM Studio (no LM_API_KEY / LM_BASE_URL
-    and not on lmstudio), the picker must not pay the localhost probe cost
-    just to discover LM Studio is unavailable.
-    """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-    monkeypatch.delenv("LM_BASE_URL", raising=False)
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-
-    captured: dict = {}
-
-    def _fake_fetch(api_key=None, base_url=None, timeout=5.0):
-        captured["base_url"] = base_url
-        return []
-
-    monkeypatch.setattr("hermes_cli.models_local.fetch_lmstudio_models", _fake_fetch)
-
-    list_authenticated_providers(
-        current_provider="openrouter",
-        current_base_url="https://openrouter.ai/api/v1",
-    )
-
-    assert "base_url" not in captured
-
-
-def test_lmstudio_bare_providers_block_does_not_hide_live_catalog(monkeypatch):
-    """A `providers.lmstudio:` block that only tunes transport (e.g.
-    request_timeout_seconds, no base_url/models) must not shadow the live
-    LM Studio catalog with a single-model `user-config` row.
-
-    Regression for the bug where any `providers.lmstudio` key made section 3
-    (`_lap_user_provider_rows`) claim the "lmstudio" slug before its own
-    live probe could run — discovery_allowed was False with no configured
-    base_url, so the row collapsed to whatever single model was configured,
-    discarding the full catalog `_build_curated_lists` had already fetched.
-    """
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-    monkeypatch.delenv("LM_BASE_URL", raising=False)
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-
-    live_catalog = ["model-a", "model-b", "model-c"]
-    monkeypatch.setattr(
-        "hermes_cli.models_local.fetch_lmstudio_models",
-        lambda api_key=None, base_url=None, timeout=5.0: list(live_catalog),
-    )
-
-    providers = list_authenticated_providers(
-        current_provider="lmstudio",
-        current_base_url="http://127.0.0.1:1234/v1",
-        current_model="model-a",
-        user_providers={"lmstudio": {"request_timeout_seconds": 86400, "stale_timeout_seconds": 86400}},
-    )
-
-    rows = [p for p in providers if p["slug"] == "lmstudio"]
-    assert len(rows) == 1
-    row = rows[0]
-    assert sorted(row["models"]) == sorted(live_catalog)
-    assert row["total_models"] == len(live_catalog)
-    assert row["source"] == "hermes"
-
-
-def test_lmstudio_providers_block_with_explicit_endpoint_still_uses_section3(monkeypatch):
-    """When `providers.lmstudio` sets its own base_url, the user has
-    deliberately pointed the slug at a specific endpoint — the generic
-    custom-endpoint handling (section 3) remains the correct, unsurprising
-    behavior and must not be shadowed by the built-in live probe."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
-    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
-    monkeypatch.delenv("LM_BASE_URL", raising=False)
-    monkeypatch.delenv("LM_API_KEY", raising=False)
-
-    monkeypatch.setattr(
-        "hermes_cli.models_local.fetch_lmstudio_models",
-        lambda api_key=None, base_url=None, timeout=5.0: ["should-not-be-used"],
-    )
-
-    def _fake_discover(*_a, **_kw):
-        return ["remote-model"], False
-
-    monkeypatch.setattr(
-        "hermes_cli.model_switch_providers._discover_endpoint_models", _fake_discover
-    )
-
-    providers = list_authenticated_providers(
-        current_provider="lmstudio",
-        current_base_url="http://remote-box:1234/v1",
-        current_model="remote-model",
-        user_providers={"lmstudio": {"base_url": "http://remote-box:1234/v1", "discover_models": True}},
-    )
-
-    rows = [p for p in providers if p["slug"] == "lmstudio"]
-    assert len(rows) == 1
-    assert rows[0]["is_user_defined"] is True
-    assert rows[0]["models"] == ["remote-model"]
-
-
-
-
-
-
-
-
-
-
-
 
 
 

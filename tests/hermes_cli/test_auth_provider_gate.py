@@ -24,30 +24,6 @@ def _clean_anthropic_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def test_ambient_pool_source_does_not_count_as_explicit(tmp_path, monkeypatch):
-    """gh_cli-seeded Copilot pool entries are ambient, not explicit config (#56974)."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.delenv("COPILOT_GITHUB_TOKEN", raising=False)
-    monkeypatch.delenv("GH_TOKEN", raising=False)
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    _write_auth_store(tmp_path, {
-        "version": 1,
-        "providers": {},
-        "active_provider": None,
-        "credential_pool": {
-            "copilot": [{
-                "id": "abc123",
-                "source": "gh_cli",
-                "auth_type": "api_key",
-                "access_token": "ghu_sometoken",
-            }],
-        },
-    })
-
-    from hermes_cli.auth import is_provider_explicitly_configured
-    assert is_provider_explicitly_configured("copilot") is False
-
-
 def test_returns_true_when_moa_reference_slot_uses_provider(tmp_path, monkeypatch):
     """MoA advisor slots are explicit provider selections for auth gating."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
@@ -69,29 +45,6 @@ def test_returns_true_when_moa_reference_slot_uses_provider(tmp_path, monkeypatc
 
     from hermes_cli.auth import is_provider_explicitly_configured
     assert is_provider_explicitly_configured("anthropic") is True
-
-
-def test_stale_env_pool_entry_does_not_count_when_var_unset(tmp_path, monkeypatch):
-    """An env-seeded pool entry left in auth.json after the env var was removed
-    must not mark the provider configured (#55790): the picker showed removed
-    providers forever because the record existed even though no secret resolves."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    _write_auth_store(tmp_path, {
-        "version": 1,
-        "providers": {},
-        "active_provider": None,
-        "credential_pool": {
-            "deepseek": [{
-                "id": "aaa111",
-                "source": "env:DEEPSEEK_API_KEY",
-                "auth_type": "api_key",
-            }],
-        },
-    })
-
-    from hermes_cli.auth import is_provider_explicitly_configured
-    assert is_provider_explicitly_configured("deepseek") is False
 
 
 def test_profile_dotenv_key_counts_as_explicit_when_process_env_lacks_it(tmp_path, monkeypatch):

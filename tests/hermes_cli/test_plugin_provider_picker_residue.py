@@ -1,8 +1,7 @@
-"""An admitted plugin provider is selectable and status-accurate on every surface (#116408).
+"""An admitted plugin provider is selectable in `hermes model` (#116408).
 
 Residue after picker admission: `hermes model` had no flow for a plugin profile (selection was a silent
-no-op), OAuth-shaped plugins had no ``_STATUS_BY_AUTH_TYPE`` builder (``authenticated`` stayed False with
-a live pool entry).
+no-op).
 """
 
 import pytest
@@ -32,16 +31,6 @@ def plugin(monkeypatch):
     return _register
 
 
-def _pool_entry(provider: str, **fields):
-    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
-
-    entry = PooledCredential(
-        provider=provider, id="e1", label="acme", auth_type=AUTH_TYPE_OAUTH, priority=0,
-        source="manual:example_device", base_url="https://example.invalid/v1", **fields)
-    load_pool(provider).add_entry(entry)
-    return entry
-
-
 def test_hermes_model_routes_registered_plugin_profiles_to_the_generic_flow(plugin, monkeypatch, tmp_path):
     """Selecting an admitted OAuth plugin in `hermes model` persists config.model;
     an api_key profile still takes the api-key flow and an unknown slug stays a no-op."""
@@ -53,7 +42,9 @@ def test_hermes_model_routes_registered_plugin_profiles_to_the_generic_flow(plug
                            base_url="https://example.invalid/v1", fallback_models=("oauth-a",)))
     plugin(ProviderProfile(name="example-key", auth_type="api_key", env_vars=("EXAMPLE_API_KEY",),
                            base_url="https://example.invalid/v1", fallback_models=("key-a",)))
-    _pool_entry("example-oauth", access_token="tok-1", refresh_token="rt-1")
+    real_status = auth.get_auth_status
+    monkeypatch.setattr(auth, "get_auth_status",
+                        lambda pid: {"logged_in": True} if pid == "example-oauth" else real_status(pid))
     monkeypatch.setattr(main, "_offer_reasoning_after_pick", lambda *a, **k: None)
     monkeypatch.setattr(auth, "_prompt_model_selection", lambda models, **k: models[-1])
     api_key_flow_calls = []
@@ -72,31 +63,3 @@ def test_hermes_model_routes_registered_plugin_profiles_to_the_generic_flow(plug
     monkeypatch.setattr(main, "_pick_provider", lambda *a, **k: "no-such-provider")
     main.select_provider_and_model(args=None)
     assert load_config()["model"]["provider"] == "example-oauth"
-
-
-def test_oauth_plugin_status_follows_the_credential_pool(plugin):
-    """``get_auth_status``/``authenticated`` for an OAuth-shaped plugin read the pool: live token →
-    logged in; expired token with refresh material → needs_refresh; nothing → signed out with the
-    `hermes auth add` hint. Bundled OAuth providers never reach this builder."""
-    from hermes_cli import auth, models
-
-    plugin(ProviderProfile(name="example-oauth", auth_type="oauth_external",
-                           base_url="https://example.invalid/v1", refresh_credential=lambda entry: {}))
-    plugin(ProviderProfile(name="example-device", auth_type="oauth_device_code", base_url="https://d.invalid/v1"))
-
-    signed_out = auth.get_auth_status("example-oauth")
-    assert signed_out["logged_in"] is False and signed_out["configured"] is True
-    assert "hermes auth add example-oauth" in signed_out["hint"]
-    assert models._provider_has_credentials("example-oauth") is True  # registered = usable with provider:model
-
-    _pool_entry("example-oauth", access_token="tok-1", refresh_token="rt-1")
-    assert auth.get_auth_status("example-oauth")["logged_in"] is True
-
-    _pool_entry("example-device", access_token="tok-old", refresh_token="rt-old", expires_at_ms=1_000)
-    expired = auth.get_auth_status("example-device")
-    assert (expired["logged_in"], expired["needs_refresh"]) == (False, False)  # no refresh hook → not refreshable
-    _pool_entry("example-oauth", access_token="tok-old", refresh_token="rt-old", expires_at_ms=1_000)
-    # the live entry still wins for example-oauth
-    assert auth.get_auth_status("example-oauth")["logged_in"] is True
-
-    assert auth.get_plugin_oauth_auth_status("qwen-oauth") == {"logged_in": False}

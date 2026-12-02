@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::response::sse::Event;
 use serde_json::{Value, json};
 
+use crate::ask::Approval;
 use crate::point::Pointer;
 
 /// The call a tool frame names: the fields of the Python gateway's tool frames.
@@ -50,6 +51,12 @@ pub enum Frame {
         call: ToolCall,
         failed: bool,
     },
+    ApprovalRequest(Approval),
+    ClarifyRequest {
+        request_id: String,
+        question: String,
+        choices: Vec<String>,
+    },
     Error {
         message: String,
     },
@@ -69,6 +76,8 @@ impl Frame {
             Self::ToolStarted(_) => "tool.started",
             Self::ToolEnded { failed: false, .. } => "tool.completed",
             Self::ToolEnded { failed: true, .. } => "tool.failed",
+            Self::ApprovalRequest(_) => "approval.request",
+            Self::ClarifyRequest { .. } => "clarify.request",
             Self::Error { .. } => "error",
             Self::Done => "done",
         }
@@ -112,6 +121,14 @@ impl Frame {
                 "tool_name": call.tool_name,
                 "preview": call.preview,
             }),
+            Self::ApprovalRequest(approval) => {
+                serde_json::to_value(approval).expect("an approval is strings and a finite number")
+            }
+            Self::ClarifyRequest {
+                request_id,
+                question,
+                choices,
+            } => json!({"request_id": request_id, "question": question, "choices": choices}),
             Self::Error { message } => json!({"message": message}),
             Self::Done => json!({}),
         }

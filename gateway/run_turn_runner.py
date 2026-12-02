@@ -139,14 +139,9 @@ def _settle_api_runtime_lock(agent, result, captured):
 def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
-    from hermes_cli.auth import AuthError, is_rate_limited_auth_error
-    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+    from hermes_cli.auth import AuthError
     from hermes_state_runtime import RuntimeStoreError
     auth_permanent = FailoverReason.auth_permanent.value
-    if isinstance(exc, LocalRuntimeUnavailableError):
-        # The chosen model is configured; its local server is down. Not a credential verdict, so
-        # the client must not offer "Update API key" or sign-in: the sentence names the fix.
-        return f"⚠️ {exc}", exc.error_code, exc.retryable
     if isinstance(exc, RuntimeStoreError) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
@@ -158,10 +153,6 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # /login — the profile's own credentials were never in play.
         return (f"⚠️ This session's launch credentials are no longer available ({exc.reason}), so this "
                 "message wasn't processed. Start a new session from the CLI to bind them again.", auth_permanent, False)
-    if is_rate_limited_auth_error(exc.__cause__):
-        # Quota cap with valid credentials: /login cannot help; name the reset window (#89401).
-        from gateway.run import _gateway_provider_error_reply
-        return _gateway_provider_error_reply(str(exc)), auth_permanent, False
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
         # resolved without credentials ...") is the diagnosis; /login is not.
@@ -248,7 +239,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # display.platforms.<plat>.streaming may disable streaming per platform; None = follow global.
         plat_streaming = ctx.resolve_display_setting(ctx.user_config, platform_key, "streaming")
         # A loaded ``hold_stream`` transform rewrites this session's reply before the user may see it:
-        # no drafts, edits, native stream or commentary bubbles; the rewrite goes out as one plain
+        # no drafts, edits or commentary bubbles; the rewrite goes out as one plain
         # final while the typing indicator runs (the agent also withholds every delta).
         held = stream_held()
         want_stream_deltas = not held and not ctx.scheduled_heartbeat and scfg.enabled_for(plat_streaming)
@@ -262,10 +253,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.stream_consumer import GatewayStreamConsumer
                 adapter = self._runner._delivery_adapter_for(ctx.source)
                 if adapter:
-                    supports_incremental_stream = (
-                        getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True)
-                        or bool(getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
-                    )
+                    supports_incremental_stream = getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True)
                     consumer_stream_deltas = want_stream_deltas and supports_incremental_stream
                     consumer_cfg, pause_typing_before_finalize = self._runner._build_stream_consumer_config(
                         ctx.source, scfg, adapter,
@@ -308,7 +296,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     delivered = self._publish_execution("message.delta", {"text": text}) or delivered
                 elif local_viewer_route:
                     # The segment boundary (main's ``_stream_delta(None)`` closes the reply box
-                    # before tool lines); messaging routes only close their native stream.
+                    # before tool lines); messaging routes only break the stream segment.
                     self._publish_execution("message.delta", {"text": None})
                 for sink in delta_sinks:
                     sink.on_delta(text)
@@ -539,34 +527,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     # ── blocking prompts from the agent thread (approval / clarify) ─────────────────────────
 
-    def _close_native_stream_boundary(self, reason: str, placeholder: str | None = None, reopen: bool = False) -> bool:
-        """Native-streaming platforms (e.g. WeCom): an interrupting interaction (approval or clarify
-        prompt) must finalize the current stream first, or post-interaction output keeps updating the
-        OLD bubble above the prompt. Runs on the agent thread; the consumer serializes via its queue."""
-        sc = self._stream_consumer()
-        if not (sc and getattr(sc, "_use_native_streaming", False)):
-            return True
-        cancelled_flag = None
-        try:
-            boundary = sc.close_for_approval_prompt(placeholder, reason=reason, reopen=reopen)
-            # Returns (future, cancelled_flag) or just a future.
-            if isinstance(boundary, tuple):
-                boundary, cancelled_flag = boundary
-            if not hasattr(boundary, "result"):
-                return True
-            ok = boundary.result(timeout=10)
-            if not ok:
-                logger.warning(
-                    "%s boundary failed to close stream properly — "
-                    "prompt may still appear in typing bubble", reason,
-                )
-            return bool(ok)
-        except (TimeoutError, Exception) as err:
-            if cancelled_flag is not None:
-                cancelled_flag["cancelled"] = True
-            logger.warning("%s boundary timed out or failed: %s", reason, err)
-            return False
-
     async def _send_shared_clarify(self, entry, **kwargs):
         result = await self._ctx._status_adapter.send_clarify(**kwargs)
         if self._approval_owner is not None and result.success:
@@ -578,8 +538,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def _clarify_callback_sync(self, questions) -> dict:
         """Answer the clarify tool's questions (clarify_tool's synchronous contract): one card per
-        question, stop at the first the user never answers. The stream/typing re-arm waits for the
-        last question — between two cards it only opens a bubble the next boundary closes."""
+        question, stop at the first the user never answers. The typing re-arm waits for the last
+        question."""
         from gateway.run_turn_runner_clarify_delivery import UNDELIVERED, UNDELIVERED_DECLINED, UNDELIVERED_NO_SURFACE
         from tools.clarify_gateway import CANCELLED, SKIPPED
         if _finite_viewer_turn():
@@ -644,9 +604,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             clarify_id=clarify_id, session_key=session_key, question=question, choices=choices,
             multi_select=bool(multi_select),
         )
-        # Unlike approval, clarify passes reopen=True so the continuation re-opens a native stream
-        # below the question; if the re-seed fails the consumer degrades to send() automatically.
-        self._close_native_stream_boundary("Clarify", t("gateway.clarify.native_stream_placeholder"), reopen=True)
         # Pause typing: a "thinking..." status must not obscure the prompt or block an "Other" reply
         # on platforms that disable input while typing (Slack Assistant).
         with suppress(Exception):
@@ -685,15 +642,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     retire(ctx._status_adapter, clarify_id, _clarify_expired_notice()),
                     "Clarify card retire failed to schedule")
         elif rearm:
-            # Reopen typing IMMEDIATELY, not on the LLM's first post-answer token (native streaming
-            # otherwise re-seeds lazily on the first delta: ~48s of dead air). request_reopen_seed is
-            # a no-op outside the reopen-pending native state.
-            sc = self._stream_consumer()
-            if sc is not None:
-                try:
-                    sc.request_reopen_seed()
-                except Exception:
-                    logger.debug("request_reopen_seed after clarify answer failed", exc_info=True)
+            # Reopen typing IMMEDIATELY, not on the LLM's first post-answer token.
             try:
                 ctx._status_adapter.resume_typing_for_chat(ctx._status_chat_id)
             except Exception:
@@ -722,7 +671,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # /approve while "is thinking..." shows. Pausing stops _keep_typing re-setting it; resumed
         # in approve/deny.
         adapter.pause_typing_for_chat(ctx._status_chat_id)
-        self._close_native_stream_boundary("Approval")
         # Redact credentials before display: the raw command string can carry secrets. Both the button and plain-text paths use this value.
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
@@ -795,8 +743,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # in Slack threads and reserved by Matrix clients.
         msg = _format_exec_approval_fallback(cmd, desc, getattr(adapter, "typed_command_prefix", "/"), **flags)
         try:
-            # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it
-            # in "important" mode (#132516). Never ``notify`` — A2A reads that as the turn-final reply.
+            # Mark as approval prompt: Telegram pushes it in "important" mode (#132516).
+            # Never ``notify``: A2A reads that as the turn-final reply.
             metadata = {**(ctx._status_thread_metadata or {}), "is_approval_prompt": True}
             fut = self._schedule(
                 adapter.send(ctx._status_chat_id, msg, metadata=_interim_metadata(metadata)), "Approval text-send scheduling error",

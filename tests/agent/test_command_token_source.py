@@ -356,7 +356,7 @@ class TestExplicitCallableSurvivesCustomResolution:
         if shape == "bare_custom":
             ac.resolve_provider_client("custom", explicit_base_url=self.BASE, explicit_api_key=key)
         elif shape == "local_server_alias":
-            ac.resolve_provider_client("ollama", explicit_base_url=self.BASE, explicit_api_key=key)
+            ac.resolve_provider_client("vllm", explicit_base_url=self.BASE, explicit_api_key=key)
         elif shape == "main_runtime_reuse":
             ac.resolve_provider_client(
                 "custom", main_runtime={"base_url": self.BASE, "api_key": key, "model": "m1"},

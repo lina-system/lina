@@ -101,14 +101,9 @@ def _install_fake_tools_package():
         call_llm=lambda *args, **kwargs: "",
     )
     # Keep unrelated imports real; only replace the collaborators this fixture
-    # isolates. tools.browser_tool imports redact_cdp_url;
-    # hermes_cli.auth (imported transitively by nous_account /
-    # tool_backend_helpers) imports sanitize_borrowed_credential_payload.
+    # isolates. tools.browser_tool imports redact_cdp_url.
     sys.modules["agent.redact"] = types.SimpleNamespace(
         redact_cdp_url=lambda value: str(value),
-    )
-    sys.modules["agent.credential_persistence"] = types.SimpleNamespace(
-        sanitize_borrowed_credential_payload=lambda entry, provider_id=None: entry,
     )
 
     # Stubs for the browser-provider plugin layer introduced in PR #25214.

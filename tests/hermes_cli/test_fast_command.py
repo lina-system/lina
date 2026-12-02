@@ -120,7 +120,6 @@ class TestFastModeRouting(unittest.TestCase):
             base_url="https://api.openai.com/v1",
             provider="openai",
             api_mode="chat_completions",
-            _credential_pool=None,
             service_tier="priority",
         )
 
@@ -145,7 +144,6 @@ class TestFastModeRouting(unittest.TestCase):
             base_url="https://openrouter.ai/api/v1",
             provider="openrouter",
             api_mode="chat_completions",
-            _credential_pool=None,
             service_tier="priority",
         )
 

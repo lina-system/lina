@@ -19,7 +19,6 @@ import hermes_yaml as yaml
 
 from agent import model_metadata_http
 from agent.model_metadata_cache import _write_context_cache, locked_context_cache
-from agent.model_metadata_llamacpp import llamacpp_context
 
 from utils import atomic_json_write, base_url_host_matches
 
@@ -41,7 +40,7 @@ _PROVIDER_PREFIXES: frozenset[str] = frozenset(
     for value in (profile.name, *profile.aliases)
 )
 _OLLAMA_TAG_PATTERN = re.compile(r"^(\d+\.?\d*b|latest|stable|q\d|fp?\d|instruct|chat|coder|vision|text)", re.IGNORECASE)
-# Tailscale CGNAT (RFC 6598): `ipaddress.is_private` excludes it, yet Ollama
+# Tailscale CGNAT (RFC 6598): `ipaddress.is_private` excludes it, yet a server
 # reached over Tailscale must count as local (timeout auto-bumps).
 _TAILSCALE_CGNAT = ipaddress.IPv4Network("100.64.0.0/10")
 
@@ -353,34 +352,6 @@ DEFAULT_CONTEXT_LENGTHS = {
     "mimo-v2-pro": 1048576, "mimo-v2.5-pro": 1048576, "mimo-v2.5": 1048576, "mimo-v2-omni": 262144, "mimo-v2-flash": 262144,
     "zai-org/GLM-5": 202752,
 }
-# xAI Grok models that ACCEPT `reasoning.effort` (verified live against
-# /v1/responses). Unlisted Grok models still reason natively but 400 on the
-# parameter, so callers must send no `reasoning` key rather than a default `medium`.
-# grok-4.5/4.6 accept low/medium/high (default high) but REJECT "none", unlike grok-4.3.
-_GROK_EFFORT_CAPABLE_PREFIXES = ("grok-3-mini", "grok-4.20-multi-agent", "grok-4.3", "grok-4.5", "grok-4.6")
-
-
-def grok_supports_reasoning_effort(model: str) -> bool:
-    """Allowlist check (aggregator prefixes like ``x-ai/`` stripped); unknown Grok models get no effort dial."""
-    name = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return bool(name) and any(name.startswith(prefix) for prefix in _GROK_EFFORT_CAPABLE_PREFIXES)
-
-
-# OpenAI chat-era families served on api.openai.com that 400 on ANY ``reasoning`` field
-# ("Unsupported parameter: 'reasoning.effort' is not supported with this model"): gpt-3.5,
-# gpt-4 / gpt-4-turbo / gpt-4o / gpt-4.1 / gpt-4.5 and the chatgpt-* snapshots. A denylist so
-# an unknown future OpenAI model keeps its effort dial (fail-open); ``ft:`` fine-tune ids are
-# ``ft:<base>:<org>::<id>`` and inherit the base model's contract.
-_OPENAI_NON_REASONING_RE = re.compile(r"^(?:ft:)?(?:gpt-3\.5|gpt-4(?![0-9])|chatgpt-)")
-
-
-def openai_model_rejects_reasoning(model: str) -> bool:
-    """True for an OpenAI model id (aggregator ``openai/`` prefix stripped) that rejects the
-    Responses ``reasoning`` parameter outright, so callers send no ``reasoning`` key at all."""
-    name = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return bool(_OPENAI_NON_REASONING_RE.match(name))
-
-
 def is_grok_46_family(model: str) -> bool:
     """Whether *model* is a Grok 4.6 family identifier."""
     name = (model or "").strip().lower().replace("_", "-").rsplit("/", 1)[-1]
@@ -497,15 +468,6 @@ def _is_known_provider_base_url(base_url: str) -> bool:
     return _infer_provider_from_url(base_url) is not None
 
 
-def _lmstudio_server_root(base_url: str) -> str:
-    """LM Studio server root for native ``/api/v1`` endpoints."""
-    root = _normalize_base_url(base_url)
-    for suffix in ("/api/v1", "/api", "/v1"):
-        if root.endswith(suffix):
-            return root[: -len(suffix)].rstrip("/")
-    return root
-
-
 def _server_root(base_url: str) -> str:
     """Probe root for a local server: IPv4-resolved, ``/v1`` suffix stripped."""
     server_url = _localhost_to_ipv4(base_url.rstrip("/"))
@@ -541,10 +503,10 @@ def _longest_key_match(table: dict[str, int], model_lower: str) -> Optional[tupl
     return None
 
 
-def _ollama_show_context(data: dict[str, Any], *, gguf_first: bool, minimum: Optional[int] = None) -> Optional[int]:
-    """Context length from an Ollama ``/api/show`` payload. ``parameters.num_ctx`` is the RUNTIME
-    window (Modelfile override), ``model_info.*.context_length`` the GGUF training max. Local users
-    control num_ctx (prefer it); hosted operators may cap it arbitrarily (``gguf_first``)."""
+def _ollama_show_context(data: dict[str, Any], *, minimum: Optional[int] = None) -> Optional[int]:
+    """Context length from an Ollama Cloud ``/api/show`` payload: the GGUF training max
+    (``model_info.*.context_length``) first, since hosted operators may cap ``parameters.num_ctx``
+    arbitrarily."""
     def _num_ctx():
         for line in data.get("parameters", "").split("\n"):
             parts = line.strip().split()
@@ -557,7 +519,7 @@ def _ollama_show_context(data: dict[str, Any], *, gguf_first: bool, minimum: Opt
         for key, value in data.get("model_info", {}).items():
             if "context_length" in key and isinstance(value, (int, float)):
                 yield int(value)
-    for reader in ((_gguf, _num_ctx) if gguf_first else (_num_ctx, _gguf)):
+    for reader in (_gguf, _num_ctx):
         for ctx in reader():
             if minimum is None or ctx >= minimum:
                 return ctx
@@ -587,18 +549,6 @@ def _endpoint_scoped_context_length(model: str, base_url: str) -> Optional[int]:
     return next((ctx for scoped_host, paths, models, ctx in _ENDPOINT_SCOPED_CONTEXT if host == scoped_host and path in paths and model_key in models), None)
 
 
-def _skip_persistent_context_cache(base_url: str, provider: str) -> bool:
-    """Providers whose disk context cache must not short-circuit probing: LM Studio (loaded
-    context is transient)."""
-    return (provider or "").strip().lower() == "lmstudio"
-
-
-def _save_unless_skipped(model: str, base_url: str, ctx: int, provider: str) -> None:
-    """Persist ``ctx`` unless the provider opts out of the disk cache."""
-    if not _skip_persistent_context_cache(base_url, provider):
-        save_context_length(model, base_url, ctx)
-
-
 def _maybe_cache_local_context_length(model: str, base_url: str, length: int) -> None:
     """Persist a probed local window only at/above MINIMUM_CONTEXT_LENGTH: sub-minimum windows are
     still returned so agent_init can reject them, but must not be blessed into the disk cache."""
@@ -606,19 +556,18 @@ def _maybe_cache_local_context_length(model: str, base_url: str, length: int) ->
         save_context_length(model, base_url, length)
 
 
-def _probe_local_context_length(model: str, base_url: str, api_key: str, provider: str) -> Optional[int]:
-    """Live local probe; persists a positive result unless the provider opts out of the disk cache."""
+def _probe_local_context_length(model: str, base_url: str, api_key: str) -> Optional[int]:
+    """Live local probe; persists a positive result."""
     local_ctx = _query_local_context_length(model, base_url, api_key=api_key)
     if not (local_ctx and local_ctx > 0):
         return None
-    if not _skip_persistent_context_cache(base_url, provider):
-        _maybe_cache_local_context_length(model, base_url, local_ctx)
+    _maybe_cache_local_context_length(model, base_url, local_ctx)
     return local_ctx
 
 
 def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "") -> int:
     """*cached* unless a live local probe reports a different limit (operators restart
-    vLLM/Ollama with a new --max-model-len / num_ctx under the same id). A failed
+    vLLM with a new --max-model-len under the same id). A failed
     probe keeps the disk entry; sub-minimum live windows invalidate but are not persisted."""
     live_ctx = _query_local_context_length(model, base_url, api_key=api_key)
     if not (live_ctx and live_ctx > 0 and live_ctx != cached):
@@ -635,7 +584,7 @@ def _reconcile_local_cached_context_length(model: str, base_url: str, cached: in
 
 def is_local_endpoint(base_url: str) -> bool:
     """True for loopback, container-internal DNS, unqualified hosts, RFC-1918,
-    link-local and Tailscale CGNAT (so a trusted Ollama box over Tailscale gets
+    link-local and Tailscale CGNAT (so a trusted box over Tailscale gets
     the same timeout auto-bumps as localhost)."""
     try:
         parsed = _parse_base_url(base_url)
@@ -676,18 +625,15 @@ def _localhost_to_ipv4(url: str) -> str:
 
 
 def detect_local_server_type(base_url: str, api_key: str = "") -> Optional[str]:
-    """Probe known endpoints: "ollama", "lm-studio", "vllm", "llamacpp", or None (TTL-cached)."""
+    """Probe known endpoints: "vllm", or None (TTL-cached)."""
     import httpx
-    # IPv4-resolve BEFORE deriving server/LM Studio URLs and the cache lookup, so localhost and 127.0.0.1 share a cache entry.
+    # IPv4-resolve BEFORE deriving the server URL and the cache lookup, so localhost and 127.0.0.1 share a cache entry.
     normalized = _localhost_to_ipv4(_normalize_base_url(base_url))
-    # A hosted provider (api.openai.com, api.anthropic.com, ...) never runs Ollama/LM Studio/llama.cpp/vLLM:
-    # skip the waterfall so egress logs do not fill with 404s for /api/tags, /v1/props, /version (#61421).
-    # Local addresses are never in that table, and ollama.com is the one hosted host that does speak
-    # Ollama's /api/tags, so it keeps the probe.
-    if _infer_provider_from_url(normalized) not in (None, "ollama-cloud"):
+    # A hosted provider (api.openai.com, api.anthropic.com, ...) never runs vLLM: skip the probe so
+    # egress logs do not fill with 404s for /version (#61421). Local addresses are never in that table.
+    if _infer_provider_from_url(normalized) is not None:
         return None
     server_url = _server_root(normalized)
-    lmstudio_url = _lmstudio_server_root(normalized)
     cached = _endpoint_probe_path_cache.get(server_url)
     if cached is not None and (time.monotonic() - cached[1]) < (_ENDPOINT_PROBE_TTL_SECONDS if cached[0] is not None else _ENDPOINT_PROBE_FAILURE_TTL_SECONDS):
         return cached[0]
@@ -699,12 +645,8 @@ def detect_local_server_type(base_url: str, api_key: str = "") -> Optional[str]:
     if isinstance(disk_hit, str):
         _endpoint_probe_path_cache[server_url] = (disk_hit, time.monotonic())
         return disk_hit
-    # Most specific first: (name, paths tried until one answers 200, body check). LM Studio answers /api/tags
-    # with {"error": ...} and 200, so Ollama's body must carry "models"; older llama.cpp builds have no /v1 prefix.
+    # (name, paths tried until one answers 200, body check).
     waterfall = (
-        ("lm-studio", (f"{lmstudio_url}/api/v1/models",), lambda r: True),
-        ("ollama", (f"{server_url}/api/tags",), lambda r: "models" in r.json()),
-        ("llamacpp", (f"{server_url}/v1/props", f"{server_url}/props"), lambda r: "default_generation_settings" in r.text),
         ("vllm", (f"{server_url}/version",), lambda r: "version" in r.json()),
     )
     result: Optional[str] = None
@@ -905,65 +847,6 @@ def _endpoint_model_entry(model: dict[str, Any], model_id: str, context_length: 
     return {"name": model.get("name", model_id), **{k: v for k, v in optional if v is not None}}
 
 
-def _lmstudio_loaded_context(model: dict[str, Any]) -> Optional[int]:
-    """Context of the first loaded LM Studio instance (the runtime value), else None."""
-    for inst in model.get("loaded_instances", []) or []:
-        cfg = inst.get("config", {}) if isinstance(inst, dict) else None
-        ctx = cfg.get("context_length") if isinstance(cfg, dict) else None
-        if isinstance(ctx, int) and ctx > 0:
-            return ctx
-    return None
-
-
-def _lmstudio_native_models(normalized: str, headers: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """LM Studio ``/api/v1/models`` → cache; context comes from the first loaded instance."""
-    response = model_metadata_http.get(_lmstudio_server_root(normalized).rstrip("/") + "/api/v1/models", headers=headers, timeout=(5, 10), verify=model_metadata_http.resolve_verify(normalized))
-    response.raise_for_status()
-    cache: dict[str, dict[str, Any]] = {}
-    for model in response.json().get("models", []):
-        model_id = (model.get("key") or model.get("id")) if isinstance(model, dict) else None
-        if not model_id:
-            continue
-        entry = _endpoint_model_entry(model, model_id, _lmstudio_loaded_context(model))
-        _add_model_aliases(cache, model_id, entry)
-        alt_id = model.get("id")
-        if isinstance(alt_id, str) and alt_id and alt_id != model_id:
-            _add_model_aliases(cache, alt_id, entry)
-    return cache
-
-
-def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: str, headers: dict[str, str], verify) -> None:
-    """Overwrite ``context_length`` with llama.cpp's allocated ``n_ctx`` from /props (``/v1/props``, then
-    ``/props`` for older builds). In router mode the bare endpoint 400s, so each LOADED child is read
-    via ``/props?model=``; unloaded children are skipped — probing could autoload them."""
-    base = request_candidate.rstrip("/").replace("/v1", "")
-    def _props(params=None):
-        resp = model_metadata_http.get(base + "/v1/props", params=params, headers=headers, timeout=5, verify=verify)
-        if resp.is_error:
-            resp = model_metadata_http.get(base + "/props", params=params, headers=headers, timeout=5, verify=verify)
-        return resp
-    def _n_ctx(props: dict[str, Any]) -> Any:
-        return (props.get("default_generation_settings") or {}).get("n_ctx")
-    props_resp = _props()
-    if not props_resp.is_error:
-        props = props_resp.json()
-        n_ctx, model_alias = _n_ctx(props), props.get("model_alias", "")
-        if n_ctx and model_alias and model_alias in cache:
-            cache[model_alias]["context_length"] = n_ctx
-        return
-    native = model_metadata_http.get(base + "/models", headers=headers, timeout=5, verify=verify)
-    if native.is_error:
-        return
-    for child in (native.json() or {}).get("data", [])[:16]:
-        child_id = child.get("id") if isinstance(child, dict) else None
-        if not child_id or child_id not in cache or (child.get("status") or {}).get("value") not in ("loaded", "ready"):
-            continue
-        pr = _props({"model": child_id, "autoload": "false"})  # it may have unloaded since /models
-        child_ctx = _n_ctx(pr.json()) if not pr.is_error else None
-        if child_ctx:
-            cache[child_id]["context_length"] = child_ctx
-
-
 def _endpoint_memo_key(normalized: str, api_key: object) -> tuple[str, str]:
     from agent.credential_persistence import fingerprint_secret_value
     # Callable (minted) keys are not fingerprinted here: doing so would mint on every cache hit.
@@ -1007,13 +890,6 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
     headers = _auth_headers(api_key)
     verify = model_metadata_http.resolve_verify(normalized)
     last_error: Optional[Exception] = None
-    if local:
-        try:
-            if detect_local_server_type(normalized, api_key=api_key) == "lm-studio":
-                return _remember_endpoint_models(memo_key, _lmstudio_native_models(normalized, headers))
-        except Exception as exc:
-            last_error = exc
-            _note_if_connect_timeout(exc, normalized)
     for candidate in candidates:
         # A connect timeout condemns the host, not the path.
         if _endpoint_blackholed(normalized):
@@ -1030,9 +906,6 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
                 response.read()
                 payload = response.json()
             cache = _parse_models_payload(payload)
-            if any(m.get("owned_by") == "llamacpp" for m in payload.get("data", []) if isinstance(m, dict)):
-                with contextlib.suppress(Exception):
-                    _apply_llamacpp_props(cache, request_candidate, headers, verify)
             if cache and not local:
                 _endpoint_disk_cache_put(normalized, cache)
             return _remember_endpoint_models(memo_key, cache)
@@ -1333,7 +1206,7 @@ def is_output_cap_error(error_msg: str) -> bool:
 
 
 def _model_id_matches(candidate_id: str, lookup_model: str) -> bool:
-    """Exact match, or ``publisher/slug`` (LM Studio native ids) whose slug equals the configured name."""
+    """Exact match, or a ``publisher/slug`` id whose slug equals the configured name."""
     return candidate_id == lookup_model or ("/" in candidate_id and candidate_id.rsplit("/", 1)[1] == lookup_model)
 
 
@@ -1350,49 +1223,6 @@ def _ollama_show(server_url: str, api_key: str, bare_model: str, timeout: float 
         return None
 
 
-def _is_ollama_server(base_url: str, api_key: str) -> bool:
-    try:
-        # Forward the API key: a remote API-keyed endpoint answers the probe waterfall with 401s without it,
-        # and an unauthorized probe can never produce a positive verdict (#89863).
-        return detect_local_server_type(base_url, api_key=api_key) == "ollama"
-    except Exception:
-        return False
-
-
-def query_ollama_num_ctx(model: str, base_url: str, api_key: str = "") -> Optional[int]:
-    """Ollama ``/api/show`` context (Modelfile num_ctx, else GGUF max); the value to send as ``num_ctx``."""
-    bare_model, server_url = _strip_provider_prefix(model), _server_root(base_url)
-    if not _is_ollama_server(base_url, api_key):
-        return None
-    _disk_key = f"{server_url}|{bare_model}"
-    disk_hit = _local_probe_disk_get("ollama_num_ctx", _disk_key)
-    if isinstance(disk_hit, int) and disk_hit > 0:
-        return disk_hit
-    data = _ollama_show(server_url, api_key, bare_model)
-    ctx = _ollama_show_context(data, gguf_first=False) if data is not None else None
-    if ctx is not None:
-        _local_probe_disk_put("ollama_num_ctx", _disk_key, ctx)
-    return ctx
-
-
-def query_ollama_supports_vision(model: str, base_url: str, api_key: str = "") -> Optional[bool]:
-    """True/False when Ollama ``/api/show`` reports vision support (``capabilities`` on 0.6.0+, else
-    ``model_info.*.vision.block_count``); None when unreachable, not Ollama, or model unknown."""
-    bare_model = _strip_provider_prefix(model)
-    if not bare_model or not base_url or not _is_ollama_server(base_url, api_key):
-        return None
-    data = _ollama_show(_server_root(base_url), api_key, bare_model)
-    if data is None:
-        return None
-    caps = data.get("capabilities")
-    if isinstance(caps, list) and caps:
-        return any(str(cap).lower() == "vision" for cap in caps)
-    model_info = data.get("model_info")
-    if isinstance(model_info, dict) and any("vision.block_count" in str(key).lower() for key in model_info):
-        return True
-    return None
-
-
 def _memo_local_probe(cache_key: tuple, probe: Callable[[], Optional[int]]) -> Optional[int]:
     """Short-TTL, positive-only memo of a local probe (see _LOCAL_CTX_PROBE_CACHE): a failure during
     a startup race must not suppress the retry once the server is up, so only truthy results memoize."""
@@ -1407,8 +1237,7 @@ def _memo_local_probe(cache_key: tuple, probe: Callable[[], Optional[int]]) -> O
 
 
 def _query_ollama_api_show(model: str, base_url: str, api_key: str = "") -> Optional[int]:
-    """Provider-agnostic Ollama ``/api/show`` probe (any hostname; non-Ollama servers 404 fast).
-    GGUF-first (hosted users can't set num_ctx) — the reverse of query_ollama_num_ctx(), hence the namespaced memo key."""
+    """Ollama Cloud ``/api/show`` probe, GGUF-first (hosted users can't set num_ctx); namespaced memo key."""
     return _memo_local_probe(("ollama_show", _strip_provider_prefix(model), base_url.rstrip("/")), lambda: _query_ollama_api_show_uncached(model, base_url, api_key=api_key))
 
 
@@ -1418,8 +1247,7 @@ def _query_ollama_api_show_uncached(model: str, base_url: str, api_key: str = ""
     if _endpoint_blackholed(server_url):
         return None
     data = _ollama_show(server_url, api_key, model, timeout=5.0, note_blackhole=True)
-    # Hosted Ollama: the GGUF max is authoritative (the operator may have capped num_ctx arbitrarily).
-    return _ollama_show_context(data, gguf_first=True, minimum=1024) if data is not None else None
+    return _ollama_show_context(data, minimum=1024) if data is not None else None
 
 
 def _model_name_suggests_kimi(model: str) -> bool:
@@ -1483,20 +1311,8 @@ def _positive_int(value: Any) -> Optional[int]:
     return int(value) if isinstance(value, (int, float)) and value else None
 
 
-def _lmstudio_context(client, lmstudio_url: str, model: str) -> Optional[int]:
-    """LM Studio native /api/v1/models (the OpenAI-compat list omits context);
-    loaded-instance config is the runtime value."""
-    resp = client.get(f"{lmstudio_url}/api/v1/models")
-    if resp.status_code != 200:
-        return None
-    for m in resp.json().get("models", []):
-        if _model_id_matches(m.get("key", ""), model) or _model_id_matches(m.get("id", ""), model):
-            return next((ctx for ctx in (_positive_int(inst.get("config", {}).get("context_length")) for inst in m.get("loaded_instances", [])) if ctx is not None), None)
-    return None
-
-
 def _openai_models_list_context(client, server_url: str, model: str) -> Optional[int]:
-    """/v1/models list: match by id, else the sole model on single-model servers (llama.cpp reports a GGUF path as id)."""
+    """/v1/models list: match by id, else the sole model on single-model servers (some report a file path as id)."""
     resp = client.get(f"{server_url}/v1/models")
     if resp.status_code != 200:
         return None
@@ -1506,7 +1322,7 @@ def _openai_models_list_context(client, server_url: str, model: str) -> Optional
         matched = models_list[0]
     if matched is None:
         return None
-    # Runtime n_ctx (llama.cpp nests it under meta) beats n_ctx_train, which can exceed what the server allocates.
+    # Runtime n_ctx (some servers nest it under meta) beats n_ctx_train, which can exceed what the server allocates.
     sources = [s for s in (matched, matched.get("meta") or {}) if isinstance(s, dict)]
     for reader in (lambda src: _positive_int(src.get("n_ctx")), _context_length_from_model_payload):
         for source in sources:
@@ -1521,20 +1337,14 @@ def _query_local_context_length_uncached(model: str, base_url: str, api_key: str
     import httpx
     model = _strip_provider_prefix(model)
     server_url = _server_root(base_url)
-    lmstudio_url = _localhost_to_ipv4(_lmstudio_server_root(base_url))
     if _endpoint_blackholed(server_url):
         return None
     try:
         server_type = detect_local_server_type(base_url, api_key=api_key)
     except Exception:
         server_type = None
-    def _ollama_ctx(client) -> Optional[int]:
-        # Ollama: num_ctx (runtime window) before the GGUF training max, or conversations
-        # grow past what Ollama allocated and silently truncate. Matches query_ollama_num_ctx().
-        resp = client.post(f"{server_url}/api/show", json={"name": model})
-        return _ollama_show_context(resp.json(), gguf_first=False) if resp.status_code == 200 else None
     def _model_detail_ctx(client) -> Optional[int]:
-        # LM Studio / vLLM / llama.cpp / Anthropic-compat proxies: /v1/models/{model}.
+        # vLLM / Anthropic-compat proxies: /v1/models/{model}.
         # Skipped for unrecognised servers (server_type None, e.g. LiteLLM proxies): they commonly
         # gate this endpoint behind admin auth (#25848) and log an ERROR per probe even though the
         # 401 falls through to the /v1/models list below, which works universally.
@@ -1542,12 +1352,7 @@ def _query_local_context_length_uncached(model: str, base_url: str, api_key: str
             return None
         resp = client.get(f"{server_url}/v1/models/{model}")
         return _context_length_from_model_payload(resp.json()) if resp.status_code == 200 else None
-    typed = {
-        "ollama": _ollama_ctx,
-        "lm-studio": lambda client: _lmstudio_context(client, lmstudio_url, model),
-        "llamacpp": lambda client: llamacpp_context(client, server_url, model),
-    }.get(server_type)
-    probes = ([typed] if typed else []) + [_model_detail_ctx, lambda client: _openai_models_list_context(client, server_url, model)]
+    probes = [_model_detail_ctx, lambda client: _openai_models_list_context(client, server_url, model)]
     try:
         with httpx.Client(timeout=3.0, headers=_auth_headers(api_key), verify=model_metadata_http.resolve_verify(base_url)) as client:
             return next((ctx for ctx in (probe(client) for probe in probes) if ctx is not None), None)
@@ -1620,30 +1425,20 @@ def _validate_cached_context_length(model: str, base_url: str, cached: int, *, a
         logger.debug("Bypassing persistent cache for %s@%s (Nous portal authoritative)", model, base_url)
         return None
 
-    # For local endpoints, run the probe that respects configured Modelfile context values first.
-    # _query_local_context_length prefers num_ctx from Modelfile, while _query_ollama_api_show returns the
-    # GGUF training max first which can be larger and would create a false-safe window for compression
-    # (#63122). Non-local endpoints preserve the existing GGUF-first behavior.
+    # Local endpoints: a live probe reconciles a server restarted with a different window (#63122).
     if is_local_endpoint(base_url):
         return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key)
     return cached
 
 
 def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: str, provider: str) -> int:
-    """Steps 2-3 for a truly custom endpoint: /models, local probes, Ollama /api/show, catalog, default."""
+    """Steps 2-3 for a truly custom endpoint: /models, local probes, catalog, default."""
     context_length = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
     if context_length is not None:
         return context_length
-    # Local endpoints: the num_ctx-aware probe first — _query_ollama_api_show is GGUF-first, which
-    # can be larger and create a false-safe compression window.
-    local_ctx = _probe_local_context_length(model, base_url, api_key, provider) if is_local_endpoint(base_url) else None
+    local_ctx = _probe_local_context_length(model, base_url, api_key) if is_local_endpoint(base_url) else None
     if local_ctx:
         return local_ctx
-    # 2b. Ollama native /api/show (GGUF-first for non-local). Non-Ollama servers 404/405 quickly.
-    ctx = _query_ollama_api_show(model, base_url, api_key=api_key)
-    if ctx is not None:
-        _save_unless_skipped(model, base_url, ctx, provider)
-        return ctx
     # 3. Probe-down fallback after endpoint-specific detection failed
     logger.info(
         "Could not detect context length for model %r at %s — defaulting to %s tokens (probe-down). "
@@ -1737,13 +1532,11 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
         ctx = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
         if ctx is not None:
             return ctx
-    # 5e. Ollama native /api/show for any base_url that is not a known non-Ollama provider (there
-    # the POST always 404s and cost ~300ms on the first turn).
-    if base_url:
-        inferred = _infer_provider_from_url(base_url)
-        ctx = _query_ollama_api_show(model, base_url, api_key=api_key) if inferred is None or "ollama" in inferred else None
+    # 5e. Ollama Cloud native /api/show.
+    if base_url and _infer_provider_from_url(base_url) == "ollama-cloud":
+        ctx = _query_ollama_api_show(model, base_url, api_key=api_key)
         if ctx is not None:
-            _save_unless_skipped(model, base_url, ctx, provider)
+            save_context_length(model, base_url, ctx)
             return ctx
     # 5f. OpenRouter live /models — authoritative for OR-routed models, so it must win over models.dev
     # and the family catch-all (a brand-new slug would otherwise fall to the generic "claude": 200K).
@@ -1770,10 +1563,9 @@ def get_model_context_length(
     provider: str = "", custom_providers: list | None = None,
 ) -> int:
     """Context length for a model. Resolution order: 0 config override / MoA aggregator /
-    model_overrides / custom_providers / endpoint-scoped; 1 persistent cache (Nous, LM
-    Studio bypass it); 2-3 custom endpoints (/models, local
-    probe, Ollama); 4 Anthropic /v1/models (API keys only); 5 provider-aware (profile live
-    catalog, Nous, GMI, Ollama, OpenRouter live, models.dev); 6 OpenRouter for
+    model_overrides / custom_providers / endpoint-scoped; 1 persistent cache (Nous bypasses
+    it); 2-3 custom endpoints (/models, local probe); 4 Anthropic /v1/models (API keys only);
+    5 provider-aware (profile live catalog, Nous, GMI, Ollama Cloud, OpenRouter live, models.dev); 6 OpenRouter for
     unknown providers; 7 local server; 8 hardcoded defaults; 9 256K fallback."""
     # 0. Explicit config override — user knows best
     if isinstance(config_context_length, int) and config_context_length > 0:
@@ -1818,8 +1610,8 @@ def get_model_context_length(
     context = profile.get_model_context_length(model) if profile else None
     if type(context) is int and context > 0:
         return context
-    # 1. Persistent cache (LM Studio excluded — see _skip_persistent_context_cache).
-    cached = get_cached_context_length(model, base_url) if base_url and not _skip_persistent_context_cache(base_url, provider) else None
+    # 1. Persistent cache.
+    cached = get_cached_context_length(model, base_url) if base_url else None
     validated = _validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
     if validated is not None:
         return validated
@@ -1853,7 +1645,7 @@ def get_model_context_length(
                 return or_ctx
     # 7. Local server before hardcoded defaults — ``Hermes-3-Llama-3.1-70B`` matches ``llama``
     # (131072) even when vLLM runs at a lower ``--max-model-len``.
-    local_ctx = _probe_local_context_length(model, base_url, api_key, provider) if base_url and is_local_endpoint(base_url) else None
+    local_ctx = _probe_local_context_length(model, base_url, api_key) if base_url and is_local_endpoint(base_url) else None
     if local_ctx:
         return local_ctx
     # 8. Hardcoded defaults: `key in model` only — the reverse would let "claude-sonnet-4" match "claude-sonnet-4-6" and return 1M.

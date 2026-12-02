@@ -89,7 +89,7 @@ def test_run_agent_falls_back_when_primary_resolution_raises_auth_error(monkeypa
         # A config-sourced model resolves with requested=None: the ladder reads model.provider itself.
         if kw.get("requested") in (None, "nous"):
             raise AuthError("Nous provider quota exhausted (429); retry after 39750s. Credentials are still valid.")
-        return {"api_key": "fb", "base_url": None, "provider": kw["requested"], "api_mode": "chat", "credential_pool": None}
+        return {"api_key": "fb", "base_url": None, "provider": kw["requested"], "api_mode": "chat"}
 
     cfg = {"model": {"default": "gpt-5.4", "provider": "nous"}, **_CFG}
     monkeypatch.setattr(oneshot_mod, "_create_session_db_for_oneshot", lambda: None)
@@ -128,7 +128,7 @@ def test_run_agent_forwards_resolved_request_overrides(monkeypatch):
 
     def fake_resolve(**kw):
         return {"api_key": "k", "base_url": "https://proxy.example/v1", "provider": "custom", "api_mode": "chat_completions",
-                "credential_pool": None, "request_overrides": {"extra_body": {"user": "proxy-user"}}}
+                "request_overrides": {"extra_body": {"user": "proxy-user"}}}
 
     cfg = {"model": {"default": "some-model", "provider": "custom:my-proxy"}}
     monkeypatch.setattr(oneshot_mod, "_create_session_db_for_oneshot", lambda: None)

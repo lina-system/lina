@@ -365,8 +365,8 @@ def _stop_gateway_process(home: Path) -> None:
 
 def _s6_slot_op(verb: str, home: Path) -> None:
     """The s6 leg of :func:`_service_op`. A named profile's slot is never uninstalled: it stays
-    registered DOWN (``down`` file) as the target of a later ``hermes -p X gateway start``, exactly
-    the shape the container's boot produces. The root slot is (re)started so it re-reads its config."""
+    registered DOWN (``down`` file) as the target of a later ``hermes -p X gateway start``.
+    The root slot is (re)started so it re-reads its config."""
     from hermes_cli.gateway_multiplex_s6 import bring_root_slot_up, park_named_slot
     from hermes_constants import profile_name_for_home
     name = profile_name_for_home(home) or "default"
@@ -1187,8 +1187,8 @@ def _host_supports_migration() -> Optional[str]:
     """Reason the host cannot be converged by this command, else None.
 
     s6 IS handled, in-process: a named profile's slot that is UP is
-    parked (``s6-svc -d`` + ``down`` file) and its autostart intent folded into the root slot the
-    same way the container's boot does it (``hermes_cli.gateway_multiplex_s6``). What cannot be
+    parked (``s6-svc -d`` + ``down`` file) and its autostart intent folded into the root slot
+    (``hermes_cli.gateway_multiplex_s6``). What cannot be
     done from here is register a slot the boot never created — that is the one refusal left.
     """
     from hermes_cli import gateway as gw

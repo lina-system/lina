@@ -28,13 +28,6 @@ def scoped_profile(tmp_path, monkeypatch):
         secret_scope.set_multiplex_active(False)
 
 
-def test_provider_config_key_env_resolves_through_secret_scope(scoped_profile):
-    from hermes_cli.models_local import _api_key_from_provider_config
-
-    entry = {"base_url": "https://ollama.internal/v1", "key_env": "EXAMPLE_PROVIDER_API_KEY"}
-    assert _api_key_from_provider_config(entry, "key_env", "api_key_env") == "sk-from-profile-dotenv"
-
-
 def test_named_custom_flow_probes_with_scoped_key_env(scoped_profile):
     from hermes_cli.model_setup_flows import _model_flow_named_custom
 

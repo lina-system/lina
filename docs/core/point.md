@@ -11,6 +11,6 @@ rename moves only the `agent:`, `heart:` and `honcho:` uids, so neither touches 
 keep it.
 
 Two functions of `crates/lina-core/src/point.rs` write them. `card(conversation, item)` inserts the card once.
-`report_save`, which the [`report` tool](tools.md#report) calls, writes in one transaction the `reports.report` row,
+`report_save`, which the [`report` tool](tools/report.md) calls, writes in one transaction the `reports.report` row,
 its `reports.report_version` row, the pointing message, one `reports` event of kind `created` and one `talk` event.
 The report is read back as any other ([reports.md](reports.md)).

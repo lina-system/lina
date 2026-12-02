@@ -1,9 +1,8 @@
 //! Messages that point (build 5 contract design on lina#1099): a card is an assistant message with no text that points
 //! at an item, and a report in the chat is an assistant message that points at a report and holds the agent's line on
 //! what the person must do. These functions are their only writer. Like crate::work, each takes the caller's
-//! transaction, scoped to the conversation's agent, and the caller calls
-//! [`Store::appended`](crate::store::Store::appended) after commit. A pointing message belongs to no turn, so no model
-//! request carries it.
+//! transaction, scoped to the conversation's agent, and the store wakes the events sockets after it. A pointing message
+//! belongs to no turn, so no model request carries it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;

@@ -312,15 +312,15 @@ def _names_custom_endpoint(home: Path, name: str) -> bool:
         return False
 
 
-# GitHub Copilot: the API provider and the Copilot CLI over ACP, ids and every alias their profiles declared.
+# GitHub Copilot: the API provider's id and every alias its profile declared. copilot-acp was removed
+# (hermes_cli/removed_routes.py).
 _COPILOT_API = ("copilot", "github-copilot", "github-models", "github-model", "github")
-_COPILOT_ACP = ("copilot-acp", "github-copilot-acp", "copilot-acp-agent")
 
 
 def copilot_in_use(home: Path, *, process_env: bool = False) -> bool:
-    """Core routed inference through GitHub Copilot for *home*: ``copilot`` or ``copilot-acp`` (any alias)
-    is a provider it chose (:func:`providers_selected`). A GH_TOKEN in ``.env`` alone is not use."""
-    return bool(providers_selected(home, _COPILOT_API + _COPILOT_ACP, process_env=process_env))
+    """Core routed inference through GitHub Copilot for *home*: ``copilot`` (any alias) is a provider it
+    chose (:func:`providers_selected`). A GH_TOKEN in ``.env`` alone is not use."""
+    return bool(providers_selected(home, _COPILOT_API, process_env=process_env))
 
 
 @dataclass(frozen=True)
@@ -414,7 +414,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         # (Tier 2: credentialed CLIs still get them); GH_TOKEN/GITHUB_TOKEN stay on core's static lists.
         plugin="github-copilot", label="GitHub Copilot", in_use=copilot_in_use,
         private_env=("COPILOT_GITHUB_TOKEN", "COPILOT_API_BASE_URL", "COPILOT_ACP_BASE_URL"),
-        providers=_COPILOT_API + _COPILOT_ACP, hosts=("githubcopilot.com", "models.github.ai"),
+        providers=_COPILOT_API, hosts=("githubcopilot.com", "models.github.ai"),
         profile_env=("HERMES_COPILOT_ACP_COMMAND", "HERMES_COPILOT_ACP_ARGS", "COPILOT_CLI_PATH",
                      "COPILOT_ACP_BASE_URL"),
         launch_env=("HERMES_COPILOT_ACP_COMMAND", "HERMES_COPILOT_ACP_ARGS", "COPILOT_CLI_PATH"),

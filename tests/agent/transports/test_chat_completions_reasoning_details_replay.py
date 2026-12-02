@@ -6,7 +6,7 @@ The Portal "replay budget" behind #118182 does not reproduce; it is back on the 
 from openai import OpenAI
 
 from agent.auxiliary_wire import prepare_chat_messages
-from agent.transports import get_transport
+from agent.transports.chat_completions import ChatCompletionsTransport
 
 _HISTORY = [
     {"role": "user", "content": "hi"},
@@ -26,7 +26,7 @@ def test_auxiliary_wire_drops_reasoning_details_only_for_non_replaying_routes():
 
 
 def test_openrouter_format_gateways_keep_and_strict_hosts_strip_reasoning_details():
-    transport = get_transport("chat_completions")
+    transport = ChatCompletionsTransport()
     for url in ("https://openrouter.ai/api/v1", "https://inference-api.nousresearch.com/v1",
                 "https://api.kilo.ai/api/gateway"):
         kwargs = transport.build_kwargs("m", _HISTORY, base_url=url)

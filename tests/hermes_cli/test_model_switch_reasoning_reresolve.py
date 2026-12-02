@@ -23,7 +23,7 @@ def _cli(model, reasoning_config, agent=None):
     return SimpleNamespace(
         model=model, provider="custom:ark", requested_provider="custom:ark", api_key="k",
         base_url="https://ark.example/v3", api_mode="chat_completions", _explicit_api_key=None,
-        _explicit_base_url=None, agent=agent, _explicit_model_override=False, _credential_pool=None,
+        _explicit_base_url=None, agent=agent, _explicit_model_override=False,
         reasoning_config=reasoning_config, _console_print=lambda *_a, **_k: None)
 
 

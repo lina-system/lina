@@ -4,8 +4,8 @@
 ``delegate_task(background=true)``) to review whatever the recent conversation presented;
 its result re-enters the spawning session as a normal async-delegation completion.
 Model routing: ``auxiliary.review`` when configured, else the parent agent's credentials,
-passed as ``credentials_cfg`` to ``delegate_task`` so native-SDK providers, api_mode
-detection and credential pools behave identically to ``delegation.provider`` pins.
+passed as ``credentials_cfg`` to ``delegate_task`` so native-SDK providers and api_mode
+detection behave identically to ``delegation.provider`` pins.
 Surfaces (CLI/gateway ``/review``, TUI/Desktop) snapshot, call :func:`start_review`, print the note.
 """
 

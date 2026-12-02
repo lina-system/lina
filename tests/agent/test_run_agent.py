@@ -2777,28 +2777,6 @@ class TestRunConversation:
             },
         ]
 
-    def test_ollama_small_runtime_context_fails_before_api_call(self, agent, caplog):
-        self._setup_agent(agent)
-        agent.model = "qwen3.5:9b"
-        agent.provider = "custom"
-        agent.base_url = "http://host.docker.internal:11434/v1"
-        agent._ollama_num_ctx = 4096
-
-        with (
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-            caplog.at_level(logging.WARNING, logger="agent.conversation_loop"),
-        ):
-            result = agent.run_conversation("Call ps -aux")
-
-        assert result["failed"] is True
-        assert result["completed"] is False
-        assert result["api_calls"] == 0
-        assert result["turn_exit_reason"] == "ollama_runtime_context_too_small"
-        assert "ollama_num_ctx" in result["final_response"]
-        assert not agent.client.chat.completions.create.called
-
     def test_tool_calls_then_stop(self, agent):
         self._setup_agent(agent)
         tc = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")
@@ -3858,63 +3836,6 @@ class TestRunConversation:
         assert result["final_response"] == "Part 1 Part 2"
         assert requested_caps == [65536, 131072]
 
-    def test_ollama_glm_stop_after_tools_without_terminal_boundary_requests_continuation(self, agent):
-        """Local Ollama-hosted GLM (no :cloud suffix) misreports truncated output as stop."""
-        self._setup_agent(agent)
-        agent.base_url = "http://localhost:11434/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent.model = "glm-4-9b"  # local GLM — no :cloud suffix
-
-        tool_turn = _mock_response(
-            content="",
-            finish_reason="tool_calls",
-            tool_calls=[_mock_tool_call(name="web_search", arguments="{}", call_id="c1")],
-        )
-        misreported_stop = _mock_response(
-            content="Based on the search results, the best next",
-            finish_reason="stop",
-        )
-        continued = _mock_response(
-            content=" step is to update the config.",
-            finish_reason="stop",
-        )
-        agent.client.chat.completions.create.side_effect = [
-            tool_turn,
-            misreported_stop,
-            continued,
-        ]
-
-        with (
-            patch("model_tools.handle_function_call", return_value="search result"),
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("hello")
-
-        assert result["completed"] is True
-        assert result["api_calls"] == 3
-        assert (
-            result["final_response"]
-            == "Based on the search results, the best next step is to update the config."
-        )
-
-        third_call_messages = agent.client.chat.completions.create.call_args_list[2].kwargs["messages"]
-        assert third_call_messages[-1]["role"] == "user"
-
-    @pytest.mark.parametrize("base_url, model", [
-        ("https://ollama.com/v1", "glm-5.3-flash"),      # Ollama Cloud host (#72316)
-        ("http://localhost:11434/v1", "glm-5.1:cloud"),  # :cloud via local proxy (#98406)
-    ])
-    def test_ollama_cloud_glm_stop_is_never_rewritten(self, agent, base_url, model):
-        """Ollama Cloud reports finish_reason faithfully — an unpunctuated stop stays stop."""
-        self._setup_agent(agent)
-        agent.base_url = base_url
-        agent._base_url_lower = base_url.lower()
-        agent.model = model
-        unpunctuated = SimpleNamespace(content="Based on the results the best next step is to update the config", tool_calls=None)
-        assert agent._should_treat_stop_as_truncated("stop", unpunctuated, [{"role": "tool", "content": "r"}]) is False
-
     def test_length_thinking_exhausted_skips_continuation(self, agent):
         """When finish_reason='length' but content is only thinking, skip retries."""
         self._setup_agent(agent)
@@ -4921,80 +4842,7 @@ class TestNousCredentialRefresh:
         assert "default_headers" not in rebuilt["kwargs"]
         assert isinstance(agent.client, _RebuiltClient)
 
-class TestCredentialPoolRecovery:
-    def test_recover_with_pool_rotates_on_402(self, agent):
-        current = SimpleNamespace(label="primary")
-        next_entry = SimpleNamespace(label="secondary")
-
-        class _Pool:
-            def current(self):
-                return current
-
-            def mark_exhausted_and_rotate(
-                self,
-                *,
-                status_code,
-                error_context=None,
-                api_key_hint=None,
-                failure_reason=None,
-            ):
-                assert status_code == 402
-                assert error_context is None
-                assert api_key_hint == agent.api_key
-                assert failure_reason == "billing"
-                return next_entry
-
-        agent._credential_pool = _Pool()
-        agent._swap_credential = MagicMock()
-
-        recovered, retry_same = agent._recover_with_credential_pool(
-            status_code=402,
-            has_retried_429=False,
-        )
-
-        assert recovered is True
-        assert retry_same is False
-        agent._swap_credential.assert_called_once_with(next_entry)
-
-
-    def test_recover_with_pool_retries_first_429_then_rotates(self, agent):
-        next_entry = SimpleNamespace(label="secondary")
-
-        class _Pool:
-            def current(self):
-                return SimpleNamespace(label="primary")
-
-            def entries(self):
-                return []
-
-            def mark_exhausted_and_rotate(
-                self, *, status_code, error_context=None, api_key_hint=None,
-                failure_reason=None,
-            ):
-                assert status_code == 429
-                assert error_context is None
-                assert api_key_hint == agent.api_key
-                assert failure_reason == "rate_limit"
-                return next_entry
-
-        agent._credential_pool = _Pool()
-        agent._swap_credential = MagicMock()
-
-        recovered, retry_same = agent._recover_with_credential_pool(
-            status_code=429,
-            has_retried_429=False,
-        )
-        assert recovered is False
-        assert retry_same is True
-        agent._swap_credential.assert_not_called()
-
-        recovered, retry_same = agent._recover_with_credential_pool(
-            status_code=429,
-            has_retried_429=True,
-        )
-        assert recovered is True
-        assert retry_same is False
-        agent._swap_credential.assert_called_once_with(next_entry)
+class TestApiErrorContext:
 
 
     def test_extract_api_error_context_uses_reset_timestamp_and_reason(self, agent):

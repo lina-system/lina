@@ -120,8 +120,8 @@ def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> st
     arbitrary slash-bearing ids aren't mangled while ``zai/glm-5.1`` is repaired for ``zai``. The colon
     form is Hermes's own ``provider:model`` switch syntax (``-m zai:glm-5.1``); left intact it reaches
     the wire and the backend rejects it with HTTP 400 (#64787). Only the FIRST separator
-    counts, so an Ollama-style ``qwen3:8b`` tag is never split on a later colon. ``custom`` is a bucket,
-    not a vendor: an alias resolving to it (``ollama``) may be a real LiteLLM-style routing prefix, so
+    counts, so a ``qwen3:8b`` tag is never split on a later colon. ``custom`` is a bucket,
+    not a vendor: an alias resolving to it (``vllm``) may be a real LiteLLM-style routing prefix, so
     only a literal ``custom/`` / ``custom:`` prefix is redundant there."""
     cut = min((i for i in (model_name.find("/"), model_name.find(":")) if i >= 0), default=-1)
     if cut < 0:

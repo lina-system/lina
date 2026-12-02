@@ -2189,7 +2189,6 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "provider": runtime.get("provider"),
         "requested_provider": runtime.get("requested_provider"),
         "api_mode": runtime.get("api_mode"),
-        "credential_pool": runtime.get("credential_pool"),
         "request_overrides": runtime.get("request_overrides")}
 
 
@@ -2315,17 +2314,6 @@ def _deep_merge_request_overrides(base: Optional[dict], override: Optional[dict]
     if not override_dict:
         return base_dict
     return _deep_merge(base_dict, override_dict)
-
-
-def _credential_pool_for_provider(provider: Optional[str]):
-    """Return the live credential pool for a provider id (e.g. ``custom:hyper``)."""
-    if not provider or not str(provider).strip():
-        return None
-    try:
-        return _resolve_runtime_agent_kwargs_for_provider(str(provider).strip()).get("credential_pool")
-    except Exception:
-        logger.debug("Failed to resolve credential pool for provider=%s", provider, exc_info=True)
-        return None
 
 
 def _event_media_type_at(event, index: int) -> str:
@@ -4432,18 +4420,6 @@ async def _shutdown_mcp_servers_nonblocking(timeout: float = 5.0, config: Any = 
             "MCP shutdown did not finish within %.1fs; continuing gateway "
             "teardown (background thread will be reaped at process exit)", timeout)
     return done
-
-
-def _shutdown_gateway_health_export(runner: Any) -> None:
-    """Idempotently drain and detach Gateway Health OTLP export."""
-    runtime = getattr(runner, "_gateway_health_export_runtime", None)
-    if runtime is None:
-        return
-    runner._gateway_health_export_runtime = None
-    try:
-        runtime.shutdown()
-    except Exception:
-        logger.debug("gateway health OTLP export shutdown failed", exc_info=True)
 
 
 def _gateway_stderr_formatter() -> logging.Formatter:

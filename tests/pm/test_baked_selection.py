@@ -13,7 +13,7 @@ import pytest
 
 PYPROJECT = (
     '[project]\nname="baked"\nversion="1"\n'
-    '[project.optional-dependencies]\nall=[]\nmessaging=[]\notlp=[]\nfal=[]\nazure-identity=[]\n'
+    '[project.optional-dependencies]\nall=[]\nmessaging=[]\notlp=[]\nfal=[]\nedge-tts=[]\n'
 )
 
 
@@ -170,8 +170,8 @@ def test_refresh_matches_recorded_extras_by_pep685_name(install, monkeypatch):
     from pm.recovery import refresh_dependencies
 
     root, store = install
-    Facts(store / "facts.json").record_state("venv", "image", ["all", "azure-identity"])
-    Facts(runtime_facts_path(root)).record_state("venv", "lazy", ["all", "Azure_Identity", "fal"])
+    Facts(store / "facts.json").record_state("venv", "image", ["all", "edge-tts"])
+    Facts(runtime_facts_path(root)).record_state("venv", "lazy", ["all", "Edge_TTS", "fal"])
     monkeypatch.setattr(pm.client, "sync_venv", lambda *a, **k: pytest.fail("no rebuild expected"))
     monkeypatch.setattr(pm.install, "venv_is_current", lambda **kwargs: True)
     assert refresh_dependencies(root) == "current"

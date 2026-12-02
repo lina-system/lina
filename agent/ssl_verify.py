@@ -9,7 +9,7 @@ internal CA, and a locked-down NixOS box all work with no configuration.
 ``install_truststore()`` runs once at process start and patches
 ``ssl.SSLContext`` process-wide, so every stack that builds a default
 context inherits it — httpx, requests/urllib3, aiohttp, AND the stdlib
-``urllib.request`` call sites (the llama.cpp engine download among them)
+``urllib.request`` call sites
 that a certifi-only or requests-only approach never reached.
 
 An exported ``SSL_CERT_FILE`` bundle is trusted ON TOP of the platform
