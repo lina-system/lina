@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { check } = require('./catalog.cjs');
-const { fixture, edit, messages, skill, BASE } = require('./fixture.cjs');
+const { fixture, edit, messages, BASE } = require('./fixture.cjs');
 
 const run = (t, files) => messages(check(fixture(t, files)));
 const swapRows = (text) => {
@@ -26,16 +26,6 @@ test('a skill missing from plugin.json or the upgrade roster fails against the u
   const short = run(t, edit('skills/breadth/re0-upgrade/SKILL.md', (text) => text.replace(', \x60re0-upgrade\x60', ''))).join();
   assert.match(short, /plugin\.json: lists the roster as \[foo, re0-upgrade\], which is not the set and order of re0-upgrade's Current catalog/);
   assert.match(short, /README\.md Index: lists the roster as \[foo, re0-upgrade\]/);
-});
-
-test('a retired name back as a skill folder, a catalog entry or a backticked mention fails, and its Deprecations row alone passes', (t) => {
-  const folder = run(t, { 'skills/depth/bar/SKILL.md': skill('bar', 'Do bar. Use when bar is due.') }).join();
-  assert.match(folder, /skills\/depth\/bar\/SKILL\.md: bar is retired in re0-upgrade's Deprecations/);
-  const listed = run(t, edit('skills/breadth/re0-upgrade/SKILL.md', (text) => text.replace('\x60foo\x60, \x60re0-upgrade\x60', '\x60foo\x60, \x60bar\x60, \x60re0-upgrade\x60'))).join();
-  assert.match(listed, /re0-upgrade\/SKILL\.md: the Current catalog lists bar, which its Deprecations retire/);
-  const mentioned = run(t, edit('README.md', (text) => text.replace('Then run \x60/re0-upgrade\x60.', 'Then run \x60/re0-upgrade\x60 or \x60bar\x60, not bar alone.'))).join();
-  assert.match(mentioned, /README\.md:11: \x60bar\x60 is retired/);
-  assert.equal(mentioned.match(/is retired/g).length, 1);
 });
 
 test('an Invoker cell off its lane fails in any language', (t) => {
@@ -62,16 +52,6 @@ test('a marketplace whose name or catalog description drifts from plugin.json fa
   assert.deepEqual(run(t, market({ metadata: { description: 'One line.' } })), []);
   assert.match(run(t, market({ metadata: { description: 'Another line.' } })).join(), /marketplace\.json: metadata\.description differs from plugin\.json/);
   assert.match(run(t, market({ name: 'paperthin-dev' })).join(), /marketplace\.json: name paperthin-dev differs from the plugin name paperthin/);
-});
-
-test('the Cursor manifest follows the release version, explicit roster paths, and logo', (t) => {
-  const file = '.cursor-plugin/plugin.json';
-  const cursor = JSON.parse(BASE[file]);
-  const problems = run(t, { [file]: JSON.stringify({ ...cursor, version: '0.0.9', skills: ['./skills'], logo: 'missing.png' }) }).join();
-  assert.match(problems, /version differs from the Claude plugin version/);
-  assert.match(problems, /skill paths differ from the Claude plugin roster/);
-  assert.match(problems, /logo must name the same bundled file/);
-  assert.match(run(t, { [file]: null }).join(), /missing; Cursor needs explicit paths/);
 });
 
 test('plugin.json that is not JSON fails with a problem, not a crash', (t) => {

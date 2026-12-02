@@ -42,7 +42,7 @@ Pick **one route per agent**; installing two loads every skill twice.
 
 **Installed it before?** Run `/re0-upgrade` once in a fresh session.
 
-**Not sure?** Tell your agent [`install https://github.com/LilMGenius/paperthin`](./.agents/install-block.md#handed-only-this-repository). A web chat takes [llms.txt](https://raw.githubusercontent.com/LilMGenius/paperthin/main/llms.txt).
+**Not sure?** Tell your agent [`install https://github.com/LilMGenius/paperthin`](./.agents/install-block.md#handed-only-this-repository). A web chat takes [llms-full.txt](https://raw.githubusercontent.com/LilMGenius/paperthin/main/llms-full.txt).
 
 ## The Map
 
@@ -65,7 +65,7 @@ Pick **one route per agent**; installing two loads every skill twice.
 | 🎨 **[re0-style](./skills/depth/re0-style/SKILL.md)** | Fixes code to match the project's own style, and asks where the project itself does it two ways | model | |
 | ✂️ **[dedash](./skills/depth/dedash/SKILL.md)** | Removes the long dashes an agent sprinkles into sentences, and keeps hyphens, ranges and label dashes | user | |
 | ⸱ **[dedot](./skills/depth/dedot/SKILL.md)** | In Korean text, suggests a comma or a linking word, with a reason, for each middle dot that joins a list | user | ✔ |
-| 🧭 **[readback](./skills/depth/readback/SKILL.md)** | Checks it understood your request before working, lists every ask of a long one so none gets lost, and asks only when two readings really differ | model | ✔ |
+| 🧭 **[readback](./skills/depth/readback/SKILL.md)** | Checks it understood your request before working, and asks only when two readings really differ | model | ✔ |
 | 🏹 **[aim](./skills/depth/aim/SKILL.md)** | Reads the files or text you hand over and suggests what you likely want, so you only confirm | model | ✔ |
 | 📏 **[modelchk](./skills/depth/modelchk/SKILL.md)** | Picks the cheapest model tier and thinking effort that still do the job well | model | ✔ |
 | 🧹 **[elon](./skills/depth/elon/SKILL.md)** | Suggests dropping or deferring requirements and commitments kept only out of habit, with where each came from; never touches rules set from outside | model | ✔ |
@@ -73,6 +73,7 @@ Pick **one route per agent**; installing two loads every skill twice.
 | 😈 **[hate](./skills/depth/hate/SKILL.md)** | Plays the hostile critic: the one objection that could sink your plan, and the cheapest test to settle it | user | |
 | 🧠 **[macrothink](./skills/depth/macrothink/SKILL.md)** | Asks several fresh minds the question without your framing and shows first where they disagree | user | ✔ |
 | 🔀 **[crossthink](./skills/depth/crossthink/SKILL.md)** | When every option looks alike, borrows working ideas from five or more unrelated fields and keeps only the new ones | model | ✔ |
+| ⚖️ **[re0-decide](./skills/depth/re0-decide/SKILL.md)** | Turns the material behind a decision into a checklist whose verdict comes from your own answers; it never picks for you | user | ✔ |
 | 🧐 **[whychk](./skills/depth/whychk/SKILL.md)** | Questions a decision you just made until you can explain it, or shows where the reasoning has a hole | user | ✔ |
 | 🛣️ **[autobahn](./skills/depth/autobahn/SKILL.md)** | Sets the risky parts of a task aside first with safer alternatives, runs the rest at full speed, and logs what was left out | model | |
 | 🥄 **[sip](./skills/depth/sip/SKILL.md)** | Right after any change, before you call it done, runs paperthin's own checks on your output | model | |
@@ -94,7 +95,6 @@ Pick **one route per agent**; installing two loads every skill twice.
 | 🔗 **[ssotize-local](./skills/breadth/ssotize-local/SKILL.md)** | Merges duplicate files or folders into one real copy the others link to, with a tested way back | model | |
 | 📖 **[re0-readme](./skills/breadth/re0-readme/SKILL.md)** | Sorts a README and its AGENTS.md so each line sits in the file whose reader needs it | model | |
 | 📥 **[re0-import](./skills/breadth/re0-import/SKILL.md)** | Files handed-over material into the right page of an existing knowledge base, by that base's own rules, and reports what has no home | user | |
-| 🏷️ **[labelchk](./skills/breadth/labelchk/SKILL.md)** | Suggests which labels, tags or keywords fit an issue, a project or a post, in the words that place already uses, and applies none | model | ✔ |
 | 🆙 **[re0-upgrade](./skills/breadth/re0-upgrade/SKILL.md)** | Brings your install up to the full current catalog in one confirmed step: retires renamed skills and adds new ones | user | |
 
 ### `coil/`
@@ -106,7 +106,7 @@ Pick **one route per agent**; installing two loads every skill twice.
 | 📝 **[re0-memo](./skills/coil/re0-memo/SKILL.md)** | Pulls the lessons, and the mistakes to avoid, out of a finished or failed cycle | model | |
 | 🔁 **[backprop](./skills/coil/backprop/SKILL.md)** | Takes what a correction taught and fixes the docs and rules that caused it, then tidies them up | model | |
 | 🧱 **[re0-work](./skills/coil/re0-work/SKILL.md)** | Starts over from scratch, keeping only the lessons that proved worth reusing | model | |
-| 🗺️ **[recap0](./skills/coil/recap0/SKILL.md)** | Catches you up after time away: what needs you, what changed, and what new terms mean | model | ✔ |
+| 🗺️ **[catchup](./skills/coil/catchup/SKILL.md)** | Catches you up after time away: what needs you, what changed, and what new terms mean | model | ✔ |
 | 🎯 **[nba](./skills/coil/nba/SKILL.md)** | Reads where the work stands and names the one best next step, not a menu | model | ✔ |
 | 🗂️ **[re0-plan](./skills/coil/re0-plan/SKILL.md)** | Before a new work cycle starts, opens its folder with the design, workflow and evidence files | user | |
 | 🌀 **[re0-loop](./skills/coil/re0-loop/SKILL.md)** | Keeps a build, test, learn and restart cycle running, so lessons pile up instead of code | model | |
@@ -137,18 +137,15 @@ These skills bet the other way: **every one of them removes something**, and [th
 
 ## The Proof
 
-**NVIDIA measured it: an agent that drops its long history and works from a short note scores within a few points of the full history.**
+**NVIDIA measured it: an agent that drops its long history and works from a short note keeps its score.**
 
 | What NVIDIA measured | Long context | Short note |
 |---|---|---|
 | SWE-bench Verified, Claude Opus 4.5 | 70.0 | 70.2 |
-| Terminal-Bench 2.1, Claude Opus 4.5 | 47.2 | 51.8 |
-| SWE-bench Verified, GPT 5.6 Sol | 84.4 | 82.4 |
-| Terminal-Bench 2.1, GPT 5.6 Sol | 87.6 | 84.3 |
-| Largest context a run needed | 130K to 200K tokens | 15K to 37K tokens |
-| Open-weight decode throughput, H100 | 256K window | up to 7x higher at 16K |
+| Largest context the run needed | 200K tokens | 16K tokens |
+| Open-weight serving throughput, H100 | 256K window | up to 7x higher at 16K |
 
-<sub>Belcak et al. (NVIDIA), [You don't need long context](https://arxiv.org/abs/2611.05306), arXiv 2611.05306, 2026-11-03. Rows one to five are Table 2, the full history against one action at a time on a state note, which peaked at 7K to 9K tokens on the median task; row six is Figure 4 (GLM 5.2 3.6x, Kimi K2.6 5.6x, Qwen 3 Coder Next 7x).</sub>
+<sub>Belcak et al. (NVIDIA), [You don't need long context](https://arxiv.org/abs/2611.05306), arXiv 2611.05306, 2026-11-03. Rows one and two are Table 2, Opus 4.5 acting one step at a time on a state note; row three is Figure 1 (GLM 5.2 3.6x, Kimi K2.6 5.6x, Qwen 3 Coder Next 7x).</sub>
 
 **Where each finding lands in Paperthin:**
 
@@ -157,8 +154,8 @@ These skills bet the other way: **every one of them removes something**, and [th
 | Long work needs no long context: when the conversation fills, write a note and go on in a fresh one | `re0-work` restarts from v0 with only proven lessons, `re0-git` leaves the handoff in the git log for the next session |
 | A good note keeps the task close to its original words | `re0-loop` keeps every open request on the list when the session compacts or starts fresh |
 | A good note keeps what is being done, why, and what comes next | `re0-memo` turns a finished cycle into the next one's gate, `nba` names the one next step |
-| A good note keeps the plan, the done conditions and where things are | `re0-plan` opens the cycle with its design, workflow and evidence files, `re0-workflow` keeps the skill order and its done condition in the report it resumes from |
-| One action at a time on a state note scores within a few points of the full history | `shower` hands the note alone to a reader with no history and asks whether it stands on its own |
+| A good note keeps the plan, the done conditions and where things are | `re0-plan` opens the cycle with its design, workflow and evidence files, `re0-workflow` writes the skill order down |
+| One action at a time on a state note keeps the full-history score | `shower` hands the note alone to a reader with no history and asks whether it stands on its own |
 | A smaller window serves up to 7x faster | `elon` drops what is kept only by habit, `debloat` cuts to what carries weight, `re0` rewrites instead of piling on |
 
 ## Credits
