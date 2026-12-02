@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::iter;
 use std::net::TcpListener;
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -238,9 +239,21 @@ async fn a_stop_after_a_stored_tool_result_keeps_the_call_and_its_result() {
 
 #[tokio::test]
 async fn a_stop_ends_running_tools_and_keeps_only_a_call_with_an_effect() {
-    let database = support::database("talk_stop_tools");
+    cut_off_calls("talk_stop_tools", false).await;
+}
+
+#[tokio::test]
+async fn a_kill_during_running_tools_keeps_only_a_call_with_an_effect() {
+    cut_off_calls("talk_kill_tools", true).await;
+}
+
+/// A turn ends while a call with an effect and a call that only reads run, by a stop or by a kill of the core and the
+/// next start: the call with an effect gets the outcome_unknown row, the next request carries it, and the probe that
+/// the model sends again is answered from the store; neither probe runs twice.
+async fn cut_off_calls(name: &str, kill: bool) {
+    let database = support::database(name);
     alpha(&database);
-    let (effect, reads) = (log("talk_stop_tools_effect"), log("talk_stop_tools_read"));
+    let (effect, reads) = (log(&format!("{name}_effect")), log(&format!("{name}_read")));
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![
             probe("call_effect", &effect, true, true),
@@ -253,21 +266,30 @@ async fn a_stop_ends_running_tools_and_keeps_only_a_call_with_an_effect() {
     let mut first = send(&core, "alpha", "First.").await;
     let pids = [pid(&effect).await, pid(&reads).await];
 
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-
-    let mut body = String::new();
-    read(&mut first, &mut body, None).await;
-    assert_eq!(
-        events(&frames(&body)),
-        [
-            "talk.started",
-            "run.started",
-            "tool.started",
-            "tool.started",
-            "run.cancelled",
-            "done"
-        ]
-    );
+    let core = if kill {
+        // Drop kills the core with SIGKILL, which leaves the probes' processes behind.
+        drop(core);
+        for pid in &pids {
+            Command::new("kill").arg(pid).status().unwrap();
+        }
+        probing(&database, &magpie)
+    } else {
+        assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+        let mut body = String::new();
+        read(&mut first, &mut body, None).await;
+        assert_eq!(
+            events(&frames(&body)),
+            [
+                "talk.started",
+                "run.started",
+                "tool.started",
+                "tool.started",
+                "run.cancelled",
+                "done"
+            ]
+        );
+        core
+    };
     for pid in &pids {
         gone(pid).await;
     }

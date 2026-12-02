@@ -17,8 +17,8 @@ use crate::tools::{Progress, Tools};
 use crate::turn::{Reply, Services, Turn, insert_reply, send, stored, uid};
 
 const STAGE: &str =
-    "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state)
-    VALUES ($1, $2, $3, $4, 'staged') ON CONFLICT DO NOTHING";
+    "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
+    VALUES ($1, $2, $3, $4, 'staged', $5) ON CONFLICT DO NOTHING";
 
 /// A call staged before: its state, and the result of its first tool row.
 const STAGED: &str = "SELECT state, (SELECT content FROM memory.messages
@@ -29,6 +29,11 @@ const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, 
                                  role, scope, content, content_sha256, ts, tool_call_id, tool_name, native)
     VALUES ($1, 'agent', $2, $3, $3, $4, 'tool', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
             $6, $7, $8)";
+
+/// A staged call says whether it may have an effect once it is let run, after any question, so the recovery of a core
+/// that died while it ran writes the outcome_unknown row the stop writes (memory.recover_turns, migration 0064).
+const WRITES: &str =
+    "UPDATE memory.tool_calls SET writes = true WHERE conversation_id = $1 AND call_id = ANY($2)";
 
 const DONE: &str =
     "UPDATE memory.tool_calls SET state = 'done' WHERE conversation_id = $1 AND call_id = $2";
@@ -139,7 +144,13 @@ impl Round {
                     let staged = transaction
                         .execute(
                             STAGE,
-                            &[&turn.conversation, &call.id, &turn.agent.as_str(), &turn.id],
+                            &[
+                                &turn.conversation,
+                                &call.id,
+                                &turn.agent.as_str(),
+                                &turn.id,
+                                &call.name,
+                            ],
                         )
                         .await?;
                     if staged == 1 {
@@ -191,6 +202,19 @@ impl Round {
             .filter(|(call, arguments, _)| self.tools.writes(&call.name, arguments))
             .map(|(call, ..)| (call.clone(), OUTCOME_UNKNOWN))
             .collect();
+        let writing: Vec<&str> = open.iter().map(|(call, _)| call.id.as_str()).collect();
+        if !writing.is_empty() {
+            services
+                .store
+                .scoped(&turn.agent, async |transaction| {
+                    transaction
+                        .execute(WRITES, &[&turn.conversation, &writing])
+                        .await?;
+                    Ok(())
+                })
+                .await
+                .map_err(stored)?;
+        }
         let results = self
             .tools
             .run(&named, steered, |index, progress| {
