@@ -12,7 +12,7 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 
-use super::{PROTOCOL, is_response, outcome};
+use super::{PROTOCOL, is_response, outcome, reply_to};
 
 const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
@@ -87,7 +87,7 @@ impl Http {
             .and_then(|value| value.to_str().ok())
             .is_some_and(|kind| kind.starts_with("text/event-stream"));
         let message = if streamed {
-            first_event(response, id).await?
+            self.first_event(response, id).await?
         } else {
             find(response.json().await.map_err(show)?, id)
                 .ok_or("the answer holds no response to the request")?
@@ -98,6 +98,24 @@ impl Http {
             *self.version.lock().unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
         }
         Ok(result)
+    }
+
+    /// The first event of the stream that is the response to request `id`. A request the server sends before it, such
+    /// as a ping the server waits on, is answered with a POST of its own; notifications are skipped.
+    async fn first_event(&self, response: Response, id: u64) -> Result<Value, String> {
+        let mut events = response.bytes_stream().eventsource();
+        while let Some(event) = events.next().await {
+            let event = event.map_err(|error| format!("the event stream broke: {error}"))?;
+            let Ok(message) = serde_json::from_str::<Value>(&event.data) else {
+                continue;
+            };
+            if let Some(reply) = reply_to(&message) {
+                self.post(&reply).await?;
+            } else if let Some(message) = find(message, id) {
+                return Ok(message);
+            }
+        }
+        Err("the event stream ended without a response".to_owned())
     }
 
     pub async fn notify(&self, method: &str) -> Result<(), String> {
@@ -114,20 +132,4 @@ fn find(body: Value, id: u64) -> Option<Value> {
         Value::Array(messages) => messages.into_iter().find(answers),
         message => answers(&message).then_some(message),
     }
-}
-
-/// The first event of the stream that is the response to request `id`; the server's own notifications before it are
-/// skipped.
-async fn first_event(response: Response, id: u64) -> Result<Value, String> {
-    let mut events = response.bytes_stream().eventsource();
-    while let Some(event) = events.next().await {
-        let event = event.map_err(|error| format!("the event stream broke: {error}"))?;
-        let message = serde_json::from_str(&event.data)
-            .ok()
-            .and_then(|message| find(message, id));
-        if let Some(message) = message {
-            return Ok(message);
-        }
-    }
-    Err("the event stream ended without a response".to_owned())
 }
