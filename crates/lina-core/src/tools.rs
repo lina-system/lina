@@ -18,7 +18,7 @@ mod search;
 mod search_files;
 mod skill_view;
 mod skills_list;
-mod terminal;
+pub(crate) mod terminal;
 mod v4a;
 mod write_file;
 mod write_policy;
@@ -250,6 +250,12 @@ impl Tools {
             self.limit.as_secs()
         ));
         result
+    }
+
+    /// The paths a call touches; none for a call the table refuses.
+    pub fn paths(&self, name: &str, arguments: &Value) -> Vec<PathBuf> {
+        self.check(name, arguments)
+            .map_or_else(|_| Vec::new(), |entry| (entry.sharing)(arguments).paths)
     }
 
     /// Whether a call may have had an effect once it started; a call the table refuses never runs.
