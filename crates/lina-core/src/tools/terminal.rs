@@ -151,27 +151,16 @@ fn entry(
             }
         }),
         body: Box::new(move |args, _, sofar, call| {
-            let (shells, store, agent, start, scratch) = (
-                shells.clone(),
-                store.clone(),
-                agent.clone(),
-                start.clone(),
-                scratch.clone(),
-            );
-            Box::pin(async move {
-                run(
-                    args,
-                    shells,
-                    store,
-                    agent,
-                    conversation,
-                    call,
-                    start,
-                    scratch,
-                    sofar,
-                )
-                .await
-            })
+            let shells = shells.clone();
+            let call = Call {
+                store: store.clone(),
+                agent: agent.clone(),
+                conversation,
+                id: call,
+            };
+            let start = start.clone();
+            let scratch = scratch.clone();
+            Box::pin(async move { run(args, shells, call, start, scratch, sofar).await })
         }),
     }
 }
@@ -200,13 +189,17 @@ fn preview(command: &str) -> String {
 const RECORD: &str = "UPDATE memory.tool_calls SET process_group = $3, group_started = $4
     WHERE conversation_id = $1 AND call_id = $2 AND state = 'staged'";
 
-async fn run(
-    args: Value,
-    shells: Shells,
+struct Call {
     store: Store,
     agent: AgentId,
     conversation: Uuid,
-    call: String,
+    id: String,
+}
+
+async fn run(
+    args: Value,
+    shells: Shells,
+    call: Call,
     start: PathBuf,
     scratch: PathBuf,
     sofar: Sofar,
@@ -221,7 +214,7 @@ async fn run(
     }
     let mut shell = shells
         .map()
-        .get(&conversation)
+        .get(&call.conversation)
         .cloned()
         .unwrap_or_else(|| Shell {
             cwd: start.clone(),
@@ -266,19 +259,35 @@ async fn run(
         Ok(child) => child,
         Err(error) => return json!({"error": format!("terminal could not start bash: {error}")}),
     };
-    if let Err(error) = record(&store, &agent, conversation, &call, &child).await {
-        let _ = tokio::task::spawn_blocking(move || group::end(child)).await;
+    // A stop during this await drops the future before the group is recorded. The call then leaves the staged
+    // state, so a later start would not end it.
+    let mut running = held(child);
+    if let Err(error) = record(
+        &call,
+        running.shell.as_ref().expect("the shell was just spawned"),
+    )
+    .await
+    {
+        let child = running.shell.take().expect("the shell was just spawned");
+        let group = running.group.take();
+        let _ = tokio::task::spawn_blocking(move || {
+            group::end(child);
+            if let Some(group) = group {
+                lock(&GROUPS).remove(&group);
+            }
+        })
+        .await;
         return json!({"error": format!("terminal could not record its process group: {error}")});
     }
     let collector = Arc::new(Mutex::new(Collector::default()));
     let kept = collector.clone();
     *lock(&sofar) = Some(Box::new(move || json!({"output": lock(&kept).text()})));
-    let (status, state) = match follow(child, &collector).await {
+    let (status, state) = match follow(&mut running, &collector).await {
         Ok(ended) => ended,
         Err(error) => return json!({"error": format!("terminal lost the shell: {error}")}),
     };
     if let Some(next) = state.as_deref().and_then(parsed) {
-        shells.map().insert(conversation, next);
+        shells.map().insert(call.conversation, next);
     }
     let code = status
         .code()
@@ -300,20 +309,15 @@ fn running_leader(child: &Child) -> Option<(i32, String)> {
     Some((group, group::started(group)?))
 }
 
-async fn record(
-    store: &Store,
-    agent: &AgentId,
-    conversation: Uuid,
-    call: &str,
-    child: &Child,
-) -> Result<(), String> {
+async fn record(call: &Call, child: &Child) -> Result<(), String> {
     let Some((group, started)) = running_leader(child) else {
         return Ok(());
     };
-    let updated = store
-        .scoped(agent, async |transaction| {
+    let updated = call
+        .store
+        .scoped(&call.agent, async |transaction| {
             Ok(transaction
-                .execute(RECORD, &[&conversation, &call, &group, &started])
+                .execute(RECORD, &[&call.conversation, &call.id, &group, &started])
                 .await?)
         })
         .await
@@ -358,15 +362,7 @@ impl Drop for Running {
     }
 }
 
-/// Reads the shell's output into `collector` and its state until it exited and both pipes ended, or DRAIN after it
-/// exited: how it ended, and its state when that fit STATE_CAP. One future, with no task of its own, so dropping it
-/// leaves nothing reading.
-async fn follow(
-    mut child: Child,
-    collector: &Mutex<Collector>,
-) -> io::Result<(ExitStatus, Option<Vec<u8>>)> {
-    let mut stdout = child.stdout.take().expect("stdout is piped");
-    let mut stderr = child.stderr.take().expect("stderr is piped");
+fn held(child: Child) -> Running {
     let group = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
@@ -374,10 +370,33 @@ async fn follow(
     if let Some(group) = group {
         lock(&GROUPS).insert(group);
     }
-    let mut running = Running {
+    Running {
         shell: Some(child),
         group,
-    };
+    }
+}
+
+/// Reads the shell's output into `collector` and its state until it exited and both pipes ended, or DRAIN after it
+/// exited: how it ended, and its state when that fit STATE_CAP. One future, with no task of its own, so dropping it
+/// leaves nothing reading.
+async fn follow(
+    running: &mut Running,
+    collector: &Mutex<Collector>,
+) -> io::Result<(ExitStatus, Option<Vec<u8>>)> {
+    let mut stdout = running
+        .shell
+        .as_mut()
+        .expect("the shell was just spawned")
+        .stdout
+        .take()
+        .expect("stdout is piped");
+    let mut stderr = running
+        .shell
+        .as_mut()
+        .expect("the shell was just spawned")
+        .stderr
+        .take()
+        .expect("stderr is piped");
     let (mut out, mut err) = ([0; 8192], [0; 8192]);
     let (mut out_open, mut err_open) = (true, true);
     let mut state = Some(Vec::new());
@@ -385,7 +404,7 @@ async fn follow(
     let mut deadline = None;
     while status.is_none() || out_open || err_open {
         tokio::select! {
-            exited = wait(&mut running), if status.is_none() => {
+            exited = wait(running), if status.is_none() => {
                 status = Some(exited?);
                 running.shell = None;
                 deadline = Some(Instant::now() + DRAIN);
