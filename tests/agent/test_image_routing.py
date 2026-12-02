@@ -145,21 +145,12 @@ class TestSupportsVisionOverride:
 class TestLookupSupportsVisionOverride:
 
 
-    def test_no_override_falls_back_to_models_dev(self):
-        fake_caps = type("Caps", (), {"supports_vision": True})()
-        with patch("agent.models_dev.get_model_capabilities", return_value=fake_caps):
-            assert _lookup_supports_vision("anthropic", "claude-sonnet-4", {}) is True
+    def test_no_override_is_unknown(self):
+        assert _lookup_supports_vision("custom-gateway", "upstream-model", {}) is None
 
-    def test_models_dev_unknown_capability_stays_fail_open(self):
-        fake_caps = type("Caps", (), {"supports_vision": None})()
-        with patch("agent.models_dev.get_model_capabilities", return_value=fake_caps):
-            assert _lookup_supports_vision("custom-gateway", "upstream-model", {}) is None
-
-
-    def test_cfg_none_falls_back_to_models_dev(self):
+    def test_cfg_none_is_unknown(self):
         # Caller didn't pass cfg at all — old call sites must still work.
-        with patch("agent.models_dev.get_model_capabilities", return_value=None):
-            assert _lookup_supports_vision("openrouter", "x", None) is None
+        assert _lookup_supports_vision("openrouter", "x", None) is None
 
 
 # ─── decide_image_input_mode with auto + override ────────────────────────────
@@ -170,13 +161,11 @@ class TestAutoModeRespectsOverride:
 
     def test_auto_text_for_custom_with_supports_vision_false(self):
         cfg = {"model": {"supports_vision": False}}
-        with patch("agent.models_dev.get_model_capabilities", return_value=None):
-            assert decide_image_input_mode("custom", "some-text-only", cfg) == "text"
+        assert decide_image_input_mode("custom", "some-text-only", cfg) == "text"
 
     def test_auto_text_for_custom_with_no_override(self):
         # Unchanged baseline: unknown custom model → text.
-        with patch("agent.models_dev.get_model_capabilities", return_value=None):
-            assert decide_image_input_mode("custom", "unknown", {}) == "text"
+        assert decide_image_input_mode("custom", "unknown", {}) == "text"
 
 
 

@@ -16,10 +16,9 @@ import pytest
 
 from hermes_cli import anon_auth, auth_device_flow
 from hermes_cli.auth import _auth_file_path, _load_auth_store
-from tests.hermes_cli.test_anon_upgrade import (
-    EMAIL, FREE_PICK, PORTAL, WELCOME, _write_model_config, free_account, portal)
+from tests.hermes_cli.test_anon_upgrade import EMAIL, PORTAL, portal
 
-__all__ = ["free_account", "portal"]
+__all__ = ["portal"]
 
 
 def _drain(**kwargs):
@@ -36,9 +35,8 @@ def _auth_bytes() -> bytes:
     return path.read_bytes() if path.exists() else b""
 
 
-def test_a_completed_sign_in_yields_code_waiting_then_completed(portal, free_account):
+def test_a_completed_sign_in_yields_code_waiting_then_completed(portal):
     _seed_free_tier()
-    _write_model_config({"provider": "nous", "default": anon_auth.GUEST_MODEL, "base_url": WELCOME})
 
     states = _drain()
 
@@ -47,11 +45,9 @@ def test_a_completed_sign_in_yields_code_waiting_then_completed(portal, free_acc
     assert code.link == f"{PORTAL}/device?user_code={portal.user_code}"
     assert code.code == portal.user_code
     assert completed.email == EMAIL
-    assert completed.model == FREE_PICK
-    assert completed.model_changed is True
 
 
-def test_no_surface_calls_the_promotion_endpoints(portal, free_account):
+def test_no_surface_calls_the_promotion_endpoints(portal):
     _seed_free_tier()
 
     _drain()
@@ -59,14 +55,14 @@ def test_no_surface_calls_the_promotion_endpoints(portal, free_account):
     assert not [p for _, p in portal.calls if "promotion" in p]
 
 
-def test_the_email_comes_from_the_access_token_not_the_claim_answer(portal, free_account):
+def test_the_email_comes_from_the_access_token_not_the_claim_answer(portal):
     _seed_free_tier()
     portal.claim_reply = {**portal.claim_reply, "account_email": "someone-else@example.test"}
 
     assert _drain()[-1].email == EMAIL
 
 
-def test_the_handoff_result_rides_the_completed_state(portal, free_account):
+def test_the_handoff_result_rides_the_completed_state(portal):
     _seed_free_tier()
     portal.claim_reply = {**portal.claim_reply, "connectors": {
         "kind": "moved", "moved_toolkits": ["gmail"], "dropped_toolkits": ["slack"]}}
@@ -77,7 +73,7 @@ def test_the_handoff_result_rides_the_completed_state(portal, free_account):
     assert completed.copy.splitlines()[:3] == [f"Signed in as {EMAIL}.", *completed.handoff]
 
 
-def test_no_identity_on_disk_signs_in_without_minting_or_claiming(portal, free_account, monkeypatch):
+def test_no_identity_on_disk_signs_in_without_minting_or_claiming(portal, monkeypatch):
     monkeypatch.setattr(anon_auth, "mint_guest",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("run_sign_in must not mint")))
 
@@ -112,7 +108,7 @@ def test_an_expired_token_answer_yields_timed_out(portal):
     assert portal.token_grants == 0
 
 
-def test_the_portal_override_is_read_inside_the_profile_scope(portal, free_account, monkeypatch):
+def test_the_portal_override_is_read_inside_the_profile_scope(portal, monkeypatch):
     in_scope = []
 
     @contextlib.contextmanager
@@ -169,40 +165,17 @@ def test_a_transport_error_yields_failed_without_leaking_the_detail_into_chat_co
     assert _auth_bytes() == before
 
 
-def test_a_persist_failure_yields_failed_rather_than_raising(portal, free_account, monkeypatch):
+def test_a_persist_failure_yields_failed_rather_than_raising(portal, monkeypatch):
     _seed_free_tier()
-    settles = []
     from hermes_cli import auth_nous
     monkeypatch.setattr(
         auth_nous, "persist_nous_credentials", lambda *a, **kw: (_ for _ in ()).throw(OSError("read-only home")))
-    monkeypatch.setattr(anon_auth, "settle_after_upgrade", lambda state: settles.append(state) or {})
 
     states = _drain()
 
     assert states[-1].kind == "failed"
     assert states[-1].terminal is True
     assert "read-only home" in states[-1].copy_terminal
-    assert settles == []
-
-
-def test_a_settle_failure_yields_failed_rather_than_raising(portal, free_account, monkeypatch):
-    _seed_free_tier()
-    persists = []
-    from hermes_cli import auth_nous
-    real_persist = auth_nous.persist_nous_credentials
-    monkeypatch.setattr(
-        auth_nous, "persist_nous_credentials",
-        lambda state, **kw: (persists.append(state), real_persist(state, **kw))[1])
-
-    def _boom(state):
-        raise RuntimeError("config is read-only")
-    monkeypatch.setattr(anon_auth, "settle_after_upgrade", _boom)
-
-    states = _drain()
-
-    assert states[-1].kind == "failed"
-    assert "config is read-only" in states[-1].copy_terminal
-    assert len(persists) == 1
 
 
 def test_already_signed_in_short_circuits_before_any_network_unless_replacing(portal):
@@ -261,7 +234,7 @@ def test_cancelling_during_the_token_poll_stops_it_within_a_second(portal):
     assert _auth_bytes() == before
 
 
-def test_a_cancel_that_lands_with_the_token_grant_still_saves_nothing(portal, free_account):
+def test_a_cancel_that_lands_with_the_token_grant_still_saves_nothing(portal):
     _seed_free_tier()
     before = _auth_bytes()
     stop = threading.Event()
@@ -275,11 +248,9 @@ def test_a_cancel_that_lands_with_the_token_grant_still_saves_nothing(portal, fr
     assert portal.claims == []
 
 
-def test_a_persist_guard_that_refuses_persists_nothing_and_never_settles(portal, free_account, monkeypatch):
+def test_a_persist_guard_that_refuses_persists_nothing(portal, monkeypatch):
     _seed_free_tier()
     before = _auth_bytes()
-    settles = []
-    monkeypatch.setattr(anon_auth, "settle_after_upgrade", lambda state: settles.append(state) or {})
 
     @contextlib.contextmanager
     def _refuse():
@@ -288,11 +259,10 @@ def test_a_persist_guard_that_refuses_persists_nothing_and_never_settles(portal,
     states = _drain(persist_guard=_refuse)
 
     assert states[-1].kind == "cancelled"
-    assert settles == []
     assert _auth_bytes() == before
 
 
-def test_persistence_happens_only_after_the_token_grant(portal, free_account):
+def test_persistence_happens_only_after_the_token_grant(portal):
     _seed_free_tier()
     before = _auth_bytes()
     seen = {state.kind: _auth_bytes() for state in anon_auth.run_sign_in()}
@@ -302,7 +272,7 @@ def test_persistence_happens_only_after_the_token_grant(portal, free_account):
     assert seen["completed"] != before
 
 
-def test_a_token_without_a_scope_keeps_the_requested_scope(portal, free_account, monkeypatch):
+def test_a_token_without_a_scope_keeps_the_requested_scope(portal, monkeypatch):
     from hermes_cli import auth_nous
     from hermes_cli.auth import PROVIDER_REGISTRY
     real_poll = auth_device_flow._poll_for_token
@@ -317,7 +287,7 @@ def test_a_token_without_a_scope_keeps_the_requested_scope(portal, free_account,
     assert saved[0]["scope"] == PROVIDER_REGISTRY["nous"].scope
 
 
-def test_the_ca_bundle_is_honoured_for_the_whole_sign_in(portal, free_account, monkeypatch):
+def test_the_ca_bundle_is_honoured_for_the_whole_sign_in(portal, monkeypatch):
     import certifi
     monkeypatch.setenv("HERMES_CA_BUNDLE", certifi.where())
     seen = []
@@ -333,7 +303,7 @@ def test_the_ca_bundle_is_honoured_for_the_whole_sign_in(portal, free_account, m
 
 
 def test_the_scope_is_entered_for_the_precondition_and_the_persist_but_never_around_a_wait(
-        portal, free_account, monkeypatch):
+        portal, monkeypatch):
     _seed_free_tier()
     events = []
 

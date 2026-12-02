@@ -1,22 +1,17 @@
-"""Centralized Nous Portal request tags.
+"""Ambient conversation and affinity context for provider requests.
 
-Every Hermes request to the Nous Portal (main loop, auxiliary client, fallback
-paths) must carry the same product-attribution tags, sent in OpenAI-compatible
-``extra_body['tags']``: ``["product=hermes-agent", "client=hermes-client-v<base_version>"]``.
-The value comes from the canonical runtime identity's base version so build
-provenance never leaks into this compatibility tag.
+The agent loop publishes the conversation id and the declared affinity scope at turn entry; code
+with no session handle (auxiliary calls, provider plugins) reads them here.
 """
 
 from __future__ import annotations
 
 from contextvars import ContextVar
-from typing import List, Optional
+from typing import Optional
 
-# Ambient conversation id (ATTRIBUTION value, sent as ``conversation=<id>``).
-# The agent loop publishes it at turn entry; auxiliary call sites funnelling
-# through ``auxiliary_client.call_llm`` (no session handle) pick it up via
-# ``nous_portal_tags()``. A ContextVar so concurrent agents in one process never
-# see each other's id; ``propagate_context_to_thread`` workers inherit it.
+# Ambient conversation id. The agent loop publishes it at turn entry; call sites with no session
+# handle pick it up via ``get_conversation_context()``. A ContextVar so concurrent agents in one
+# process never see each other's id; ``propagate_context_to_thread`` workers inherit it.
 _conversation_id: ContextVar[Optional[str]] = ContextVar("nous_portal_conversation_id", default=None)
 
 # Ambient affinity scope (ROUTING value): OpenRouter's sticky ``session_id``, Nous
@@ -53,7 +48,7 @@ def get_affinity_scope() -> Optional[str]:
 
 
 def set_conversation_context(conversation_id: Optional[str]):
-    """Publish the active conversation id for ambient Portal tagging; returns the token.
+    """Publish the active conversation id; returns the token.
 
     Called by the agent loop at turn entry with the session-lineage ROOT id (so
     the tag survives context-compression rotation). ``None`` clears.
@@ -68,28 +63,3 @@ def reset_conversation_context(token) -> None:
 
 def get_conversation_context() -> Optional[str]:
     return _conversation_id.get()
-
-
-def hermes_client_tag() -> str:
-    """``client=hermes-client-v<MAJOR>.<MINOR>.<PATCH>`` from canonical runtime identity."""
-    from hermes_cli.version_info import get_version_info
-    return f"client=hermes-client-v{get_version_info().base_version}"
-
-
-def conversation_tag(session_id: str) -> str:
-    """``conversation=<session_id>`` — high-cardinality, so only appended when a
-    session id is actually available, never in the always-on base set."""
-    return f"conversation={session_id}"
-
-
-def nous_portal_tags(session_id: str | None = None) -> list[str]:
-    """Fresh list of the canonical Nous Portal tags.
-
-    The ambient conversation context (lineage ROOT id) wins over the explicit
-    ``session_id``, a fallback for callers outside any agent turn.
-    """
-    tags = ["product=hermes-agent", hermes_client_tag()]
-    effective = get_conversation_context() or session_id
-    if effective:
-        tags.append(conversation_tag(effective))
-    return tags

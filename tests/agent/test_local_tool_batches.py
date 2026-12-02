@@ -61,7 +61,7 @@ def test_local_batch_runs_once_per_entry_through_agent_and_persists_pairs(mcp_se
     from run_agent import AIAgent
 
     names, call_log = mcp_server
-    with patch("agent.process_bootstrap.OpenAI"), patch("agent.model_metadata.fetch_model_metadata", return_value={}):
+    with patch("agent.process_bootstrap.OpenAI"):
         agent = AIAgent(
             model="test/model", api_key="test-key", base_url="http://127.0.0.1:1/v1",
             enabled_toolsets=["mcp-batchfixture"], quiet_mode=True,

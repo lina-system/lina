@@ -128,7 +128,7 @@ def test_first_connect_creates_one_identity_then_the_page_reads_signed_in(
     assert wait_until(lambda: "connector_nudge_due_in" in _result("free_tier.status"), timeout=5)
     status = _result("free_tier.status")
     assert status["connector_nudge_due_in"] == free_tier_offer.OFFER_DELAY_S
-    assert "nudge_due_in" not in status and status["has_guest"] and not status["available"]
+    assert status["has_guest"]
 
     assert _result("connectors.list", ACCOUNT)["connectors"][0]["connector"] == "notion"
     _result("connectors.catalog")
@@ -176,7 +176,7 @@ def test_a_failed_offer_write_is_retried_on_the_next_sighting(portal, gateway, m
     gateway.connected = True
     real_record = free_tier_offer.record_task_done
 
-    def fail_once(kind=free_tier_offer.TRIAL):
+    def fail_once(kind=free_tier_offer.CONNECTOR):
         monkeypatch.setattr(free_tier_offer, "record_task_done", real_record)
         raise TimeoutError("offer record locked")
 

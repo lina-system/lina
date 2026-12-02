@@ -3,7 +3,7 @@
 Notepad and PowerShell ``>`` prepend U+FEFF when saving; ``json.loads`` rejects it
 ("Unexpected UTF-8 BOM") and every loader below degrades to defaults, so a user who
 edited mem0.json lost the
-whole config with no error (Qwen CLI creds raised ``qwen_auth_read_failed``). Same
+whole config with no error. Same
 class as the auth-store/.env sweep; these were the missed sibling readers.
 """
 
@@ -34,10 +34,3 @@ def test_plugin_config_json_tolerates_bom(tmp_path, monkeypatch, filename, loade
     loaded = loader(target, monkeypatch)
     assert "bom" in str(loaded.get("workspace") or loaded.get("container_tag"))
 
-
-def test_qwen_cli_tokens_tolerate_bom(tmp_path, monkeypatch):
-    import hermes_cli.auth as auth_mod
-
-    creds = _write_bom_json(tmp_path / "oauth_creds.json", {"access_token": "tok", "expiry_date": 4102444800000})
-    monkeypatch.setattr(auth_mod, "_qwen_cli_auth_path", lambda: creds)
-    assert auth_mod._read_qwen_cli_tokens()["access_token"] == "tok"

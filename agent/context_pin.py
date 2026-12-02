@@ -31,12 +31,11 @@ def context_pin_suffix(context_length, config_context_length) -> str:
 
 def advertised_context_length(model: str, base_url: str = "") -> Optional[int]:
     """Provider-advertised window from LOCAL sources only (persistent cache learned on this
-    endpoint, models.dev disk cache, hardcoded catalog). Never a network probe: users pin
+    endpoint, hardcoded catalog). Never a network probe: users pin
     precisely when the endpoint cannot report its window, so the check must not add startup
     latency or a failing request."""
     from agent.model_metadata import (
-        DEFAULT_CONTEXT_LENGTHS, _load_model_metadata_disk_cache, _longest_key_match,
-        _strip_provider_prefix, get_cached_context_length,
+        DEFAULT_CONTEXT_LENGTHS, _longest_key_match, _strip_provider_prefix, get_cached_context_length,
     )
     model = _strip_provider_prefix(str(model or ""))
     if not model:
@@ -45,10 +44,6 @@ def advertised_context_length(model: str, base_url: str = "") -> Optional[int]:
         cached = get_cached_context_length(model, base_url)
         if cached:
             return int(cached)
-    entry = _load_model_metadata_disk_cache().get(model) or {}
-    ctx = entry.get("context_length") if isinstance(entry, dict) else None
-    if isinstance(ctx, int) and ctx > 0:
-        return ctx
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
     return hit[1] if hit else None
 

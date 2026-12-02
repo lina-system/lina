@@ -123,10 +123,6 @@ def _log(tmp_path: Path) -> list[dict]:
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [
-        (["add", "fake-auth"],
-         {"action": "add", "provider": "fake-auth", "label": None, "target": None, "api_key": None}),
-        (["status", "fake-auth"],
-         {"action": "status", "provider": "fake-auth", "label": None, "target": None, "api_key": None}),
         (["logout", "fake-auth"],
          {"action": "logout", "provider": "fake-auth", "label": None, "target": None, "api_key": None}),
         (["refresh", "fake-auth"],
@@ -149,15 +145,3 @@ def test_oauth_plugin_owns_every_auth_action(tmp_path, install_provider, capsys,
     assert _log(tmp_path) == [expected]
     assert capsys.readouterr().out == ""
     assert not (tmp_path / "hermes" / "auth.json").exists()
-
-
-def test_oauth_plugin_without_handler_fails_loud(install_provider):
-    """No handler on an oauth-shaped profile = a clear error naming the missing hook (never a silent
-    api-key prompt or "Unknown provider")."""
-    install_provider("handlerless", with_handler=False)
-
-    from hermes_cli.auth_commands import auth_command
-
-    with pytest.raises(SystemExit) as excinfo:
-        auth_command(_parse_auth_args(["add", "handlerless"]))
-    assert "ships no auth_handler" in str(excinfo.value) and "oauth_external" in str(excinfo.value)

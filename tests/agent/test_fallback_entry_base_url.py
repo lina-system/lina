@@ -38,26 +38,3 @@ def _client_base_url(client) -> str:
         except AttributeError:
             continue
     return ""
-
-
-def test_openrouter_fallback_entry_base_url_is_the_resolved_endpoint():
-    """A fallback entry pointing openrouter at a relay must not resolve to openrouter.ai."""
-    from agent.auxiliary_client import resolve_provider_client
-
-    client, _model = resolve_provider_client(
-        "openrouter", model="some/model",
-        explicit_base_url=_RELAY_OPENROUTER, explicit_api_key="sk-test-not-a-real-key")
-
-    assert client is not None
-    assert _client_base_url(client).rstrip("/") == _RELAY_OPENROUTER
-
-
-def test_openrouter_without_an_entry_base_url_keeps_the_configured_default():
-    """No override: resolution is unchanged (no relay invented)."""
-    from agent.auxiliary_client import OPENROUTER_BASE_URL, resolve_provider_client
-
-    client, _model = resolve_provider_client(
-        "openrouter", model="some/model", explicit_api_key="sk-test-not-a-real-key")
-
-    assert client is not None
-    assert _client_base_url(client).rstrip("/") == OPENROUTER_BASE_URL.rstrip("/")

@@ -1,7 +1,7 @@
-//! A work machine: invited with a join code, joined when its runner trades the code for a token, then removed. The
-//! store holds only the sha256 of the code and of the token. The owner may ask it for a restart of one of its services
-//! or a sign-in of one of its runners: the core cannot reach a machine, so the ask is a row its own runner carries out
-//! and ends.
+//! A work machine: invited with a join code, joined when its runner trades the code for a token, seen at each poll,
+//! then removed. The store holds only the sha256 of the code and of the token. The owner may ask it for a restart of
+//! one of its services or a sign-in of one of its runners: the core cannot reach a machine, so the ask is a row its
+//! own runner carries out and ends.
 
 use std::time::Duration;
 
@@ -36,9 +36,15 @@ const INVITE: &str =
 
 /// A used code was cleared, so it matches no row.
 const JOIN: &str = "UPDATE work.machines
-    SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
+    SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8')), room = $3
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now()
     RETURNING machine_id";
+
+/// The devices view reads the tools as the keys of an object.
+const SEEN: &str = "UPDATE work.machines
+    SET seen_at = now(),
+        tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
+    WHERE machine_id = $1";
 
 const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
@@ -106,19 +112,34 @@ pub async fn machine_invite(
     Ok(machine)
 }
 
-/// Trades a join code for `token`; a code that is unknown, used or past its time joins nothing.
+/// Trades a join code for `token` on a machine with `room` slots; a code that is unknown, used or past its time joins
+/// nothing.
 pub async fn machine_join(
     transaction: &Transaction<'_>,
     code: &str,
     token: &str,
+    room: u32,
 ) -> Result<Option<MachineId>, StoreError> {
     lock(transaction).await?;
-    let Some(row) = transaction.query_opt(JOIN, &[&code, &token]).await? else {
+    // The column is a signed int; no machine has that many slots.
+    let room = i32::try_from(room).unwrap_or(i32::MAX);
+    let Some(row) = transaction.query_opt(JOIN, &[&code, &token, &room]).await? else {
         return Ok(None);
     };
     let machine = MachineId(row.get(0));
     event(transaction, Kind::Machine, machine.0).await?;
     Ok(Some(machine))
+}
+
+/// Records that the machine polled now with `tools`. A poll moves no state, so it appends no event.
+pub async fn machine_seen(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+) -> Result<(), StoreError> {
+    lock(transaction).await?;
+    transaction.execute(SEEN, &[&machine.0, &tools]).await?;
+    Ok(())
 }
 
 /// Removes a machine; its code and token stop working.

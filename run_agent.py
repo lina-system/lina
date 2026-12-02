@@ -137,10 +137,6 @@ from utils import base_url_host_matches, base_url_hostname, env_float, model_for
 _MAX_TOOL_WORKERS = 8
 
 
-# Spawn the OpenRouter pre-warm thread once per process, not per AIAgent (gateway thread leak).
-_openrouter_prewarm_done = threading.Event()
-
-
 def _quietly(fn: Callable, *args, **kwargs) -> None:
     """Run one teardown step, swallowing any exception so sibling steps still run."""
     try:

@@ -536,7 +536,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             let keeper = AgentId::new("alpha");
             work::machine_invite(transaction, "box", &keeper, "code", Duration::from_secs(60))
                 .await?;
-            // No core function sets a machine's runners yet, so the test writes the one the sign-in row names.
+            // The machine has not polled, so the test writes the runner the sign-in row names, as its poll would.
             let tools = json!({"claude": {}});
             transaction
                 .execute(

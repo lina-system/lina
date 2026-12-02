@@ -9,13 +9,10 @@ here — keep walking the ladder". The ladder ORDER is behavior (see ``_LADDER``
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import Any, Callable, Optional
 
-from utils import base_url_host_matches
-from hermes_constants import openrouter_variant_base
 
 
 # ── Verdicts ─────────────────────────────────────────────────────────────
@@ -221,7 +218,7 @@ def provider_allows_model_whitespace(provider: Optional[str], base_url: Optional
 
 
 def _whitespace_allowed(req: _Request) -> bool:
-    # The openrouter→custom rewrite lives on ``normalized``; aliases live on the raw value.
+    # Aliases live on the raw value.
     if _is_self_hosted_provider(req.normalized) or _is_self_hosted_provider(req.provider):
         return True
     return provider_allows_model_whitespace(req.provider or req.normalized, req.base_url)
@@ -256,27 +253,6 @@ def drop_unofferable_model_ids(rows: list) -> None:
             row["featured_models"] = offered_model_ids(featured, provider, base_url)
 
 
-def _parse_openrouter_preset(req: _Request) -> Optional[dict[str, Any]]:
-    """OpenRouter presets are account-scoped, so ``@preset/<slug>`` never appears in the public
-    /v1/models listing. A bare preset is accepted unverified; ``<model>@preset/<slug>`` validates
-    the base model; the full id (suffix included) goes to the wire. OpenRouter validates the slug
-    at request time."""
-    marker = "@preset/"
-    if marker not in req.requested:
-        return None
-    if req.requested.count(marker) != 1:
-        preset_slug, preset_base = "", req.requested
-    else:
-        preset_base, preset_slug = req.requested.split(marker, 1)
-    if re.fullmatch(r"[A-Za-z0-9._~-]+", preset_slug) is None:
-        return _reject("OpenRouter preset slugs must be non-empty URL-safe identifiers using only "
-                       "letters, digits, '.', '_', '~', or '-'.")
-    if not preset_base:
-        return _soft_accept(None)
-    req.lookup = preset_base
-    return None
-
-
 def _validate_custom(req: _Request) -> dict[str, Any]:
     from hermes_cli import models as _m
 
@@ -308,77 +284,13 @@ def _validate_custom(req: _Request) -> dict[str, Any]:
     return _verdict(True, True, False, message)
 
 
-def _static_catalog(normalized: str) -> list[str]:
+def _profile_model_ids(normalized: str) -> list[str]:
     from hermes_cli import models as _m
 
     try:
         return _m.provider_model_ids(normalized)
     except Exception:
         return []
-
-
-def _family_head(model_id: str) -> str:
-    """Vendor family token of a model id: ``gpt-5.5`` → ``gpt``, ``claude-opus-5`` → ``claude``."""
-    return re.split(r"[-./:]", model_id.strip().lower(), maxsplit=1)[0]
-
-
-def static_model_provider_conflict(model_name: str, provider: Optional[str], *, limit: int = 5) -> Optional[dict[str, Any]]:
-    """Offline model×provider coherence from the curated catalogs only (no network: this runs on
-    ``session.create``). ``None`` = coherent or undecidable — custom / aggregator / catalog-less
-    providers, names in the provider's own family (a newer ``gpt-*`` the curated list lacks) and
-    names no vendor lists (hidden or preview slugs) stay permissive. A conflict is a name outside
-    the provider's family that another native vendor's catalog lists (#96817)."""
-    from hermes_cli import models as _m
-
-    requested = (model_name or "").strip()
-    normalized = _m.normalize_provider(provider)
-    catalog = list(_m._PROVIDER_MODELS.get(normalized, ()))
-    if not requested or not catalog or normalized == "moa" or normalized in _m._AGGREGATOR_PROVIDERS:
-        return None
-    if _m._model_in_provider_catalog(requested.lower(), _m._provider_keys(normalized)):
-        return None
-    if _family_head(requested) in {_family_head(m) for m in catalog}:
-        return None
-    if next(_m._static_catalog_matches(requested, normalized), None) is None:
-        return None
-    suggestions = get_close_matches(requested, catalog, n=limit, cutoff=0.4) or catalog[:limit]
-    label = _m._PROVIDER_LABELS.get(normalized, normalized)
-    return {
-        "model": requested, "provider": normalized, "suggestions": suggestions,
-        "message": (f"Model `{requested}` is not served by provider `{normalized}` ({label}). "
-                    f"Closest {label} models: " + ", ".join(f"`{s}`" for s in suggestions) + "."),
-    }
-
-
-def _validate_minimax(req: _Request) -> Optional[dict[str, Any]]:
-    """MiniMax has no /models endpoint — static catalog, case-insensitive (ids like MiniMax-M2.7).
-    Returns None when the catalog is empty."""
-    catalog = _static_catalog(req.normalized)
-    if not catalog:
-        return None
-    match = _match_in_catalog(req.lookup, catalog, case_insensitive=True)
-    return match.verdict(req) or _soft_accept(
-        f"Note: `{req.requested}` was not found in the MiniMax catalog."
-        f"{match.suggestion_text}"
-        "\n  MiniMax does not expose a /models endpoint, so Hermes cannot verify the model name."
-        "\n  The model may still work if it exists on the server."
-    )
-
-
-def _nous_portal_recommended_names() -> set[str]:
-    """Lower-cased ids from the Portal's live recommended-models feed (empty on any failure)."""
-    from hermes_cli import models as _m
-
-    try:
-        payload = _m.fetch_nous_recommended_models(_m._resolve_nous_portal_url())
-        return {
-            name.lower()
-            for tier in ("freeRecommendedModels", "paidRecommendedModels")
-            for entry in (payload.get(tier) or [])
-            if (name := _m._extract_model_name(entry))
-        }
-    except Exception:
-        return set()
 
 
 def _profile_catalog(normalized: str, base_url: Optional[str] = None) -> tuple[list[str], bool]:
@@ -404,13 +316,13 @@ def _profile_catalog(normalized: str, base_url: Optional[str] = None) -> tuple[l
     own_endpoint = bool(profile.models_url) and profile.models_url.rstrip("/") != generic
     if not own_endpoint and type(profile).fetch_models is ProviderProfile.fetch_models:
         return [], False
-    catalog = _static_catalog(normalized)
+    catalog = _profile_model_ids(normalized)
     return catalog, own_endpoint and bool(catalog)
 
 
 def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
     """Generic live /v1/models probe. Returns None when the API was unreachable (the caller then
-    tries the curated catalog). A profile that owns its catalog is validated
+    soft-accepts). A profile that owns its catalog is validated
     against that catalog (``provider_model_ids`` — the picker's list) before the generic listing."""
     from hermes_cli import models as _m
 
@@ -428,68 +340,20 @@ def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
     api_models = _m.fetch_api_models(req.api_key, req.base_url)
     if api_models is None:
         return None
-    if req.normalized == "gemini":
-        # Gemini's OpenAI-compat listing prefixes ids with "models/"; curated list and user input
-        # use the bare id, so strip before comparing.
-        api_models = [m[len("models/"):] if isinstance(m, str) and m.startswith("models/") else m for m in api_models]
     match = _match_in_catalog(req.lookup, api_models)
     if match.exact:
         return _accept()
-    # OpenRouter routing variants (":nitro", ":floor", ...) are request-time modifiers, not
-    # catalog entries — validate the BASE but keep the suffixed id.
-    variant_base = openrouter_variant_base(req.lookup) if req.normalized == "openrouter" else None
-    if variant_base is not None and variant_base in set(api_models):
-        return _accept()
-    # Listed but not found: the account may reach models absent from the public listing
-    # (e.g. Z.AI Pro/Max plans use glm-5 on coding endpoints) — warn but allow where plausible.
-    # Curated-catalog soft-accept: providers omit valid models from live listings (stale cache,
-    # partial rollout, gated previews). EXCEPTION: official OpenAI hosts (canonical + data-
-    # residency regional) — their listing is access-scoped and authoritative, so an absent model
-    # is one this key CANNOT serve; a soft-accept would 400 at first use. Custom OpenAI-compatible
-    # proxies keep the fallback.
-    listing_authoritative = False
-    if req.normalized == "openai":
-        from hermes_cli.providers import is_official_openai_host
-
-        listing_authoritative = is_official_openai_host(req.base_url)
-    if not listing_authoritative and _m._model_in_provider_catalog(
-        (variant_base or req.lookup).lower(), _m._provider_keys(req.normalized)
-    ):
-        return _accept_with_note(f"Note: `{req.requested}` was not found in the live /v1/models listing "
-                                 "but exists in the curated catalog — accepted.")
-    # Nous: the Portal's recommended-models feed can list a model before the curated list or the
-    # docs-hosted manifest catches up; `hermes chat` already accepts those at model-list build
-    # time, so mirror that source of truth for per-message /model validation.
-    if req.normalized == "nous" and req.lookup.lower() in _nous_portal_recommended_names():
-        return _accept_with_note(f"Note: `{req.requested}` was not found in the live /v1/models listing "
-                                 "but is a current Nous Portal recommendation — accepted.")
     return _reject(f"Model `{req.requested}` was not found in this provider's model listing.{match.suggestion_text}")
 
 
-def _validate_catalog_fallback(req: _Request) -> dict[str, Any]:
-    """/models unreachable: validate against the curated ``provider_model_ids()`` list so gateway
-    /model switches keep working while a provider's endpoint is down (otherwise switch_model() would
-    fail and the gateway never writes the session override). No catalog → accept with a warning."""
+def _validate_unreachable(req: _Request) -> dict[str, Any]:
+    """/models unreachable: accept with a warning so a switch keeps working while the endpoint is down
+    (otherwise switch_model() would fail and the gateway never writes the session override)."""
     from hermes_cli import models as _m
 
-    label = _m._PROVIDER_LABELS.get(req.normalized, req.normalized)
-    catalog = _static_catalog(req.normalized)
-    if not catalog:
-        return _soft_accept(f"Note: could not reach the {label} API to validate `{req.requested}`. "
-                            "If the service isn't down, this model may not be valid.")
-    match = _match_in_catalog(req.lookup, catalog, case_insensitive=True)
-    if match.exact:
-        return _accept()
-    # Same OpenRouter routing-variant rule as the live-listing path.
-    if req.normalized == "openrouter":
-        variant_base = openrouter_variant_base(req.lookup)
-        if variant_base is not None and variant_base.lower() in {m.lower() for m in catalog}:
-            return _accept()
-    return _soft_accept(
-        f"Note: `{req.requested}` was not found in the {label} curated catalog "
-        f"and the /models endpoint was unreachable.{match.suggestion_text}"
-        f"\n  The model may still work if it exists on the provider."
-    )
+    label = _m.provider_label(req.normalized)
+    return _soft_accept(f"Note: could not reach the {label} API to validate `{req.requested}`. "
+                        "If the service isn't down, this model may not be valid.")
 
 
 # ── Orchestrator ─────────────────────────────────────────────────────────
@@ -504,17 +368,14 @@ def _for(*providers: str) -> Callable[[_Request], bool]:
 
 # (gate, branch): the branch runs when the gate passes; the first non-None verdict wins. ORDER IS
 # BEHAVIOR: moa → whitespace (skipped only for self-hosted providers and a user-configured
-# base_url) → OpenRouter preset parse → custom → MiniMax → live listing →
-# curated-catalog fallback (always decides).
+# base_url) → custom → live listing → unreachable soft-accept (always decides).
 _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[dict[str, Any]]]], ...] = (
     (_for("moa"), _validate_moa),
     (lambda req: True, _reject_whitespace),
-    (_for("openrouter"), _parse_openrouter_preset),
     (_is_custom, _validate_custom),
-    (_for("minimax", "minimax-cn"), _validate_minimax),
     (lambda req: True, _validate_live_listing),
     # API unreachable — accept and persist, but warn so typos don't silently break things.
-    (lambda req: True, _validate_catalog_fallback),
+    (lambda req: True, _validate_unreachable),
 )
 
 
@@ -534,8 +395,6 @@ def validate_requested_model(
 
     requested = (model_name or "").strip()
     normalized = _m.normalize_provider(provider)
-    if normalized == "openrouter" and base_url and not base_url_host_matches(base_url, "openrouter.ai"):
-        normalized = "custom"
     from providers import get_provider_profile
     profile = get_provider_profile(normalized) if normalized else None
     lookup = (profile.normalize_model_id(requested, api_key=api_key or "") if profile is not None else None) or requested
@@ -548,4 +407,4 @@ def validate_requested_model(
             verdict = branch(req)
             if verdict is not None:
                 return verdict
-    raise AssertionError("unreachable: _validate_catalog_fallback always decides")
+    raise AssertionError("unreachable: _validate_unreachable always decides")

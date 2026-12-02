@@ -38,7 +38,7 @@ _DONE_BANNER = (
     "└─────────────────────────────────────────────────────────┘")
 # (command, description) rows; the description carries its own alignment padding.
 _EDIT_WIZARD_ROWS = (
-    ("hermes setup", "          Re-run the full wizard"), ("hermes setup model", "    Change model/provider"),
+    ("hermes setup", "          Re-run the full wizard"), ("hermes setup model", "    Change model"),
     ("hermes setup terminal", " Change terminal backend"), ("hermes setup gateway", "  Configure messaging"),
     ("hermes setup tools", "    Configure tool providers"))
 _EDIT_CONFIG_ROWS = (
@@ -204,9 +204,8 @@ def _print_setup_summary(config: dict, hermes_home):
     except Exception:
         print()
         _setup.print_warning("No inference provider is configured — Hermes cannot chat yet.")
-        _setup._info("  Finish this one step with either of:",
-              "    hermes model            (pick any provider/model)",
-              "    hermes setup --portal   (Nous Portal OAuth, no API key)")
+        _setup._info("  Finish this one step with:",
+              "    hermes model            (point LINA at magpie and pick a model)")
 
     print()
     _setup.print_header("Tool Availability Summary")

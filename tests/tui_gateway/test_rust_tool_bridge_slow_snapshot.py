@@ -85,7 +85,6 @@ def test_turn_settles_while_write_snapshot_is_pending(
     monkeypatch.setattr(dashboard, "MODULE", __name__)
     with loopback_model((Reply(calls=(call,)),)) as model:
         _config(home, workspace, model.url, "rust")
-        (home / "models_dev_cache.json").write_text('{"parity":{"models":{}}}', encoding="utf-8")
         with guarded_arm(guard, home, {}) as env, dashboard.dashboard_ws(home, binary, store, env) as ws:
             try:
                 ws.rpc("session.create", cwd=str(workspace), messages=[])

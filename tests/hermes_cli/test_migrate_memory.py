@@ -169,12 +169,10 @@ def test_real_cli_snapshot_rerun_after_live_ingest(tmp_path, _memory_store, memo
 def test_existing_configuration_migration_subcommands_still_dispatch():
     import argparse
 
-    from hermes_cli.migrate import cmd_migrate_xai
     from hermes_cli.subcommands.migrate import _cmd_migrate_relay, build_migrate_parser
 
     parser = argparse.ArgumentParser()
     build_migrate_parser(parser.add_subparsers())
-    assert parser.parse_args(["migrate", "xai"]).func is cmd_migrate_xai
     assert parser.parse_args(["migrate", "relay"]).func is _cmd_migrate_relay
 
 

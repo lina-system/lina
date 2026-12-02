@@ -62,9 +62,6 @@ def test_model_receipt_changes_next_wire_and_branch_keeps_independent_history(tm
            'model': {'provider': 'custom', 'default': 'original', 'base_url': url},
            'auxiliary': {'title_generation': {'enabled': False}}, 'platform_toolsets': {'cli': []}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
-    (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
-        name: {'id': name, 'name': name, 'limit': {'context': 100000, 'output': 4000}}
-        for name in ('original', 'switched')}}}))
     env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
@@ -173,9 +170,6 @@ def test_desktop_pick_resolves_a_provider_added_after_the_session_and_freezes_on
     other.mkdir(parents=True)
     (other / 'config.yaml').write_text(json.dumps({'providers': {'loop': {
         'name': 'Foreign', 'base_url': foreign_url, 'key_env': 'FOREIGN_KEY', 'models': {'switched': {}}}}}))
-    (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
-        name: {'id': name, 'name': name, 'limit': {'context': 100000, 'output': 4000}}
-        for name in ('original', 'switched')}}}))
     env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=origin_url, PYTHONUNBUFFERED='1',
@@ -633,14 +627,14 @@ async def test_guarded_model_target_commits_only_with_its_confirmation_token(tmp
     from gateway.session_authority import SessionAuthority
     from gateway.session_controls import AuthorityConnection
     from gateway.session_local import create_local_session
-    from hermes_cli import model_cost_guard, model_switch
+    from hermes_cli import model_selection_guards, model_switch
     import hermes_state_runtime as rt
     monkeypatch.setattr(run, '_load_gateway_config', lambda *a: {})
     monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
         success=True, new_model=k['raw_input'], target_provider='custom', base_url='http://127.0.0.1:9/v1'))
-    monkeypatch.setattr(model_cost_guard, 'expensive_model_warning', lambda model, **k: (
-        model_cost_guard.ExpensiveModelWarning(model, 'custom', None, None, 'test', f'{model} IS EXPENSIVE')
-        if model.startswith('pricey') else None))
+    monkeypatch.setattr(model_selection_guards, '_GUARDS', (lambda model, *a: (
+        model_selection_guards.SelectionWarning('test', 'Test', model, 'custom', f'{model} IS EXPENSIVE')
+        if model.startswith('pricey') else None), *model_selection_guards._GUARDS))
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     db = store._db
     runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,

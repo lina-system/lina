@@ -340,8 +340,6 @@ from hermes_cli.subcommands.gateway import build_gateway_parser
 from hermes_cli.subcommands.profile import build_profile_parser
 from hermes_cli.subcommands.model import build_model_parser
 from hermes_cli.subcommands.setup import build_setup_parser
-from hermes_cli.subcommands.login import build_login_parser
-from hermes_cli.subcommands.logout import build_logout_parser
 from hermes_cli.subcommands.auth import build_auth_parser
 from hermes_cli.subcommands.status import build_status_parser
 from hermes_cli.subcommands.pause import build_pause_parser
@@ -369,7 +367,6 @@ from hermes_cli.subcommands.prompt_size import build_prompt_size_parser
 from hermes_cli.subcommands.memory import build_memory_parser
 from hermes_cli.subcommands.tools import build_tools_parser
 from hermes_cli.subcommands.insights import build_insights_parser
-from hermes_cli.subcommands.usage import build_usage_parser
 from hermes_cli.subcommands.skills import build_skills_parser
 from hermes_cli.subcommands.pairing import build_pairing_parser
 from hermes_cli.subcommands.plugins import build_plugins_parser
@@ -736,21 +733,7 @@ import logging
 import threading
 from datetime import datetime
 
-from hermes_cli.model_setup_flows import (
-    _model_flow_openrouter,
-    _model_flow_nous,
-    _model_flow_qwen_oauth,
-    _model_flow_custom,
-    _model_flow_named_custom,
-    _model_flow_kimi,
-    _model_flow_stepfun,
-    _model_flow_api_key_provider,
-    _model_flow_moa,
-    _model_flow_ai_gateway,
-    _model_flow_plugin_provider,
-    _is_profile_plugin_flow_provider,
-    _profile_model_setup_flow,
-)
+from hermes_cli.model_setup_flows import _model_flow_magpie
 logger = logging.getLogger(__name__)
 from hermes_cli.main_agent_cmds import (
     cmd_insights,
@@ -774,19 +757,7 @@ from hermes_cli.main_dashboard import (
 from hermes_cli.main_dashboard import (  # frozen updater surface: update_cmd*.py resolve these via _m()
     _respawn_dashboard_processes,
 )
-from hermes_cli.main_provider_setup import (
-    _GENERIC_API_KEY_PROVIDERS,
-    _aux_config_menu,
-    _build_provider_picker_rows,
-    _clear_stale_openai_base_url,
-    _is_profile_api_key_provider,
-    _model_choice_save_count,
-    _named_custom_provider_map,
-    _offer_reasoning_after_pick,
-    _prompt_main_reasoning_effort,
-    _prompt_provider_choice,
-    _remove_custom_provider,
-)
+from hermes_cli.main_provider_setup import _model_choice_save_count, _offer_reasoning_after_pick
 # Frozen external updater API: old in-memory siblings still import these names
 # after a checkout swap. Keep their inert shims separate from live launch helpers.
 from hermes_cli.old_updater_main import (
@@ -1022,92 +993,6 @@ def _has_any_provider_configured(*, strict_profile_scope: bool = False) -> bool:
             pass
 
     return False
-
-
-def _confirm_startup_expensive_model_override(args) -> None:
-    """Guard startup -m/--provider overrides before the first API call."""
-    explicit_model = (getattr(args, "model", None) or "").strip()
-    explicit_provider = (getattr(args, "provider", None) or "").strip()
-    if not explicit_model and not explicit_provider:
-        return
-
-    try:
-        from hermes_cli.config import load_config
-        from hermes_cli.model_selection_guards import (
-            combined_message,
-            selection_warnings,
-        )
-    except Exception as exc:
-        logger.warning("startup model cost guard unavailable: %s", exc)
-        return
-
-    try:
-        config = load_config()
-    except Exception as exc:
-        logger.warning("startup model cost guard could not load config: %s", exc)
-        config = {}
-    _dict = lambda v: v if isinstance(v, dict) else {}
-    config = _dict(config)
-    model_cfg = _dict(config.get("model"))
-    security_cfg = _dict(config.get("security"))
-
-    model = explicit_model or (model_cfg.get("default") or "").strip()
-    if not model:
-        return
-    provider = (explicit_provider or model_cfg.get("provider") or "").strip()
-    try:
-        # Unified registry: cost guard + id-keyed guards (e.g. the
-        # data-training-tier warning) all fire at startup too.
-        warnings = selection_warnings(
-            model,
-            provider=provider,
-            base_url=(model_cfg.get("base_url") or ""),
-            api_key=(model_cfg.get("api_key") or ""),
-        )
-    except Exception as exc:
-        logger.warning("startup model cost guard failed for %s/%s: %s", provider, model, exc)
-        return
-    if not warnings:
-        return
-
-    # Intentionally independent of --yolo / --accept-hooks: those approve local
-    # command risk, not paid aggregator spend or a surprising provider route.
-    is_interactive = sys.stdin.isatty()
-    if not is_interactive and security_cfg.get("allow_data_training_tiers_noninteractive") is True:
-        acknowledged = [w for w in warnings if w.kind == "data_policy"]
-        if acknowledged:
-            sys.stderr.write(combined_message(acknowledged) + "\n")
-            sys.stderr.write(
-                "Proceeding in non-interactive mode because "
-                "security.allow_data_training_tiers_noninteractive is true.\n"
-            )
-            warnings = [w for w in warnings if w.kind != "data_policy"]
-            if not warnings:
-                return
-
-    message = combined_message(warnings)
-    if not is_interactive:
-        sys.stderr.write(message + "\n")
-        if any(warning.kind == "data_policy" for warning in warnings):
-            sys.stderr.write(
-                "To acknowledge data-training tiers for unattended runs, set "
-                "security.allow_data_training_tiers_noninteractive to true "
-                "in config.yaml.\n"
-            )
-        sys.stderr.write(
-            "Refusing this startup model override in non-interactive mode. "
-            "Run interactively and confirm if you intend to use it.\n"
-        )
-        raise SystemExit(1)
-
-    sys.stderr.write(message + "\n")
-    try:
-        reply = input("Use this model for this invocation? [y/N] ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        reply = ""
-    if reply not in {"y", "yes"}:
-        sys.stderr.write("Model override cancelled.\n")
-        raise SystemExit(1)
 
 
 def _resolve_workspace_key() -> Optional[str]:
@@ -1400,31 +1285,6 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
                 print(f"↪ restored workspace dir: {_saved_cwd}")
 
 
-def _warn_retired_xai_models() -> None:
-    """One-shot xAI retirement warning on stderr; non-blocking, never fails startup."""
-    try:
-        from hermes_cli.xai_retirement import (
-            MIGRATION_GUIDE_URL,
-            RETIREMENT_DATE,
-            find_retired_xai_refs,
-            format_issue,
-        )
-        from hermes_cli.config import load_config as _load_config_for_xai_check
-
-        _retired_xai_refs = find_retired_xai_refs(_load_config_for_xai_check())
-        if _retired_xai_refs:
-            sys.stderr.write(
-                f"\033[33m⚠ xAI retires {len(_retired_xai_refs)} model(s) "
-                f"in your config on {RETIREMENT_DATE}:\033[0m\n"
-            )
-            for _ref in _retired_xai_refs:
-                sys.stderr.write(f"  \033[33m⚠\033[0m {format_issue(_ref)}\n")
-            sys.stderr.write(f"  \033[2mMigration guide: {MIGRATION_GUIDE_URL}\033[0m\n")
-            sys.stderr.write("  \033[2mRun 'hermes doctor' for details.\033[0m\n\n")
-    except Exception:
-        pass
-
-
 def _start_chat_background_prefetch() -> None:
     """Kick off the update-check/banner prefetch and the bundled-skills sync.
 
@@ -1532,8 +1392,6 @@ def cmd_chat(args):
 
     _resolve_chat_session_args(args, use_tui)
 
-    _warn_retired_xai_models()
-
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.
     # The classic prompt only fronts the classic CLI.
     provider_configured = _has_any_provider_configured()
@@ -1567,7 +1425,6 @@ def cmd_chat(args):
     # undecided, so it is asked on the first launch with a provider.
     if provider_configured:
         offer_consent_before_chat(args)
-    _confirm_startup_expensive_model_override(args)
 
     passthrough = {k: getattr(args, k, d) for k, d in _CHAT_PASSTHROUGH}
     if use_tui:
@@ -1631,16 +1488,6 @@ def cmd_gateway(args):
     gateway_command(args)
 
 
-def cmd_proxy(args):
-    """Local OpenAI-compatible proxy to OAuth providers."""
-    # aiohttp is an extras install; keep it off the common path.
-    from hermes_cli.proxy.cli import cmd_proxy as _cmd_proxy
-
-    rc = _cmd_proxy(args)
-    if isinstance(rc, int) and rc != 0:
-        raise SystemExit(rc)
-
-
 def _forward_command(name: str, module: str, attr: str, *, forward_return: bool = False, doc: str = ""):
     """A ``hermes <cmd>`` handler that hands ``args`` to ``<module>.<attr>``.
 
@@ -1661,9 +1508,7 @@ def _forward_command(name: str, module: str, attr: str, *, forward_return: bool 
 
 
 cmd_setup = _forward_command("cmd_setup", "hermes_cli.setup", "run_setup_wizard", doc='Interactive setup wizard.')
-cmd_login = _forward_command("cmd_login", "hermes_cli.auth", "login_command", doc='Authenticate Hermes CLI with a provider.')
-cmd_logout = _forward_command("cmd_logout", "hermes_cli.auth", "logout_command", doc='Clear provider authentication.')
-cmd_auth = _forward_command("cmd_auth", "hermes_cli.auth_commands", "auth_command", doc='Sign in to providers.')
+cmd_auth = _forward_command("cmd_auth", "hermes_cli.auth_commands", "auth_command", doc='Sign in to Nous (connectors) and plugin OAuth.')
 cmd_status = _forward_command("cmd_status", "hermes_cli.status", "show_status", doc='Show status of all components.')
 cmd_cron = _forward_command("cmd_cron", "hermes_cli.cron", "cron_command", forward_return=True, doc='Cron job management.')
 cmd_webhook = _forward_command("cmd_webhook", "hermes_cli.webhook", "webhook_command", forward_return=True, doc='Webhook subscription management.')
@@ -1685,222 +1530,33 @@ cmd_mcp = _forward_command("cmd_mcp", "hermes_cli.mcp_config", "mcp_command", fo
 
 
 def cmd_model(args):
-    """Select default model — starts with provider selection, then model picker."""
+    """Point LINA at magpie (URL + key) and pick a default model from its /v1/models."""
     _require_tty("model")
-    if getattr(args, "refresh", False):
-        try:
-            from hermes_cli.models import clear_provider_models_cache
-            clear_provider_models_cache()
-            print("  Cleared model picker cache.")
-        except Exception:
-            pass
     from hermes_cli.observability.shared_metrics_setup import provider_setup_surface
     from hermes_cli.setup import run_setup_action_with_navigation
 
     with provider_setup_surface("cli_model"):
         run_setup_action_with_navigation(
-            "Model & Provider", lambda: select_provider_and_model(args=args), cancelled_message="No change.",
+            "Model", lambda: select_provider_and_model(args=args), cancelled_message="No change.",
         )
-
-
-# Provider id -> flow(config, current_model, args). Lambdas resolve the
-# _model_flow_* names at call time so test monkeypatches keep intercepting.
-# ``custom:*``, remove-custom and the generic API-key set are the fallthrough
-# branches in select_provider_and_model.
-_PROVIDER_MODEL_FLOWS = {
-    "openrouter": lambda c, m, a: _model_flow_openrouter(c, m),
-    "moa": lambda c, m, a: _model_flow_moa(c, m),
-    "ai-gateway": lambda c, m, a: _model_flow_ai_gateway(c, m),
-    "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
-    "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
-    "custom": lambda c, m, a: _model_flow_custom(c),
-    "kimi-coding": lambda c, m, a: _model_flow_kimi(c, m),
-    "stepfun": lambda c, m, a: _model_flow_stepfun(c, m),
-}
-
-
-def _norm_base_url(url: str) -> str:
-    return str(url or "").strip().rstrip("/").lower()
-
-
-def _resolve_active_provider(config, model_cfg, effective_provider, custom_provider_map):
-    """Provider slug currently in effect (the picker's default row), or None.
-
-    Order: a saved custom provider whose base_url matches model.base_url →
-    the configured/env provider (named custom → canonical map key) → auto
-    detection. Unknown/unauthenticated providers warn and fall back to auto.
-    """
-    from hermes_cli.auth import AuthError, format_auth_error, resolve_provider
-    from hermes_cli.config import get_compatible_custom_providers, get_env_value
-    from hermes_cli.providers import custom_provider_aliases, resolve_provider_full
-
-    active = ""
-    if effective_provider == "custom" and isinstance(model_cfg, dict):
-        current_base = _norm_base_url(model_cfg.get("base_url", ""))
-        if current_base:
-            active = next(
-                (k for k, info in custom_provider_map.items()
-                 if _norm_base_url(info.get("base_url", "")) == current_base),
-                "",
-            )
-    if not active and effective_provider != "auto":
-        active_def = resolve_provider_full(
-            effective_provider,
-            config.get("providers"),
-            get_compatible_custom_providers(config),
-        )
-        if active_def is not None:
-            active = active_def.id
-            if active_def.source == "user-config":
-                requested = str(active or "").strip().lower()
-                active = next(
-                    (k for k, info in custom_provider_map.items()
-                     if requested in custom_provider_aliases(
-                         info.get("name", ""), info.get("provider_key", ""))),
-                    active,
-                )
-        else:
-            from hermes_cli.left_core_migration import provider_install_hint
-            hint = provider_install_hint(effective_provider) or ("Check 'hermes model' for available providers, or run "
-                                                                  "'hermes doctor' to diagnose config issues.")
-            print(f"Warning: Unknown provider '{effective_provider}'. {hint} Falling back to auto provider detection.")
-    if not active:
-        try:
-            active = resolve_provider("auto")
-        except AuthError as exc:
-            if exc.code == "no_provider_configured":
-                # The picker that is about to open IS the fix; a warning that says
-                # "run `hermes model`" from inside `hermes model` is circular.
-                print("No provider is set up yet — pick one below. (Nous Portal works without an API key.)")
-            elif effective_provider == "auto":
-                print(f"Warning: {format_auth_error(exc)} Falling back to auto provider detection.")
-            active = None  # no provider yet; default to first in list
-
-    # Detect custom endpoint
-    if active == "openrouter" and get_env_value("OPENAI_BASE_URL"):
-        active = "custom"
-    return active
-
-
-def _pick_provider(config, active, provider_labels, custom_provider_map):
-    """Provider picker (+ group member sub-picker) -> concrete slug, or None on cancel."""
-    # Group rows drill into a member sub-picker that resolves back to a
-    # concrete slug, so the flow dispatch is unchanged.
-    ordered, default_idx = _build_provider_picker_rows(
-        config, active, provider_labels, custom_provider_map
-    )
-    provider_idx = _prompt_provider_choice(
-        [label for _, label, _ in ordered],
-        default=default_idx,
-    )
-    if provider_idx is None or ordered[provider_idx][0] == "cancel":
-        return None
-    selected_key, group_label, selected_members = ordered[provider_idx]
-    if not selected_members:
-        return selected_key
-    # Default to the active member when it lives in this group. The group row
-    # carries the descriptive text, so member rows show only their short label.
-    member_idx = _prompt_provider_choice(
-        [provider_labels.get(m, m) for m in selected_members],
-        default=selected_members.index(active) if active in selected_members else 0,
-        title=f"Select {group_label.split(' ▸', 1)[0]} provider:",
-    )
-    return None if member_idx is None else selected_members[member_idx]
 
 
 def select_provider_and_model(args=None):
-    """Core provider selection + model picking logic.
-
-    Shared by ``cmd_model`` (``hermes model``) and the setup wizard
-    (``setup_model_provider`` in setup.py).  Handles the full flow:
-    provider picker, credential prompting, model selection, and config
-    persistence.
-    """
+    """Point LINA at magpie and pick a model: shared by ``cmd_model`` (``hermes model``) and the
+    setup wizard (``setup_model_provider`` in setup.py)."""
     from hermes_cli.config import load_config
+    from hermes_cli.observability.shared_metrics_setup import cli_provider_setup
 
     config = load_config()
     model_cfg = config.get("model")
-    current_model = model_cfg.get("default", "") if isinstance(model_cfg, dict) else model_cfg
-    current_model = current_model or "(not set)"
-
-    # Effective provider the same way the CLI resolves it at startup:
-    # config.yaml model.provider > env var > auto-detect
-    config_provider = model_cfg.get("provider") if isinstance(model_cfg, dict) else None
-    effective_provider = config_provider or os.getenv("HERMES_INFERENCE_PROVIDER") or "auto"
-
-    # User-defined custom providers from config.yaml: key → {name, base_url, api_key}
-    _custom_provider_map = _named_custom_provider_map(config)
-    active = _resolve_active_provider(config, model_cfg, effective_provider, _custom_provider_map)
-
-    from hermes_cli.models import _PROVIDER_LABELS
-
-    provider_labels = dict(_PROVIDER_LABELS)  # derive from canonical list
-    if active and active in _custom_provider_map:
-        active_label = _custom_provider_map[active]["name"]
-    else:
-        active_label = provider_labels.get(active, active) if active else "none"
-
+    current_model = (model_cfg.get("default", "") if isinstance(model_cfg, dict) else model_cfg) or ""
     print()
-    print(f"  Current model:    {current_model}")
-    print(f"  Active provider:  {active_label}")
+    print(f"  Current model:    {current_model or '(not set)'}")
     print()
-
-    selected_provider = _pick_provider(config, active, provider_labels, _custom_provider_map)
-    if selected_provider is None:
-        print("No change.")
-        return
-    if selected_provider == "aux-config":
-        _aux_config_menu()
-        return
-    if selected_provider == "reasoning":
-        # Effort for the CURRENT default model, no model change.
-        _prompt_main_reasoning_effort(current_model, active or "")
-        return
-
-    # Provider-specific setup + model selection. Flows resolve the
-    # _model_flow_* names at call time so test monkeypatches on
-    # hermes_cli.main keep intercepting.
     saves_before = _model_choice_save_count()
-    from hermes_cli.observability.shared_metrics_setup import cli_provider_setup
-    with cli_provider_setup(selected_provider):
-        # Bespoke core flow, else the profile's own (``model_setup_flow``), else the generic one.
-        flow = _PROVIDER_MODEL_FLOWS.get(selected_provider) or _profile_model_setup_flow(selected_provider)
-        if flow is None and _is_profile_plugin_flow_provider(selected_provider):
-            # Registered plugin profile with no bespoke flow: the generic one, keyed by its auth_type.
-            flow = lambda c, m, a: _model_flow_plugin_provider(c, selected_provider, m)
-        if flow is not None:
-            flow(config, current_model, args)
-        elif (
-            selected_provider.startswith("custom:")
-            or selected_provider in _custom_provider_map
-        ):
-            provider_info = _named_custom_provider_map(load_config()).get(selected_provider)
-            if provider_info is None:
-                print(
-                    "Warning: the selected saved custom provider is no longer available. "
-                    "It may have been removed from config.yaml. No change."
-                )
-                return
-            _model_flow_named_custom(config, provider_info)
-        elif selected_provider == "remove-custom":
-            _remove_custom_provider(config)
-        elif (
-            selected_provider in _GENERIC_API_KEY_PROVIDERS
-            or _is_profile_api_key_provider(selected_provider)
-        ):
-            _model_flow_api_key_provider(config, selected_provider, current_model)
-
+    with cli_provider_setup("magpie"):
+        _model_flow_magpie(config, current_model)
     _offer_reasoning_after_pick(current_model, saves_before)
-
-    # Post-switch cleanup: switching to a named provider (anything except
-    # "custom") leaves a stale OPENAI_BASE_URL in ~/.hermes/.env that poisons
-    # auxiliary clients using provider:auto — clear it proactively. (#5161)
-    if selected_provider not in {
-        "custom",
-        "cancel",
-        "remove-custom",
-    } and not selected_provider.startswith("custom:"):
-        _clear_stale_openai_base_url()
 
 
 def _detect_venv_python_processes(*, exclude_pids: set[int] | None = None) -> list[tuple[int, str, str]]:
@@ -2263,11 +1919,11 @@ def _coalesce_session_name_args(argv: list) -> list:
     are collected until the next flag (``-*``) or known top-level subcommand.
     """
     _SUBCOMMANDS = {
-        "chat", "model", "gateway", "setup", "login", "logout",
+        "chat", "model", "gateway", "setup",
         "auth", "status", "cron", "doctor", "config", "pairing", "skills", "tools", "mcp",
         "sessions", "insights", "update", "uninstall", "profile", "dashboard", "serve", "webapp",
         "honcho", "claw", "plugins", "security", "webhook", "peer",
-        "memory", "dump", "debug", "backup", "import", "completion", "logs", "usage",
+        "memory", "dump", "debug", "backup", "import", "completion", "logs",
     }
     _SESSION_FLAGS = {"-c", "--continue", "-r", "--resume"}
 
@@ -2584,15 +2240,15 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "computer-use", "connectors",
         "config", "console", "cron", "curator", "dashboard", "serve", "debug", "desk", "doctor",
         "dump", "egress", "eval", "fallback", "gateway", "hooks", "import", "insights",
-        "kanban", "login", "logout", "logs", "lsp", "mcp", "memory", "migrate", "moa",
+        "kanban", "logs", "lsp", "mcp", "memory", "migrate", "moa",
         "journey", "memory-graph", "learning",
-        "model", "pairing", "pause", "peer", "pets", "plugins", "portal", "profile",
-        "project", "proxy",
+        "model", "pairing", "pause", "peer", "pets", "plugins", "profile",
+        "project",
         "prompt-size",
         "resume",
         "messages", "send", "sessions", "setup",
         "skin", "skills", "sources", "status", "tools", "uninstall", "update",
-        "usage", "vault", "store", "services", "models", "worker", "work",
+        "vault", "store", "services", "models", "worker", "work",
         "webhook", "worktree", "chat", "secrets", "security",
         "browser",
         "verify",
@@ -3028,12 +2684,10 @@ def _build_cli_parser():
     build_worktree_parser(subparsers)
     build_browser_parser(subparsers)
     build_secrets_parser(subparsers)
-    # OUTBOUND egress firewall; ``hermes proxy`` (gateway group) is the INBOUND one.
+    # OUTBOUND egress firewall.
     build_egress_parser(subparsers)
     build_migrate_parser(subparsers)
-    build_gateway_parser(
-        subparsers, cmd_gateway=cmd_gateway, cmd_proxy=cmd_proxy, cmd_gateway_enroll=cmd_gateway_enroll
-    )
+    build_gateway_parser(subparsers, cmd_gateway=cmd_gateway, cmd_gateway_enroll=cmd_gateway_enroll)
 
     # LSP is optional — a registration failure must not break the CLI.
     try:
@@ -3047,8 +2701,6 @@ def _build_cli_parser():
     from hermes_cli.send_cmd import register_send_subparser
     register_send_subparser(subparsers)
 
-    build_login_parser(subparsers, cmd_login=cmd_login)
-    build_logout_parser(subparsers, cmd_logout=cmd_logout)
     build_auth_parser(subparsers, cmd_auth=cmd_auth)
     build_status_parser(subparsers, cmd_status=cmd_status)
     build_pause_parser(subparsers)
@@ -3057,9 +2709,6 @@ def _build_cli_parser():
 
     from hermes_cli.subcommands.peer import build_peer_parser
     build_peer_parser(subparsers)
-
-    from hermes_cli.portal_cli import add_parser as _add_portal_parser
-    _add_portal_parser(subparsers)
 
     from hermes_cli.kanban import build_parser as _build_kanban_parser
     _build_kanban_parser(subparsers).set_defaults(func=cmd_kanban)
@@ -3097,7 +2746,6 @@ def _build_cli_parser():
     build_connectors_parser(subparsers)
     build_sessions_parser(subparsers, cmd_sessions=cmd_sessions_lazy)
     build_insights_parser(subparsers, cmd_insights=cmd_insights)
-    build_usage_parser(subparsers)
     build_vault_parser(subparsers)
     build_update_parser(subparsers, cmd_update=cmd_update)
     build_install_parser(subparsers)

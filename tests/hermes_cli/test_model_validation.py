@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
-from hermes_cli.models import curated_models_for_provider, fetch_api_models, normalize_provider, parse_model_input, probe_api_models
+from hermes_cli.models import fetch_api_models, parse_model_input, probe_api_models
 from hermes_cli.models_validate import validate_requested_model
 
 
@@ -40,52 +40,6 @@ class TestParseModelInput:
         assert provider == "openrouter"
         assert model == "anthropic/claude-sonnet-4.5"
 
-
-# -- curated_models_for_provider ---------------------------------------------
-
-class TestCuratedModelsForProvider:
-
-    def test_unknown_provider_returns_empty(self):
-        assert curated_models_for_provider("totally-unknown") == []
-
-    def test_live_catalog_projected_to_tuples_else_static_fallback(self):
-        with patch("hermes_cli.models.provider_model_ids", return_value=["m-live"]):
-            assert curated_models_for_provider("nous") == [("m-live", "")]
-        with patch("hermes_cli.models.provider_model_ids", return_value=[]), patch.dict(
-            "hermes_cli.models._PROVIDER_MODELS", {"nous": ["m-static"]}
-        ):
-            assert curated_models_for_provider("nous") == [("m-static", "")]
-
-    def test_stepfun_merges_live_and_static(self):
-        """StepFun Step Plan API returns a subset; curated list merges with static."""
-        with patch(
-            "hermes_cli.auth.resolve_api_key_provider_credentials",
-            return_value={"api_key": "***", "base_url": "https://api.stepfun.ai/step_plan/v1"},
-        ), patch(
-            "hermes_cli.models.fetch_api_models",
-            return_value=["step-3.5-flash", "step-3.5-flash-2603"],
-        ):
-            models = curated_models_for_provider("stepfun")
-        model_ids = [m[0] for m in models]
-        # Live models appear first, static-only models appended
-        assert model_ids[0] == "step-3.5-flash"
-        assert "step-3.7-flash" in model_ids
-        # No duplicates
-        assert len(model_ids) == len(set(model_ids))
-
-
-# -- normalize_provider ------------------------------------------------------
-
-class TestNormalizeProvider:
-
-    def test_known_aliases(self):
-        assert normalize_provider("glm") == "zai"
-        assert normalize_provider("kimi") == "kimi-coding"
-        assert normalize_provider("moonshot") == "kimi-coding"
-        assert normalize_provider("step") == "stepfun"
-
-
-# -- provider_model_ids ------------------------------------------------------
 
 # -- fetch_api_models --------------------------------------------------------
 
@@ -229,15 +183,6 @@ class TestRequestedIdIsNeverRewritten:
             assert result["recognized"] is False
             assert "Similar models" in (result["message"] or "") or listing[-1] in (result["message"] or "")
 
-    def test_static_catalog_near_miss_keeps_requested_id(self):
-        minimax_models = ["MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1"]
-        with patch("hermes_cli.models.provider_model_ids", return_value=minimax_models):
-            result = validate_requested_model("MiniMaxM2.5", "minimax")
-        assert "corrected_model" not in result
-        assert result["recognized"] is False
-        assert "MiniMax-M2.5" in result["message"]  # offered as a suggestion, not applied
-
-
 # -- probe_api_models — Cloudflare UA mitigation --------------------------------
 
 class TestProbeApiModelsUserAgent:
@@ -297,183 +242,6 @@ class TestProbeApiModelsUserAgent:
         assert req.get_header("Authorization") is None
 
 
-# -- validate — OpenRouter routing-variant suffixes (:nitro / :floor / ...) ----
-
-class TestValidateOpenRouterVariantSuffixes:
-    """OpenRouter's `:nitro`, `:floor`, `:exacto`, `:online` are request-time
-    routing modifiers, not catalog models — /models lists only the base id.
-    Validation must accept `base:variant` when `base` is listed, preserve the
-    suffixed id (no auto-correct stripping the routing opt-in), and still
-    reject variants on unknown bases and unknown suffixes."""
-
-    _LISTING = [
-        "~x-ai/grok-latest",
-        "x-ai/grok-4.6",
-        "deepseek/deepseek-v4-flash",
-        "thinkingmachines/inkling:free",
-    ]
-
-    def _validate(self, model):
-        return _validate(model, "openrouter", api_models=self._LISTING)
-
-    @pytest.mark.parametrize("suffix", ["nitro", "floor", "exacto", "online"])
-    def test_variant_on_listed_base_accepted_unmodified(self, suffix):
-        result = self._validate(f"~x-ai/grok-latest:{suffix}")
-        assert result["accepted"] is True
-        assert result["recognized"] is True
-        assert result.get("corrected_model") is None
-        assert result["message"] is None
-
-
-    def test_variant_on_unknown_base_rejected(self):
-        result = self._validate("x-ai/notreal-model:nitro")
-        assert result["accepted"] is False
-
-    def test_unknown_suffix_keeps_old_behavior(self):
-        result = self._validate("x-ai/grok-4.6:bogus")
-        assert result["accepted"] is False
-
-    def test_free_sku_still_direct_matched(self):
-        """`:free` SKUs ARE catalog entries; direct membership handles them."""
-        result = self._validate("thinkingmachines/inkling:free")
-        assert result["accepted"] is True
-        assert result.get("corrected_model") is None
-
-    def test_variant_uppercase_suffix_accepted(self):
-        result = self._validate("x-ai/grok-4.6:NITRO")
-        assert result["accepted"] is True
-        assert result.get("corrected_model") is None
-
-
-    def test_static_catalog_fallback_accepts_variant(self):
-        """Gateway path: /models unreachable → static catalog validates the
-        base id and preserves the suffix."""
-        with patch("hermes_cli.models.fetch_api_models", return_value=None), \
-             patch(
-                 "hermes_cli.models.provider_model_ids",
-                 return_value=["x-ai/grok-4.6", "anthropic/claude-opus-4.6"],
-             ):
-            result = validate_requested_model(
-                "x-ai/grok-4.6:floor",
-                "openrouter",
-                base_url="https://openrouter.ai/api/v1",
-            )
-        assert result["accepted"] is True
-        assert result["recognized"] is True
-        assert result.get("corrected_model") is None
-
-
-class TestValidateRequestedModelNousPortalRecommendations:
-    """Regression tests for issue #71312: the Nous Telegram picker (and any
-    other messaging-platform /model validation, since they all share
-    validate_requested_model()) rejected models that are live Nous Portal
-    recommendations (/api/nous/recommended-models) but not yet in the
-    hardcoded curated catalog -- even though `hermes chat` already accepts
-    these via union_with_portal_free/paid_recommendations() at model-list
-    build time. The per-message validation path now checks the same Portal
-    feed as a fallback tier before rejecting, so Telegram/CLI agree.
-    """
-
-    PORTAL_PAYLOAD = {
-        "freeRecommendedModels": [
-            {"modelName": "inclusionai/ling-3.0-flash:free"},
-        ],
-        "paidRecommendedModels": [
-            {"modelName": "inclusionai/ling-3.0-pro"},
-        ],
-    }
-
-    def _validate_nous(self, model, api_models=None, portal_payload=None, portal_raises=False):
-        api_models = api_models if api_models is not None else ["inclusionai/ling-2.6-flash"]
-        probe_payload = {
-            "models": api_models,
-            "probed_url": "https://portal.nousresearch.com/v1/models",
-            "resolved_base_url": "https://portal.nousresearch.com/v1",
-            "suggested_base_url": None,
-            "used_fallback": False,
-        }
-
-        def _fetch_portal(*a, **kw):
-            if portal_raises:
-                raise RuntimeError("portal unreachable")
-            return portal_payload if portal_payload is not None else self.PORTAL_PAYLOAD
-
-        with patch("hermes_cli.models.fetch_api_models", return_value=api_models), \
-             patch("hermes_cli.models.probe_api_models", return_value=probe_payload), \
-             patch("hermes_cli.models.fetch_nous_recommended_models", side_effect=_fetch_portal), \
-             patch("hermes_cli.models._resolve_nous_portal_url", return_value="https://portal.nousresearch.com"), \
-             patch("hermes_cli.models._model_in_provider_catalog", return_value=False):
-            return validate_requested_model(model, "nous")
-
-    def test_free_portal_recommendation_accepted(self):
-        """The exact scenario from #71312: a free-tier Portal recommendation
-        missing from the curated catalog and the live /v1/models listing
-        must be accepted, not rejected."""
-        result = self._validate_nous("inclusionai/ling-3.0-flash:free")
-        assert result["accepted"] is True
-        assert result["persist"] is True
-        assert "Portal recommendation" in (result["message"] or "")
-
-    def test_paid_portal_recommendation_accepted(self):
-        result = self._validate_nous("inclusionai/ling-3.0-pro")
-        assert result["accepted"] is True
-
-    def test_model_absent_from_portal_and_catalog_still_rejected(self):
-        """A model that's genuinely nowhere (not live, not curated, not a
-        Portal recommendation) must still be rejected -- this fallback
-        tier must not make validation permissive for everything."""
-        result = self._validate_nous("totally-made-up-model-xyz")
-        assert result["accepted"] is False
-        assert result["recognized"] is False
-
-    def test_portal_fetch_failure_falls_through_to_rejection_not_crash(self):
-        """A network/parse failure fetching the Portal feed must not crash
-        validation -- it degrades to the existing rejection path."""
-        result = self._validate_nous(
-            "inclusionai/ling-3.0-flash:free", portal_raises=True
-        )
-        assert result["accepted"] is False  # fails closed, doesn't crash
-
-    def test_non_string_model_name_entries_ignored(self):
-        """Malformed Portal entries (non-string / empty modelName) must be
-        skipped via _extract_model_name -- never stringified into garbage
-        matches (e.g. an int modelName 5 must not accept a model named "5")."""
-        payload = {
-            "freeRecommendedModels": [
-                {"modelName": 5},
-                {"modelName": ""},
-                {"modelName": None},
-                "not-a-dict",
-                {"modelName": "inclusionai/ling-3.0-flash:free"},
-            ],
-            "paidRecommendedModels": [],
-        }
-        assert self._validate_nous("5", portal_payload=payload)["accepted"] is False
-        result = self._validate_nous(
-            "inclusionai/ling-3.0-flash:free", portal_payload=payload
-        )
-        assert result["accepted"] is True
-
-    def test_non_nous_provider_does_not_consult_portal_feed(self):
-        """This fallback tier is Nous-specific; a non-Nous provider must
-        not have its rejection changed by (or trigger a call to) the Nous
-        Portal feed."""
-        probe_payload = {
-            "models": ["some/other-model"],
-            "probed_url": "https://api.example.com/v1/models",
-            "resolved_base_url": "https://api.example.com/v1",
-            "suggested_base_url": None,
-            "used_fallback": False,
-        }
-        with patch("hermes_cli.models.fetch_api_models", return_value=["some/other-model"]), \
-             patch("hermes_cli.models.probe_api_models", return_value=probe_payload), \
-             patch("hermes_cli.models.fetch_nous_recommended_models") as mock_portal, \
-             patch("hermes_cli.models._model_in_provider_catalog", return_value=False):
-            result = validate_requested_model("inclusionai/ling-3.0-flash:free", "openrouter")
-        mock_portal.assert_not_called()
-        assert result["accepted"] is False
-
-
 # -- validate — custom endpoint fallback when /models is unreachable (#12220) --
 
 class TestValidateCustomUnreachableFallback:
@@ -512,7 +280,6 @@ class TestProfileCatalogAuthoritative:
             name="relay-owned-catalog", auth_type="api_key",
             env_vars=("RELAY_TEST_KEY",), base_url="https://relay.example.invalid/v1",
             models_url="https://relay.example.invalid/catalog",
-            fallback_models=("plan/model-1",),
         )
         monkeypatch.setitem(providers._REGISTRY, profile.name, profile)
         return profile
@@ -520,8 +287,9 @@ class TestProfileCatalogAuthoritative:
     def test_model_only_in_generic_listing_is_rejected(self, relay_profile):
         """Profile catalog: ["plan/model-1"]; generic /models: ["other-vendor/model-a"];
         requested "other-vendor/model-a" — the generic hit must not accept it."""
-        result = _validate(
-            "other-vendor/model-a", "relay-owned-catalog", api_models=["other-vendor/model-a"])
+        with patch("hermes_cli.models.provider_model_ids", return_value=["plan/model-1"]):
+            result = _validate(
+                "other-vendor/model-a", "relay-owned-catalog", api_models=["other-vendor/model-a"])
         assert result["accepted"] is False
         assert result["persist"] is False
         assert "plan/model-1" in result["message"]

@@ -340,12 +340,7 @@ class CLITuiRuntimeMixin:
         self._console_print()
 
     def _tui_startup_prewarm_and_warnings(self):
-        """Idle-window prewarms (picker cache, agent runtime imports) plus the redaction-off banner."""
-        # Warm the /model picker cache off-thread (else its first open blocks ~1-2s).
-        with suppress(Exception):
-            from hermes_cli.model_switch_providers import prewarm_picker_cache_async
-            prewarm_picker_cache_async()
-
+        """Idle-window prewarm (agent runtime imports) plus the redaction-off banner."""
         # Pre-import the agent runtime (~1.5s: run_agent + OpenAI SDK) off-thread; the import
         # lock makes an early submit block on the remaining work rather than redo it.
         # Skipped when Termux defers agent startup on purpose.

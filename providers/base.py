@@ -251,12 +251,6 @@ class ProviderProfile:
     start_device_login: Callable[[], Any] | None = None
     poll_device_login: Callable[[Any], Any] | None = None
     save_device_login: Callable[[Any], None] | None = None
-    # ``model_setup_flow(config, current_model, args)``: this provider's own ``hermes model`` step
-    # (credential prompt, catalog, persist); None = the generic flow for its auth_type.
-    model_setup_flow: Callable[[Any, str, Any], Any] | None = None
-    # ``setup_reasoning_efforts(model) -> tuple | None``: levels the setup effort picker offers for
-    # *model*; ``()`` = no reasoning control, None = the generic ladder gated by models.dev.
-    setup_reasoning_efforts: Callable[[str], Any] | None = None
 
     # ── Hooks (override in subclass for complex providers) ───
 
@@ -400,9 +394,7 @@ class ProviderProfile:
         ``reasoning.effort`` per model instead of ignoring or clamping
         unknown levels server-side (Ramp Router derives this from its live
         ``/v1/models`` catalog). The Responses transport consults it before
-        falling back to its built-in per-backend vocabularies; it is the
-        profile-declared analog of the OpenRouter catalog clamp on the
-        chat-completions path (``openrouter_model_reasoning_capabilities``).
+        falling back to its built-in per-backend vocabularies.
 
         Tri-state contract:
           - ``None`` — unknown/undeclared: the transport keeps its default
@@ -500,9 +492,6 @@ class ProviderProfile:
         The default implementation sends Bearer auth when api_key is given
         and forwards self.default_headers. Override to customise auth, path,
         response shape, or to return None for providers with no REST catalog.
-
-        Callers must always fall back to the static _PROVIDER_MODELS list
-        when this returns None.
         """
         if not self.supports_model_listing:
             return None

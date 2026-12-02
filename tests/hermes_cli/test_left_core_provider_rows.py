@@ -104,12 +104,11 @@ def acme_row(monkeypatch, tmp_path):
 
 def test_unknown_left_core_provider_says_it_left_on_every_surface(acme_row):
     from hermes_cli.auth import AuthError, resolve_provider
-    from hermes_cli.auth_commands import _unknown_provider_exit
     from hermes_cli.model_switch import _unknown_provider_message
 
     with pytest.raises(AuthError) as err:
         resolve_provider("acme-acp")
-    for text in (str(err.value), str(_unknown_provider_exit("acme")), _unknown_provider_message("ACME")):
+    for text in (str(err.value), _unknown_provider_message("ACME")):
         assert "Acme LLM is no longer part of LINA" in text
     assert lcm.provider_install_hint("other") == ""
 
@@ -135,20 +134,6 @@ def test_copilot_launch_names_stay_refused_and_its_base_url_writable(tmp_path, m
         with pytest.raises(ValueError, match="denylist"):
             validate_env_var_name_for_write(name)
     validate_env_var_name_for_write("COPILOT_ACP_BASE_URL")
-
-
-def test_models_dev_never_stands_in_for_a_provider_whose_plugin_left_core(acme_row, monkeypatch):
-    """models.dev lists the vendor's endpoint under the same id: resolving it there would send the user's
-    raw token to that endpoint through a generic client the plugin never was."""
-    from types import SimpleNamespace
-    import hermes_cli.providers as hp
-    monkeypatch.setattr(hp, "_models_dev_info", lambda name, allow_network=True: SimpleNamespace(
-        env=("ACME_TOKEN",), name="Acme", api="https://api.acme.test", doc="") if name == "acme" else None)
-    assert hp.get_provider("acme") is None
-    assert hp.get_provider("acme-acp") is None
-    import providers
-    monkeypatch.setattr(providers, "get_provider_profile", lambda name: object())  # the plugin is loaded
-    assert hp.get_provider("acme").base_url == "https://api.acme.test"
 
 
 # ── hosts: a route at the plugin's host is use, whatever provider name it goes by ─────────────────

@@ -31,6 +31,22 @@ the order of the reply. The turn's stream carries `approval.request` or `clarify
 `GET /api/lina/approvals` lists the pending approvals in the order they were asked. A pending clarify question is
 on the talk stream only.
 
+## An answer typed on the talk route
+
+While a question is open in a conversation, the core takes the next message the person posts on the talk route as
+the answer to that question, whatever the message says. The app posts the message as it posts any other, so every
+client behaves the same, and a tile still answers on the paths above. The answer to the post is `talk.started` with
+`delivery` `answered` and no `message_id`, then `done`: the words become the result of the call that asked, not a
+message row, because a message never stands between a call and its result.
+
+- A clarify question gets the words as its answer, as `POST /api/lina/clarify/{request_id}` gives it.
+- An approval gets neither a yes nor a no. The core does not read the words as a decision. The call does not run,
+  and its result tells the model that the person answered in words and carries them in `said`, so the model reads
+  them and acts.
+
+A message the person marks 'after this' is not an answer. It is queued behind the turn
+([talk.md](talk.md#a-message-while-a-turn-runs)).
+
 ## A stop while the person is asked
 
 A stop on the stop path ([talk.md](talk.md#the-stop-path)) ends the turn as `interrupted` and withdraws its

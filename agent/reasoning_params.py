@@ -54,9 +54,7 @@ def unset_reasoning_default(agent) -> dict | None:
     OpenAI-compatible profile answers medium) so a route's own default never silently applies —
     kimi-k3 behind a relay defaults to ``max``, 3x the reasoning tokens of medium. Resolved at
     request time, so ``/model`` and fallback activation re-evaluate it. None keeps the field off
-    the wire: a profile without a default (those decide inside
-    ``build_api_kwargs_extras``), a model the catalog / ``model_overrides`` mark
-    ``supports_reasoning: false``.
+    the wire for a profile without a default (those decide inside ``build_api_kwargs_extras``).
     """
     provider = str(getattr(agent, "provider", "") or "")
     model = str(getattr(agent, "model", "") or "")
@@ -68,14 +66,6 @@ def unset_reasoning_default(agent) -> dict | None:
     except Exception:
         return None
     if not default:
-        return None
-    try:
-        from agent.models_dev import get_model_capabilities
-
-        caps = get_model_capabilities(provider, model, allow_network=False)
-    except Exception:
-        caps = None
-    if caps is not None and caps.supports_reasoning is False:
         return None
     return dict(default)
 
@@ -99,17 +89,6 @@ class ReasoningParamsMixin:
             return self._ollama_supports_thinking_cached()
         if not self._is_openrouter_url() or base_url_host_matches(url, "api.mistral.ai"):
             return False
-        # Live-catalog metadata first (OpenRouter /v1/models supported_parameters) — the static prefix
-        # allowlist repeatedly went stale one vendor at a time. Unknown falls back to the static list.
-        try:
-            from hermes_cli.models_reasoning_caps import openrouter_model_reasoning_capabilities, warm_openrouter_reasoning_caps_async
-            caps = openrouter_model_reasoning_capabilities(self.model)
-            if caps is None:
-                warm_openrouter_reasoning_caps_async()  # cache cold — warm in the background, never block
-        except Exception:
-            caps = None
-        if caps is not None:
-            return bool(caps.get("supports_reasoning"))
         model = (self.model or "").lower()
         return any(model.startswith(prefix) for prefix in _OPENROUTER_REASONING_PREFIXES)
 

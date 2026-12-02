@@ -181,21 +181,21 @@ def test_provider_change_drops_the_old_providers_context_window(tmp_path):
     assert alias.config()['model']['context_length'] == 8192
 
 def test_provider_pick_over_auto_template_sends_its_key_to_its_own_endpoint(tmp_path, monkeypatch):
-    """#139018: the install template (`provider: auto` + OpenRouter base_url) plus a Desktop
-    Google AI Studio pick resolved provider=gemini against openrouter.ai, so the Google key went
-    to OpenRouter (401). The frozen route must resolve to Google's own endpoint."""
+    """#139018: the install template (`provider: auto` + a foreign base_url) plus a Desktop
+    provider pick resolved the picked provider against the template's base_url, so its key went
+    to the wrong endpoint (401). The frozen route must resolve to the picked provider's own endpoint."""
     from gateway.session_policy import build_policy
     from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
-    monkeypatch.setenv('GOOGLE_API_KEY', 'sk-google')
-    monkeypatch.setenv('OPENROUTER_API_KEY', 'sk-openrouter')
+    monkeypatch.setenv('MAGPIE_API_KEY', 'sk-magpie')
+    monkeypatch.delenv('MAGPIE_BASE_URL', raising=False)
     cfg = {'model': {'default': 'anthropic/claude-opus-4.6', 'provider': 'auto',
                      'base_url': 'https://openrouter.ai/api/v1'}}
-    policy = build_policy(dict(cwd=str(tmp_path), source='gui', model='gemini-flash-latest', provider='gemini'), cfg)
+    policy = build_policy(dict(cwd=str(tmp_path), source='gui', model='gpt-5.5', provider='magpie'), cfg)
     with frozen_runtime_config(policy.config()):
-        runtime = resolve_runtime_provider(requested='gemini', target_model='gemini-flash-latest')
-    assert (runtime['provider'], runtime['api_key']) == ('gemini', 'sk-google')
+        runtime = resolve_runtime_provider(requested='magpie', target_model='gpt-5.5')
+    assert (runtime['provider'], runtime['api_key']) == ('magpie', 'sk-magpie')
     assert 'openrouter.ai' not in runtime['base_url']
-    assert runtime['base_url'].startswith('https://generativelanguage.googleapis.com/')
+    assert runtime['base_url'] == 'http://127.0.0.1:3425/v1'
 
 
 def test_provider_alias_pick_keeps_the_profiles_endpoint(tmp_path, monkeypatch):
@@ -428,23 +428,6 @@ def test_frozen_launch_url_override_wins_over_the_named_route(tmp_path, monkeypa
     """R2-M1 under a frozen route: a launch ``base_url`` B for the provider frozen at A runs on B."""
     (runtime,) = _frozen_fixture_routes(tmp_path, monkeypatch, 'https://b.fixture.example/v1')
     assert runtime['base_url'] == 'https://b.fixture.example/v1'
-
-
-def test_lazy_info_reports_the_free_tier_pinned_model(tmp_path, monkeypatch):
-    """A not-yet-built session with no launch model/provider runs on ``nous/welcome`` on the free
-    tier (the agent build pins it), so ``session.info`` says so; an explicit launch model stands."""
-    from dataclasses import replace
-    from types import SimpleNamespace
-    from gateway.session_local import _lazy_model
-    from gateway.session_policy import build_policy
-    from hermes_cli import anon_auth
-    authority = SimpleNamespace(runner=None, profile_id='fixture')
-    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: True)
-    configured = replace(build_policy({'cwd': str(tmp_path)}, {'model': {'default': 'cfg-model'}}), model='cfg-model')
-    assert _lazy_model(authority, configured) == anon_auth.GUEST_MODEL
-    assert _lazy_model(authority, build_policy({'cwd': str(tmp_path), 'model': 'pick'}, {})) == 'pick'
-    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: False)
-    assert _lazy_model(authority, configured) == 'cfg-model'
 
 
 def test_run_budget_is_a_frozen_launch_option(tmp_path):
