@@ -343,11 +343,7 @@ def _refresh_credentials_after_401(
 
     if status_code != 401:
         return False
-    if (
-        agent.api_mode == "chat_completions"
-        and agent.provider == "nous"
-        and not _retry.nous_auth_retry_attempted
-    ):
+    if agent.provider == "nous" and not _retry.nous_auth_retry_attempted:
         _retry.nous_auth_retry_attempted = True
         if agent._try_refresh_nous_client_credentials(force=True):
             agent._buffer_vprint("🔐 Nous agent key refreshed after 401. Retrying request...")

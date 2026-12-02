@@ -462,7 +462,7 @@ class ClientLifecycleMixin:
         return self._replace_primary_openai_client(reason=reason)
 
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
-        if self.provider != "nous" or self.api_mode != "chat_completions":
+        if self.provider != "nous":
             return False
         try:
             from hermes_cli.auth import resolve_nous_runtime_credentials

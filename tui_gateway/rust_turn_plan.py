@@ -147,8 +147,6 @@ def _agent_refusal(agent) -> AdmissionReason | None:
 
         if not isinstance(agent, AIAgent) or not isinstance(agent.client, OpenAI):
             return AdmissionReason.UNSUPPORTED_RUNTIME
-    if agent.api_mode != "chat_completions":
-        return AdmissionReason.UNSUPPORTED_RUNTIME
     if not admitted_tool_names(agent.tools):
         if "setup_beat" in agent.valid_tool_names:
             return AdmissionReason.BOT_MODE

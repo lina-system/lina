@@ -108,8 +108,7 @@ def _project_route(state, model, runtime, cfg) -> bool:
     from tui_gateway.rust_turn_plan import _model_environment
 
     provider = runtime.get("provider") or ""
-    if (not model or not runtime.get("base_url") or not _plain_chat_provider(provider)
-            or runtime.get("api_mode") != "chat_completions" or not _fixed_credential(runtime)
+    if (not model or not runtime.get("base_url") or not _plain_chat_provider(provider) or not _fixed_credential(runtime)
             or any(runtime.get(k) for k in ("_fallback_notice", "extra_headers"))):
         return False
     state.provider = provider

@@ -676,12 +676,10 @@ def should_use_direct_api_call(agent) -> bool:
     thread pools that wedge before the socket opens when the request is pushed onto
     yet another daemon worker. Running inline drops the deepest layer; interrupts
     still work because the inline path registers ``agent._active_request_abort``,
-    which ``interrupt()`` invokes cross-thread (#72227). Native/MoA keep
-    their workers: cancellation and client ownership differ.
+    which ``interrupt()`` invokes cross-thread (#72227). MoA keeps its
+    worker: cancellation and client ownership differ.
     """
     if getattr(agent, "provider", None) == "moa":
-        return False
-    if getattr(agent, "api_mode", None) != "chat_completions":
         return False
     if getattr(agent, "platform", None) == "cron":
         return True
@@ -2822,8 +2820,6 @@ class _StreamingCall(StreamingWaitMonitor):
         status = _extract_status_code(e)
         if status is None or status < 500 or self.deltas_were_sent["yes"]:
             return False
-        if getattr(self.agent, "api_mode", "") not in ("", "chat_completions"):
-            return False  # replay handles chat-completions shapes only
         now = time.monotonic()
         last_probe = self.agent._stream_5xx_probe_ts
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:

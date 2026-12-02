@@ -249,24 +249,9 @@ class CompressionSettings(SimpleNamespace):
     """Parsed ``compression`` config section (see ``_parse_compression_config``)."""
 
 
-_EXPLICIT_API_MODES = {"chat_completions"}
-
-
 def _resolve_api_mode(agent, api_mode, base_url):
-    """Set ``agent.api_mode`` (and provider rewrites) — ordered ladder, first match wins."""
-    from hermes_cli.providers import is_actual_route
-    if is_actual_route(agent.provider, base_url):
-        agent.api_mode = "chat_completions"
-    elif api_mode in _EXPLICIT_API_MODES:
-        agent.api_mode = api_mode
-    else:
-        # Host-mandated wire check — LAST, so the provider-slug rewrites above always win.
-        try:
-            from hermes_cli.providers import host_mandated_api_mode as _host_mandated_api_mode
-            _mandated = _host_mandated_api_mode(base_url or "")
-        except Exception:
-            _mandated = None
-        agent.api_mode = _mandated if _mandated is not None else "chat_completions"
+    """Set ``agent.api_mode``: chat completions is the only transport."""
+    agent.api_mode = "chat_completions"
 
 
 def _finalize_routing(agent, api_mode, credential_pool):
