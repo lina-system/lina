@@ -1,0 +1,134 @@
+//! Whether a terminal command runs, is put to the person first, or never runs.
+//!
+//! A port of the detection half of `tools/approval_detection.py` (hardline floor and dangerous
+//! patterns) for the POSIX shell. It reads the command text only, so it is a net under the model's
+//! mistakes, not a security boundary: anything the shell builds at run time (`$var`, `$(cmd)`, a
+//! script file) is beyond it, as SECURITY.md says of the Python original.
+//!
+//! The command is matched in several spellings ("variants"): normalised, with every quote-aware
+//! command start marked by a newline, and the payload of every `sh -c '...'`. Each pattern table is
+//! tried variant by variant, in table order; the first hit decides.
+
+mod normalize;
+mod patterns;
+mod scan;
+mod words;
+
+use normalize::{lower_preserving_flags, normalize};
+use patterns::{DANGEROUS_RULES, HARDLINE_RULES, Masking, Rule};
+use scan::{mark_command_starts, mask_quoted_newlines, mask_quoted_prose};
+
+/// The guards' answer for one command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Runs,
+    /// The person is asked first; the text says why.
+    Asks(&'static str),
+    /// Never runs, whatever the person says; the text says why.
+    Refused(&'static str),
+}
+
+const PARSER_LIMIT: &str = "command parser limit exceeded";
+const MAX_COMMAND_CHARS: usize = 128_000;
+const MAX_SEPARATOR_FREE_CHARS: usize = 4_096;
+const MAX_SEPARATORS: usize = 25_000;
+
+pub fn verdict(command: &str) -> Verdict {
+    if parser_limit_exceeded(command) {
+        return Verdict::Refused(PARSER_LIMIT);
+    }
+    let variants = variants(command);
+    if let Some(why) = first_hit(&HARDLINE_RULES, &variants, |v| v.to_lowercase()) {
+        return Verdict::Refused(why);
+    }
+    match first_hit(&DANGEROUS_RULES, &variants, lower_preserving_flags) {
+        Some(why) => Verdict::Asks(why),
+        None => Verdict::Runs,
+    }
+}
+
+/// Bound all parsing work up front, failing closed: a command too big to inspect does not run.
+/// Quoted separators count too, which only errs towards refusing.
+fn parser_limit_exceeded(command: &str) -> bool {
+    let chars = command.chars().count();
+    let separators = command
+        .chars()
+        .filter(|c| matches!(c, ';' | '&' | '|' | '\n'))
+        .count();
+    chars > MAX_COMMAND_CHARS
+        || (chars > MAX_SEPARATOR_FREE_CHARS && separators == 0)
+        || separators >= MAX_SEPARATORS
+}
+
+/// The first rule that hits any variant, variants in order. A table's masked rules all mask the
+/// same way, so the masked text is built once per variant, and only when a masked rule is reached.
+fn first_hit(
+    rules: &[Rule],
+    variants: &[String],
+    lower: impl Fn(&str) -> String,
+) -> Option<&'static str> {
+    for variant in variants {
+        let text = lower(variant);
+        let mut masked: Option<String> = None;
+        for rule in rules {
+            let target = match rule.masking() {
+                Masking::None => &text,
+                masking => masked.get_or_insert_with(|| {
+                    if masking == Masking::QuotesUnlessShellCarrier
+                        && words::has_shell_carrier(variant)
+                    {
+                        text.clone()
+                    } else {
+                        lower(&mask_quoted_prose(variant))
+                    }
+                }),
+            };
+            if rule.hits(target) {
+                return Some(rule.why);
+            }
+        }
+    }
+    None
+}
+
+/// The spellings of `command` the patterns are matched against, in the Python order, each once.
+fn variants(command: &str) -> Vec<String> {
+    let masked = mask_quoted_newlines(command);
+    let normalized = normalize(&masked);
+    let mut variants = vec![normalized.clone()];
+    // `bash -c 'rm -rf /'` puts its command inside quotes, where no command start is marked: match
+    // the payload as a command of its own, and any payload nested in it.
+    let mut pending = vec![normalized.clone()];
+    while let Some(source) = pending.pop() {
+        for payload in words::shell_payloads(&source) {
+            if add(payload.clone(), &mut variants) {
+                let marked = mark_command_starts(&payload, "\n");
+                if marked != payload {
+                    add(marked, &mut variants);
+                }
+                pending.push(payload);
+            }
+        }
+    }
+    let marked = mark_command_starts(&normalized, "\n");
+    if marked != normalized {
+        add(marked, &mut variants);
+    }
+    // Normalising strips `\"` to `"`, which flips quote parity (`cat "f\"n"; rm -rf /` would hide the
+    // `rm` inside a phantom quote), so starts are also marked on the raw text. The leading blank keeps
+    // the marker from joining a trailing backslash as a line continuation.
+    add(
+        normalize(&mark_command_starts(&masked, " \n")),
+        &mut variants,
+    );
+    variants
+}
+
+/// Append `variant` unless it is empty or already there; whether it was appended.
+fn add(variant: String, variants: &mut Vec<String>) -> bool {
+    let fresh = !variant.is_empty() && !variants.contains(&variant);
+    if fresh {
+        variants.push(variant);
+    }
+    fresh
+}
