@@ -1,5 +1,6 @@
 //! Skills by role (lina#567): an agent is offered only the skills its stored role may start, in the "[LINA skills]"
-//! note, by skills_list and by skill_view; a skill with `roles: []` is the person's alone.
+//! note, by skills_list and by skill_view; a skill with `roles: []` or `disable-model-invocation: true` is the person's
+//! alone.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -13,13 +14,14 @@ use serde_json::{Value, json};
 use super::{post, results};
 
 /// Each fixture skill with the `roles` line of its frontmatter.
-const SKILLS: [(&str, &str); 6] = [
+const SKILLS: [(&str, &str); 7] = [
     ("plan-outline", "roles: [planner]"),
     ("build-steps", "roles: [builder]"),
     ("check-list", "roles: [checker]"),
     ("shared-review", "roles: [planner, checker]"),
     ("open-notes", ""),
     ("critique-plan", "roles: []"),
+    ("audit-plan", "disable-model-invocation: true"),
 ];
 
 /// Each role, the agent that holds it, and the skills it is offered.

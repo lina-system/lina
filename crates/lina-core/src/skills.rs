@@ -58,6 +58,9 @@ struct Frontmatter {
     #[serde(default)]
     required_environment_variables: Vec<Variable>,
     roles: Option<Vec<String>>,
+    /// The skill set's mark of a skill only the person starts; it reads as `roles: []`.
+    #[serde(rename = "disable-model-invocation", default)]
+    person_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -151,7 +154,11 @@ fn read(dir: PathBuf) -> Skill {
         (
             front.description.unwrap_or_default(),
             front.required_environment_variables,
-            front.roles,
+            if front.person_only {
+                Some(Vec::new())
+            } else {
+                front.roles
+            },
         )
     });
     let required = variables
