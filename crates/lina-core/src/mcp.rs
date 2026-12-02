@@ -384,17 +384,18 @@ impl Server {
     }
 }
 
-/// What the model reads of a tools/call result: the text of its text parts and embedded resources joined, an error when
-/// the server says so.
+/// What the model reads of a tools/call result: its text parts, embedded resources' text and resource links joined, an
+/// error when the server says so.
 fn outcome_of(result: &Value) -> Value {
     let text = result["content"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|part| match part["type"].as_str() {
-            Some("text") => part["text"].as_str(),
+            Some("text") => part["text"].as_str().map(str::to_owned),
             // An embedded resource's text is the tool's answer as much as a text part is.
-            Some("resource") => part["resource"]["text"].as_str(),
+            Some("resource") => part["resource"]["text"].as_str().map(str::to_owned),
+            Some("resource_link") => link(part),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -412,6 +413,19 @@ fn outcome_of(result: &Value) -> Value {
         outcome["structuredContent"] = structured.clone();
     }
     outcome
+}
+
+/// A resource link as a line the model reads, so it can name or fetch what the tool made.
+fn link(part: &Value) -> Option<String> {
+    let uri = part["uri"].as_str()?;
+    let mut line = format!("[MCP resource link: uri={uri}");
+    for field in ["name", "mimeType"] {
+        if let Some(value) = part[field].as_str().filter(|value| !value.is_empty()) {
+            line.push_str(&format!(", {field}={value}"));
+        }
+    }
+    line.push(']');
+    Some(line)
 }
 
 /// Whether a JSON-RPC message answers a request rather than asking one or announcing.
@@ -461,16 +475,17 @@ mod tests {
     }
 
     #[test]
-    fn the_text_of_an_embedded_resource_is_read_like_a_text_part() {
+    fn embedded_resources_and_resource_links_are_read_like_text_parts() {
         let result = json!({"content": [
             {"type": "text", "text": "summary"},
             {"type": "resource", "resource": {"uri": "mem://report", "text": "report contents"}},
+            {"type": "resource_link", "uri": "https://example.test/r.csv", "name": "r.csv", "mimeType": "text/csv"},
             {"type": "image", "data": "AAAA", "mimeType": "image/png"},
         ]});
 
         assert_eq!(
             outcome_of(&result),
-            json!({"result": "summary\nreport contents"})
+            json!({"result": "summary\nreport contents\n[MCP resource link: uri=https://example.test/r.csv, name=r.csv, mimeType=text/csv]"})
         );
     }
 
