@@ -1,19 +1,18 @@
 //! The terminal tool (lina#1094): a command the guards ask about, a stop and the limit that end the command with all it
 //! started, its output cut to a head and a tail, the credentials it never sees, and the shell a conversation keeps.
 
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::magpie::{Magpie, Reply};
-use crate::server::{self, Core, KEY, TOKEN};
+use crate::server::{Core, KEY, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::stop::{gone, stop};
-use super::{alpha, client, events, frames, owner, post, read, results, send, turns, workdir};
+use super::{
+    alpha, client, events, frames, gone, owner, post, read, results, send, stop, turns, workdir,
+};
 
 /// A fresh, empty folder of this test under the target's temporary directory.
 fn scratch(name: &str) -> PathBuf {
@@ -237,18 +236,8 @@ async fn a_command_never_sees_the_credentials_of_the_core() {
     let name = "terminal_credentials";
     let database = support::database(name);
     alpha(&database);
-    let stderr = scratch(name).join("stderr");
     let magpie = Magpie::start(vec![calls("call_env", "env"), answers()]);
-    let mut child = server::command(&database, &magpie)
-        .stdout(Stdio::piped())
-        .stderr(File::create(&stderr).unwrap())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let core = Core::listening(child, &line);
+    let core = Core::start(&database, &magpie);
 
     let body = send(&core, "alpha", "Show the environment.")
         .await
@@ -273,7 +262,7 @@ async fn a_command_never_sees_the_credentials_of_the_core() {
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let logged = fs::read_to_string(&stderr).unwrap();
+    let logged = core.stderr().join("\n");
     let dsn = database.app_dsn();
     for (place, text) in [
         ("the result", output.as_str()),

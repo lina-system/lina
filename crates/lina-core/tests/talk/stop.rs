@@ -2,8 +2,7 @@
 
 use std::fs;
 use std::iter;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -11,52 +10,12 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
 use crate::support::Database;
-use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, data, events, frames, held, history, hold, owner, post, read, results, send,
-    states, turns, workdir,
+    alpha, data, events, frames, gone, held, history, hold, log, owner, pid, post, read, results,
+    send, states, stop, stored, turns, workdir,
 };
-
-/// Posts to the stop path with this token, or with none.
-pub(super) async fn stop(core: &Core, agent: &str, token: Option<&str>) -> reqwest::Response {
-    let mut request = client().post(format!("{}/{agent}/talk/stop", core.agents));
-    if let Some(token) = token {
-        request = request.header("x-hermes-session-token", token);
-    }
-    request.send().await.unwrap()
-}
-
-/// A stored message: its role, its content, how many calls it carries, and the call whose result it is.
-type Stored = (String, String, Option<i32>, Option<String>);
-
-/// The state of each turn in `seq` order, and each stored message in transcript order.
-async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    store
-        .scoped(&AgentId::new("alpha"), async |transaction| {
-            let turns = transaction
-                .query("SELECT state FROM memory.turns ORDER BY seq", &[])
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            let messages = transaction
-                .query(
-                    "SELECT role, content, jsonb_array_length(tool_calls), tool_call_id
-                    FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id",
-                    &[],
-                )
-                .await?
-                .iter()
-                .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
-                .collect();
-            Ok((turns, messages))
-        })
-        .await
-        .unwrap()
-}
 
 #[tokio::test]
 async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
@@ -161,16 +120,9 @@ async fn the_stop_path_takes_the_token_and_changes_nothing_when_no_turn_runs() {
     assert_eq!(history(&core, "alpha").await, before);
 }
 
-/// A core that offers the probe tool beside read_file.
+/// A core that offers the probe tool beside the file tools.
 fn probing(database: &Database, magpie: &Magpie) -> Core {
     Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
-}
-
-/// An empty probe log of this name under the target's temporary directory.
-fn log(name: &str) -> PathBuf {
-    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
-    fs::write(&log, "").unwrap();
-    log
 }
 
 /// A call of the probe tool that logs to `log`.
@@ -189,37 +141,6 @@ fn runs(log: &Path) -> usize {
         .lines()
         .filter(|line| *line == "run")
         .count()
-}
-
-/// The pid of the process a held probe started, once its log has it.
-async fn pid(log: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(pid) = fs::read_to_string(log)
-            .unwrap()
-            .lines()
-            .find_map(|line| line.strip_prefix("pid "))
-        {
-            return pid.to_owned();
-        }
-        assert!(Instant::now() < deadline, "no pid in {}", log.display());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-/// Returns once no process has this pid.
-pub(super) async fn gone(pid: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Command::new("kill")
-        .args(["-0", pid])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success()
-    {
-        assert!(Instant::now() < deadline, "process {pid} still runs");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 /// A turn whose probe call has its result stored ends while its final answer streams, by a kill of the core or by a
