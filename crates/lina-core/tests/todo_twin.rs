@@ -1,6 +1,7 @@
 //! The same decision opened twice is one to-do (lina#1589). Opened by an agent and by a session of one of its goals, in
 //! either order, it is the goal's: the goal waits on the person, its task is held, and the answer goes to the goal
-//! alone. Two tasks of one goal that wait on it have a to-do each, each ended by its own answer. An answer to one of two such to-dos already open ends both, each opener told as for its own.
+//! alone. Two tasks of one goal that wait on it have a to-do each, each ended by its own answer. An agent's to-do of no
+//! goal and a goal's, both already open, end together on an answer to either, each opener told as for its own.
 
 use lina_mock_magpie as magpie;
 mod server;
