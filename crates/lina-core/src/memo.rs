@@ -1,6 +1,7 @@
 //! The memo a run of another kind than code leaves as RESULT.md: header lines `key: value` up to the first blank
 //! line, then free text. It is the run's own account of how it ended, which the core's check reads and its report
-//! quotes.
+//! quotes. `result`, `stands` and `next` are required: a result that does not say where the work stands and what is
+//! next gives the goal session nothing to plan from, so it is read as no result.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -22,8 +23,9 @@ pub struct Memo {
 }
 
 impl Memo {
-    /// None when the text has no header or its `result` is missing or neither `done` nor `blocked`: a memo the core
-    /// cannot read judges nothing.
+    /// None when the text has no header, its `result` is missing or neither `done` nor `blocked`, or its `stands` or
+    /// `next` is missing or empty: a memo the core cannot read judges nothing, and one without where the work stands
+    /// and what is next gives the goal session nothing to plan from.
     pub fn parse(text: &str) -> Option<Memo> {
         let (header, body) = match text.split_once("\n\n") {
             Some((header, body)) => (header, body),
@@ -66,6 +68,9 @@ impl Memo {
             }
         }
         memo.result = result?;
+        if memo.stands.is_empty() || memo.next.is_empty() {
+            return None;
+        }
         Some(memo)
     }
 }
@@ -94,7 +99,10 @@ mod tests {
 
     #[test]
     fn a_blocked_memo_has_its_keys_empty_when_absent() {
-        let memo = Memo::parse("result: blocked\n\nNo access to the site.").unwrap();
+        let memo = Memo::parse(
+            "result: blocked\nstands: Nothing read.\nnext: Grant access.\n\nNo access to the site.",
+        )
+        .unwrap();
         assert_eq!(memo.result, Outcome::Blocked);
         assert_eq!(memo.title, "");
         assert!(memo.artifacts.is_empty());
@@ -106,5 +114,10 @@ mod tests {
         assert_eq!(Memo::parse("title: Flights\n\nbody"), None);
         assert_eq!(Memo::parse("just words"), None);
         assert_eq!(Memo::parse("result: maybe\n\nbody"), None);
+        assert_eq!(Memo::parse("result: done\nnext: Pick one.\n\nbody"), None);
+        assert_eq!(
+            Memo::parse("result: done\nstands: Three options found.\n\nbody"),
+            None
+        );
     }
 }

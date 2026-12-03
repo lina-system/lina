@@ -23,10 +23,10 @@ const REPLIES: usize = 8;
 
 const SYSTEM: &str = "You are a plain subagent of LINA, started for one short look-up. Do the task you are given with \
 what you know and the tools you have. When you are done, reply with the result of your run as your final reply and \
-nothing else: header lines of `key: value`, then a blank line, then the notes as free text. The keys are `result` \
-(required: `done`, or `blocked` when you cannot finish), `title`, `stands` (one line saying what now stands), `next`, \
-and `artifacts` (a comma list of the files you made). Save each file you name under `artifacts` with the `artifact` \
-tool before you reply.";
+nothing else: header lines of `key: value`, then a blank line, then the notes as free text. `result` (`done`, or \
+`blocked` when you cannot finish), `stands` (one line on where the work stands against the task) and `next` (one line \
+on the next step) are required. `title` and `artifacts` (a comma list of the files you made) are optional. Save each \
+file you name under `artifacts` with the `artifact` tool before you reply.";
 
 /// What the `artifact` tool takes.
 #[derive(Deserialize)]

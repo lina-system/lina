@@ -293,6 +293,7 @@ components:
           description: The task's tool, else the first of the runner's tools.
         brief:
           type: string
+          description: The run's brief, ending with the rules of its task's kind.
         repo:
           type: string
           nullable: true

@@ -105,7 +105,10 @@ session is queued or running, since that turn's digest was written when it was a
 | `tries` | 3 | wakes in a row for the person's words that did not complete, before the driver stops waking for them |
 
 A run's brief is the task's brief, or a retry's, then the person's answers on the task, then the skills the task
-names, then for a follow-up the rejection's cause and the run's result. `plan` refuses a skill name that
+names, then for a follow-up the rejection's cause and the run's result. When the core gives the run to a runner, it
+ends the brief with the rules of the task's kind (`crate::guidance`): every kind gets the folder rule, the RESULT.md
+rule and the stop-for-approval rule, code gets the commit rule and other the artifacts rule. The stored brief does not
+hold them, and the plain subagent reads its own in its system prompt. `plan` refuses a skill name that
 [`skills_list`](tools/skills_list.md) does not return, so that name never becomes a task and no run is made. It also
 refuses skills on a subagent task, which does not load them. A run lost with its machine is queued again by the lease rule
 ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
