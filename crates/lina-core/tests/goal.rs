@@ -203,7 +203,7 @@ struct Run {
     attempt: i32,
     state: String,
     started_by: String,
-    judged_by: Option<String>,
+    verified_by: Option<String>,
     cause: String,
     brief: String,
     not_before: SystemTime,
@@ -213,7 +213,7 @@ struct Run {
 /// The runs of the task, first attempt first, or of every task of the goal when `task` is the goal's id.
 async fn runs_where(store: &Store, column: &str, id: Uuid) -> Vec<Run> {
     let sql = format!(
-        "SELECT r.run_id, r.attempt, r.state, r.started_by, r.judged_by, r.cause, r.brief, r.not_before, r.claim
+        "SELECT r.run_id, r.attempt, r.state, r.started_by, r.verified_by, r.cause, r.brief, r.not_before, r.claim
          FROM work.runs r JOIN work.tasks t USING (task_id) WHERE t.{column} = $1 ORDER BY t.n, r.attempt"
     );
     store
@@ -227,7 +227,7 @@ async fn runs_where(store: &Store, column: &str, id: Uuid) -> Vec<Run> {
                     attempt: row.get(1),
                     state: row.get(2),
                     started_by: row.get(3),
-                    judged_by: row.get(4),
+                    verified_by: row.get(4),
                     cause: row.get(5),
                     brief: row.get(6),
                     not_before: row.get(7),
@@ -758,12 +758,12 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     )
     .await;
 
-    // The core dies before the run ends; its end is written while the core is down, and the next core judges it.
+    // The core dies before the run ends; its end is written while the core is down, and the next core verifies it.
     drop(core);
     let end = End {
         cause: "exit",
         exit_code: Some(0),
-        memo: Some(NOTES),
+        result: Some(NOTES),
         head: None,
     };
     let ended = store
@@ -780,7 +780,7 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     .await;
     let both = runs(&store, task).await;
     assert_eq!(
-        (both[0].state.as_str(), both[0].judged_by.as_deref()),
+        (both[0].state.as_str(), both[0].verified_by.as_deref()),
         ("rejected", Some("core"))
     );
     assert_eq!(both[0].cause, NOT_UPLOADED);
@@ -917,7 +917,7 @@ async fn a_follow_up_keeps_the_brief_the_session_revised() {
     })
     .await;
     let retried = runs(&store, task).await;
-    assert_eq!(retried[1].started_by, "owner");
+    assert_eq!(retried[1].started_by, "agent");
     assert!(retried[1].brief.contains(revised), "{}", retried[1].brief);
 
     // The core rejects that run. The follow-up keeps the revised brief and this rejection, not the task's first brief.
@@ -1053,7 +1053,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
     let retried = runs(&store, task).await;
     assert_eq!(
         (retried[2].state.as_str(), retried[2].started_by.as_str()),
-        ("queued", "owner")
+        ("queued", "agent")
     );
     assert!(retried[2].brief.contains(answer), "{}", retried[2].brief);
     let again = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
@@ -1110,7 +1110,7 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     })
     .await;
     let both = runs(&store, tasks[0]).await;
-    assert_eq!(both[0].judged_by.as_deref(), Some("core"));
+    assert_eq!(both[0].verified_by.as_deref(), Some("core"));
     assert_eq!(
         (both[1].state.as_str(), both[1].started_by.as_str()),
         ("queued", "rule")
@@ -1311,7 +1311,7 @@ async fn a_retry_waits_for_room_under_the_live_limit() {
     .await;
     let digest = content(&messages(&asked(&magpie, "goal")[0])[0]).to_owned();
     assert!(
-        digest.contains("Why you are woken: judge: Chairs"),
+        digest.contains("Why you are woken: verify: Chairs"),
         "{digest}"
     );
     assert_eq!(live(&store, goal).await, 3);
@@ -1355,7 +1355,7 @@ async fn a_retry_waits_for_room_under_the_live_limit() {
     assert_eq!(
         (
             first_runs[0].state.as_str(),
-            first_runs[0].judged_by.as_deref()
+            first_runs[0].verified_by.as_deref()
         ),
         ("rejected", Some("alpha"))
     );
@@ -1392,8 +1392,8 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     let queued = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     let run = runner.take().await;
     runner.exit(&run, BLOCKED).await;
-    let judging = reads(&store, goal, Reading::Running, &["judge: Collect vendors"]).await;
-    assert!(judging.since > queued.since);
+    let verifying = reads(&store, goal, Reading::Running, &["verify: Collect vendors"]).await;
+    assert!(verifying.since > queued.since);
 
     // Wake 1: done is refused while the run has no verdict, and the refusal names it.
     until("the refusal was not read", async || {
@@ -1445,10 +1445,13 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     assert_eq!(asked_person, "");
     gate.send(()).unwrap();
     let ended = reads(&store, goal, Reading::Done, &[]).await;
-    assert!(ended.since > judging.since);
-    let judged = runs(&store, task).await;
+    assert!(ended.since > verifying.since);
+    let verified = runs(&store, task).await;
     assert_eq!(
-        (judged[0].state.as_str(), judged[0].judged_by.as_deref()),
+        (
+            verified[0].state.as_str(),
+            verified[0].verified_by.as_deref()
+        ),
         ("accepted", Some("alpha"))
     );
     until("the last turn did not end", async || {
