@@ -91,8 +91,10 @@ function itemWants(id: string, store: Store, reports: boolean): Want {
 
 function wantsFor(route: Route, store: Store): Want {
   if (WORK_ONLY) {
-    // Item and goal pages read the record; everything else is in the first-refresh lists.
-    return route.name === "goal" || route.name === "item" ? itemWants(route.id, store, false) : [];
+    // Item and goal pages, and a detail in the to-do list's panel, read the record. Reports stay out.
+    if (route.name === "goal" || route.name === "item") return itemWants(route.id, store, false);
+    if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store, false);
+    return [];
   }
   switch (route.name) {
     case "talk":

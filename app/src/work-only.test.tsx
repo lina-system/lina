@@ -219,4 +219,24 @@ describe("work-only mode", () => {
     }
     await waitFor(() => expect(link()).toBeUndefined());
   });
+
+  test("a goal or a finished row opened from the home list reads its record and not its reports", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const spy = asked(source);
+    const { view } = await open("#/", source);
+    const openRow = async (row: Element) => {
+      const id = row.getAttribute("data-id");
+      fireEvent.click(row.querySelector("button")!);
+      await waitFor(() => expect(spy.reads).toContain(`item:${id}`));
+      expect(spy.reads.some((name) => name.startsWith("reports:"))).toBe(false);
+      const panel = view.getByTestId("todo-panel");
+      await waitFor(() => expect(panel.querySelector("[data-testid=detail-loading]")).toBeNull());
+      expect(panel.querySelector("[data-testid=screen-goal], [data-testid=screen-item], [data-testid=screen-card]")).toBeTruthy();
+      fireEvent.click(view.getByTestId("panel-close"));
+      await waitFor(() => expect(view.queryByTestId("todo-panel")).toBeNull());
+    };
+    await openRow(view.getAllByTestId("goal-row")[0]);
+    fireEvent.click(view.getByTestId("todo-finished-toggle"));
+    await openRow(await waitFor(() => view.getAllByTestId("finished-row")[0]));
+  });
 });
