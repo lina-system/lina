@@ -216,7 +216,8 @@ export class HttpSource implements Source {
     }
     const at = nowSeconds();
     if (response.status === 304) return { kind: "unchanged", at };
-    if (response.status === 404) return { kind: "missing", at };
+    // 405: this server serves no such read (the relay has no item history, only the core does): nothing there, not a failure.
+    if (response.status === 404 || response.status === 405) return { kind: "missing", at };
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
     try {
