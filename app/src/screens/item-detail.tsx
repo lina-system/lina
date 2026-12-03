@@ -6,7 +6,7 @@ import { href } from "../router";
 import { clockAt } from "../time";
 import { openDetail } from "../ui/card";
 import { agentName, Box, useApp } from "../ui/parts";
-import { glossaryToolName, SEP, W } from "../words";
+import { SEP, W } from "../words";
 
 function DetailLink({ id, children }: { id: string; children: ComponentChildren }) {
   return (
@@ -95,7 +95,7 @@ export function StoryBoxes({ id }: { id: string }) {
           <ul class="history-rows" aria-label={W.record}>
             {history.map((line, index) => (
               <li key={index} class="history-row one-line" data-testid="history-row" data-kind={line.kind}>
-                {[line.at === null ? null : clockAt(line.at, now), line.text, line.worker ? glossaryToolName(line.worker) : null, line.machine].filter(Boolean).join(SEP)}
+                {[line.at === null ? null : clockAt(line.at, now), line.text].filter(Boolean).join(SEP)}
               </li>
             ))}
           </ul>

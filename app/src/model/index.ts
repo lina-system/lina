@@ -473,7 +473,7 @@ export function buildModel(input: ModelInput, now: number): Model {
     if (scheduled) return { words: [word, reason === "hold" || reason === "blocked_by_item" ? null : W.retryScheduled].filter(Boolean).join(SEP), known: true, owner: false, retry: false };
     // A failed run still listed has no later run of its to-do: nobody tried it again.
     if (retry === "none" || (isRun && (reason === "failed" || reason === "rejected"))) return { words: [word, W.notRetried].filter(Boolean).join(SEP), known: true, owner: false, retry: again };
-    return { words: word ?? STOP_WORD.none, known: false, owner: false, retry: again };
+    return { words: word ?? "", known: false, owner: false, retry: again };
   };
   // A stopped row's words with its reason (lina-app#171): cut at a word on the row, and in the detail the inbox's whole
   // reason whenever it keeps one the row does not say whole (lina-app#241), folded when the one gate does not pass it; a
@@ -481,8 +481,8 @@ export function buildModel(input: ModelInput, now: number): Model {
   const stopWithReason = (stop: NonNullable<CardRow["stop"]>, reason: string | null, whole: ReturnType<typeof stopReasonText>): NonNullable<CardRow["stop"]> => {
     if (reason === null && whole === null) return stop;
     const short = reason === null ? null : cutAtWord(reason.replace(CUT_END, ""), ROW_REASON_MAX);
-    // A stop with no reason word says its result instead of 이유 없음: on the row after 중단됨, in the detail under it (lina-app#406).
-    if (stop.words === STOP_WORD.none) {
+    // A stop with no reason word says its result: on the row after 중단됨, in the detail under it (lina-app#406).
+    if (!stop.words) {
       const text = whole?.text ?? reason ?? "";
       return { ...stop, words: short ?? cutAtWord(text, ROW_REASON_MAX), reason: { lead: "", text, folded: whole?.folded ?? false } };
     }

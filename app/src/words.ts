@@ -525,8 +525,6 @@ export const STOP_WORD = {
   timeWait: "시각 대기",
   /** A time wait with the time the core gives for it. */
   timeWaitUntil: (time: string) => `시각 대기 · ${time}`,
-  /** A stop the core gives no reason for. */
-  none: "이유 없음",
 };
 
 /** lina-app#160: the status tab's words added in UI QA round 7. */

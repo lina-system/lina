@@ -36,9 +36,21 @@ test("a queued task and its goal never read 진행 중", async () => {
   await waitFor(() => expect(detail.querySelector("[data-testid=row]")).not.toBeNull());
   expect(row(detail, "k-107").line).toBe("대기열");
   const states = [...detail.querySelectorAll("[data-testid=state]")].map((state) => state.textContent);
-  expect(states).toContain("대기");
+  expect(states).toContain("대기열");
   expect(detail.textContent).not.toContain("진행 중");
   goal.unmount();
+});
+
+// lina-app#411: a goal that waits for a queued task says what the task waits for, never the bare 대기.
+test("a goal waiting on a queued run reads 머신 없음 when no machine can take it and 대기열 when one can", async () => {
+  for (const [hash, word] of [["#/goals/G11", "머신 없음"], ["#/goals/G10", "대기열"]]) {
+    const goal = await open(hash);
+    const detail = await waitFor(() => goal.container.querySelector("article.detail")!);
+    await waitFor(() => expect(detail.querySelector("[data-testid=row]")).not.toBeNull());
+    expect(detail.querySelector("[data-testid=state]")?.textContent).toBe(word);
+    expect([...detail.querySelectorAll("[data-testid=state]")].map((state) => state.textContent)).not.toContain("대기");
+    goal.unmount();
+  }
 });
 
 // What the person has to do reads 결정 필요, never 대기 or 피드백 대기: a goal the core reads waiting on the person's to-do.

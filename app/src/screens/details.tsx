@@ -14,7 +14,7 @@ import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf } fr
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp } from "../ui/parts";
-import { CRUMB, DETAIL_WORD, SEP, STOP_WORD, W } from "../words";
+import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
 import { FinishedLine } from "../ui/rows";
 import { ItemHistory, Talk } from "./talk";
@@ -261,11 +261,11 @@ function useItemLine(detail: ItemDetail): ItemLine {
 }
 
 /** A goal's or to-do's state line with its time: its state words, 지남 when it is overdue (itemWords, lina-app#221). */
-function ItemState({ line, time, none = false }: { line: ItemLine; time: string; none?: boolean }) {
+function ItemState({ line, time }: { line: ItemLine; time: string }) {
   return (
     <span class="sub">
       <span class="state" data-state={line.state} data-testid="state">
-        {none ? [itemWords(line), STOP_WORD.none].join(SEP) : itemWords(line)}
+        {itemWords(line)}
       </span>
       {time ? <span class="time">{`${SEP}${time}`}</span> : null}
     </span>
@@ -277,7 +277,7 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   const answering = useAnswering();
   const { model, now, store } = useApp();
   const line = useItemLine(detail);
-  // A stopped task's result from its runs, under its state; 이유 없음 only when it has none (lina-app#406).
+  // A stopped task's result from its runs, under its state; nothing when it has none (lina-app#406).
   const item = store.get("item", detail.id);
   const stopped = item?.kind === "task" && line.state === "stopped" && !line.reason;
   const result = stopped ? stopResult(item) : null;
@@ -303,7 +303,7 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
             {answer ? <span class="time">{`${SEP}${ago(now - answer.at)}`}</span> : null}
           </span>
         ) : decision ? (
-          <ItemState line={line} time={itemTime(line, now)} none={stopped && !result} />
+          <ItemState line={line} time={itemTime(line, now)} />
         ) : null}
       </div>
       {result ? <WholeReason text={result} /> : null}
