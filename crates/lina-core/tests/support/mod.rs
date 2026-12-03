@@ -17,9 +17,6 @@ use rustix::process::{Pid, setpgid, test_kill_process};
 
 const OWNER_PASSWORD: &str = "owner";
 const APP_PASSWORD: &str = "app";
-/// macOS refuses to start Postgres when the locale is empty ("postmaster became multithreaded during
-/// startup"). This locale exists on the project's runners, macOS included.
-const POSTGRES_LOCALE: &str = "en_US.UTF-8";
 /// A binary runs a test per CPU at once, each with a core that may hold its lock and a pool of 8 connections, and its
 /// background tasks grow that pool; Postgres's default of 100 runs out on a machine of many CPUs.
 const MAX_CONNECTIONS: &str = "max_connections=400";
@@ -49,10 +46,39 @@ fn output(command: &mut Command) -> Output {
         .unwrap_or_else(|error| panic!("could not run {command:?}: {error}"))
 }
 
+/// macOS refuses to start Postgres when the locale is empty ("postmaster became multithreaded during
+/// startup"). `en_US.UTF-8` is on the macOS runners. A Linux host may only have `C.UTF-8`, and `initdb`
+/// rejects a locale that is not installed.
+fn postgres_locale() -> &'static str {
+    static LOCALE: OnceLock<String> = OnceLock::new();
+    LOCALE
+        .get_or_init(|| {
+            let listed = Command::new("locale")
+                .arg("-a")
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                .unwrap_or_default();
+            let names: Vec<&str> = listed
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            for wanted in ["en_US.UTF-8", "en_US.utf8", "C.UTF-8", "C.utf8", "C"] {
+                if let Some(found) = names.iter().find(|name| name.eq_ignore_ascii_case(wanted)) {
+                    return (*found).to_string();
+                }
+            }
+            // `locale` missing: keep the locale the macOS runners have.
+            "en_US.UTF-8".to_string()
+        })
+        .as_str()
+}
+
 fn localized(command: &mut Command) -> &mut Command {
-    command
-        .env("LANG", POSTGRES_LOCALE)
-        .env("LC_ALL", POSTGRES_LOCALE)
+    let locale = postgres_locale();
+    command.env("LANG", locale).env("LC_ALL", locale)
 }
 
 fn run(command: &mut Command) -> String {
@@ -108,8 +134,8 @@ fn watchdog<S: AsRef<OsStr>>(script: &str, args: &[S]) -> Child {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .env("LANG", POSTGRES_LOCALE)
-        .env("LC_ALL", POSTGRES_LOCALE);
+        .env("LANG", postgres_locale())
+        .env("LC_ALL", postgres_locale());
     // A terminal interrupt or a job kill signals this process's whole group. The child that removes the
     // store has to be outside that group, or it dies before the removal and the store stays up.
     unsafe {
