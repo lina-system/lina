@@ -737,3 +737,56 @@ test("a send the core takes as an ordinary turn stays visible with its reply", a
   expect(texts.filter((text) => text.includes("다른 이야기"))).toHaveLength(1);
   expect(texts.some((text) => text.includes("이어서 해요."))).toBe(true);
 });
+
+// lina-app#353. A reload has only the history. The stopped turn's lines are the owner's message, 중단됨 under it, and the partial reply.
+
+/** The stopped turn as the window draws it, from the owner's message through the reply under it. Empty when the mark is missing. */
+function stoppedTurnLines(root: HTMLElement): string[] {
+  const rows = [...root.querySelectorAll<HTMLElement>("[data-testid=talk-mine], [data-testid=talk-reply]")];
+  const start = rows.findIndex((row) => row.getAttribute("data-testid") === "talk-mine" && row.querySelector("[data-testid=talk-stopped-turn]"));
+  if (start < 0) return [];
+  return rows.slice(start).map((row) => {
+    const bubble = row.querySelector(".talk-bubble")?.textContent ?? "";
+    if (row.getAttribute("data-testid") !== "talk-mine") return bubble;
+    return `${bubble}\n${row.querySelector("[data-testid=talk-stopped-turn]")?.textContent ?? ""}`;
+  });
+}
+
+test("a stopped turn's mark and partial reply are drawn from the history, the same lines the live stream drew", async () => {
+  vi.useFakeTimers(TIMERS);
+  const liveView = await open("#/talk/ag-1", new SyntheticSource());
+  const liveBox = within(liveView.getByTestId("agent-talk"));
+  const { field, send } = fieldOf(liveBox);
+  type(field, "멈춰 주세요");
+  fireEvent.click(send);
+  await live(liveBox);
+  fireEvent.click(liveBox.getByRole("button", { name: "중단" }));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(TALK_FRAME_MS);
+  });
+  const drawn = stoppedTurnLines(liveView.getByTestId("agent-talk"));
+  expect(drawn.length).toBeGreaterThan(1);
+  const words = drawn[0]?.split("\n")[0] ?? "";
+  const partial = drawn.at(-1) ?? "";
+  liveView.unmount();
+
+  const at = 1_700_000_000;
+  class FromHistory extends SyntheticSource {
+    override async agentTalkHistory(agent: string) {
+      const result = await super.agentTalkHistory(agent);
+      if (result.kind !== "data") return result;
+      result.data.messages = [
+        { id: "earlier", role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: at, state: "complete" },
+        { id: "earlier-reply", role: "assistant", content: "변경 목록을 모으는 중이에요.", timestamp: at + 1 },
+        { id: "stopped", role: "user", content: `${APP_FIRST_LINE}\n${words}`, timestamp: at + 2, state: "interrupted" },
+        { id: "partial", role: "assistant", content: partial, timestamp: at + 3 },
+      ];
+      return result;
+    }
+  }
+  const again = await open("#/talk/ag-1", new FromHistory());
+  await waitFor(() => expect(again.getAllByTestId("talk-mine").length).toBeGreaterThan(1));
+  expect(stoppedTurnLines(again.getByTestId("agent-talk"))).toEqual(drawn);
+  const earlier = again.getAllByTestId("talk-mine").find((row) => row.querySelector(".talk-bubble")?.textContent === "어디까지 왔어요?");
+  expect(earlier?.querySelector("[data-testid=talk-stopped-turn]")).toBeNull();
+});

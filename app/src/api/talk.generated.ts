@@ -45,7 +45,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the agent's turns in the owner's app window. The core only.
-         * @description Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as interrupted. A stop sent while a message is still fetching a reference is kept, and the turn that message opens ends as interrupted before the model is called. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays: the owner's message, and each tool call with its result. The text of a reply that was still streaming is not stored. A tool that was running is ended; a call that may have had an effect is stored with an `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests. A message posted after the stop runs as usual, and its request carries what the stopped turns stored. The request has no body and takes the same `X-Hermes-Session-Token` as the other talk paths.
+         * @description Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as interrupted. A stop sent while a message is still fetching a reference is kept, and the turn that message opens ends as interrupted before the model is called. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays: the owner's message, each tool call with its result, and what the reply that was still streaming had said, as an assistant message with the id its `message.started` gave. A tool that was running is ended; a call that may have had an effect is stored with an `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests. A message posted after the stop runs as usual, and its request carries what the stopped turns stored. The request has no body and takes the same `X-Hermes-Session-Token` as the other talk paths.
          */
         post: operations["stopAgentTalk"];
         delete?: never;
@@ -118,6 +118,11 @@ export interface components {
                  * @enum {string}
                  */
                 role: "user" | "assistant" | "clarify" | "approval";
+                /**
+                 * @description The core only, on the owner's messages: the state of the turn the message opened or steered. `queued` and `running` mean the turn has not ended, so a reply may still come; `interrupted` is a turn the owner stopped, whose assistant messages after this one are what it said before the stop.
+                 * @enum {string}
+                 */
+                state?: "queued" | "running" | "complete" | "failed" | "interrupted";
                 /** @description On `clarify` and `approval`, the Unix time the person was asked. */
                 timestamp: number | null;
             }[];

@@ -574,18 +574,20 @@ interface ItemHistoryRead {
   readonly lines: readonly ThreadLine[];
   readonly agent: string | null;
   readonly error: string | undefined;
+  /** A turn the history still has open, so a reload keeps 답하는 중 and 중단. */
+  readonly flight: HistoryFlight;
 }
 
 /** The item's conversation as the core holds it (a goal's own), read once when its box opens (lina-app#337). */
 function useItemHistory(id: string): ItemHistoryRead {
   const { store } = useApp();
-  const [history, setHistory] = useState<ItemHistoryRead>({ lines: [], agent: null, error: undefined });
+  const [history, setHistory] = useState<ItemHistoryRead>({ lines: [], agent: null, error: undefined, flight: NO_FLIGHT });
   useEffect(() => {
     let live = true;
     void store.source.itemTalkHistory(id).then((result) => {
       if (!live) return;
-      if (result.kind === "data") setHistory({ lines: keptLines(result.data), agent: result.data.agent, error: undefined });
-      else if (result.kind === "failed") setHistory({ lines: [], agent: null, error: W.historyFailed });
+      if (result.kind === "data") setHistory({ lines: keptLines(result.data), agent: result.data.agent, error: undefined, flight: historyFlight(result.data) });
+      else if (result.kind === "failed") setHistory({ lines: [], agent: null, error: W.historyFailed, flight: NO_FLIGHT });
     });
     return () => {
       live = false;
@@ -822,8 +824,8 @@ export function Talk({ detail }: { detail: ItemDetail }) {
         onText={setText}
         onEnter={() => void send()}
         posting={posting}
-        streaming={turns.some((turn) => turn.state === "streaming")}
-        open={posting || turns.some((turn) => turn.state === "streaming" || turn.state === "queued")}
+        streaming={turns.some((turn) => turn.state === "streaming") || (turns.length === 0 && history.flight.streaming)}
+        open={posting || turns.some((turn) => turn.state === "streaming" || turn.state === "queued") || (turns.length === 0 && (history.flight.streaming || history.flight.queued))}
         afterThis={afterThis}
         onAfterThis={() => setAfterThis((on) => !on)}
         onSend={() => void send()}
@@ -857,6 +859,19 @@ function lastLinesOf(source: Source): Map<string, string> {
   let lines = lastLines.get(source);
   if (!lines) lastLines.set(source, (lines = new Map()));
   return lines;
+}
+
+/** A history whose latest turn is still open, per source and agent. A page with its own turns ignores it. */
+const historyGoing = new WeakMap<Source, Map<string, boolean>>();
+
+function historyGoingOf(source: Source, agent: string): boolean {
+  return historyGoing.get(source)?.get(agent) ?? false;
+}
+
+function keepHistoryGoing(source: Source, agent: string, going: boolean) {
+  let agents = historyGoing.get(source);
+  if (!agents) historyGoing.set(source, (agents = new Map()));
+  agents.set(agent, going);
 }
 
 /** How many times each agent's preview was published: a read that began before a newer preview must not overwrite it. */
@@ -952,6 +967,8 @@ export function TalkPreview({ agent }: { agent: string }) {
         // A turn sent or a reply taken meanwhile is newer than this snapshot.
         if (!live || result.kind !== "data" || revisionOf(store.source, agent) !== revision) return;
         const brokenOff = outboxes.get(store.source)?.get(agent)?.turns.filter((turn) => turn.state === "failed").map((turn) => turn.message);
+        const flight = historyFlight(result.data);
+        keepHistoryGoing(store.source, agent, flight.streaming || flight.queued);
         keepLastLine(store.source, agent, lastLineOf(result.data, brokenOff));
       });
     });
@@ -962,7 +979,8 @@ export function TalkPreview({ agent }: { agent: string }) {
     };
   }, [agent, store, changes]);
   const line = lastLinesOf(store.source).get(agent);
-  const going = outboxes.get(store.source)?.get(agent)?.turns.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued");
+  const pageTurns = outboxes.get(store.source)?.get(agent)?.turns;
+  const going = pageTurns?.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued") || ((pageTurns?.length ?? 0) === 0 && historyGoingOf(store.source, agent));
   if (going) {
     return (
       <span class="sub one-line talk-preview" data-testid="talk-preview">
@@ -983,12 +1001,32 @@ function approvalRow(message: { readonly role: string }): boolean {
   return message.role === "approval";
 }
 
-/** The earlier turns the core's history holds, as lines. */
+/** A turn the history still has open (lina#1568). Absent when every owner's message has ended. */
+interface HistoryFlight {
+  readonly streaming: boolean;
+  readonly queued: boolean;
+}
+
+const NO_FLIGHT: HistoryFlight = { streaming: false, queued: false };
+
+/** `running` is a reply still coming. `queued` waits behind one. Any other state, and any row that is not the owner's, has ended. */
+function historyFlight(history: AgentTalkHistory): HistoryFlight {
+  let streaming = false;
+  let queued = false;
+  for (const message of history.messages) {
+    if (message.role !== "user") continue;
+    if (message.state === "running") streaming = true;
+    else if (message.state === "queued") queued = true;
+  }
+  return { streaming, queued };
+}
+
+/** The earlier turns the core's history holds, as lines. An interrupted turn's message keeps 중단됨 (lina-app#353). */
 function keptLines(history: AgentTalkHistory): ThreadLine[] {
   return history.messages.map((message, index) => {
     const { question } = message;
     const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: message.content, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
-    return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
+    return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
   });
 }
 
@@ -1273,6 +1311,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   const { model, store, wide } = useApp();
   /** The core's history as last read; null until the first read lands. This page's own turns are drawn after it (`withTurns`). */
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
+  const [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false);
   const [text, setText] = useState("");
   const [afterThis, setAfterThis] = useState(false);
@@ -1289,7 +1328,9 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   const name = agentName(model, agent) || "";
   const box = outbox(store.source, agent);
   const posting = box.turns.some((turn) => turn.state === "sending");
-  const streaming = box.turns.some((turn) => turn.state === "streaming");
+  const ownTurn = box.turns.length > 0;
+  const streaming = box.turns.some((turn) => turn.state === "streaming") || (!ownTurn && flight.streaming);
+  const queued = box.turns.some((turn) => turn.state === "queued") || (!ownTurn && flight.queued);
   // An address naming no agent the core lists (lina-app#154); unknown until the agents are read.
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
 
@@ -1323,6 +1364,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
       box.known = kept.length;
       box.last = kept.at(-1)?.id ?? null;
       box.applied = number;
+      setFlight(historyFlight(result.data));
       setLines(kept);
       if (!box.turns.length) keepLastLine(store.source, agent, lastLineOf(result.data));
     });
@@ -1668,7 +1710,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
           onEnter={() => void send()}
           posting={posting}
           streaming={streaming}
-          open={posting || streaming || box.turns.some((turn) => turn.state === "queued")}
+          open={posting || streaming || queued}
           afterThis={afterThis}
           onAfterThis={() => setAfterThis((on) => !on)}
           onSend={() => void send()}
