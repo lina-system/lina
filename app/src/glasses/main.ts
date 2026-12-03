@@ -19,7 +19,7 @@ function coreSource(): HttpSource {
 /** The phone's own screen: the app token, asked while none is kept or the core refused the one kept. */
 function tokenForm(root: HTMLElement): void {
   const form = document.createElement("form");
-  const input = Object.assign(document.createElement("input"), { type: "password", placeholder: W.appTokenAsk, autocomplete: "off" });
+  const input = Object.assign(document.createElement("input"), { type: "password", placeholder: W.appToken, autocomplete: "off" });
   input.setAttribute("aria-label", W.appToken);
   const button = Object.assign(document.createElement("button"), { type: "submit", textContent: W.enter });
   const error = Object.assign(document.createElement("p"), { role: "alert" });

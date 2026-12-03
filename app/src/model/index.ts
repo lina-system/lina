@@ -1120,7 +1120,7 @@ export function goalCards(model: Model, detail: ItemDetail, goals: GoalList | un
   const cards = apart(
     ids.map((id) => model.cards.get(id)).filter((card): card is CardRow => card !== undefined),
     model.now,
-  );
+  ).map((row) => (row.sub !== null && row.sub === row.title ? { ...row, sub: null } : row));
   const unnamed = cards.filter((card) => card.state === "done" && card.title === null);
   const grey = unnamed.length ? collapsed([...unnamed].sort(newestFirst((card) => card.endedAt)), { goal: detail.id })[0] : null;
   const rows = grey ? cards.flatMap((card) => (card === unnamed[0] ? [grey] : unnamed.includes(card) ? [] : [card])) : cards;

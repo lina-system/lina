@@ -114,7 +114,6 @@ export const CRUMB = " › ";
 export const W = {
   app: "LINA",
   appToken: "앱 토큰",
-  appTokenAsk: "코어의 앱 토큰",
   appTokenUnkept: "이 브라우저에는 보관할 수 없습니다",
   appTokenRefused: "이 토큰은 거절되었습니다",
   /** The glasses' lens while the phone keeps no app token, or the core refused the one it keeps. */
@@ -139,7 +138,7 @@ export const W = {
   review: "검증 중",
   mine: "내 할 일",
   ask: "질문",
-  act: "요청",
+  act: "승인",
 
   dueOverdue: "지남",
   dueToday: "오늘",
@@ -292,7 +291,6 @@ export const W = {
   notRetried: "다시 시도 안 함",
   retryScheduled: "다시 시도 예정",
   retryText: "다시 시도해 주세요.",
-  requestedTo: (agent: string) => `${agent}에게 요청함`,
   errOpenTodos: "열린 할 일 있음",
   errUndoExpired: "10분 지나 되돌릴 수 없음",
   errNotOwnersMark: "되돌릴 완료 표시 없음",
@@ -305,8 +303,8 @@ export const W = {
   /** An approval card's two options, declining first. */
   approvalReject: "거절",
   approvalApprove: "승인",
-  /** A decided approval's fold when the app was not shown its rule or command. */
-  approvalAsked: "승인 요청",
+  /** A decided approval's fold when the app was not shown its rule or command (lina-app#372). */
+  approvalAsked: "승인",
 
   talk: "대화",
   talkField: "메시지",
@@ -331,7 +329,6 @@ export const W = {
   talkUnknownAgent: "없는 에이전트",
   talkRefusedKey: "에이전트가 연결을 거절함",
   historyFailed: "지난 대화를 읽지 못함",
-  agentCard: "에이전트",
 
   tabWork: "작업",
   me: "나",
@@ -721,10 +718,8 @@ export function toolName(key: string): string {
 /** A command runner whose tool another runner of the same device already names. */
 export const toolCommand = (name: string) => `${name} 명령`;
 
-/** The detail frame's words added for lina-app#157: why a stopped card stopped, and a folded block of history that is no comment. */
+/** The detail frame's words added for lina-app#157: a folded block of history that is no comment. */
 export const DETAIL_WORD = {
-  /** A stopped card's line under its head when the card gives neither a reason nor an ask (else todoWord, lina-app#174). */
-  noReason: "이유 없음",
   /** The owner decided after the card stopped, and the card has not moved since. */
   decidedSinceStop: "결정 기록 있음 · 상태는 아직 중단됨",
   /** A card's record from before the core kept its history (G138): one fold, closed, that holds it whole. */

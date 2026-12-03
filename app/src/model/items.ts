@@ -246,10 +246,11 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
         goals: goals.filter((goal) => open(goal) && goal.agent === agent.id).map((goal): GoalLine => ({ id: goal.id, title: goal.title, agent: goal.agent, item: goal })),
       }))
       .filter((each) => each.goals.length > 0),
+    // The person's 완료 (lina-app#372): only a to-do the person ended. A task or goal the core dropped or finished is not a row here.
     finished: every
-      .filter((item) => !open(item))
+      .filter((item) => item.kind === "todo" && item.state === "done" && item.todo.answered_by === "person")
       .sort((a, b) => b.since - a.since)
-      .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? titles.get(item.goal_id) : undefined), keeper: item.kind === "todo" ? item.agent : agentOf(item), done: item.state === "done", at: item.since })),
+      .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? titles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since })),
     items: {
       agents: agents.map((agent) => ({ id: agent.id, name: agent.name, ...(agent.avatar ? { avatar: true as const } : {}) })),
       at,

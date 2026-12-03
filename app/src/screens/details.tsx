@@ -218,6 +218,12 @@ function AnsweredDecision({ detail, sent = null }: { detail: ItemDetail; sent?: 
   );
 }
 
+/** A to-do the person ticked, with no choices and no answer: nobody asked, so the detail draws no 질문 · 답 (lina-app#372). */
+function tickedQuiet(detail: ItemDetail): boolean {
+  const decision = detail.decision;
+  return Boolean(decision?.answered && decision.choices.length === 0 && !answerOf(detail)?.text);
+}
+
 function ItemDecision({ detail }: { detail: ItemDetail }) {
   const { store } = useApp();
   const item = store.get("item", detail.id);
@@ -225,6 +231,7 @@ function ItemDecision({ detail }: { detail: ItemDetail }) {
   const answering = useAnswering();
   const key = `decide:${detail.id}`;
   const [sent, setSent] = useState<string | null>(null);
+  if (tickedQuiet(detail)) return null;
   if (detail.decision?.answered) return <AnsweredDecision detail={detail} />;
   if (!detail.decision) return null;
   // While the answer waits for its toast, the answer just sent stands where the box stood; 되돌리기
@@ -613,16 +620,17 @@ function HeadState({ state, reason, row, time, readOnly = false }: { state: Work
 
 /**
  * Why a stopped card stopped, one line under its state line (lina-app#157): what it waits for by the core's reason
- * (결정 필요, 승인 필요, else the reason's own word) and its ask; 이유 없음 when the card gives neither. A reason longer
- * than its row says (`whole`) is said once, all of it, wrapped, under the words before it (lina-app#171).
+ * (결정 필요, 승인 필요, else the reason's own word) and its ask. A card that gives neither draws no line here
+ * (lina-app#372). A reason longer than its row says (`whole`) is said once, all of it, wrapped, under the words before
+ * it (lina-app#171).
  */
 function StopWhy({ reason, words, whole = null, carried, stoppedAt, card }: { reason: string | null; words: string | null | undefined; whole?: StopReasonText | null; carried: boolean; stoppedAt: number | null; card?: CardRow }) {
-  const word = todoWord(reason) ?? reasonWord(reason);
+  const line = whole?.lead || words || todoWord(reason) || reasonWord(reason) || "";
   return (
     <>
-      {carried ? null : (
+      {carried || !line ? null : (
         <span class="sub" data-testid="stop-why">
-          {whole?.lead || words || word || DETAIL_WORD.noReason}
+          {line}
         </span>
       )}
       {whole?.folded ? <FoldLine label={DETAIL_WORD.foldedReason} held={[{ at: stoppedAt, by: card?.agent ?? null, text: whole.text }]} /> : whole ? <WholeReason text={whole.text} /> : null}
