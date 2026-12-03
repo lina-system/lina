@@ -114,7 +114,6 @@ export const CRUMB = " › ";
 export const W = {
   app: "LINA",
   appToken: "앱 토큰",
-  appTokenAsk: "코어의 앱 토큰",
   appTokenUnkept: "이 브라우저에는 보관할 수 없습니다",
   appTokenRefused: "이 토큰은 거절되었습니다",
   /** The glasses' lens while the phone keeps no app token, or the core refused the one it keeps. */

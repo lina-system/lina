@@ -20,6 +20,8 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
   const [due, setDue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const form = useRef<HTMLFormElement>(null);
+  const draft = useRef({ text: "", due: "" });
+  draft.current = { text, due };
 
   useEffect(() => {
     if (onClose) form.current?.querySelector<HTMLInputElement>("input[type=text]")?.focus();
@@ -39,14 +41,18 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
     // The field clears at once, so the next item can be typed while this one is saved (lina-app#372).
     setText("");
     setDue("");
+    draft.current = { text: "", due: "" };
     setError(null);
     const result = await store.write((source) => source.addItem(agent ? { agent, text: words, due: dueDate } : { text: words, due: dueDate }));
     // The add has no kind of its own in writeError; a comment's table reads its refusals (text, 429).
     if (!result.ok) {
       setError(writeError("comment", result));
-      // The typed line comes back with its mention, unless a newer draft already replaced it.
-      setText((current) => current || submitted);
-      setDue((current) => current || submittedDue);
+      // The line and its date come back together, and only while no newer draft has replaced them.
+      if (!draft.current.text && !draft.current.due) {
+        setText(submitted);
+        setDue(submittedDue);
+        draft.current = { text: submitted, due: submittedDue };
+      }
       return;
     }
     onAdded?.();

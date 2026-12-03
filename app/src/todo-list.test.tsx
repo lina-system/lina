@@ -177,6 +177,26 @@ test("a line with no @ is kept by the agent the settings name, and @name sends t
   save();
   await waitFor(() => expect(field().value).toBe(mention));
   expect(within(form()).getByTestId("write-error").textContent).not.toBe("");
+
+  const dueField = () => within(form()).getByLabelText(W.due) as HTMLInputElement;
+  let finish: (result: { ok: false; status: number; detail: string }) => void = () => {};
+  vi.spyOn(source, "addItem").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  type("첫째 항목");
+  fireEvent.input(dueField(), { target: { value: "2026-12-20" } });
+  save();
+  type("둘째 항목");
+  finish({ ok: false, status: 400, detail: "refused" });
+  await waitFor(() => expect(field().value).toBe("둘째 항목"));
+  expect(dueField().value).toBe("");
+
+  vi.spyOn(source, "addItem").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  type("날짜만 바꾼 줄");
+  fireEvent.input(dueField(), { target: { value: "2026-12-01" } });
+  save();
+  fireEvent.input(dueField(), { target: { value: "2026-12-25" } });
+  finish({ ok: false, status: 400, detail: "refused" });
+  await waitFor(() => expect(dueField().value).toBe("2026-12-25"));
+  expect(field().value).toBe("");
 });
 
 /** A copy the page keeps, in memory, so a second store is the same page opened again. */
