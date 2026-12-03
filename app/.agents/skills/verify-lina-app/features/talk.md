@@ -1,6 +1,6 @@
 # 대화
 
-On a goal or to-do page the owner talks with the agent that owns it. The message goes to that agent's app conversation, the reply streams in on the page, and the agent keeps the exchange in its own chat.
+On a goal page the owner talks with the agent that owns it. The message goes to that agent's app conversation, the reply streams in on the page, and the agent keeps the exchange in its own chat.
 
 ## Platforms
 
@@ -10,7 +10,7 @@ On a goal or to-do page the owner talks with the agent that owns it. The message
 
 ## Intended behavior
 
-- A box `대화` sits at the end of every goal and to-do page (`#/goals/<id>`, `#/items/<id>`). On a wide window a goal opened from 대화 stands beside the agent's own window and has no `대화` box of its own, so there is one place to talk to that agent (lina-app#153, item-detail.md). A to-do opened from 대화 keeps its `대화` box (lina-app#370). On a fresh page it holds only the field `메시지` and `보내기`: no earlier turns, because the core has no route to read the conversation back.
+- A box `대화` sits at the end of every goal page (`#/goals/<id>`, or `#/items/<id>` of a goal). A to-do's detail has none: it opens its keeper's chat instead (lina-app#386, item-detail.md). On a wide window a goal opened from 대화 stands beside the agent's own window and has no `대화` box of its own, so there is one place to talk to that agent (lina-app#153, item-detail.md). On a fresh page it holds only the field `메시지` and `보내기`: no earlier turns, because the core has no route to read the conversation back.
 - `보내기` is a round icon button (its name `보내기`), dim while the field is empty or a turn is going, in the accent once there is something to send; on a phone it and the field are at least 44 px tall. The field grows with its lines up to 5, then scrolls.
 - Enter or `보내기` sends; Shift+Enter breaks a line. An Enter that ends a Hangul composition only finishes the syllable; it does not send.
 - After sending: the field empties, the owner's message shows on the right in an accent bubble, and the agent's reply streams in on the left under the agent's mark and name, three typing dots in its bubble while it streams, its markdown drawn as in talk-tab.md. Messages group, carry their time and scroll as talk-tab.md says (lina-app#187). With `prefers-reduced-motion` the dots hold still.
@@ -33,8 +33,8 @@ On a goal or to-do page the owner talks with the agent that owns it. The message
 
 ## How to get to it (user POV)
 
-- Open a goal or a to-do at `/app/#/goals/<id>` or `/app/#/items/<id>` and read `대화` at the end of the page.
-- On a wide window, a goal opened from 대화 has no `대화` box. A to-do opened from 대화 keeps its `대화` box.
+- Open a goal at `/app/#/goals/<id>` or `/app/#/items/<id>` and read `대화` at the end of the page.
+- On a wide window, a goal opened from 대화 has no `대화` box.
 
 ## Driving it with verify.mjs
 
@@ -43,20 +43,20 @@ Preconditions:
 - `verify.mjs doctor` reports `"healthy": true` for this run.
 - The page is `/app/?source=synthetic`; the synthetic agent answers every message with the same reply in four pieces, one frame every 400 ms. `&talk=busy`, `&talk=down` and `&talk=none` make every turn answer 429, 503 and 409.
 
-- **Open it.** On `#/items/T3`, run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive talk`. The page ends with `대화`; no turns; `보내기` grey.
+- **Open it.** On `#/items/G2`, run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive talk`. The page ends with `대화`; no turns; `보내기` grey.
 - **Send.** Type `입력 폼 간격 봐 주세요` into `메시지` and press Enter. The field empties, the message sits on the right, the typing dots show, and `네, 확인했어요.` shows on the left in a group with the agent's mark before the reply ends; no `글 입력 대기`, `보내는 중` or `답하는 중` among the turns, and the field's bar reads `답하는 중`; `보내기` is disabled.
-- **Reply.** Within 10 s the reply reads `네, 확인했어요. 입력 폼 간격부터 맞추고 오늘 안에 다시 알려 드릴게요.`, the dots are gone and `<agent> 대화에 남음` shows under it. `T3`'s row in the synthetic record is unchanged.
+- **Reply.** Within 10 s the reply reads `네, 확인했어요. 입력 폼 간격부터 맞추고 오늘 안에 다시 알려 드릴게요.`, the dots are gone and `<agent> 대화에 남음` shows under it. `G2`'s row in the synthetic record is unchanged.
 - **Next message.** Type `고마워요`, choose `보내기`: the carried line goes at once and comes back under the new reply only.
 - **Reduced motion.** With `prefers-reduced-motion: reduce` each typing dot's animation is `none`.
-- **Refusals (a fresh load each).** On `#/items/T3` with `&talk=busy`, `&talk=down`, `&talk=none`, send `오늘 어디까지 했어요?`: the line reads `에이전트가 바쁨`, `에이전트 연결 안 됨`, `맡은 에이전트 없음`, the field still holds the message, no turn shows and `보내기` is enabled.
-- **Steer (a fresh load).** On `#/items/T3`, send `먼저` and, while the reply streams and the field is empty, `보내기` stays dim with `답하는 중`. Type `이어서`: `보내기` can send and `이 다음에` is there, unpressed. Send it. Both messages show, no error line, and the first reply is still streaming.
-- **After this (a fresh load).** On `#/items/T3`, send `먼저`, type `나중`, press `이 다음에`, and send. The message shows at once and no second reply shows until the first reply ends; then the second reply streams.
-- **Stop (a fresh load).** On `#/items/T3`, send `멈춰 주세요` and choose `중단` while the reply streams. The message reads `중단됨`, the dots go, and the line is not `답을 받지 못함`. Send `다시`: a new reply streams.
+- **Refusals (a fresh load each).** On `#/items/G2` with `&talk=busy`, `&talk=down`, `&talk=none`, send `오늘 어디까지 했어요?`: the line reads `에이전트가 바쁨`, `에이전트 연결 안 됨`, `맡은 에이전트 없음`, the field still holds the message, no turn shows and `보내기` is enabled.
+- **Steer (a fresh load).** On `#/items/G2`, send `먼저` and, while the reply streams and the field is empty, `보내기` stays dim with `답하는 중`. Type `이어서`: `보내기` can send and `이 다음에` is there, unpressed. Send it. Both messages show, no error line, and the first reply is still streaming.
+- **After this (a fresh load).** On `#/items/G2`, send `먼저`, type `나중`, press `이 다음에`, and send. The message shows at once and no second reply shows until the first reply ends; then the second reply streams.
+- **Stop (a fresh load).** On `#/items/G2`, send `멈춰 주세요` and choose `중단` while the reply streams. The message reads `중단됨`, the dots go, and the line is not `답을 받지 못함`. Send `다시`: a new reply streams.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/talk/talk-1280.{png,aria.yml,json}` and `talk-390.{png,aria.yml,json}`.
 
 ## Gotchas
 
-- `답 달기` has its own `보내기`; find the talk's inside `getByTestId("talk")`.
+- A goal's open decision has its own `답 달기` and `보내기`; find the talk's inside `getByTestId("talk")`.
 - The turns live in the page only: a reload or leaving the page clears them, on a live core too.
 - The carried line shows before the turn's last frames. A message sent in that gap steers the open turn, so the next-message step waits it out.
 - On a live core a talk runs a real turn on the agent's gateway; a read-only pass never sends one.
@@ -64,5 +64,5 @@ Preconditions:
 ## Not goals
 
 - No history of earlier app conversations (the core has no read route for it).
-- No talking from a work card or a run; only goals and to-dos.
+- No talking from a work card or a run; only goals.
 - No approval prompts and no tool progress on screen.

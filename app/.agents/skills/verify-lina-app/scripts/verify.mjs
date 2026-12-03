@@ -796,7 +796,8 @@ async function focusSteps(page, step) {
       }
       return read.join(", ");
     });
-    for (const [where, hash] of [["to-do", "#/items/T4"], ["goal", "#/goals/G2"]]) {
+    // A to-do's detail has no text field (lina-app#386); a goal's has its talk box.
+    for (const [where, hash] of [["goal", "#/goals/G2"]]) {
       await step("at 390x" + height + ", " + where + ": focusing each text field leaves the page and the nav bar still", async () => {
         await openApp(page, hash);
         await page.getByTestId("talk").waitFor();
@@ -1637,18 +1638,63 @@ const drivers = {
       await page.waitForFunction(() => location.hash === "#/items/k-105", null, { timeout: 3_000 }).catch(() => check(false, "the link opened " + page.url()));
       return title + " → " + new URL(page.url()).hash;
     });
-    await step("answering a to-do shows 질문 · 답, and the next refresh writes the question and the answer into 기록", async () => {
+    const article = page.getByTestId("screen-item");
+    // lina-app#386: who keeps the to-do, and no place to type or answer on its detail.
+    const keptOnly = async (id) => {
+      await article.getByTestId("item-keeper").waitFor();
+      const keeper = (await article.getByTestId("item-keeper").innerText()).trim();
+      check(/^\S+ 챙김$/.test(keeper), id + " keeper reads " + keeper);
+      check((await article.getByRole("textbox").count()) === 0, id + " has a text field");
+      for (const testid of ["talk", "decision", "decision-answer"]) check((await article.getByTestId(testid).count()) === 0, id + " draws " + testid);
+      return keeper;
+    };
+    await step("an agent's to-do with choices, an agent's question with none and the person's own to-do: the keeper and the way to its chat, no text box, no answer (lina-app#386)", async () => {
+      const read = [];
+      for (const id of ["T2", "T12", "T3"]) {
+        await openApp(page, "#/items/" + id);
+        const keeper = await keptOnly(id);
+        const way = (await article.getByTestId("item-chat").innerText()).trim();
+        check(/^\S+[와과] 대화 ›$/.test(way), id + " way to the chat reads " + way);
+        read.push(id + ": " + keeper + ", " + way);
+      }
+      check((await article.getByTestId("item-due").count()) === 1 && !(await article.innerText()).includes("결정 필요"), "the person's own to-do reads " + (await article.innerText()));
       await openApp(page, "#/items/T2");
+      await keptOnly("T2");
+      check((await article.getByRole("button", { name: /금요일 오후|월요일 오전/ }).count()) === 0, "T2 offers its choices on the detail");
       const why = (await page.getByTestId("item-why").innerText()).replace(/\s+/g, " ");
       check(why.includes("금요일 오후가 사용량이 가장 적어요."), "왜 reads " + why);
-      await page.getByTestId("screen-item").getByRole("button", { name: "금요일 오후" }).click();
-      const answered = page.getByTestId("decision-answered");
-      await answered.waitFor({ timeout: 3_000 });
-      const box = (await answered.innerText()).replace(/\s+/g, " ");
-      check(box.includes("질문 · 답") && box.includes("금요일 오후"), "the answered box reads " + box);
-      const row = page.getByTestId("item-history").getByTestId("history-row").filter({ hasText: "배포를 금요일 오후에 할지 결정 필요 · 금요일 오후" });
+      return read.join(" | ");
+    });
+    await step("the way to the chat opens the keeper's chat at the card: its window, and in the 할 일 view its panel; the one text box is 메시지", async () => {
+      const read = [];
+      for (const [from, to] of [["#/items/T2", "#/talk/ag-1?card=T2"], ["#/todos?detail=T3", "#/todos?chat=ag-1&card=T3"]]) {
+        await openApp(page, from);
+        await page.getByTestId("item-chat").click();
+        await page.waitForFunction((hash) => location.hash === hash, to, { timeout: 3_000 }).catch(() => check(false, from + " opened " + new URL(page.url()).hash));
+        await page.getByRole("textbox", { name: "메시지" }).waitFor();
+        // The 할 일 view's add form (할 일, 마감일) is no box for talking.
+        if (to.startsWith("#/talk/")) check((await page.getByRole("textbox").count()) === 1, to + " has " + (await page.getByRole("textbox").count()) + " text boxes");
+        read.push(from + " → " + to);
+      }
+      return read.join(" | ");
+    });
+    await step("from the chat: beside it at 1280 the detail draws no way to it; the card's tile answers, and 기록 holds the question with the answer", async () => {
+      const wide = page.viewportSize().width >= 900;
+      const question = "가족 앨범을 누구까지 볼 수 있게 할까요?";
+      await openApp(page, "#/talk/ag-1", "&cards=demo");
+      const chat = page.getByTestId("agent-talk");
+      await chat.getByRole("button", { name: question }).click();
+      await keptOnly("c-ask-1");
+      const ways = await article.getByTestId("item-chat").count();
+      check(ways === (wide ? 0 : 1), "ways to the chat: " + ways);
+      if (wide) check((await page.getByRole("textbox").count()) === 1, "text boxes on screen: " + (await page.getByRole("textbox").count()));
+      else await article.getByTestId("item-chat").click();
+      await chat.getByRole("button", { name: "친구까지", exact: true }).click();
+      await page.waitForFunction(() => window.__linaScene.rows.find((row) => row.id === "c-ask-1").todo.answer === "친구까지", null, { timeout: 5_000 }).catch(() => check(false, "the tile did not answer the to-do"));
+      await chat.getByRole("button", { name: new RegExp("가족 앨범") }).first().click();
+      const row = page.getByTestId("item-history").getByTestId("history-row").filter({ hasText: question + " · 친구까지" });
       await row.waitFor({ timeout: 15_000 }).catch(() => check(false, "기록 has no question with the answer"));
-      return box;
+      return (await row.innerText()).trim();
     });
   },
 
@@ -1657,13 +1703,13 @@ const drivers = {
     const field = box.getByRole("textbox", { name: "메시지" });
     const send = box.getByRole("button", { name: "보내기", exact: true });
     let row = "";
-    await step("open a to-do: the page ends with 대화", async () => {
-      await openApp(page, "#/items/T3");
-      await page.getByTestId("screen-item").waitFor();
+    await step("open a goal: the page ends with 대화", async () => {
+      await openApp(page, "#/items/G2");
+      await page.getByTestId("screen-goal").waitFor();
       const heads = (await page.locator(".detail .box-head").allInnerTexts()).map((head) => head.trim());
       check(heads.at(-1) === "대화", "the page ends with " + heads.at(-1));
       check((await box.getByTestId("talk-mine").count()) === 0, "the conversation shows turns before any was sent on this page");
-      row = await page.evaluate(() => JSON.stringify(window.__linaScene.rows.find((item) => item.id === "T3")));
+      row = await page.evaluate(() => JSON.stringify(window.__linaScene.rows.find((item) => item.id === "G2")));
       check(await send.isDisabled(), "보내기 is enabled on an empty field");
       return heads.join(", ") + "; " + (await sendLook(page, send));
     });
@@ -1702,8 +1748,8 @@ const drivers = {
       const reply = (await box.getByTestId("talk-reply").locator(".talk-bubble").innerText()).trim();
       check(reply === "네, 확인했어요. 입력 폼 간격부터 맞추고 오늘 안에 다시 알려 드릴게요.", "the reply reads " + reply);
       check((await box.getByTestId("write-error").count()) === 0, "an error line shows after a full reply");
-      const after = await page.evaluate(() => JSON.stringify(window.__linaScene.rows.find((item) => item.id === "T3")));
-      check(after === row, "the talk changed the to-do's row");
+      const after = await page.evaluate(() => JSON.stringify(window.__linaScene.rows.find((item) => item.id === "G2")));
+      check(after === row, "the talk changed the goal's row");
       return reply + " / " + line;
     });
     await step("the next message takes the carried line away", async () => {
@@ -1717,7 +1763,7 @@ const drivers = {
     });
     await step("with reduced motion the live mark holds still", async () => {
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await openApp(page, "#/items/T3");
+      await openApp(page, "#/items/G2");
       await field.fill("입력 폼 간격 봐 주세요");
       await field.press("Enter");
       const live = box.getByTestId("talk-live");
@@ -1729,7 +1775,7 @@ const drivers = {
     });
     for (const [talk, status, line] of [["busy", 429, "에이전트가 바쁨"], ["down", 503, "에이전트 연결 안 됨"], ["none", 409, "맡은 에이전트 없음"]]) {
       await step("refused " + status + ": one line, the message stays in the field", async () => {
-        await openApp(page, "#/items/T3", "&talk=" + talk);
+        await openApp(page, "#/items/G2", "&talk=" + talk);
         await field.fill("오늘 어디까지 했어요?");
         await field.press("Enter");
         const error = box.getByTestId("write-error");
@@ -1742,7 +1788,7 @@ const drivers = {
         return status + " " + shown;
       });
     }
-    await turnControls(page, step, { hash: "#/items/T3", testid: "talk", earlier: [], liveReplies: 1 });
+    await turnControls(page, step, { hash: "#/items/G2", testid: "talk", earlier: [], liveReplies: 1 });
   },
 
   async "card-detail"(page, step) {
@@ -3362,9 +3408,9 @@ const drivers = {
       return "row " + row + ", bell " + bell + ", flash " + look.flash + ", " + look.touch + ", rows " + look.select + ", fields " + field + ", comments " + body;
     });
     await step("the bars stay put, only the screen scrolls, and the page does not rubber-band", async () => {
-      // A short window, so the to-do screen has something to scroll.
+      // A short window, so the goal screen has something to scroll.
       await page.setViewportSize({ width: 390, height: 480 });
-      await openApp(page, "#/items/T4");
+      await openApp(page, "#/goals/G2");
       await page.getByTestId("talk").waitFor();
       // A quiet strip draws nothing (lina-app#187): the screen's bottom edge is then the window's.
       const before = await page.evaluate(() => ({ bar: document.querySelector(".navbar").getBoundingClientRect().top, bottom: ((strip) => (getComputedStyle(strip).display === "none" ? innerHeight : strip.getBoundingClientRect().bottom))(document.querySelector(".bottombar")) }));
@@ -3382,7 +3428,7 @@ const drivers = {
           overflow: getComputedStyle(document.body).overflowY,
         };
       });
-      check(after.scrolled > 0, "the to-do screen did not scroll");
+      check(after.scrolled > 0, "the goal screen did not scroll");
       check(after.page === 0, "the page scrolled by " + after.page);
       check(after.bar === before.bar && after.bottom === before.bottom && after.bottom === after.height, "a bar moved: nav " + before.bar + "->" + after.bar + ", bottom " + before.bottom + "->" + after.bottom);
       check(after.pane === "contain", "the screen's overscroll is " + after.pane);

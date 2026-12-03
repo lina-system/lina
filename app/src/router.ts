@@ -23,9 +23,10 @@ export type Route =
   | { readonly name: "group"; readonly id: string; readonly agent?: string; readonly goal?: string }
   /**
    * `talk` is the owner's own window on one agent (`#/talk/<agent>`); `talks` (`#/talk`) lists the agents. A goal
-   * chosen in 대화 opens under it too (`#/talk/<agent>?goal=<id>`, lina-app#143).
+   * chosen in 대화 opens under it too (`#/talk/<agent>?goal=<id>`, lina-app#143); `card` opens the window at that item's
+   * card (`#/talk/<agent>?card=<id>`, lina-app#386).
    */
-  | { readonly name: "talk"; readonly id: string; readonly goal?: string }
+  | { readonly name: "talk"; readonly id: string; readonly goal?: string; readonly card?: string }
   /** A list the settings push (`#/settings/runner/codex/model`): `page` is the path after `settings/`. */
   | { readonly name: "setting"; readonly page: string }
   /** A report in the viewer (`#/reports/<id>`), or one earlier version of it (`?v=<n>`, lina-app#50). */
@@ -85,8 +86,8 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
     route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : { name: "todos" };
   } else if (parts.length === 1 && parts[0] === "talk") route = { name: "talks" };
   else if (parts.length === 2 && parts[0] === "talk") {
-    const goal = new URLSearchParams(query).get("goal");
-    route = goal ? { name: "talk", id: parts[1], goal } : { name: "talk", id: parts[1] };
+    const [goal, card] = ["goal", "card"].map((key) => new URLSearchParams(query).get(key));
+    route = goal ? { name: "talk", id: parts[1], goal } : card ? { name: "talk", id: parts[1], card } : { name: "talk", id: parts[1] };
   } else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts.length === 2 && parts[0] === "reports") {
@@ -103,6 +104,7 @@ export function href(route: Route): string {
   if (route.name === "home") return "#/";
   if (route.name === "setting") return `#/settings/${route.page.split("/").map(encodeURIComponent).join("/")}`;
   if (route.name === "talk" && route.goal) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ goal: route.goal })}`;
+  if (route.name === "talk" && route.card) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ card: route.card })}`;
   if (route.name === "report") return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
   if (route.name === "group") {
     const scope = String(new URLSearchParams(route.agent ? { agent: route.agent } : route.goal ? { goal: route.goal } : {}));

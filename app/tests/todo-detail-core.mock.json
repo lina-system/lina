@@ -1,0 +1,16 @@
+[
+  {"call": [{"name": "todo_open", "arguments": {"what": "wide 점심 고르기", "why": "예약이 기다립니다", "recommend": "국수", "options": ["국수", "덮밥"]}}]},
+  {"say": ["ok"]},
+  {"call": [{"name": "todo_open", "arguments": {"what": "wide 모임 날짜 알려 주기", "why": "초대장이 기다립니다", "recommend": "금요일"}}]},
+  {"say": ["ok"]},
+  {"call": [{"name": "clarify", "arguments": {"question": "wide 파일 이름을 무엇으로 할까요?"}}]},
+  {"say": ["wide tile noted"]},
+  {"say": ["wide message noted"]},
+  {"call": [{"name": "todo_open", "arguments": {"what": "phone 점심 고르기", "why": "예약이 기다립니다", "recommend": "국수", "options": ["국수", "덮밥"]}}]},
+  {"say": ["ok"]},
+  {"call": [{"name": "todo_open", "arguments": {"what": "phone 모임 날짜 알려 주기", "why": "초대장이 기다립니다", "recommend": "금요일"}}]},
+  {"say": ["ok"]},
+  {"call": [{"name": "clarify", "arguments": {"question": "phone 파일 이름을 무엇으로 할까요?"}}]},
+  {"say": ["phone tile noted"]},
+  {"say": ["phone message noted"]}
+]
