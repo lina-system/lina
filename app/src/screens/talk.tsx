@@ -785,6 +785,8 @@ function lastLineOf(history: AgentTalkHistory, brokenOff: readonly string[] = []
   for (let at = history.messages.length - 1; at >= 0; at -= 1) {
     const message = history.messages[at];
     if (message.ref && !message.content.trim()) continue;
+    // An approval is the card. Its history row is the danger class, not the last line (lina-app#334).
+    if (approvalRow(message)) continue;
     if (message.role !== "user") return plainLine(referencesAsSummaries(message.content));
     if (brokenOff.includes(ownText(message.content))) return firstLine(ownText(message.content));
   }
@@ -893,9 +895,16 @@ export function TalkPreview({ agent }: { agent: string }) {
   );
 }
 
+/** A history row of an approval. The card is drawn from the approvals list; the row's words are the danger class (lina-app#334). */
+function approvalRow(message: { readonly role: string }): boolean {
+  return message.role === "approval";
+}
+
 /** The earlier turns the core's history holds, as lines. */
 function keptLines(history: AgentTalkHistory): ThreadLine[] {
-  return history.messages.map((message, index) => ({ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}) }));
+  return history.messages.flatMap((message, index) =>
+    approvalRow(message) ? [] : [{ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept" as const, ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}) }],
+  );
 }
 
 /** One turn sent from an agent's window. It lives outside the window, so leaving the window neither cancels nor drops it (lina-app#127). */
