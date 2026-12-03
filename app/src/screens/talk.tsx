@@ -993,6 +993,8 @@ export interface Sent {
   approval?: string;
   answers?: readonly TalkAnswer[];
   absorbed?: boolean;
+  /** Its stream has ended: a turn that took an answer is `done` between messages while it still runs. */
+  ended?: boolean;
 }
 
 /** The window open on an agent now: it redraws a streaming turn, says so when a reply broke off, and shows a refusal. */
@@ -1156,8 +1158,8 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     const settled = turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped";
     // A taken steer leaves the running turn with no bubble of its own. The history holds that message and nothing after it.
     const covered = assistants >= turn.bubbles.length && (turn.bubbles.length > 0 || (assistants === 0 && turn.replyTaken === true));
-    // The history holds each answer in its question's entry (lina-app#335).
-    if (settled && covered) confirmed.push(turn);
+    // The history holds each answer in its question's entry (lina-app#335), once the turn's stream has ended.
+    if (settled && covered && (!turn.answers?.length || turn.ended)) confirmed.push(turn);
     else {
       for (const index of held) left.add(index);
       holds.set(turn, held);
@@ -1495,6 +1497,7 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
       failed = true;
       console.warn("agent talk stream ended early", reason);
     }
+    turn.ended = true;
     turn.question = null;
     // A turn that ended may have withdrawn what it asked.
     if (turn.approval !== undefined) {
