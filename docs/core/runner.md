@@ -105,7 +105,8 @@ last use. While the total is over the limit, it then drops fetched files, least 
 folders, the one whose `log.txt` was written longest ago first, a folder with no `log.txt` before all. A later run of a
 dropped task starts from a new clone. Never dropped are the folder of a running task and the files it links under
 `work/large/`. A task is running while a runner holds its `log.txt` locked, from the start of the run until its files
-are uploaded. When there is still no room, `fetch` fails with `lina-runner: the disk limit of <n> GiB is reached, raise
+are uploaded. A measure and a fetch hold a lock on `tasks/`, so a fetch downloads one file at a time
+and no file is dropped while a fetch links it. When there is still no room, `fetch` fails with `lina-runner: the disk limit of <n> GiB is reached, raise
 --disk`, and `run` asks for no new run, still renews its leases and prints that line once each time the disk becomes
 full.
 

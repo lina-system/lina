@@ -191,6 +191,9 @@ pub async fn fetch(target: &str, disk: u64) -> Result<(), FetchError> {
     let (work, folder) = places(&here).ok_or(FetchError::Outside)?;
     let (sha256, size, under) = wanted(work, target)?;
     let kept = folder.join("files").join(sha256.to_string());
+    // Blocks this one-shot command while another fetch downloads; released when it returns.
+    let gate = disk::gate(folder)?;
+    gate.lock()?;
     if !kept.exists() {
         download(folder, sha256, size, disk).await?;
     }

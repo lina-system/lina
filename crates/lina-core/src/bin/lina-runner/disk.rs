@@ -20,6 +20,15 @@ const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 #[error("the disk limit of {0} GiB is reached, raise --disk")]
 pub struct Full(pub u64);
 
+/// Held by whoever measures and drops, and by a fetch from its check of files/ until its link is made: a sweep never
+/// drops a file a fetch is linking, and downloads come one at a time, so each counts only its own incoming bytes.
+/// It is the lock of tasks/ itself, so the folder gains no file.
+pub fn gate(folder: &Path) -> io::Result<File> {
+    let tasks = folder.join("tasks");
+    fs::create_dir_all(&tasks)?;
+    File::open(tasks)
+}
+
 /// The bytes of a `--disk` of this many GiB.
 pub fn bytes(gib: u64) -> u64 {
     gib.saturating_mul(1 << 30)
@@ -78,7 +87,7 @@ fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
     Ok(())
 }
 
-/// Drops, in the design's order, until the folder holds `limit` bytes or less with `extra` still to come. A running
+/// Under the [`gate`]. Drops, in the design's order, until the folder holds `limit` bytes or less with `extra` still to come. A running
 /// task's folder and the files it linked are never dropped; false when no room is left beside them.
 pub fn sweep(folder: &Path, limit: u64, extra: u64) -> io::Result<bool> {
     let (tasks, files) = (folder.join("tasks"), folder.join("files"));

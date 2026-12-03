@@ -18,7 +18,7 @@ mod upkeep;
 
 use std::collections::HashMap;
 use std::env;
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -169,15 +169,24 @@ impl Runner {
     /// over the disk limit, which is said each time the folder becomes so.
     async fn fits(&mut self) -> bool {
         let (folder, gib) = (self.folder.clone(), self.limits.disk);
-        let swept =
-            tokio::task::spawn_blocking(move || disk::sweep(&folder, disk::bytes(gib), 0)).await;
-        let fits = swept
-            .map_err(io::Error::other)
-            .and_then(|swept| swept)
-            .unwrap_or_else(|error| {
+        // A fetch that holds the gate measures for itself; the poll waits for no download and keeps the last answer.
+        let swept = tokio::task::spawn_blocking(move || {
+            let gate = disk::gate(&folder)?;
+            match gate.try_lock() {
+                Ok(()) => disk::sweep(&folder, disk::bytes(gib), 0).map(Some),
+                Err(TryLockError::WouldBlock) => Ok(None),
+                Err(TryLockError::Error(error)) => Err(error),
+            }
+        })
+        .await;
+        let fits = match swept.map_err(io::Error::other).and_then(|swept| swept) {
+            Ok(Some(fits)) => fits,
+            Ok(None) => !self.full,
+            Err(error) => {
                 eprintln!("lina-runner: could not measure the disk: {error}");
                 true
-            });
+            }
+        };
         if !fits && !self.full {
             eprintln!("lina-runner: {}", Full(gib));
         }
