@@ -667,3 +667,66 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
     .await;
     answered(&magpie, &store, conversation, 6).await;
 }
+
+/// The task's item as the app reads it.
+async fn item(core: &Core, task: TaskId) -> Value {
+    let response = reqwest::Client::new()
+        .get(format!("{}/work/items/{}", api(core), task.0))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
+}
+
+/// The app writes a run's line from its state word and the line the run wrote in the person's language, so the item
+/// read hands it nothing else to write: no tool name, no cause, and no line at all for a run that left no result.
+#[tokio::test]
+async fn a_runs_line_in_the_item_read_is_its_state_and_its_line_in_the_persons_language() {
+    let (database, store) = store("brief_run_line").await;
+    let token = machine(&store).await;
+    let other = || TaskKind::Other { doer: None };
+    let (_, _, tasks) = goal(
+        &store,
+        vec![
+            task("Collect vendors", other(), "업체 다섯 곳을 모아 주세요.", &[]),
+            task("Compare prices", other(), "가격을 비교해 주세요.", &[]),
+        ],
+    )
+    .await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    let runner = Runner::new(&core, &token);
+    let stands = "다섯 곳 중 두 곳을 읽었습니다.";
+    let blocked = format!(
+        "result: blocked\nstands: {stands}\nnext: 사이트가 돌아오면 나머지 세 곳을 읽습니다.\n\n사이트가 내려갔습니다."
+    );
+
+    let first = runner.take().await;
+    let second = runner.take().await;
+    let (said, silent) = if first.task == tasks[0] {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    runner.exit(&said, &blocked).await;
+    runner.exit(&silent, "result: done\n\n끝났습니다.").await;
+    reaches(&store, tasks[0], said.run, "unverified").await;
+    reaches(&store, tasks[1], silent.run, "unverified").await;
+
+    for (task, line) in [(tasks[0], json!(stands)), (tasks[1], Value::Null)] {
+        let read = item(&core, task).await;
+        let run = &read["task"]["runs"][0];
+        assert_eq!(run["state"], "unverified", "{read}");
+        assert_eq!(run["line"], line, "{read}");
+        for key in ["cause", "tool", "result"] {
+            assert!(run.get(key).is_none(), "{key}: {read}");
+        }
+        let read = read.to_string();
+        for word in ["exit:", "claude"] {
+            assert!(!read.contains(word), "{word}: {read}");
+        }
+    }
+    drop(core);
+}
