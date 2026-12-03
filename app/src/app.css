@@ -3555,6 +3555,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
 
 .stack .agent-talk-form {
   position: sticky;
+  z-index: 2;
   /* Over the screen's own bottom padding to the edge, the field 10 px above whatever covers the bottom. */
   bottom: calc(-20px - var(--phone-end));
   margin-bottom: calc(-20px - var(--phone-end));
