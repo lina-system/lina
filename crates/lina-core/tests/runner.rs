@@ -257,6 +257,31 @@ async fn a_poll_stores_the_facts_and_appends_a_machine_event_only_when_they_chan
 }
 
 #[tokio::test]
+async fn a_poll_without_permissions_is_accepted_and_stores_none() {
+    let database = support::database("runner_facts_none");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let (id, token) = machine(&store, "box").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let runner = Runner {
+        client: reqwest::Client::new(),
+        base: format!("{}/runner", core.agents.strip_suffix("/agents").unwrap()),
+        token,
+    };
+    let mut sent = facts();
+    sent.as_object_mut().unwrap().remove("permissions");
+
+    runner.poll_with(0, &[], &sent).await;
+    let stored: Value = shared(&store, async |transaction| {
+        let sql = "SELECT facts FROM work.machines WHERE machine_id = $1";
+        Ok(transaction.query_one(sql, &[&id.0]).await?.get(0))
+    })
+    .await;
+    assert_eq!(stored["permissions"], json!([]));
+}
+
+#[tokio::test]
 async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_nothing() {
     let database = support::database("runner_claim");
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
