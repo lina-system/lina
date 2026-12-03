@@ -68,7 +68,7 @@ impl Question {
                 what: redact::file_content(summary, true),
                 options: vec![todo::APPROVE.to_owned(), todo::REJECT.to_owned()],
                 recommend: None,
-                judgement: false,
+                judgement: true,
             },
             Question::Clarify {
                 question,

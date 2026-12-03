@@ -101,14 +101,19 @@ yet.
 Migration `0094_todo_judgement.sql` adds `work.todos.judgement` (lina#1537), false for the rows that were there. A
 judgement is a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing
 is. The agent says so when it opens the to-do with `todo_open`, or when it asks a `clarify` question that becomes one
-([questions.md](questions.md#when-nobody-answers)). A to-do the core raises on its own, one the person adds and an
-approval's are no judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for
-a judgement has tier 3.
+([questions.md](questions.md#when-nobody-answers)). An approval's to-do is always a judgement: it asks for what
+cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own and one the person adds are no
+judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
+tier 3. The daily ceiling on to-dos, when it is built, does not hold an approval back.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one
 writer. When the new title differs, it inserts the old title as the next `n`, sets the goal's title, and appends one
 `goal` event. The same title again writes nothing.
+
+Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
+`work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one
+`machine` event when they differ from the stored ones. A machine reads as 0 slots until its next poll.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
