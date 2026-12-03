@@ -908,7 +908,9 @@ function historyGoingOf(source: Source, agent: string): boolean {
 function keepHistoryGoing(source: Source, agent: string, going: boolean) {
   let agents = historyGoing.get(source);
   if (!agents) historyGoing.set(source, (agents = new Map()));
+  if (agents.get(agent) === going) return;
   agents.set(agent, going);
+  for (const watcher of lastLineWatchers) watcher();
 }
 
 /** How many times each agent's preview was published: a read that began before a newer preview must not overwrite it. */
@@ -1794,6 +1796,8 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
       console.warn("agent talk stream ended early", reason);
     }
     turn.ended = true;
+    // A row that read the history mid-turn holds it going; this turn's end is the history's (lina-app#423).
+    keepHistoryGoing(store.source, agent, false);
     turn.question = null;
     // A turn that ended may have withdrawn what it asked.
     if (turn.approval !== undefined) {
