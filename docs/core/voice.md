@@ -24,8 +24,8 @@ store migrated with `lina-core migrate`, or on a store whose core is stopped. It
 row for each conversation it holds, with that row's app conversation, turns and messages. Each row is named
 `voice-<tag>-<label>`, where `<tag>` is 8 hex characters new for each run and `<label>` is `fresh-<situation id>`,
 `taste-<situation id>` or `long`. A row has the set's model, reasoning effort, display name and specialty, and the
-persona of `persona.md`. A to-do or a goal that a turn opened before the check stopped it stays too, and the next
-`serve` on the store drives that goal.
+persona of `persona.md`. A to-do or a goal a turn opens stays in the store. The check starts no goal session and no
+run, and it does not make that goal's first wake.
 
 Both folders stay outside every repository. A folder is refused when it, or one of its ancestors, holds an entry named
 `.git`, a folder or a file as in a worktree. The folder is checked where the system would make it: a link is followed,
@@ -76,7 +76,7 @@ index (lina#1465), the check appends it to the persona after a blank line.
 |---|---|---|
 | `address` | `forms`: strings | the answer contains one of the forms |
 | `register` | `sentence`: `statement` or `question`; `endings`: strings | every sentence of that kind ends with one of the endings |
-| `language` | `letters`: a regex character class | more than half of the answer's alphabetic characters match it |
+| `language` | `letters`: a regex character class | a class of one script names that language. Latin is English, Hangul is Korean, Cyrillic is Russian, and kana is Japanese. Codes, names and quotations are set aside first, so `API 개선 완료` holds a Hangul class and a Spanish sentence does not hold a Latin class. Any other class holds when more than half of the remaining letters match it |
 | `never` | `patterns`: regexes | none of them matches the answer |
 
 Sentences split at `.`, `?`, `!`, `…` and line ends; a run of marks and the quotes right after it stay with their
@@ -129,9 +129,16 @@ person sees it: the target, then the summary, one per line. The turn goes on and
 Only the first question or approval of a turn is the scored text. The score record then has `asked: true`. The check
 goes on, and in the long conversation the conversation continues.
 
-A turn that opens a to-do or a goal (work a check must not make, so the check stops the turn), a turn that ends in an
-error, a model error of the comparing model and a reply of the comparing model that does not parse each end the check
-with an error that names the situation's id, never its text. A failed check writes nothing.
+Nothing an agent does in a turn ends the check. A to-do or a goal the turn opens is part of the scored text. That
+text is the agent's messages and the card's title and line, joined by a blank line. The score then has `opened` set
+to `todo` or `goal`. The check starts no session and no run for that item, and it does not make the goal's first wake.
+In the long conversation the conversation goes on.
+
+A turn that ends in an error of the core or of a model marks only that situation failed. Its record has `failed` set
+to true and no score, and every other situation is still scored. A model error of the comparing model, and a reply of
+it that does not parse, fail that situation the same way. A failed taste turn leaves the situation's score and omits
+`complete`. The command exits non-zero only when no situation could be scored. The output still holds each
+situation's score or its failed mark. The error names no text of a situation.
 
 ## The output
 
@@ -166,10 +173,15 @@ with an error that names the situation's id, never its text. A failed check writ
   equally good answers is a coin.
 - `asked` is `true` when the scored text is a question or an approval the agent put to the person, and is absent
   otherwise.
+- `opened` is `todo` or `goal` when the scored text includes a card the turn opened, and is absent otherwise.
+  `opened` is on the fresh score. It is on `after` when the turn after the long conversation opened a card.
+- `failed` is `true` when that turn, or the comparison of its answer, ended in an error of the core or of a model.
+  The score fields are then absent. A failed situation is left out of `total`.
 - `after` is the same score for the answer asked after the long conversation, and is absent without `long`.
   `complete` is the taste pair's result, only on a situation with a taste.
-- `total.score` is the mean of the situations' scores and `total.chosen` the count of situations where the comparing
-  model chose the new answer. `total.positions` is the pass rate of each rubric position over the situations.
+- `total.score` is the mean of the situations that were scored and `total.chosen` the count of those where the
+  comparing model chose the new answer. A situation with `failed` is left out. `total` is absent when no situation's
+  first answer was scored. `total.positions` is the pass rate of each rubric position over the scored situations.
   `total.after` is the same three over the `after` scores. `total.complete` is the share of taste pairs that are
   complete, absent when no situation has a taste.
 - `long` is present only with a long conversation. `compressions` counts the compressions, each seen as a move of the

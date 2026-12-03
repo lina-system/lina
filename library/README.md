@@ -23,12 +23,13 @@ principle of both sources and says where each went, and why.
 
 ## Who may start a skill
 
-The table's column "Started by" has one of three values for each skill.
+The table's column "Started by" has one of three values for each skill. A goal session starts no skill itself. It
+names the skills a task needs in the run's brief.
 
 | Value | Who starts the skill | Which skills |
 |---|---|---|
-| `any` | An agent, a goal session or a run starts it when its description fits the situation. | A skill the model may start from its description, including the two merged skills. |
-| `named` | It starts when the person asks for it, or when a goal session's brief names it. | A skill or a principle that the person asks for, or that a brief names. |
+| `any` | An agent or a run starts it when its description fits the situation. | A skill the model may start from its description, including the two merged skills. |
+| `named` | It starts when the person asks for it, or when a run's brief names it. The goal session writes that name into the brief. | A skill or a principle that the person asks for, or that a brief names. |
 | `person` | It starts only when the person asks for it. A brief names it only when the person asked, and says so. | A skill that starts only when the person asks. Each gives its reason in its own text. |
 
 A skill that has started may open the skills that its own steps name. `follow-playbook` opens a playbook and the

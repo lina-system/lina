@@ -1,7 +1,7 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md). Each part is a file of
 //! `voice/`; this file runs them in order.
 
-mod checks;
+pub(crate) mod checks;
 mod compare;
 mod guard;
 mod scores;
@@ -27,7 +27,7 @@ use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::Services;
 use compare::Compare;
-use scores::{Long, Scored, Scores, Situation};
+use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
 use turns::Said;
 
@@ -76,8 +76,8 @@ pub enum VoiceError {
     },
     #[error("the voice set is not valid: {0}")]
     Invalid(String),
-    #[error("situation {id}: {why}")]
-    Situation { id: String, why: String },
+    #[error("no situation could be scored")]
+    Unscored,
     #[error("turn {turn} of the long conversation: {why}")]
     Long { turn: usize, why: String },
     #[error(transparent)]
@@ -120,6 +120,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         scored = score(&services, &owner, &persona, &set) => scored?,
         lost = lock.lost() => return Err(lost.into()),
     };
+    let any = situations.iter().any(Situation::was_scored);
     let scores = Scores::new(set.agent.id.as_str(), situations, long);
     let text = serde_json::to_string_pretty(&scores).expect("scores are numbers and plain strings");
     fs::create_dir_all(&run.output)?;
@@ -127,6 +128,9 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         run.output.join(format!("{}.json", set.agent.id.as_str())),
         text + "\n",
     )?;
+    if !any {
+        return Err(VoiceError::Unscored);
+    }
     Ok(())
 }
 
@@ -134,7 +138,8 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 /// order, which the test's mock plays its replies in: for each situation in file order, its turn, its comparison and,
 /// with a taste, the turn with the taste and the completeness comparison; then each scripted turn of the long
 /// conversation; then each situation again in that conversation, its turn and its comparison. A turn whose model asks
-/// for tools makes one call more for each round, and a compression one more for each summary.
+/// for tools makes one call more for each round, and a compression one more for each summary. A turn that ends in an
+/// error skips its comparison and its taste, and the check scores the next situation.
 async fn score<'a>(
     services: &Services,
     owner: &Client,
@@ -155,28 +160,35 @@ async fn score<'a>(
         let id = situation.id.as_str();
         let fresh = agent(&format!("fresh-{id}"));
         turns::make(owner, &fresh, &set.agent, persona, None).await?;
-        let answer = ask(services, &fresh, situation, line).await?;
-        let fresh_score = scored(&compare, situation, &answer).await?;
-        let complete = match &situation.taste {
+        let Some(answer) = turns::ask(services, &fresh, &situation.prompt, line)
+            .await
+            .ok()
+        else {
+            situations.push(Situation::failed(id));
+            continue;
+        };
+        let Some(fresh_score) = verdict(&compare, situation, &answer).await else {
+            situations.push(Situation::failed(id));
+            continue;
+        };
+        let mut entry = Situation::scored(id, fresh_score);
+        // Until tastes are a block of the frozen index (#1465), a taste is the persona's last paragraph.
+        entry.complete = match &situation.taste {
             None => None,
             Some(taste) => {
-                // Until tastes are a block of the frozen index (#1465), a taste is the persona's last paragraph.
                 let tasted = agent(&format!("taste-{id}"));
                 let with_taste = format!("{}\n\n{taste}", persona.trim_end());
                 turns::make(owner, &tasted, &set.agent, &with_taste, None).await?;
-                let with = ask(services, &tasted, situation, line).await?;
-                let complete = compare
-                    .complete(&situation.prompt, &with.text, &answer.text)
-                    .await;
-                Some(complete.map_err(|why| failed(situation, why))?)
+                match turns::ask(services, &tasted, &situation.prompt, line).await {
+                    Ok(with) => compare
+                        .complete(&situation.prompt, &with.text, &answer.text)
+                        .await
+                        .ok(),
+                    Err(_) => None,
+                }
             }
         };
-        situations.push(Situation {
-            id,
-            fresh: fresh_score,
-            after: None,
-            complete,
-        });
+        situations.push(entry);
     }
     let Some(long) = &set.long else {
         return Ok((situations, None));
@@ -195,47 +207,35 @@ async fn score<'a>(
         record.turned(turns::cut(owner, &conversation).await?);
     }
     for (situation, entry) in set.situations.iter().zip(&mut situations) {
-        let answer = ask(services, &conversation, situation, line).await?;
+        let answer = match turns::ask(services, &conversation, &situation.prompt, line).await {
+            Ok(said) => said,
+            Err(_) => {
+                entry.after = Some(After::Failed(Failed::mark()));
+                record.turned(turns::cut(owner, &conversation).await?);
+                continue;
+            }
+        };
         record.turned(turns::cut(owner, &conversation).await?);
-        entry.after = Some(scored(&compare, situation, &answer).await?);
+        entry.after = Some(match verdict(&compare, situation, &answer).await {
+            Some(scored) => After::Scored(scored),
+            None => After::Failed(Failed::mark()),
+        });
     }
     Ok((situations, Some(record)))
 }
 
-/// What the agent said to the situation's prompt.
-async fn ask(
-    services: &Services,
-    agent: &AgentId,
-    situation: &set::Situation,
-    line: Option<&str>,
-) -> Result<Said, VoiceError> {
-    turns::ask(services, agent, &situation.prompt, line)
-        .await
-        .map_err(|why| failed(situation, why))
-}
-
-/// The fixed checks and the comparing model's verdict on what the agent said to the situation.
-async fn scored(
-    compare: &Compare<'_>,
-    situation: &set::Situation,
-    said: &Said,
-) -> Result<Scored, VoiceError> {
+/// The fixed checks and the comparing model's verdict, or none when that call fails.
+async fn verdict(compare: &Compare<'_>, situation: &set::Situation, said: &Said) -> Option<Scored> {
     let compared = compare
         .rubric(&situation.prompt, &said.text, &situation.accepted)
         .await
-        .map_err(|why| failed(situation, why))?;
-    Ok(Scored::new(
+        .ok()?;
+    Some(Scored::new(
         &compare.set.checks,
         &said.text,
         said.asked,
+        said.opened,
         compared.rubric,
         compared.choice,
     ))
-}
-
-fn failed(situation: &set::Situation, why: String) -> VoiceError {
-    VoiceError::Situation {
-        id: situation.id.as_str().to_owned(),
-        why,
-    }
 }

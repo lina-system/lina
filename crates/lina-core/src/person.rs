@@ -4,7 +4,7 @@ use crate::Error;
 
 #[derive(Default)]
 pub struct Set<'a> {
-    front_agent: Option<&'a str>,
+    lina_agent: Option<&'a str>,
     name: Option<&'a str>,
 }
 
@@ -22,7 +22,7 @@ impl<'a> Set<'a> {
                 return Err(Error::Usage);
             }
             match flag {
-                "--front-agent" => set.front_agent = Some(value),
+                "--lina-agent" => set.lina_agent = Some(value),
                 "--name" => set.name = Some(value),
                 _ => return Err(Error::Usage),
             }
@@ -35,21 +35,21 @@ pub async fn set(client: &mut Client, set: &Set<'_>) -> Result<(), Error> {
     let transaction = client.transaction().await?;
     let written = transaction
         .query_opt(
-            "INSERT INTO work.person AS p (front_agent, name)
+            "INSERT INTO work.person AS p (lina_agent, name)
              SELECT $1, $2
              WHERE $1::text IS NULL OR EXISTS (SELECT FROM work.agents WHERE id = $1)
              ON CONFLICT (singleton) DO UPDATE SET
-                 front_agent = coalesce(EXCLUDED.front_agent, p.front_agent),
+                 lina_agent = coalesce(EXCLUDED.lina_agent, p.lina_agent),
                  name = coalesce(EXCLUDED.name, p.name)
              WHERE $1::text IS NULL OR EXISTS (SELECT FROM work.agents WHERE id = $1)
              RETURNING singleton",
-            &[&set.front_agent, &set.name],
+            &[&set.lina_agent, &set.name],
         )
         .await?;
     let Some(_) = written else {
         return Err(Error::NoAgent(
-            set.front_agent
-                .expect("no row is missing unless a front agent was named")
+            set.lina_agent
+                .expect("no row is missing unless lina_agent was named")
                 .to_owned(),
         ));
     };
