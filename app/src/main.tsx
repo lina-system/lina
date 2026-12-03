@@ -1,4 +1,5 @@
 import { Component, render } from "preact";
+import { useState } from "preact/hooks";
 import { App } from "./app";
 import { bootstrapLabel } from "./data/http-source";
 import { choosePushHost, chooseSource } from "./data/select";
@@ -19,13 +20,18 @@ const stored = storedCopy(source);
 const pushHost = choosePushHost(source);
 const label = bootstrapLabel();
 
+/** One start of the app: its store opens from the kept copy, which can throw as it builds the first screen's model. */
+function Started() {
+  const [store] = useState(() => new Store(source, { afterPaint: nextPaint, stored }));
+  return <App store={store} pushHost={pushHost} label={label} />;
+}
+
 /**
  * An error while the app draws (lina-app#420): the kept copy goes and the app starts once more from the core; a second
  * error shows its one line in the sign-in frame. The token and the device's settings stay.
  */
 class Boot extends Component<object, { starts: number; failed: string | null }> {
   state = { starts: 1, failed: null };
-  store = new Store(source, { afterPaint: nextPaint, stored });
 
   componentDidCatch(error: unknown) {
     console.error(error);
@@ -34,7 +40,6 @@ class Boot extends Component<object, { starts: number; failed: string | null }> 
       return;
     }
     stored?.clear();
-    this.store = new Store(source, { afterPaint: nextPaint, stored });
     this.setState({ starts: 2 });
   }
 
@@ -48,7 +53,7 @@ class Boot extends Component<object, { starts: number; failed: string | null }> 
         </div>
       );
     }
-    return <App key={this.state.starts} store={this.store} pushHost={pushHost} label={label} />;
+    return <Started key={this.state.starts} />;
   }
 }
 
