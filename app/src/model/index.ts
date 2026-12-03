@@ -235,7 +235,7 @@ export interface Counts {
 export interface Home {
   /** Open decisions, the same number as the inbox's 결정 필요; one line on the home, only when there are any. */
   readonly decisions: number;
-  /** The inbox's 검토 필요 and 내 할 일, as their own groups on the home. */
+  /** The inbox's 검증 중 and 내 할 일, as their own groups on the home. */
   readonly review: Section<InboxRow>;
   readonly mine: Section<InboxRow>;
   /** The running cards (진행 중); with none, its head alone says 0 when anything is stopped or planned (lina-app#148). */
@@ -244,7 +244,7 @@ export interface Home {
   readonly planned: Section<CardRow>;
   /** The stopped cards, their own group under the running one (중단됨), the owner's first: the red number, as the sidebar. */
   readonly stopped: Section<CardRow>;
-  /** Waiting cards the 검토 필요 group does not already hold. */
+  /** Waiting cards the 검증 중 group does not already hold. */
   readonly waiting: Section<CardRow>;
   /**
    * 완료 (lina-app#186): the finished lines the page read, the last 24 hours first, each part newest first. Its count is
@@ -990,7 +990,7 @@ function waitLine(card: Pick<CardSummary, "reason" | "waitingOn" | "retry">, ask
 
 /**
  * Whether a now line only says again, in other words, the reason the row's state line already reads (lina-app#273): the
- * wait sentences waitLine makes from a review, another to-do or the owner's answer (검토 필요 and 검토를 기다리는 중). A
+ * wait sentences waitLine makes from a review, another to-do or the owner's answer (검증 중). A
  * row shows one of the two; the detail's 지금 keeps the sentence. A line of the core's own, or one that adds what the
  * reason does not say (a set time), is not a restatement.
  */

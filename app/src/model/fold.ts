@@ -284,7 +284,7 @@ function holdsNeverDrawn(sentence: string): boolean {
   const [time] = times;
   return times.length > 1 || time[0].split(":").length > 2 || !/^\p{Script=Hangul}/u.test(sentence.slice(time.index + time[0].length));
 }
-/** A line that is a state word and nothing else (완료, 진행 중, 검토 통과): an event of a known kind, read as that word. */
+/** A line that is a state word and nothing else (완료, 진행 중, 검증 통과): an event of a known kind, read as that word. */
 export const STATE_ONLY = new Set<string>([...STATE_WORDS, ...Object.values(W.outcome)]);
 
 /**

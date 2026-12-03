@@ -68,7 +68,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "card-detail", hash: "#/cards/k-101" },
   // 완료 filtered to one agent in its address.
   { id: "done-filtered", hash: "#/done?agent=ag-1" },
-  // An agent with a card just created: 예정 after 검토 필요, no time beside it.
+  // An agent with a card just created: 예정 after 검증 중, no time beside it.
   { id: "agent-planned", hash: "#/agents/ag-3" },
   { id: "status", hash: "#/status" },
   { id: "settings", hash: "#/settings" },

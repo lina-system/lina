@@ -1,5 +1,6 @@
 import { render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
+import type { Run, TaskItem } from "./api/client";
 import { App } from "./app";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -43,4 +44,37 @@ test("a done task's history ends with its close and the result the agent wrote",
   const done = scene.rows.find((row) => row.id === "k-105")!;
   const { history } = story(done, scene.rows);
   expect(history[history.length - 1].text).toContain(done.line);
+});
+
+function checkedRuns(source: SyntheticSource): TaskItem {
+  const task = source.scene.rows.find((row): row is TaskItem => row.kind === "task" && row.id === "k-104");
+  if (!task) throw new Error("k-104");
+  const base = task.task.runs[0];
+  const run = (attempt: number, state: Run["state"]): Run => ({ ...base, attempt, state, cause: "", artifacts: [], at: base.at + attempt });
+  task.task.runs = [run(1, "unverified"), run(2, "proven"), run(3, "accepted"), run(4, "rejected")];
+  return task;
+}
+
+test("a card's run reads the core's check in its story and its detail, and an unverified run never reads 완료", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const source = new SyntheticSource({ now });
+  const task = checkedRuns(source);
+  const told = story(task, source.scene.rows).history.filter((line) => line.kind === "run").map((line) => line.text);
+  expect(told).toEqual(["검증 중", "검증 통과", "검증 통과", "검증 실패"]);
+
+  const item = await open("#/items/k-104", source);
+  const itemRows = [...(await waitFor(() => item.getByTestId("item-history"))).querySelectorAll("[data-testid=history-row]")].map((row) => row.textContent ?? "");
+  expect(itemRows.filter((row) => row.includes("글결"))).toEqual([
+    expect.stringContaining("검증 중"),
+    expect.stringContaining("검증 통과"),
+    expect.stringContaining("검증 통과"),
+    expect.stringContaining("검증 실패"),
+  ]);
+  expect(itemRows.find((row) => row.includes("검증 중"))).not.toContain("완료");
+
+  window.location.hash = "#/cards/k-104";
+  const cardRows = [...(await waitFor(() => item.getByTestId("card-runs"))).querySelectorAll("[data-testid=history-row]")].map((row) => row.textContent ?? "");
+  const checkWord = (row: string) => ["검증 중", "검증 실패", "검증 통과"].find((word) => row.includes(word)) ?? row;
+  expect(cardRows.map(checkWord)).toEqual(["검증 실패", "검증 통과", "검증 통과", "검증 중"]);
+  expect(cardRows.find((row) => row.includes("검증 중"))).not.toContain("완료");
 });
