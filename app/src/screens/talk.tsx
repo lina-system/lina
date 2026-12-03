@@ -28,6 +28,38 @@ export interface TalkBubble {
 /** The empty bubble a turn shows as soon as it streams, before the first frame, as a one-message turn does today. */
 const OPEN_BUBBLE: TalkBubble = { id: null, text: "", open: true };
 
+interface LiveQuestion {
+  readonly requestId: string;
+  readonly question: string;
+  readonly choices: readonly string[];
+  readonly recommend?: string;
+}
+
+function orderedChoices(choices: readonly string[], recommend: string | undefined): readonly string[] {
+  if (recommend === undefined || !choices.includes(recommend)) return choices;
+  return [recommend, ...choices.filter((choice) => choice !== recommend)];
+}
+
+function LiveQuestionView({ question, onChoose }: { question: LiveQuestion; onChoose: (choice: string) => void }) {
+  const choices = orderedChoices(question.choices, question.recommend);
+  return (
+    <div class="talk-question" data-testid="talk-question">
+      <div class="talk-turn">
+        <div class="talk-bubble">{question.question}</div>
+      </div>
+      {choices.length ? (
+        <div class="choices">
+          {choices.map((choice) => (
+            <button key={choice} type="button" class={choice === question.recommend ? "choice is-filled" : "choice"} onClick={() => onChoose(choice)}>
+              {choice}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function bubbleAt(bubbles: readonly TalkBubble[], messageId: string): number {
   const keyed = bubbles.findIndex((bubble) => bubble.id !== null && bubble.id === messageId);
   return keyed >= 0 ? keyed : bubbles.findIndex((bubble) => bubble.id === null);
@@ -327,7 +359,7 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * the group that holds the message it names. `mark` names the item whose card the window opens at, brought into view
  * and marked briefly once it is drawn (lina-app#295).
  */
-function Thread({ lines, agent, after, mark }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string }) {
+function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void } }) {
   const { model, now } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -423,6 +455,7 @@ function Thread({ lines, agent, after, mark }: { lines: readonly ThreadLine[]; a
                     </div>
                   ),
                 )}
+                {ask && !part.mine && part.lines.some((line) => line.key === ask.anchor) ? <LiveQuestionView question={ask.question} onChoose={ask.onChoose} /> : null}
                 {part.at === null ? null : (
                   <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>
                     {clock(part.at)}
@@ -433,6 +466,17 @@ function Thread({ lines, agent, after, mark }: { lines: readonly ThreadLine[]; a
             </li>
           ),
         )}
+        {ask && threadOf(lines, now).some((part) => part.kind === "group" && part.mine && part.lines.some((line) => line.key === ask.anchor)) ? (
+          <li key="live-question" class="talk-group is-agent" data-testid="talk-group">
+            <AgentMark id={agent} />
+            <div class="talk-lines">
+              <span class="talk-name" data-testid="talk-name">
+                {agent ? agentName(model, agent) || agent : name}
+              </span>
+              <LiveQuestionView question={ask.question} onChoose={ask.onChoose} />
+            </div>
+          </li>
+        ) : null}
       </ol>
       {away ? (
         <div class="talk-jump-bar">
@@ -507,6 +551,7 @@ export function Talk({ detail }: { detail: ItemDetail }) {
     let cancelled = false;
     let ran = false;
     let passed = false;
+    let ownerKey: number | undefined;
     let delivery: TalkDelivery | undefined;
     // The core's own words for how the turn failed: the message of its `error` frame.
     let reason: string | null = null;
@@ -539,19 +584,31 @@ export function Talk({ detail }: { detail: ItemDetail }) {
           case "message.started":
           case "assistant.delta":
           case "assistant.completed": {
-            const steerKey = handed.current.get(key);
-            if (steerKey !== undefined && (event.event === "message.started" || passed)) {
+            const nextKey = handed.current.get(key);
+            if (nextKey !== undefined && (event.event === "message.started" || passed)) {
+              let closing: number | undefined;
+              if (event.event === "message.started") {
+                if (!passed) ownerKey = nextKey;
+                else if (ownerKey !== undefined && nextKey !== ownerKey) {
+                  closing = ownerKey;
+                  ownerKey = nextKey;
+                }
+              }
               passed = true;
-              const replyAt = Date.now() / 1000;
-              setTurns((all) =>
-                all.map((turn) => {
-                  if (turn.key === key) return { ...turn, bubbles: turn.bubbles.filter((bubble) => bubble.text !== "") };
-                  if (turn.key !== steerKey) return turn;
-                  const bubbles = applyAssistantFrame(turn.bubbles.length ? turn.bubbles : [OPEN_BUBBLE], event);
-                  const state = event.event === "assistant.completed" && bubblesDone(bubbles) ? ("done" as const) : ("streaming" as const);
-                  return { ...turn, bubbles, state, replyAt };
-                }),
-              );
+              const steerKey = ownerKey;
+              if (steerKey !== undefined) {
+                const replyAt = Date.now() / 1000;
+                setTurns((all) =>
+                  all.map((turn) => {
+                    if (closing !== undefined && turn.key === closing && turn.state === "streaming") return { ...turn, state: "done" as const, bubbles: turn.bubbles.map((bubble) => ({ ...bubble, open: false })), replyAt };
+                    if (turn.key === key) return { ...turn, bubbles: turn.bubbles.filter((bubble) => bubble.text !== "") };
+                    if (turn.key !== steerKey) return turn;
+                    const bubbles = applyAssistantFrame(turn.bubbles.length ? turn.bubbles : [OPEN_BUBBLE], event);
+                    const state = event.event === "assistant.completed" && bubblesDone(bubbles) ? ("done" as const) : ("streaming" as const);
+                    return { ...turn, bubbles, state, replyAt };
+                  }),
+                );
+              }
               break;
             }
             if (event.event === "assistant.completed") completed = true;
@@ -586,8 +643,18 @@ export function Talk({ detail }: { detail: ItemDetail }) {
     }
     if (cancelled) update((turn) => ({ state: "stopped", bubbles: turn.bubbles.map((bubble) => ({ ...bubble, open: false })) }));
     else if (delivery === "steered" && !ran) update(() => ({ state: "done", bubbles: [] }));
-    else if (handed.current.has(key) && !failed) update((turn) => ({ state: "done", bubbles: turn.bubbles.filter((bubble) => bubble.text !== "") }));
-    else if (!completed || failed) {
+    else if (passed && ownerKey !== undefined) {
+      let broke = failed;
+      setTurns((all) =>
+        all.map((turn) => {
+          if (turn.key === key) return { ...turn, state: "done" as const, bubbles: turn.bubbles.filter((bubble) => bubble.text !== "") };
+          if (turn.key !== ownerKey || (!failed && turn.state !== "streaming")) return turn;
+          broke = true;
+          return { ...turn, state: "failed" as const, bubbles: turn.bubbles.map((bubble) => ({ ...bubble, open: false })) };
+        }),
+      );
+      if (broke) setError(reason ?? W.talkFailed);
+    } else if (!completed || failed) {
       update(() => ({ state: "failed" }));
       setError(reason ?? W.talkFailed);
     }
@@ -848,6 +915,10 @@ export interface Sent {
    * A history read that holds only this message can drop the turn (lina-app#317).
    */
   replyTaken?: boolean;
+  question?: LiveQuestion | null;
+  given?: string | null;
+  replyFrom?: number | null;
+  absorbed?: boolean;
 }
 
 /** The window open on an agent now: it redraws a streaming turn, says so when a reply broke off, and shows a refusal. */
@@ -880,8 +951,9 @@ interface Outbox {
 }
 
 const outboxes = new WeakMap<Source, Map<string, Outbox>>();
-/** The steer a running turn hands its later assistant messages to, once that steer's stream says `done` before the answer. */
+/** The steer that takes the next assistant message of a running turn (lina-app#317). A later steer replaces it and waits for the next `message.started` (lina-app#323). */
 const replyFor = new WeakMap<Sent, Sent>();
+const liveOwner = new WeakMap<Sent, Sent>();
 /** Running turns that have handed off the assistant message that started after the steer. */
 const handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
@@ -894,18 +966,28 @@ function outbox(source: Source, agent: string): Outbox {
   return box;
 }
 
+function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
+  return {
+    key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`,
+    mine: false,
+    text: bubble.text,
+    at: turn.replyAt,
+    state: shownState(bubble.open, turn.state),
+  };
+}
+
 function sentLines(turn: Sent): ThreadLine[] {
-  if (turn.state === "sending") return [{ key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: "sending" }];
-  return [
-    { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: turn.state === "stopped" ? "stopped" : "done" },
-    ...turn.bubbles.map((bubble, index) => ({
-      key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`,
-      mine: false as const,
-      text: bubble.text,
-      at: turn.replyAt,
-      state: shownState(bubble.open, turn.state),
-    })),
-  ];
+  if (turn.absorbed) return [];
+  const mine: ThreadLine = { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" ? "sending" : turn.state === "stopped" ? "stopped" : "done" };
+  if (turn.state === "sending") return [mine];
+  const split = turn.replyFrom ?? turn.bubbles.length;
+  const answer: ThreadLine[] = turn.given ? [{ key: `${turn.key}-answer`, mine: true, text: turn.given, at: turn.replyAt, state: "done" }] : [];
+  return [mine, ...turn.bubbles.slice(0, split).map((bubble, index) => bubbleLine(turn, bubble, index)), ...answer, ...turn.bubbles.slice(split).map((bubble, index) => bubbleLine(turn, bubble, split + index))];
+}
+
+function questionAnchor(turn: Sent): string {
+  const lines = sentLines(turn).filter((line) => line.mine || line.text || line.state === "streaming");
+  return (lines.filter((line) => !line.mine).at(-1) ?? lines.at(-1))?.key ?? `${turn.key}-mine`;
 }
 
 /**
@@ -991,7 +1073,8 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     const settled = turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped";
     // A taken steer leaves the running turn with no bubble of its own. The history holds that message and nothing after it.
     const covered = assistants >= turn.bubbles.length && (turn.bubbles.length > 0 || (assistants === 0 && turn.replyTaken === true));
-    if (settled && covered) confirmed.push(turn);
+    // An answer the history does not store stays on the page until the window is left (lina-app#319).
+    if (settled && covered && !turn.given) confirmed.push(turn);
     else {
       for (const index of held) left.add(index);
       holds.set(turn, held);
@@ -1158,7 +1241,16 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     // `withTurns` finds.
     const box = boxNow;
     const sentAt = Date.now() / 1000;
-    const turn: Sent = { key: `t${++sentKeys}`, message, bubbles: [], state: "sending", id: null, after: box.last, prior: box.turns.at(-1)?.id ?? null, base: box.known, from: null, at: sentAt, replyAt: sentAt, told: false };
+    const turn: Sent = { key: `t${++sentKeys}`, message, bubbles: [], state: "sending", id: null, after: box.last, prior: box.turns.at(-1)?.id ?? null, base: box.known, from: null, at: sentAt, replyAt: sentAt, told: false, question: null, given: null, replyFrom: null, absorbed: false };
+    const asking = box.turns.find((other) => other.question);
+    const pendingQuestion = asking?.question ?? null;
+    if (asking && pendingQuestion) {
+      asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
+      asking.replyFrom = asking.bubbles.length;
+      asking.given = message;
+      asking.question = null;
+      turn.absorbed = true;
+    }
     box.turns.push(turn);
     box.window?.redraw();
     const before = lastLinesOf(store.source).get(agent);
@@ -1166,6 +1258,12 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     const result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
     if (!result.ok) {
       box.turns.splice(box.turns.indexOf(turn), 1);
+      if (asking && pendingQuestion) {
+        asking.given = null;
+        asking.replyFrom = null;
+        asking.question = pendingQuestion;
+        if (asking.state === "streaming" && !asking.bubbles.some((bubble) => bubble.open)) asking.bubbles = [...asking.bubbles, OPEN_BUBBLE];
+      }
       // A refused turn is not the last message: the row goes back to what it showed before the send.
       keepLastLine(store.source, agent, before);
       const refusal = talkError(result);
@@ -1199,6 +1297,10 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
             if (delivery === "steered" || delivery === "answered") {
               turn.state = "done";
               turn.bubbles = [];
+              if (delivery === "answered" && turn.absorbed) {
+                const index = box.turns.indexOf(turn);
+                if (index >= 0) box.turns.splice(index, 1);
+              }
             } else if (delivery === "queued") {
               turn.state = "queued";
               turn.bubbles = [];
@@ -1220,25 +1322,43 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
               if (running) replyFor.set(running, turn);
             }
             break;
+          case "clarify.request":
+            turn.question = { requestId: event.data.request_id, question: event.data.question, choices: event.data.choices, ...(event.data.recommend !== undefined ? { recommend: event.data.recommend } : {}) };
+            turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
+            box.window?.redraw();
+            break;
           case "message.started":
           case "assistant.delta":
           case "assistant.completed": {
-            const owner = replyFor.get(turn);
-            if (owner && (event.event === "message.started" || handedOff.has(turn))) {
+            const next = replyFor.get(turn);
+            const live = liveOwner.get(turn);
+            if ((live || next) && (event.event === "message.started" || handedOff.has(turn))) {
               if (event.event === "message.started") {
-                handedOff.add(turn);
-                turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "");
+                if (!handedOff.has(turn)) {
+                  handedOff.add(turn);
+                  turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "");
+                  if (next) liveOwner.set(turn, next);
+                } else if (next && live && next !== live) {
+                  if (live.state === "streaming") {
+                    live.state = "done";
+                    live.bubbles = live.bubbles.map((bubble) => ({ ...bubble, open: false }));
+                  }
+                  liveOwner.set(turn, next);
+                }
               }
-              if (owner.bubbles.length === 0) owner.bubbles = [OPEN_BUBBLE];
-              if (owner.state !== "stopped") owner.state = "streaming";
-              owner.bubbles = applyAssistantFrame(owner.bubbles, event);
-              owner.replyAt = Date.now() / 1000;
-              if (event.event === "assistant.completed" && bubblesDone(owner.bubbles)) {
-                owner.state = "done";
-                settle(box, owner);
-                keepLastLine(store.source, agent, plainLine(referencesAsSummaries(owner.bubbles.at(-1)?.text ?? "")));
-              } else box.window?.redraw();
-              break;
+              const owner = liveOwner.get(turn);
+              if (owner) {
+                if (owner.bubbles.length === 0) owner.bubbles = [OPEN_BUBBLE];
+                if (owner.state !== "stopped") owner.state = "streaming";
+                owner.bubbles = applyAssistantFrame(owner.bubbles, event);
+                owner.replyAt = Date.now() / 1000;
+                if (event.event === "assistant.completed" && bubblesDone(owner.bubbles)) {
+                  owner.state = "done";
+                  settle(box, owner);
+                  keepLastLine(store.source, agent, plainLine(referencesAsSummaries(owner.bubbles.at(-1)?.text ?? "")));
+                } else box.window?.redraw();
+                break;
+              }
             }
             openReply();
             turn.bubbles = applyAssistantFrame(turn.bubbles, event);
@@ -1266,10 +1386,11 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
       failed = true;
       console.warn("agent talk stream ended early", reason);
     }
+    turn.question = null;
     if (cancelled) {
       turn.state = "stopped";
       turn.bubbles = turn.bubbles.map((bubble) => ({ ...bubble, open: false }));
-      const owner = replyFor.get(turn);
+      const owner = liveOwner.get(turn);
       if (owner && owner.state === "streaming") {
         owner.state = "done";
         owner.bubbles = owner.bubbles.map((bubble) => ({ ...bubble, open: false }));
@@ -1281,7 +1402,13 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
       turn.replyTaken = true;
       turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "");
       if (turn.state === "streaming" || turn.state === "sending") turn.state = "done";
-      box.window?.redraw();
+      const owner = liveOwner.get(turn);
+      if (owner && (failed || owner.state === "streaming")) {
+        owner.state = "failed";
+        owner.error = turn.error ?? owner.error;
+        owner.bubbles = owner.bubbles.map((bubble) => ({ ...bubble, open: false }));
+        settle(box, owner);
+      } else box.window?.redraw();
     } else if (turn.state === "streaming" || turn.state === "sending") {
       turn.state = "failed";
       settle(box, turn);
@@ -1295,8 +1422,28 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     void store.source.stopAgentTalk(agent);
   };
 
+  const choose = async (askingTurn: Sent, choice: string) => {
+    const pending = askingTurn.question;
+    if (!pending) return;
+    askingTurn.bubbles = askingTurn.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
+    askingTurn.replyFrom = askingTurn.bubbles.length;
+    askingTurn.given = choice;
+    askingTurn.question = null;
+    box.window?.redraw();
+    const result = await store.source.answerClarify(pending.requestId, choice);
+    if (result.ok) return;
+    askingTurn.given = null;
+    askingTurn.replyFrom = null;
+    askingTurn.question = pending;
+    if (askingTurn.state === "streaming" && !askingTurn.bubbles.some((bubble) => bubble.open)) askingTurn.bubbles = [...askingTurn.bubbles, OPEN_BUBBLE];
+    box.window?.failed(result.detail ?? W.talkFailed);
+    box.window?.redraw();
+  };
+
   // A reply that broke off before its first word leaves no bubble; a card has no words and stays.
   const shown = withTurns(lines ?? [], box.applied, box.turns).lines.filter((line) => line.mine || line.text || line.state === "streaming" || line.ref);
+  const askingTurn = box.turns.find((turn) => turn.question);
+  const ask = askingTurn?.question ? { anchor: questionAnchor(askingTurn), question: askingTurn.question, onChoose: (choice: string) => void choose(askingTurn, choice) } : undefined;
 
   if (missing) {
     return (
@@ -1323,7 +1470,7 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
           </p>
         ) : null}
         {shown.length ? (
-          <Thread lines={shown} agent={agent} mark={card} />
+          <Thread lines={shown} agent={agent} mark={card} ask={ask} />
         ) : lines === null ? null : (
           <p class="empty" data-testid="no-turns">
             {historyError ? W.historyFailed : W.noTurns}
