@@ -109,14 +109,11 @@ function readingOf(item: Item): { state: WorkState; reason: string | null } {
     if (latest?.state === "queued") return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
     if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
   }
-  // The person's move reads as what they have to do, never 대기: a to-do waiting on them, or a goal the core reads waiting
-  // on one of the person's to-dos (its detail's `person: <what>` line).
-  if (item.state === "waiting" && (item.on_person || (item.kind === "goal" && item.detail.some((line) => line.startsWith(PERSON))))) return { state: "waiting", reason: "decision" };
+  // The person's move reads as what they have to do, never 대기: a to-do waiting on them, or a goal that waits on one of
+  // the person's to-dos (goal.waits).
+  if (item.state === "waiting" && (item.on_person || (item.kind === "goal" && item.goal.waits.some((wait) => wait.kind === "todo" && wait.awaited === "person")))) return { state: "waiting", reason: "decision" };
   return { state: workState(item.state), reason: null };
 }
-
-/** The head of a goal's pending line for an open to-do of the person (work.goal_stand: `awaited: what`). */
-const PERSON = "person: ";
 
 const open = (item: Item) => item.state !== "done" && item.state !== "dropped";
 const agentOf = (item: Item) => item.doer ?? item.agent;
