@@ -10,7 +10,7 @@ On a goal or to-do page the owner talks with the agent that owns it. The message
 
 ## Intended behavior
 
-- A box `대화` sits at the end of every goal and to-do page (`#/goals/<id>`, `#/items/<id>`). On a wide window a detail opened from 대화 stands beside the agent's own window, which talks with the same agent, and has no `대화` box of its own: one place to talk to the agent (lina-app#153, item-detail.md). On a fresh page it holds only the field `메시지` and `보내기`: no earlier turns, because the core has no route to read the conversation back.
+- A box `대화` sits at the end of every goal and to-do page (`#/goals/<id>`, `#/items/<id>`). On a wide window a goal opened from 대화 stands beside the agent's own window and has no `대화` box of its own, so there is one place to talk to that agent (lina-app#153, item-detail.md). A to-do opened from 대화 keeps its `대화` box (lina-app#370). On a fresh page it holds only the field `메시지` and `보내기`: no earlier turns, because the core has no route to read the conversation back.
 - `보내기` is a round icon button (its name `보내기`), dim while the field is empty or a turn is going, in the accent once there is something to send; on a phone it and the field are at least 44 px tall. The field grows with its lines up to 5, then scrolls.
 - Enter or `보내기` sends; Shift+Enter breaks a line. An Enter that ends a Hangul composition only finishes the syllable; it does not send.
 - After sending: the field empties, the owner's message shows on the right in an accent bubble, and the agent's reply streams in on the left under the agent's mark and name, three typing dots in its bubble while it streams, its markdown drawn as in talk-tab.md. Messages group, carry their time and scroll as talk-tab.md says (lina-app#187). With `prefers-reduced-motion` the dots hold still.
@@ -34,7 +34,7 @@ On a goal or to-do page the owner talks with the agent that owns it. The message
 ## How to get to it (user POV)
 
 - Open a goal or a to-do at `/app/#/goals/<id>` or `/app/#/items/<id>` and read `대화` at the end of the page.
-- On a wide window, a detail opened from 대화 has no `대화` box. The agent's window beside it is where the owner talks.
+- On a wide window, a goal opened from 대화 has no `대화` box. A to-do opened from 대화 keeps its `대화` box.
 
 ## Driving it with verify.mjs
 
