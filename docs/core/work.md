@@ -10,7 +10,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
-| `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation, whether it is a judgement, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
+| `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation, whether it is a judgement, state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.decisions` | one decision of a goal: one sentence, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
@@ -86,6 +86,13 @@ Who is told of the person's answer, by the kind of to-do:
 | one the person added | no goal, no `once_key`, no recommendation | nobody |
 | a machine tool's failed proof run | `once_key` starts with `tool:` | nobody; the core ends it when the tool passes |
 
+When the last call of a conversation's last completed turn opened one to-do with no choices, and that turn opened no
+other like it, the person's next message in that conversation ends the to-do as theirs, with their words, and the
+message is marked `native.answers` with the to-do's id (lina#1662). The turn runs with those words. A later message
+ends no to-do on its own: the agent records it with `todo_close`, and the stored answer is the person's words. When
+that turn opened two or more such to-dos, or its last call is not such an open, the core takes the message as no
+answer.
+
 A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
 
 Two open to-dos are the same decision when one agent keeps both, neither has a `once_key`, they have the same `what`
@@ -138,6 +145,10 @@ detail is empty. The stand's detail is unchanged, and that is what the goal's ag
 
 Migration `0109_todo_no_awaited.sql` drops `work.todos.awaited` (lina#1628). A pending to-do's line is its `what`.
 A goal's `waits` and a to-do item carry no `awaited`.
+
+Migration `0117_todo_note.sql` adds `work.todos.note` (lina#1662), null for the rows that were there. `todo_close`
+stores the person's words as `answer` and the agent's line as `note` when the turn holds a message of theirs. The
+item read shows them apart, as `todo.answer` and `todo.note`.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
