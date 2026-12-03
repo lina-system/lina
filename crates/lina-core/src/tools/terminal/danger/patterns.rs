@@ -183,13 +183,24 @@ const HARDLINE: &[(Kind, &str, &str)] = &[
 ];
 
 /// The POSIX rows of Python's DANGEROUS_PATTERNS, in its order (first hit wins).
-const DANGEROUS: &[(Kind, &str, &str)] = &[
-    (Plain, r"\brm\s+(-[^\s]*\s+)*/", "delete in root path"),
-    (Plain, r"\brm\s+-[^\s]*r", "recursive delete"),
+const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
+    (
+        Plain,
+        r"\brm\s+(-[^\s]*\s+)*/",
+        "delete in root path",
+        "delete_in_root",
+    ),
+    (
+        Plain,
+        r"\brm\s+-[^\s]*r",
+        "recursive delete",
+        "recursive_delete",
+    ),
     (
         Plain,
         r"\brm\s+--recursive\b",
         "recursive delete (long flag)",
+        "recursive_delete",
     ),
     // GNU rm permutes options (`rm build/ -rf`). The operand run is whitespace-separated tokens none
     // of which is a bare `--` (after which `-rf` is a file name) or crosses a quote or separator.
@@ -197,83 +208,128 @@ const DANGEROUS: &[(Kind, &str, &str)] = &[
         Plain,
         r#"\brm\s+(?:(?:[^\s"';|&\-][^\s"';|&]*|-[^\s"';|&\-][^\s"';|&]*|--[^\s"';|&]+|-)(?:[^\S\n]+(?:[^\s"';|&\-][^\s"';|&]*|-[^\s"';|&\-][^\s"';|&]*|--[^\s"';|&]+|-))*)?[^\S\n]*\s(?:-[a-z]*r[a-z]*\b|--recursive\b)"#,
         "recursive delete (flags after operands)",
+        "recursive_delete",
     ),
     (
         Plain,
         r"\bchmod\s+(-[^\s]*\s+)*(777|666|o\+[rwx]*w|a\+[rwx]*w)\b",
         "world/other-writable permissions",
+        "world_writable",
     ),
     (
         Plain,
         r"\bchmod\s+--recursive\b.*(777|666|o\+[rwx]*w|a\+[rwx]*w)",
         "recursive world/other-writable (long flag)",
+        "world_writable",
     ),
     (
         Plain,
         r"\bchown\s+(-[^\s]*)?R\s+root",
         "recursive chown to root",
+        "chown_root",
     ),
     (
         Plain,
         r"\bchown\s+--recur[a-z]*\b.*root",
         "recursive chown to root (long flag)",
+        "chown_root",
     ),
-    (Plain, r"%CMDPOS%mkfs\b", "format filesystem"),
-    (Plain, r"%CMDPOS%dd\s+.*if=", "disk copy"),
-    (Plain, r">\s*/dev/sd", "write to block device"),
-    (Plain, r"\bDROP\s+(TABLE|DATABASE)\b", "SQL DROP"),
+    (
+        Plain,
+        r"%CMDPOS%mkfs\b",
+        "format filesystem",
+        "format_filesystem",
+    ),
+    (Plain, r"%CMDPOS%dd\s+.*if=", "disk copy", "disk_copy"),
+    (
+        Plain,
+        r">\s*/dev/sd",
+        "write to block device",
+        "block_device",
+    ),
+    (
+        Plain,
+        r"\bDROP\s+(TABLE|DATABASE)\b",
+        "SQL DROP",
+        "sql_drop",
+    ),
     (
         DeleteWithoutWhere,
         r"\bDELETE\s+FROM\b",
         "SQL DELETE without WHERE",
+        "sql_delete",
     ),
-    (Plain, r"\bTRUNCATE\s+(TABLE)?\s*\w", "SQL TRUNCATE"),
+    (
+        Plain,
+        r"\bTRUNCATE\s+(TABLE)?\s*\w",
+        "SQL TRUNCATE",
+        "sql_truncate",
+    ),
     (
         Plain,
         r">\s*%SYSTEM_CONFIG_PATH%",
         "overwrite system config",
+        "system_config",
     ),
     (
         Plain,
         r"\bsystemctl\s+(-[^\s]+\s+)*(stop|restart|disable|mask)\b",
         "stop/restart system service",
+        "system_service",
     ),
-    (Plain, r"\bkill\s+-9\s+-1\b", "kill all processes"),
-    (Plain, r"\bpkill\s+-9\b", "force kill processes"),
+    (
+        Plain,
+        r"\bkill\s+-9\s+-1\b",
+        "kill all processes",
+        "kill_all",
+    ),
+    (
+        Plain,
+        r"\bpkill\s+-9\b",
+        "force kill processes",
+        "force_kill",
+    ),
     (
         Plain,
         r"\bkillall\s+(-[^\s]*\s+)*-(9|KILL|SIGKILL)\b",
         "force kill processes (killall -KILL)",
+        "force_kill",
     ),
     (
         Plain,
         r"\bkillall\s+(-[^\s]*\s+)*-s\s+(KILL|SIGKILL|9)\b",
         "force kill processes (killall -s KILL)",
+        "force_kill",
     ),
     (
         Plain,
         r"\bkillall\s+(-[^\s]*\s+)*-r\b",
         "kill processes by regex (killall -r)",
+        "kill_by_regex",
     ),
     (
         Plain,
         r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",
         "fork bomb",
+        "fork_bomb",
     ),
     (
         Plain,
         r"\b(curl|wget)\b.*\|\s*(?:[/\w]*/)?(?:%SHELLS%)(?:\s|$|-c)",
         "pipe remote content to shell",
+        "pipe_to_shell",
     ),
     (
         Plain,
         r"\b(?:%SHELLS%)\s+<\s*<?\s*\(\s*(curl|wget)\b",
         "execute remote script via process substitution",
+        "process_substitution",
     ),
     (
         Plain,
         r"(?:\beval\b|\bsource\b|\.)\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b",
         "execute remote content via command substitution",
+        "command_substitution",
     ),
     // The metadata host literals have no other use, so they ask wherever they appear; the edges keep
     // other link-local addresses and longer dotted names out.
@@ -281,208 +337,253 @@ const DANGEROUS: &[(Kind, &str, &str)] = &[
         Plain,
         r"(?:^|[^\d.])(?:169\.254\.169\.254|100\.100\.100\.200)(?:[^\d.]|$)|(?:^|[^\w.\-])metadata\.google\.internal(?:[^\w.\-]|$)|fd00:ec2::254",
         "cloud metadata endpoint access (instance credentials)",
+        "cloud_metadata",
     ),
     (
         Plain,
         r"\b(base64|base32|base16)\s+(?:-[dD]|--decode)\b.*\|\s*\b(?:%SHELLS%)\b",
         "pipe decoded content to shell (possible command obfuscation)",
+        "obfuscated_shell",
     ),
     (
         Plain,
         r"\bxxd\s+-r\b.*\|\s*\b(?:%SHELLS%)\b",
         "pipe xxd-decoded content to shell (possible command obfuscation)",
+        "obfuscated_shell",
     ),
     (
         Plain,
         r"\becho\b[^|]*\|\s*\btr\b[^|]*\|\s*\b(?:%SHELLS%)\b",
         "pipe tr-transformed output to shell (possible command obfuscation)",
+        "obfuscated_shell",
     ),
     (
         Plain,
         r"\bopenssl\b.*\b(?:base64|enc)\b[^|]*\s+-[dD]\b[^|]*\|\s*\b(?:%SHELLS%)\b",
         "pipe openssl-decoded content to shell (possible command obfuscation)",
+        "obfuscated_shell",
     ),
     (
         UploadSecret,
         r#"^(?:"[^"]*(?:%SECRET_VAR%|%SECRET_FILE%)|'[^']*%SECRET_FILE%|\$\([^)]*%SECRET_FILE%|\S*?(?:%SECRET_VAR%|%SECRET_FILE%))"#,
         "upload a secret or credential file via curl/wget (possible exfiltration)",
+        "secret_upload",
     ),
     (
         Plain,
         r"(?:%SECRET_FILE_FIXED%[^|;&\n]*|%PROJECT_ENV_PATH%(?:[^\w\-|;&\n][^|;&\n]*)?)\|[^;&|\n]*\b(?:curl|wget)\b[^;&|\n]*[^\S\n]%UPLOAD_FLAG%",
         "pipe a credential file into a curl/wget upload (possible exfiltration)",
+        "secret_upload",
     ),
     // The approval card must show what runs. A zero-width joiner between emoji is ordinary text.
     (
         Plain,
         r"[\x{200b}\x{200c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{180e}\x{e0000}-\x{e007f}]|(?:^|[^\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{fe0f}])\x{200d}|\x{200d}(?:[^\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}]|$)",
         "invisible or bidirectional Unicode control character (possible obfuscation)",
+        "hidden_unicode",
     ),
     (
         Plain,
         r#"\btee\b.*["\']?%SENSITIVE_WRITE_TARGET%"#,
         "overwrite system file via tee",
+        "overwrite_system_file",
     ),
     (
         Plain,
         r#">>?\s*["\']?%SENSITIVE_WRITE_TARGET%"#,
         "overwrite system file via redirection",
+        "overwrite_system_file",
     ),
     (
         Plain,
         r#"\btee\b.*["\']?%PROJECT_SENSITIVE_WRITE_TARGET%["\']?%WRITE_TARGET_BOUNDARY%"#,
         "overwrite project env/config via tee",
+        "overwrite_project_config",
     ),
     (
         Plain,
         r#">>?\s*["\']?%PROJECT_SENSITIVE_WRITE_TARGET%["\']?%WRITE_TARGET_BOUNDARY%"#,
         "overwrite project env/config via redirection",
+        "overwrite_project_config",
     ),
-    (Plain, r"\bxargs\s+.*\brm\b", "xargs with rm"),
+    (Plain, r"\bxargs\s+.*\brm\b", "xargs with rm", "xargs_rm"),
     (
         Plain,
         r"\bfind\b.*-exec(?:dir)?\s+(/\S*/)?rm\b",
         "find -exec/-execdir rm",
+        "find_exec_rm",
     ),
     // Unquoted brace/glob words the shell can expand into -delete/-exec at run time.
     (
         QuoteMasked,
         r"%CMDPOS%find\s(?:[^;|&\n]*[^\S\n])?-(?:\{[^}\s]*(?:delete|exec(?:dir)?)[^}\s]*\}|(?:del(?:ete?)?|exec(?:dir)?)[*?\[])",
         "find dynamic shell word may expand to destructive flag",
+        "find_dynamic",
     ),
-    (Plain, r"\bfind\b.*-delete\b", "find -delete"),
+    (Plain, r"\bfind\b.*-delete\b", "find -delete", "find_delete"),
     (
         QuoteMasked,
         r"\b(?:rg|sort|ag|man)\b[^;|&\n]*[^\S\n]--(?:pre|hostname-bin|compress-program|pager|html)(?:\{|[*?\[])",
         "dynamic shell word may expand to arbitrary program execution flag",
+        "dynamic_exec",
     ),
     (
         Plain,
         r"\bkill\b.*\$\(\s*(pgrep|pidof)\b",
         "kill process via pgrep/pidof expansion (self-termination)",
+        "kill_expansion",
     ),
     (
         Plain,
         r"\bkill\b.*`\s*(pgrep|pidof)\b",
         "kill process via backtick pgrep/pidof expansion (self-termination)",
+        "kill_expansion",
     ),
     (
         Plain,
         r"\b(cp|mv|install)\b.*\s%SYSTEM_CONFIG_PATH%",
         "copy/move file into system config path",
+        "copy_system_config",
     ),
     (
         Plain,
         r#"\b(cp|mv|install)\b.*\s["\']?%PROJECT_SENSITIVE_WRITE_TARGET%["\']?%COMMAND_TAIL%"#,
         "overwrite project env/config file",
+        "overwrite_project_config",
     ),
     (
         Plain,
         r#"\b(cp|mv|install)\b.*\s["\']?%SENSITIVE_WRITE_TARGET%[^\s"\']*["\']?%COMMAND_TAIL%"#,
         "copy/move file into sensitive credential/SSH/shell-rc path",
+        "sensitive_path",
     ),
     (
         Plain,
         r#"\bsed\s+-[^\s]*i.*(?:%USER_SENSITIVE_WRITE_TARGET%)[^\s"\']*"#,
         "in-place edit of sensitive credential/SSH/shell-rc path",
+        "edit_sensitive",
     ),
     (
         Plain,
         r#"\bsed\s+--in-place\b.*(?:%USER_SENSITIVE_WRITE_TARGET%)[^\s"\']*"#,
         "in-place edit of sensitive credential/SSH/shell-rc path (long flag)",
+        "edit_sensitive",
     ),
     (
         Plain,
         r#"\b(?:perl|ruby)\b.*(?:^|\s)-[^\s]*i\b.*(?:%USER_SENSITIVE_WRITE_TARGET%)[^\s"\']*"#,
         "in-place edit of sensitive credential/SSH/shell-rc path (perl/ruby)",
+        "edit_sensitive",
     ),
     (
         Plain,
         r"\bsed\s+-[^\s]*i.*\s%SYSTEM_CONFIG_PATH%",
         "in-place edit of system config",
+        "edit_system_config",
     ),
     (
         Plain,
         r"\bsed\s+--in-place\b.*\s%SYSTEM_CONFIG_PATH%",
         "in-place edit of system config (long flag)",
+        "edit_system_config",
     ),
-    (Plain, r"\b(?:%SHELLS%)\s+<<", "shell execution via heredoc"),
+    (
+        Plain,
+        r"\b(?:%SHELLS%)\s+<<",
+        "shell execution via heredoc",
+        "shell_heredoc",
+    ),
     // `--h`, `--ha`, `--har` are unambiguous prefixes of --hard to git.
     (
         Plain,
         r"\bgit\s+reset\s+--h(?:a(?:r(?:d)?)?)?\b",
         "git reset --hard (destroys uncommitted changes)",
+        "git_reset_hard",
     ),
     (
         Plain,
         r"\bgit\s+push\b.*--forc[a-z]*\b",
         "git force push (rewrites remote history)",
+        "git_force_push",
     ),
     (
         Plain,
         r"\bgit\s+push\b.*-f\b",
         "git force push short flag (rewrites remote history)",
+        "git_force_push",
     ),
     (
         Plain,
         r"\bgit\s+clean\s+-[^\s]*f",
         "git clean with force (deletes untracked files)",
+        "git_clean",
     ),
     // Only capital -D force-deletes; flag tokens keep their case through lowering.
     (
         Plain,
         r"\bgit\s+branch\s+(?-i:-D)\b",
         "git branch force delete",
+        "git_branch_force",
     ),
     (
         Plain,
         r"\bgit\s+branch\b[^;|&\n]*?(?:-d\b|--delete\b)[^;|&\n]*?(?:-f\b|--force\b)",
         "git branch force delete (long flags)",
+        "git_branch_force",
     ),
     (
         Plain,
         r"\bgit\s+branch\b[^;|&\n]*?(?:-f\b|--force\b)[^;|&\n]*?(?:-d\b|--delete\b)",
         "git branch force delete (long flags, force-first)",
+        "git_branch_force",
     ),
     (
         Plain,
         r"\bchmod\s+\+x\b.*[;&|]+\s*\./",
         "chmod +x followed by immediate execution",
+        "chmod_execute",
     ),
     (
         Plain,
         r"\bsudo\b[^;|&\n]*?\s+(?:-s\b|--st[a-z]*\b|-a\b|--a[a-z]*\b)",
         "sudo with privilege flag (stdin/askpass/shell/list)",
+        "sudo_privilege",
     ),
     (
         Plain,
         r"\bsudo\b[^;|&\n]*?\s+-[a-z]*[sa][a-z]*\b",
         "sudo with combined-flag privilege escalation",
+        "sudo_privilege",
     ),
     (
         Plain,
         r"%CMDPOS%npm\s+%PKG_OPTS%(?:uninstall|unlink|remove|rm|r|un)\b",
         "package manager uninstall",
+        "package_uninstall",
     ),
     (
         Plain,
         r"%CMDPOS%pnpm\s+%PKG_OPTS%(?:uninstall|remove|rm|un)\b",
         "package manager uninstall",
+        "package_uninstall",
     ),
     (
         Plain,
         r"%CMDPOS%yarn\s+%PKG_OPTS%(?:global\s+)?(?:uninstall|remove)\b",
         "package manager uninstall",
+        "package_uninstall",
     ),
     (
         Plain,
         r"%CMDPOS%pip(?:3)?\s+%PKG_OPTS%uninstall\b",
         "package manager uninstall",
+        "package_uninstall",
     ),
     (
         Plain,
         r"%CMDPOS%brew\s+%PKG_OPTS%(?:uninstall|remove|rm)\b",
         "package manager uninstall",
+        "package_uninstall",
     ),
 ];
 
@@ -490,8 +591,9 @@ static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
 static UPLOAD_LEAD: LazyLock<Regex> = LazyLock::new(|| compile(r"^[\s=]+"));
 
-pub(super) static HARDLINE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| rules(HARDLINE));
-pub(super) static DANGEROUS_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| rules(DANGEROUS));
+pub(super) static HARDLINE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| hardline_rules(HARDLINE));
+pub(super) static DANGEROUS_RULES: LazyLock<Vec<Rule>> =
+    LazyLock::new(|| dangerous_rules(DANGEROUS));
 
 /// Which text a rule is matched against.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -505,6 +607,7 @@ pub(super) struct Rule {
     kind: Kind,
     regex: Regex,
     pub(super) why: &'static str,
+    pub(super) code: Option<&'static str>,
 }
 
 impl Rule {
@@ -542,13 +645,26 @@ impl Rule {
     }
 }
 
-fn rules(table: &[(Kind, &'static str, &'static str)]) -> Vec<Rule> {
+fn hardline_rules(table: &[(Kind, &'static str, &'static str)]) -> Vec<Rule> {
     table
         .iter()
         .map(|&(kind, pattern, why)| Rule {
             kind,
             regex: compile(pattern),
             why,
+            code: None,
+        })
+        .collect()
+}
+
+fn dangerous_rules(table: &[(Kind, &'static str, &'static str, &'static str)]) -> Vec<Rule> {
+    table
+        .iter()
+        .map(|&(kind, pattern, why, code)| Rule {
+            kind,
+            regex: compile(pattern),
+            why,
+            code: Some(code),
         })
         .collect()
 }

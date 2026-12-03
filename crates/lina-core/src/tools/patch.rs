@@ -69,6 +69,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
             Some(Question::Approval {
                 summary: format!("patch: edit {target}"),
                 target,
+                code: None,
             })
         }),
         body: Box::new(move |args, _, _, _| {
