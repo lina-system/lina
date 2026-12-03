@@ -1,6 +1,7 @@
-# The Desk over the client API (lina#1422): the workbench the person and the agents share, held as the forge's
-# repositories, one for each area and the repository `inbox`. `lina-core serve` (crates/lina-core) serves every path
-# here behind the token check of /api/lina; PUT /desk/file and POST /desk/restore also pass its owner-device gate.
+# The Desk over the client API (lina#1422, lina#1505): the workbench the person and the agents share, held as the
+# forge's repositories, one for each area, the repository `inbox`, and the repository `brain` when the forge has it.
+# `lina-core serve` (crates/lina-core) serves every path here behind the token check of /api/lina; PUT /desk/file and
+# POST /desk/restore also pass its owner-device gate.
 # crates/lina-core/tests/contract.rs and crates/lina-core/tests/desk.rs validate what it serves against this file.
 # Artifact and ArtifactLookup here are the core's shapes; those of work-client.yaml stay the relay's.
 openapi: 3.0.3
@@ -8,8 +9,9 @@ info:
   title: LINA Desk API
   version: 0.1.0
   description: >
-    The Desk's files, as the forge holds them. A Desk repository is `inbox` or an area some goal names; a file is
-    `(repo, path)`, `path` relative to the repository's root and `/` separated. A write is one commit on the head of the
+    The Desk's files, as the forge holds them. A Desk repository is `inbox`, `brain` when the forge has that repository,
+    or an area some goal names; a file is `(repo, path)`, `path` relative to the repository's root and `/` separated. A
+    write is one commit on the head of the
     repository's default branch, and a restore is a new commit on top, never a rewrite. Every operation needs the token
     in X-Hermes-Session-Token. Errors are `{error: {code, message}}` (Error). Times are Unix epoch seconds.
 servers:
@@ -235,8 +237,8 @@ paths:
       operationId: searchDesk
       summary: The files whose name, and the lines of text files that, hold `q`.
       description: >
-        Matching ignores case and takes `q` literally. The inbox first, then the areas in name order; in a repository the
-        name hits, then the text hits. At most 200 hits.
+        Matching ignores case and takes `q` literally. The inbox first, then `brain` when the forge has it, then the areas
+        in name order; in a repository the name hits, then the text hits. At most 200 hits.
       parameters:
         - name: q
           in: query
@@ -276,7 +278,7 @@ components:
       name: repo
       in: query
       required: true
-      description: A Desk repository, `inbox` or an area.
+      description: A Desk repository, `inbox`, `brain` when the forge has that repository, or an area.
       schema:
         type: string
   responses:
@@ -488,6 +490,9 @@ components:
           items:
             $ref: "#/components/schemas/DeskArea"
         inbox:
+          $ref: "#/components/schemas/DeskRepo"
+        brain:
+          description: The `brain` repository when the forge has one. Absent when it does not.
           $ref: "#/components/schemas/DeskRepo"
     DeskVersion:
       type: object
