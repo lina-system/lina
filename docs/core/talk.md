@@ -37,7 +37,9 @@ core wrote for the model alone, a goal's digest or a note (`native.note`, [goal.
 question a call put to the person, with its answer, after the message that carries the call
 ([questions.md](questions.md#in-the-history)). Each of the owner's messages carries `state`, the state of the turn it
 opened or steered, so a client that reads the history again draws a turn that waits, runs or was stopped as it drew
-it live.
+it live. The message of the turn an answer on a to-do's card queues ([work.md](work.md)) is stored with
+`native.answers`, the to-do's item id, and the history carries it as `answers`, so the app draws the answer as that
+to-do's folded card and not as a message the person wrote.
 
 `POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
 goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app

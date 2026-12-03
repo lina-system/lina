@@ -365,7 +365,10 @@ async fn answer_todo(
                     Some(key) => key.conversation,
                     None => turn::app_conversation(transaction, keeper, row).await?,
                 };
-                let words = format!("My answer to \"{}\": {}", told.what, told.answer);
+                let words = format!(
+                    "My answer to \"{}\": {}\n\nThat answer ended the to-do; it needs no closing.",
+                    told.what, told.answer
+                );
                 turns.push(
                     turn::queue(
                         transaction,
@@ -376,6 +379,7 @@ async fn answer_todo(
                         Opener::Owner,
                         &words,
                         &[],
+                        Some(json!({"answers": ended.0})),
                     )
                     .await?,
                 );

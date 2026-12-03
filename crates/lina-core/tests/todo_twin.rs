@@ -244,7 +244,7 @@ async fn an_answer_to_one_of_two_same_decisions_ends_both_and_tells_each_opener(
                 && message["content"]
                     .as_str()
                     .unwrap_or_default()
-                    .ends_with(&words)),
+                    .contains(&words)),
         "{sent}"
     );
 }

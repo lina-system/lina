@@ -8,10 +8,13 @@ use super::{Entry, Needs, Sharing, Tools};
 use crate::turn;
 use crate::work::{self, EndedBy, TodoId};
 
-/// Every result is a to-do id or one short refusal.
+/// A result is a to-do id, with its stored answer when it had ended, or one short refusal.
 const BUDGET: usize = 1_000;
 
 const KEEPER: &str = "SELECT FROM work.todos WHERE todo_id = $1 AND keeper = $2";
+
+const ENDED: &str = "SELECT answer, ended_by FROM work.todos
+    WHERE todo_id = $1 AND keeper = $2 AND state = 'done'";
 
 const NOT_KEPT: &str = "no open to-do you keep has that id";
 
@@ -71,8 +74,28 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 .map(|row| row.get(0));
                             let ended_by = EndedBy::Agent { word };
                             // The close is guarded by state, so of two calls on one to-do only the first closes it.
-                            if !kept || !work::todo_close(transaction, TodoId(todo), answer, ended_by).await? {
-                                return Ok(json!({"error": NOT_KEPT}));
+                            if !kept
+                                || !work::todo_close(transaction, TodoId(todo), answer, ended_by).await?
+                            {
+                                // Read after the close, so an answer that landed first is the one reported.
+                                let ended = transaction
+                                    .query_opt(ENDED, &[&todo, &agent.as_str()])
+                                    .await?;
+                                let Some(row) = ended else {
+                                    return Ok(json!({"error": NOT_KEPT}));
+                                };
+                                let by = match row.get::<_, &str>("ended_by") {
+                                    "person" => "the person",
+                                    "agent" => "an agent",
+                                    _ => "the core",
+                                };
+                                return Ok(json!({
+                                    "already_ended": todo,
+                                    "answer": row.get::<_, Option<&str>>("answer"),
+                                    "note": format!(
+                                        "{by} already ended this to-do with this answer; it needs no closing"
+                                    ),
+                                }));
                             }
                             Ok(json!({"closed": todo}))
                         })
