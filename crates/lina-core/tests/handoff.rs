@@ -219,8 +219,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
         "tool": "subagent",
     }]});
     let line = "Five vendors are in vendors.md.";
-    let result =
-        "result: done\nstands: Five vendors are listed.\nartifacts: vendors.md\n\nSee the file.";
+    let result = "result: done\nstands: Five vendors are listed.\nnext: Pick one.\nartifacts: vendors.md\n\nSee the file.";
     let mut replies = Vec::from(opening());
     replies.extend([
         ("alpha", call("plan", handing("beta"))),
