@@ -43,7 +43,7 @@ fn invalid_filter() -> Refusal {
     )
 }
 
-fn unknown_item() -> Refusal {
+pub(super) fn unknown_item() -> Refusal {
     Refusal::new(
         StatusCode::NOT_FOUND,
         "unknown_item",
@@ -286,8 +286,10 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
-            let (Answer::Option(said) | Answer::Text(said)) = answer else {
-                unreachable!("a to-do has no recommendation, so rest never ends it");
+            let said = match answer {
+                Answer::Option(said) | Answer::Text(said) => said,
+                // Rest ended the to-do, so it has a recommendation.
+                Answer::Rest => &raised.recommend,
             };
             let words = format!("My answer to \"{}\": {said}", raised.what);
             let turn = match row {

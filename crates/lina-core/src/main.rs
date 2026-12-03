@@ -1,6 +1,7 @@
 mod agent;
 mod machine_invite;
 mod migrate;
+mod person;
 mod schedule_set;
 
 use std::error::Error as _;
@@ -14,7 +15,7 @@ use lina_core::hooks::Hooks;
 use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::schedule::ScheduleError;
-use lina_core::serve::{Core, Owner};
+use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
 use tokio::net::TcpListener;
@@ -25,13 +26,15 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
+       lina-core person set [--front-agent <id>] [--name <text>]
        lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
-       lina-core serve --listen <addr> [--forge <git url with {repo}>] [--lease <seconds>]
-                       [--owner-agents <a,b>] [--owner-devices <a,b>] [--owner-login <login>]
-                       [--question-limit <seconds>] [--safe-mode on|off] [--tailscale <command>]
-                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--web-seed on|off]
+       lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
+                       [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
+                       [--owner-login <login>] [--question-limit <seconds>] [--safe-mode on|off]
+                       [--tailscale <command>] [--ticket-life <seconds>] [--tool-limit <seconds>]
+                       [--web-seed on|off]
        lina-core voice check <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
@@ -49,6 +52,8 @@ enum Error {
     OwnerDsn,
     #[error("could not connect to the store")]
     Connect,
+    #[error("no agent has the id {0}")]
+    NoAgent(String),
     #[error("pg_timezone_names does not list the time zone {0}")]
     TimeZone(String),
     #[error("{0} must be set")]
@@ -112,6 +117,8 @@ fn home() -> Result<PathBuf, Error> {
 
 /// The flags of `lina-core serve`, in name order: a new flag has its own place here and in [`serve_flags`].
 struct ServeFlags<'a> {
+    /// The one origin CORS answers for.
+    cors: Option<Origin>,
     /// The git URL of each area's repository, with `{repo}` for its name.
     forge: Option<&'a str>,
     lease: Duration,
@@ -144,6 +151,7 @@ fn switch(value: &str) -> Result<bool, Error> {
 }
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
+    let mut cors = None;
     let mut forge = None;
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
@@ -163,6 +171,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             return Err(Error::Usage);
         };
         match flag {
+            "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--forge" => forge = Some(value),
             "--lease" => {
                 lease = value
@@ -195,6 +204,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         }
     }
     Ok(ServeFlags {
+        cors,
         forge,
         lease,
         listen: listen.ok_or(Error::Usage)?,
@@ -237,6 +247,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     println!("lina-core: listening on {}", listener.local_addr()?);
     let forge = flags.forge.map(|url| Git::new(url, &home));
     let core = Core {
+        cors: flags.cors,
         forge,
         home,
         hooks,
@@ -280,6 +291,10 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["agent", "set", id, flags @ ..] => {
             let settings = agent::Settings::parse(flags)?;
             agent::set(&mut owner_client().await?, id, &settings).await
+        }
+        ["person", "set", flags @ ..] => {
+            let set = person::Set::parse(flags)?;
+            person::set(&mut owner_client().await?, &set).await
         }
         ["schedule", "set", agent, name, flags @ ..] => schedule_set::set(agent, name, flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,

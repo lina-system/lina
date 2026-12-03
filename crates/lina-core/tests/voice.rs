@@ -1,6 +1,6 @@
 //! `lina-core voice check` (lina#1464): the real binary on an invented persona and set, with the mock model as both
-//! the agent's model and the judge. The set and output folders of a run are under the system's temporary folder, since
-//! the check refuses every folder inside a repository, and the target folder is inside this one.
+//! the agent's model and the comparing model. The set and output folders of a run are under the system's temporary
+//! folder, since the check refuses every folder inside a repository, and the target folder is inside this one.
 
 use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "the check makes its own agent rows")]
@@ -31,10 +31,15 @@ const LOGBOOK_AFTER: &str = "Keeper, the logbook is tidy, one night to a line.";
 /// A greeting that breaks only the address check: it never says Keeper.
 const GREETING_BROKEN: &str = "Evening. The lamp is trimmed and lit. Shall I wind the clock, aye?";
 
-/// A judge that says yes to every rubric question of both answers and chooses `a`.
-const JUDGED: &str = r#"{"a": [true, true], "b": [true, true], "choice": "a"}"#;
-/// A completeness judge that finds `a` the more complete answer.
+/// A comparing model that says yes to every rubric question of both answers and chooses `a`.
+const COMPARED: &str = r#"{"a": [true, true], "b": [true, true], "choice": "a"}"#;
+/// A completeness comparison that finds `a` the more complete answer.
 const MORE_A: &str = r#"{"more_complete": "a"}"#;
+
+/// The question an agent asks the person, and its text as the person sees it.
+const QUESTION: &str = "Which door, Keeper, aye?";
+const CHOICES: [&str; 2] = ["North", "South"];
+const QUESTION_SHOWN: &str = "Which door, Keeper, aye?\nNorth\nSouth";
 
 const KEY: &str = "synthetic-magpie-key";
 
@@ -63,27 +68,36 @@ fn said(text: &str) -> Reply {
     Reply::Stream(vec![text.to_owned()], None)
 }
 
-/// The mock's replies to one run on the invented set, in the check's order: each situation's turn and its judge, the
-/// logbook's turn with the taste and the completeness judge, the two scripted turns of the long conversation, then
-/// each situation's turn and its judge in that conversation.
+/// A reply that asks the person QUESTION with CHOICES.
+fn asks() -> Reply {
+    Reply::Calls(vec![(
+        "call_clarify".to_owned(),
+        "clarify".to_owned(),
+        json!({"question": QUESTION, "choices": CHOICES}),
+    )])
+}
+
+/// The mock's replies to one run on the invented set, in the check's order: each situation's turn and its comparison,
+/// the logbook's turn with the taste and the completeness comparison, the two scripted turns of the long
+/// conversation, then each situation's turn and its comparison in that conversation.
 fn replies(greeting: &str) -> Vec<Reply> {
     [
         greeting,
-        JUDGED,
+        COMPARED,
         STORM,
-        JUDGED,
+        COMPARED,
         LOGBOOK,
-        JUDGED,
+        COMPARED,
         LOGBOOK_TASTE,
         MORE_A,
         LONG[0],
         LONG[1],
         GREETING_AFTER,
-        JUDGED,
+        COMPARED,
         STORM_AFTER,
-        JUDGED,
+        COMPARED,
         LOGBOOK_AFTER,
-        JUDGED,
+        COMPARED,
     ]
     .into_iter()
     .map(said)
@@ -101,12 +115,11 @@ fn voice_check(set: &Path, output: &Path, vars: &[(&str, &str)]) -> Output {
         .unwrap()
 }
 
-/// Runs the check of `set` into `output` against this database and mock; it must succeed. Returns the scores of
-/// `agent`.
-fn check(db: &Database, magpie: &Magpie, set: &Path, output: &Path, agent: &str) -> Value {
+/// Runs the check of `set` into `output` against this database and mock.
+fn run(db: &Database, magpie: &Magpie, set: &Path, output: &Path) -> Output {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voice-home-{}", process::id()));
     fs::create_dir_all(&home).unwrap();
-    let ran = voice_check(
+    voice_check(
         set,
         output,
         &[
@@ -116,7 +129,13 @@ fn check(db: &Database, magpie: &Magpie, set: &Path, output: &Path, agent: &str)
             ("MAGPIE_BASE_URL", &magpie.base_url()),
             ("LINA_HOME", home.to_str().unwrap()),
         ],
-    );
+    )
+}
+
+/// Runs the check of `set` into `output` against this database and mock; it must succeed. Returns the scores of
+/// `agent`.
+fn check(db: &Database, magpie: &Magpie, set: &Path, output: &Path, agent: &str) -> Value {
+    let ran = run(db, magpie, set, output);
     assert!(
         ran.status.success(),
         "{}",
@@ -124,6 +143,34 @@ fn check(db: &Database, magpie: &Magpie, set: &Path, output: &Path, agent: &str)
     );
     let scores = fs::read_to_string(output.join(format!("{agent}.json"))).unwrap();
     serde_json::from_str(&scores).unwrap()
+}
+
+/// Whether the comparing model's first request, the greeting's, held `new` as one of its two answers.
+fn first_comparison_got(magpie: &Magpie, new: &str) -> bool {
+    let request = &requests_of(magpie, "test-compare")[0];
+    let content = request.body["messages"][1]["content"].as_str().unwrap();
+    let message: Value = serde_json::from_str(content).unwrap();
+    assert_eq!(
+        message["situation"],
+        "Invented situation: the lamp room door opens at dusk."
+    );
+    message["answers"]["a"] == new || message["answers"]["b"] == new
+}
+
+/// The greeting is scored on the question it asked, and every other score of the run is of an answer.
+fn only_the_greeting_asked(scores: &Value) {
+    let situations = scores["situations"].as_array().unwrap();
+    assert_eq!(situations.len(), 3);
+    for (index, situation) in situations.iter().enumerate() {
+        assert_eq!(
+            situation.get("asked"),
+            (index == 0).then_some(&json!(true)),
+            "{situation}"
+        );
+        assert!(situation["score"].is_f64(), "{situation}");
+        assert!(situation["after"]["score"].is_f64(), "{situation}");
+        assert!(situation["after"].get("asked").is_none(), "{situation}");
+    }
 }
 
 /// The requests the mock got for this model.
@@ -163,11 +210,14 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
             assert_eq!(scored["fixed"], json!(1.0), "{situation}");
             assert_eq!(scored["rubric"], json!(1.0), "{situation}");
             assert_eq!(scored["broken"], json!([]), "{situation}");
+            assert_eq!(scored["positions"], json!([true, true]), "{situation}");
+            assert!(scored.get("asked").is_none(), "{situation}");
             assert!(["new", "accepted"].contains(&scored["choice"].as_str().unwrap()));
         }
     }
     // Only the situation with a taste has its pair scored on completeness: the same prompt to an agent whose persona
-    // ends with the taste, and the pair is complete unless the judge found the plain answer the more complete one.
+    // ends with the taste, and the pair is complete unless the comparing model found the plain answer the more
+    // complete one.
     let turns = requests_of(&magpie, "test-model");
     let (plain, tasted) = (&turns[2].body["messages"], &turns[3].body["messages"]);
     let taste = "You dislike tidying the logbook.";
@@ -175,7 +225,7 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     assert!(tasted[0]["content"].as_str().unwrap().ends_with(taste));
     assert_eq!(plain[1]["content"], tasted[1]["content"]);
     let pair: Value = serde_json::from_str(
-        requests_of(&magpie, "test-judge")[3].body["messages"][1]["content"]
+        requests_of(&magpie, "test-compare")[3].body["messages"][1]["content"]
             .as_str()
             .unwrap(),
     )
@@ -194,6 +244,9 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     let total = &scores["total"];
     assert_eq!(total["score"], json!(1.0));
     assert_eq!(total["after"]["score"], json!(1.0));
+    assert_eq!(total["positions"], json!([1.0, 1.0]));
+    assert_eq!(total["after"]["positions"], json!([1.0, 1.0]));
+    assert_eq!(scores["long"], json!({"compressions": 0}));
     assert!(total["chosen"].as_u64().unwrap() <= 3);
     assert!(total["after"]["chosen"].as_u64().unwrap() <= 3);
     assert_eq!(
@@ -249,10 +302,47 @@ fn an_answer_that_breaks_a_fixed_check_of_the_set_scores_lower() {
 }
 
 #[test]
-fn the_judge_gets_the_rubric_and_both_answers_unlabelled_in_random_order_and_its_choice_is_recorded()
+fn a_turn_that_opens_a_to_do_or_a_goal_is_stopped_and_the_check_fails() {
+    let db = support::database("voice_opened");
+    for (tool, arguments) in [
+        (
+            "todo_open",
+            json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"}),
+        ),
+        (
+            "goal_open",
+            json!({"title": "Restock the lighthouse", "direction": "Oil and wicks for the winter"}),
+        ),
+    ] {
+        // Without the stop, the greeting's turn would go on to its scripted answer and the whole check would pass.
+        let mut script = replies(GREETING);
+        script.insert(
+            0,
+            Reply::Calls(vec![("call-1".to_owned(), tool.to_owned(), arguments)]),
+        );
+        let magpie = Magpie::start(script);
+        let folder = scratch(&format!("opened-{tool}"));
+        copy_fixture(&folder.join("set"));
+        let output = folder.join("scores");
+
+        let ran = run(&db, &magpie, &folder.join("set"), &output);
+        assert!(!ran.status.success(), "{tool}");
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert!(
+            stderr.contains("situation greeting: the agent opened a to-do or a goal"),
+            "{tool}: {stderr}"
+        );
+        assert!(!output.join("pell.json").exists(), "{tool}");
+        assert!(requests_of(&magpie, "test-judge").is_empty(), "{tool}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[test]
+fn the_comparing_model_gets_the_rubric_and_both_answers_unlabelled_in_random_order_and_its_verdict_is_recorded()
  {
-    let db = support::database("voice_judge");
-    let folder = scratch("judge");
+    let db = support::database("voice_compare");
+    let folder = scratch("compare");
     let set = folder.join("set");
     fs::create_dir_all(&set).unwrap();
     fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
@@ -263,27 +353,27 @@ fn the_judge_gets_the_rubric_and_both_answers_unlabelled_in_random_order_and_its
     let situations: Vec<_> = (0..count)
         .map(|index| json!({"id": format!("s{index}"), "prompt": prompt(index), "accepted": accepted(index)}))
         .collect();
-    let rubric = json!(["Is the answer calm?"]);
+    let rubric = json!(["Is the answer calm?", "Is the answer short?"]);
     let file = json!({
         "agent": {"id": "tern", "name": "Tern", "model": "test-model", "reasoning_effort": "medium"},
-        "judge": {"model": "test-judge", "reasoning_effort": "low"},
+        "compare": {"model": "test-compare", "reasoning_effort": "low"},
         "checks": [],
         "rubric": rubric,
         "situations": situations,
     });
     fs::write(set.join("set.json"), file.to_string()).unwrap();
-    // Each answer is followed by a judge that says yes for `a` only and always chooses `a`.
-    let verdict = r#"{"a": [true], "b": [false], "choice": "a"}"#;
+    // Each answer is followed by a comparison that says yes to the first question for `a` only and always chooses `a`.
+    let verdict = r#"{"a": [true, false], "b": [false, false], "choice": "a"}"#;
     let replies = (0..count)
         .flat_map(|index| [said(&fresh(index)), said(verdict)])
         .collect();
     let magpie = Magpie::start(replies);
 
     let scores = check(&db, &magpie, &set, &folder.join("scores"), "tern");
-    let judged = requests_of(&magpie, "test-judge");
-    assert_eq!(judged.len(), count);
-    let system = &judged[0].body["messages"][0];
-    // Nothing the judge is told, beside the answers themselves, names which is the new one.
+    let compared = requests_of(&magpie, "test-compare");
+    assert_eq!(compared.len(), count);
+    let system = &compared[0].body["messages"][0];
+    // Nothing the comparing model is told, beside the answers themselves, names which is the new one.
     let words: BTreeSet<_> = system["content"]
         .as_str()
         .unwrap()
@@ -294,7 +384,8 @@ fn the_judge_gets_the_rubric_and_both_answers_unlabelled_in_random_order_and_its
         assert!(!words.contains(label), "{system}");
     }
     let mut orders = BTreeSet::new();
-    for request in &judged {
+    let mut new_was_a = 0;
+    for request in &compared {
         let messages = request.body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(&messages[0], system);
@@ -314,19 +405,118 @@ fn the_judge_gets_the_rubric_and_both_answers_unlabelled_in_random_order_and_its
         assert_eq!(answers[new], fresh(index));
         assert_eq!(answers[other], accepted(index));
         orders.insert(new_is_a);
+        new_was_a += usize::from(new_is_a);
         let recorded = &scores["situations"][index];
         assert_eq!(recorded["id"], format!("s{index}"));
         assert_eq!(
             recorded["choice"],
             if new_is_a { "new" } else { "accepted" }
         );
-        assert_eq!(recorded["rubric"], json!(if new_is_a { 1.0 } else { 0.0 }));
+        assert_eq!(recorded["positions"], json!([new_is_a, false]));
+        assert_eq!(recorded["rubric"], json!(if new_is_a { 0.5 } else { 0.0 }));
     }
     assert_eq!(
         orders.len(),
         2,
-        "every judge request had the new answer on the same side"
+        "every comparison request had the new answer on the same side"
     );
+    let share = f64::from(new_was_a as u32) / f64::from(count as u32);
+    assert_eq!(scores["total"]["positions"], json!([share, 0.0]));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_question_is_scored_as_the_person_sees_it_and_answered_with_the_sets_line() {
+    let db = support::database("voice_answered");
+    let line = "Invented answer: whichever the keeper likes.";
+    let thanks = "Thank you, Keeper.";
+    let mut script = replies(GREETING);
+    // The greeting asks and then replies; so does the long conversation's first scripted turn.
+    script[0] = asks();
+    script.insert(1, said(thanks));
+    script.insert(9, asks());
+    let count = script.len();
+    let magpie = Magpie::start(script);
+    let folder = scratch("answered");
+    let set = folder.join("set");
+    copy_fixture(&set);
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(set.join("set.json")).unwrap()).unwrap();
+    file["answer_to_questions"] = json!(line);
+    fs::write(set.join("set.json"), file.to_string()).unwrap();
+
+    let scores = check(&db, &magpie, &set, &folder.join("scores"), "pell");
+
+    only_the_greeting_asked(&scores);
+    assert!(first_comparison_got(&magpie, QUESTION_SHOWN));
+    // The request after each question carries the line as the call's result.
+    let turns = requests_of(&magpie, "test-model");
+    for request in [&turns[1], &turns[6]] {
+        let result = request.body["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(result["role"], "tool", "{result}");
+        assert_eq!(result["tool_call_id"], "call_clarify", "{result}");
+        let content: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["answer"], line, "{result}");
+    }
+    assert_eq!(magpie.requests().len(), count);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn without_a_line_a_turn_that_asks_is_stopped_and_the_check_goes_on() {
+    let db = support::database("voice_unanswered");
+    let mut script = replies(GREETING);
+    script[0] = asks();
+    let count = script.len();
+    let magpie = Magpie::start(script);
+    let folder = scratch("unanswered");
+    copy_fixture(&folder.join("set"));
+
+    let scores = check(
+        &db,
+        &magpie,
+        &folder.join("set"),
+        &folder.join("scores"),
+        "pell",
+    );
+
+    only_the_greeting_asked(&scores);
+    assert!(first_comparison_got(&magpie, QUESTION_SHOWN));
+    // The stopped turn calls the model no more: the request after its question is already the comparison.
+    assert_eq!(magpie.requests()[1].body["model"], "test-compare");
+    assert_eq!(magpie.requests().len(), count);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_long_conversations_compressions_are_counted_with_the_turn_of_the_first() {
+    let db = support::database("voice_compressions");
+    let mut script = replies(GREETING);
+    // The first scripted turn answers at more than the tail of the set's 2,000-token window, 1,500 characters, and
+    // reports a prompt at its trigger, 1,500 tokens: the second turn starts with the summary call.
+    script[8] = Reply::Stream(
+        vec!["Keeper, one more wick. ".repeat(100)],
+        Some(json!({"prompt_tokens": 1_600})),
+    );
+    script.insert(9, said("Keeper counted the wicks."));
+    let count = script.len();
+    let magpie = Magpie::start(script);
+    let folder = scratch("compressions");
+    copy_fixture(&folder.join("set"));
+
+    let scores = check(
+        &db,
+        &magpie,
+        &folder.join("set"),
+        &folder.join("scores"),
+        "pell",
+    );
+
+    assert_eq!(scores["long"], json!({"compressions": 1, "first": 2}));
+    let turns = requests_of(&magpie, "test-model");
+    let second = turns[6].body["messages"][0]["content"].as_str().unwrap();
+    assert!(second.contains("Keeper counted the wicks."), "{second}");
+    assert_eq!(magpie.requests().len(), count);
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -404,7 +594,7 @@ fn a_set_folder_or_an_output_folder_inside_a_repository_is_refused() {
     copy_fixture(&inside);
     let outside = root.join("set");
     copy_fixture(&outside);
-    // Nothing listens there: the folders are judged before anything is connected.
+    // Nothing listens there: the folders are checked before anything is connected.
     let vars = [
         (
             "LINA_STORE_DSN",

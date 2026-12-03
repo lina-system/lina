@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Tools};
 use crate::frames::Frame;
+use crate::goal;
 use crate::point::{self, NewReport, Pointer, PointerKind};
 use crate::store::{AgentId, Store};
 use crate::turn;
@@ -112,15 +113,18 @@ async fn write(
         Ok(checked) => checked,
         Err(refusal) => return json!({"error": refusal}),
     };
-    let report = NewReport {
-        title: &title,
-        summary: &summary,
-        body,
-        line,
-        item: None,
-    };
     let saved = store
         .scoped(agent, async |transaction| {
+            // A report in a goal's conversation belongs to that goal; in the person's conversation, to no item.
+            let report = NewReport {
+                title: &title,
+                summary: &summary,
+                body,
+                line,
+                item: goal::of_conversation(transaction, conversation)
+                    .await?
+                    .map(|goal| goal.id.0),
+            };
             point::report_save(transaction, conversation, &report).await
         })
         .await;
@@ -131,22 +135,10 @@ async fn write(
             return json!({"error": turn::STORE_FAILED});
         }
     };
-    turn::send(
-        frames,
-        Frame::MessageStarted {
-            id: saved.message.clone(),
-            pointer: Some(Pointer {
-                kind: PointerKind::Report,
-                id: saved.report.clone(),
-            }),
-        },
-    );
-    turn::send(
-        frames,
-        Frame::AssistantCompleted {
-            message_id: saved.message,
-            content: line.to_owned(),
-        },
-    );
+    let pointer = Pointer {
+        kind: PointerKind::Report,
+        id: saved.report.clone(),
+    };
+    turn::pointed(frames, saved.message, pointer, line);
     json!({"report_id": saved.report})
 }
