@@ -26,7 +26,8 @@ Four rules hold through the whole document:
 
 - **Callers say names, the core says values.** A model, a task, a brief, a card, a row and an event hold an item's
   title, a field's label and a variable's name. Only the core turns those into a value, and only on the way to the
-  process that uses it.
+  process that uses it. The one value a caller may hand over is one the person typed in the conversation, to be stored
+  ([The interface](#the-interface)).
 - **A value has no way out of the core but two.** Inside the core a value is one type, `Secret`. It cannot be printed,
   compared, copied into JSON or logged, because it has none of those traits. Two functions open it: the one that
   writes a run's claim answer, and the one that sets a command's environment.
@@ -45,9 +46,9 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 | --- | --- | --- | --- |
 | `list` | nothing, or one title | the titles of the vault's items, or the field labels of that one item | nothing |
 | `use` | pairs of title and field | one `Secret` for each pair | nothing |
-| `add` | a title and its fields, each with a source | the title | one line |
-| `change` | a title, one field and a source | the title | one line |
-| `archive` | a title | the title | one line |
+| `add` | a title and its fields, each with a source | the title | the write's data |
+| `change` | a title, one field and a source | the title | the write's data |
+| `archive` | a title | the title | the write's data |
 | `delete` | a title | the title | an approval first |
 | `share` | a title, addresses, a time | a link | an approval first |
 
@@ -66,17 +67,21 @@ apart by id. The core lists the vault, takes the item whose title is equal, and 
 When two items carry the title the answer is `2 items are titled "<title>"`, and nothing is read or written. The core
 never chooses between them.
 
-**A source is where a new value comes from.** A write never takes a secret value as an argument, so a value cannot be
-written from a conversation.
+**A source is where a new value comes from.** LINA puts no value into a conversation, so a value LINA made or a
+command got never passes through a call's arguments. It comes by `generate` or by `file`. A value the person typed in
+the conversation is the person's own, and it can be stored, so "save this password for me" works. The agent passes it
+as `text` with `concealed: true`. The person's own message keeps what the person typed, and so does the call that
+carries it.
 
 | Source | The value | For |
 | --- | --- | --- |
 | `generate` | 32 random letters and digits the core makes | a new password or key the agent chooses to make |
 | `file` | the content of a file in the conversation's scratch folder, which a command wrote | a credential a command got from a service |
-| `text` | a plain text in the call | a field that is not secret: a user name, an address |
+| `text` | a text in the call | a field that is not secret (a user name, an address) |
+| `text` with `concealed: true` | a text in the call | a value the person typed in the conversation and asked to have stored |
 
 The core reads a `file`, sends the value, and removes the file once the backend has answered. A `text` field is stored
-as a plain field, not a concealed one.
+as a plain field, and with `concealed: true` as a concealed one.
 
 **Why a child process.** The backend has official libraries for Go, JavaScript and Python and none for Rust, and
 their own page says they are at version 0. Its self-hosted server needs two containers, and its API can neither
@@ -152,7 +157,9 @@ again at the claim, because the vault may have changed.
 **How the values reach the tool.**
 
 1. At the claim, `give` reads each entry with `use`. A value shorter than 8 characters is refused, because it
-   cannot be told apart from ordinary text in a result. When an entry cannot be read, the run is not handed out
+   cannot be told apart from ordinary text in a result. The limit protects the mask and the check. Its cost is
+   that an agent cannot use an item whose value is a PIN or a short code, though it can still store one. Lifting
+   the limit for a named item is not built. When an entry cannot be read, the run is not handed out
    ([Failure](#failure)).
 2. The claim's answer carries them in one new field, `Given.secrets`, beside `skills`: for each entry its `item`,
    `env`, `file` and the value in base64. The core writes one row of the record for each entry in the claim's commit
@@ -239,7 +246,7 @@ keeps it in a shell variable and does not print it.
   stored row, the `post_tool_call` hook, the file of a result over budget, and the summary.
 - **The variable does not carry.** The shell's saved state drops each name of the call's entries, and any exported
   variable whose value holds one of the values. The next command starts without them.
-- **A value shorter than 8 characters is refused,** as for a run.
+- **A value shorter than 8 characters is refused,** as for a run and at the same cost ([A run](#a-run)).
 
 **One guard changes.** The `secret_upload` guard puts a command to the person when an upload flag carries a variable
 whose name looks secret. A sign-in by a form is such a command, and an agent uses an item without asking. So the guard
@@ -268,24 +275,40 @@ It does not change the credential at its service. A command does that and writes
 **What each records.** One row of the record ([What is recorded](#what-is-recorded)), written after the backend has
 answered. The row has the title, the field's label and the vault, never a value.
 
-**The one line to the person.** The core makes the line, not the model, so it says what was done and not what was
-meant:
+**The one line to the person is data.** The core writes no sentence for the person, here as everywhere (lina#1510,
+lina#1629). The core makes the data, not the model, so it says what was done and not what was meant. A write gives
+this and nothing else:
 
-- `Added "<title>" to <vault>.`
-- `Changed <field> of "<title>" in <vault>. The earlier version is kept.`
-- `Archived "<title>" in <vault>. It can be brought back from the archive.`
+```json
+{"action": "archive", "title": "<title>", "vault": "<vault>", "restorable": true}
+```
 
-In a goal's session the core writes the line as a decision of the goal, with origin `agent` and tier 2
-(`decision_add`). The goal's item shows it today, and the finish report lists it when lina#1539 is built. In a
-conversation the line is the tool's result, and the agent's reply ends with it, word for word. The base text says so,
-and a voice situation (lina#1527) checks it. No to-do and no card.
+| Key | Holds |
+| --- | --- |
+| `action` | `add`, `change` or `archive` |
+| `title` | the item's title |
+| `fields` | the labels of the fields an `add` made, or of the one field a `change` set |
+| `vault` | the install's vault |
+| `restorable` | `true` on an `archive`, which can be brought back |
+
+- **In a conversation** the data is the tool's result. The agent says it in its reply, in its own words and in the
+  person's language. The base text says that the agent does, and a voice situation (lina#1527) checks that it is
+  said, not how it is worded.
+- **In a goal's session** the core writes the same data as a decision of the goal, with origin `agent` and tier 2
+  (`decision_add`). `work.decisions` gains one column for it, `data`, and a row holds a sentence or data. The
+  model's rows and the person's hold a sentence, as today, and the core's row holds the data. The goal's item gives
+  `data` beside `sentence` ([`work-client.yaml`](../api/work-client.yaml)), and the finish report lists the row when
+  lina#1539 is built.
+- **When the notice of lina#1533 is built,** the same data is a notice.
+
+No to-do and no card.
 
 **How an archived item or an earlier version is brought back, and by whom.** By a person, in the backend's own app or
 site, and by nobody else. An archived item is restored from the archive there. An earlier version is restored from the
 item's history there. `op` has no command for either, so no agent and no part of LINA can do it. That is also the
 right owner. A restore puts an old value back into use, and only the person knows whether its service still takes it
-and whether another install has moved on. The line names the item and the vault, which is all the person needs to find
-it.
+and whether another install has moved on. The data names the item and the vault, which is all the person needs to
+find it.
 
 **One item at a time, and never as a side effect.** Two installs may name one vault, so no item is assumed to have
 one user.
@@ -305,17 +328,23 @@ one user.
 `delete` and `share` are actions of the `secrets` tool that always ask, by the approval the core has
 (`Question::Approval`, [questions.md](../core/questions.md)). No setting and no standing rule lets one through.
 
-| | Delete for good | Share outward |
+| | `delete` | `share` |
 | --- | --- | --- |
-| The call | `delete` with a title | `share` with a title, one address or more, a time (7 days by default), and whether the link opens once |
-| Card: target | `"<title>" in <vault>` | `"<title>" in <vault>` |
-| Card: action | `Delete for good` | `Share with <addresses> for <time>` |
-| Card: code | `secret_delete` | `secret_share` |
+| The call | a title | a title, one address or more, a time (7 days by default), and whether the link opens once |
+| Code | `secret_delete` | `secret_share` |
+| Data | `title`, `vault` | `title`, `vault`, `addresses`, `expires_in` in seconds, `once` |
 | After yes | the item goes to the backend's Recently Deleted and is gone after 30 days | the backend makes a link to a copy of the item as it is now |
 | The result | the title | the link |
 
-The card shows the agent that asks, the target and the action, as every approval does. It never shows a field's
-label or a value.
+**What the card shows.** The core sends the code and the data and writes no words for the card. The card's words are
+the app's labels for the two codes, and the app lays the data out beside the agent that asks. The data never holds a
+field's label or a value.
+
+**How the code and the data travel.** An approval carries `target`, `action_summary` and `code` today
+([`approval-client.yaml`](../api/approval-client.yaml)), and `action_summary` is a sentence of the core. The approval
+gains one field, `data`, an object of named values, beside `code`. For these two codes `target` is the item's title.
+The contract requires `action_summary`, and the grant and the history read it, so it stays and holds the code, not a
+sentence.
 
 **Delete.** Until the 30 days are over the person can still restore the item in the backend's app. LINA has no
 operation for that, as for the archive.
@@ -329,8 +358,8 @@ the link in the backend's app. A token without `share_items` cannot share, and t
 vault is the operator's. The person shares a vault in the backend's app.
 
 **What is stored of the decision.** What the approval stores today, on the call's row in `memory.tool_calls`:
-`question` (the target and the action, so the title, the vault and the addresses), `asked_at`, `answer` (`approve`,
-`reject` or the person's words) and `answered_at`. A yes holds for this call only. The approval is bound to the hash
+`question` (the code and the data, so the title, the vault, the addresses and the time), `asked_at`, `answer`
+(`approve`, `reject` or the person's words) and `answered_at`. A yes holds for this call only. The approval is bound to the hash
 of the call's name and arguments, so it cannot be spent on another title or another address. With no answer within
 the question's limit, the question becomes a to-do that is a judgement, with no recommendation, as any approval does.
 After a yes and the backend's answer, the core writes the row of the record with the call's id. After a no nothing is
@@ -359,8 +388,11 @@ only user is this install:
 - Nothing is judged unused, and nothing is removed for it.
 - A title is resolved at each use. Another install may have added, archived or doubled it since.
 - An `add` may meet a title the other install made. It is refused, and the agent chooses another title.
-- The backend counts requests for each token in an hour and for the whole account in a day. Each install has its own
-  service account, so one install can be revoked alone and the backend's own report tells the two apart.
+- The backend counts requests for each token in an hour and for the whole account in a day.
+
+**Two installs may share one service account as well.** They then start with the same token. They share its hourly
+request limit, the backend's own report cannot tell them apart, and revoking the token stops both. This design
+requires neither one service account for each install nor one for both.
 
 ## What is recorded
 
@@ -422,14 +454,14 @@ tests the `op` backend against a script that answers as `op` does.
 | 2 | `feat(core): the op backend` | the child process with its own environment; the title resolved to one id; values on standard input; the backend's line masked; `lina-core secrets check` | M | 1 |
 | 3 | `feat(store): the record of secret uses` | `work.secret_uses` and its one writer | S | 1 |
 | 4 | `feat(tools): terminal uses an item for one command` | `secrets` on `terminal`; the exact mask moved from `mcp.rs` to `redact` and run before the cut; the names dropped from the shell's saved state; the `secret_upload` guard without the declared names | M | 1, 3 |
-| 5 | `feat(tools): the secrets tool lists, adds, changes and archives` | the `secrets` tool with its three sources; the line as a tier 2 decision in a goal and as the result in a conversation; the base text line and its voice situation | M | 1, 3 |
-| 6 | `feat(tools): a delete and a share ask the person` | the two actions with their approval, the two codes in [`approval-client.yaml`](../api/approval-client.yaml), the row after a yes | S | 5 |
+| 5 | `feat(tools): the secrets tool lists, adds, changes and archives` | the `secrets` tool with its sources, `concealed` on `text` among them; a write's data as the tool's result in a conversation and as a tier 2 decision of a goal, with `data` on `work.decisions` and on the goal item's decisions; the base text line and its voice situation | M | 1, 3 |
+| 6 | `feat(tools): a delete and a share ask the person` | the two actions with their approval; the two codes and `data` on an approval in [`approval-client.yaml`](../api/approval-client.yaml); the row after a yes | S | 5 |
 | 7 | `feat(work): a task names the items its run needs` | `work.tasks.secrets`; `secrets` on `plan` with its refusals; `Given.secrets`; the claim's read, its causes and its wait | M | 1, 3 |
 | 8 | `feat(runner): a run is handed its secrets` | the variables and the files; the brief's lines; the masked log; the check before a push, an upload and the end report, with `leak`; the folders removed at start | M | 7 |
 
-Issues 3 and 7 change `services/store/migrations`. Issues 4, 5 and 7 can be built side by side once 1 and 3 are in.
-Issue 2 is needed before an install can use any of it. The others are tested against the stand-in and do not wait
-for it.
+Issues 3, 5 and 7 change `services/store/migrations`. Issues 4, 5 and 7 can be built side by side once 1 and 3 are
+in. Issue 2 is needed before an install can use any of it. The others are tested against the stand-in and do not wait
+for it. The labels for the two codes and for a write's data are the app's, in the app's own repository.
 
 ## From the Python tree
 
