@@ -15,6 +15,7 @@ pub fn read(slots: u32, steady: bool, fast_link: bool) -> Facts {
         cpus: u32::try_from(system(libc::_SC_NPROCESSORS_ONLN)).unwrap_or_default(),
         memory: system(libc::_SC_PHYS_PAGES) * system(libc::_SC_PAGESIZE) / (1024 * 1024),
         permissions: Permissions::default(),
+        unconfined: Vec::new(),
         slots,
         steady,
         fast_link,

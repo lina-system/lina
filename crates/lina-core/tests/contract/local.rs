@@ -163,6 +163,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
                     cpus: 32,
                     memory: 128_000,
                     permissions: work::Permissions::default(),
+                    unconfined: Vec::new(),
                     slots: 2,
                     steady: false,
                     fast_link: false,

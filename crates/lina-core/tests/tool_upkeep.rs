@@ -232,3 +232,137 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
         )]
     );
 }
+
+/// A tool with a sandbox, installed as `cursor-agent`. With its sandbox on it says what cursor-agent says on a machine
+/// that cannot start the sandbox; with it off it runs its brief, the argument after `-p`, as a shell script.
+const NO_SANDBOX: &str = "#!/bin/sh
+[ \"$1\" = --version ] && { echo 1; exit 0; }
+echo \"args: $*\"
+case \" $* \" in *' --sandbox enabled '*) echo 'Error: Sandbox mode is enabled but not available on this system.' >&2; exit 1;; esac
+brief=$2
+exec /bin/sh -ec \"${brief%%Rules of this run:*}\"
+";
+
+/// A joined machine of alpha's with this token.
+async fn joined(store: &Store, name: &str, token: &str) -> MachineId {
+    shared(store, async |transaction| {
+        let keeper = AgentId::new("alpha");
+        let hour = Duration::from_secs(600);
+        work::machine_invite(transaction, name, &keeper, name, hour).await?;
+        work::machine_join(transaction, name, token).await
+    })
+    .await
+    .unwrap()
+}
+
+/// The facts of the machine's last poll, once it polled.
+async fn facts(store: &Store, machine: MachineId) -> Value {
+    eventually(async || {
+        let facts: Value = shared(store, async |transaction| {
+            let sql = "SELECT facts FROM work.machines WHERE machine_id = $1";
+            Ok(transaction.query_one(sql, &[&machine.0]).await?.get(0))
+        })
+        .await;
+        (facts != serde_json::json!({})).then_some(facts)
+    })
+    .await
+}
+
+/// The machine's `unconfined` in the devices read.
+async fn shown_unconfined(store: &Store, name: &str) -> Vec<String> {
+    shared(store, async |transaction| {
+        let machines = work::machines(transaction).await?;
+        Ok(machines
+            .into_iter()
+            .find(|machine| machine.name == name)
+            .unwrap()
+            .unconfined)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_tool_whose_sandbox_cannot_start_fails_its_proof_for_that_reason_and_takes_no_run() {
+    let database = support::database("tool_confined");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let token = "synthetic-token-confined";
+    let machine = joined(&store, "confined", token).await;
+    let key = format!("tool:{}:cursor", machine.0);
+
+    let scratch = Scratch::new("confined");
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_runner::install(&bin, "cursor-agent", NO_SANDBOX);
+    lina_runner::install(&bin, "claude", lina_runner::STAND_IN);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &["--lease", "2"]);
+    let _runner =
+        lina_runner::Runner::start(&scratch.0.join("machine"), &core, token, 2, &bin, &[]);
+
+    // The tool that proves takes runs; the one whose sandbox cannot start is not offered and holds one to-do that says
+    // why.
+    eventually(async || {
+        let offered = tools(&store, machine).await;
+        (offered.get("claude").is_some() && todos(&store, &key).await.len() == 1).then_some(())
+    })
+    .await;
+    assert!(tools(&store, machine).await.get("cursor").is_none());
+    let why: String = shared(&store, async |transaction| {
+        let sql = "SELECT why FROM work.todos WHERE once_key = $1";
+        Ok(transaction.query_one(sql, &[&key]).await?.get(0))
+    })
+    .await;
+    assert_eq!(
+        why,
+        "this machine cannot start the sandbox of cursor: Error: Sandbox mode is enabled but not available on this system."
+    );
+
+    // Its run stays queued, and nothing says a tool runs unconfined.
+    let held = queued(&store, "cursor").await;
+    polls(&store, machine, 2).await;
+    assert_eq!(state(&store, held).await, "queued");
+    assert!(facts(&store, machine).await.get("unconfined").is_none());
+    assert!(shown_unconfined(&store, "confined").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_machine_joined_unconfined_runs_such_a_tool_without_its_sandbox_and_says_so() {
+    let database = support::database("tool_unconfined");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let token = "synthetic-token-unconfined";
+    let machine = joined(&store, "unconfined", token).await;
+
+    let scratch = Scratch::new("unconfined");
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_runner::install(&bin, "cursor-agent", NO_SANDBOX);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &["--lease", "2"]);
+    let folder = scratch.0.join("machine");
+    let _runner = lina_runner::Runner::start_unconfined(&folder, &core, token, &bin);
+
+    // The tool proves without its sandbox, takes its run with the arguments of that case, and the facts and the
+    // devices read name it.
+    let run = queued(&store, "cursor").await;
+    reaches_checking(&store, run).await;
+    let logs: String = fs::read_dir(folder.join("tasks"))
+        .unwrap()
+        .map(|task| fs::read_to_string(task.unwrap().path().join("log.txt")).unwrap_or_default())
+        .collect();
+    assert!(logs.contains("--force --sandbox disabled"), "{logs}");
+    assert!(!logs.contains("--sandbox enabled"), "{logs}");
+    let unconfined = eventually(async || {
+        let facts = facts(&store, machine).await;
+        facts.get("unconfined").cloned()
+    })
+    .await;
+    assert_eq!(unconfined, serde_json::json!(["cursor"]));
+    assert_eq!(shown_unconfined(&store, "unconfined").await, ["cursor"]);
+    assert!(
+        todos(&store, &format!("tool:{}:cursor", machine.0))
+            .await
+            .is_empty()
+    );
+}

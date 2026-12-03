@@ -33,7 +33,8 @@ use drive::Limits;
 use protocol::{CallError, Core, Failing, Given, Held, Report};
 use upkeep::{Every, Kept, Note};
 
-const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]
+const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--unsteady] [--slow-link]
+                        [--unconfined] [--folder <path>]
        lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>] [--update-every <seconds>]
                         [--retry-every <seconds>]";
 
@@ -83,6 +84,9 @@ struct State {
     steady: bool,
     #[serde(default = "yes")]
     fast_link: bool,
+    /// A tool whose sandbox the machine cannot start runs without it. Absent reads as false.
+    #[serde(default)]
+    unconfined: bool,
 }
 
 fn yes() -> bool {
@@ -107,6 +111,8 @@ struct Runner {
     facts: Facts,
     limits: Limits,
     every: Every,
+    /// From state.json: a tool whose sandbox the machine cannot start is proved and run without it.
+    unconfined: bool,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
     /// The last drive of each task. The task's next run starts when it is over, so a tool that is still being stopped
@@ -147,7 +153,7 @@ impl Runner {
     /// The tools that take runs, and the ones that fail their proof. The poll sends both, and a change in either ends
     /// the wait for the next round.
     fn standing(&self) -> (Vec<&'static str>, Vec<Failing>) {
-        let takes = self.tools.iter().filter(|kept| kept.takes_runs());
+        let takes = self.tools.iter().filter(|kept| kept.mode().is_some());
         (
             takes.map(|kept| kept.tool.name).collect(),
             self.tools.iter().filter_map(Kept::failing).collect(),
@@ -158,6 +164,12 @@ impl Runner {
     /// before the next.
     async fn poll(&mut self) -> Duration {
         self.facts.permissions = permissions::read().await;
+        self.facts.unconfined = self
+            .tools
+            .iter()
+            .filter(|kept| kept.unconfined())
+            .map(|kept| kept.tool.name.to_owned())
+            .collect();
         let room = self
             .facts
             .slots
@@ -199,8 +211,8 @@ impl Runner {
         let tool = self
             .tools
             .iter()
-            .find(|kept| kept.takes_runs() && given.tool.as_deref() == Some(kept.tool.name))
-            .map(|kept| (kept.tool, kept.binary.clone()));
+            .filter(|kept| given.tool.as_deref() == Some(kept.tool.name))
+            .find_map(|kept| Some((kept.tool, kept.binary.clone(), kept.mode()?)));
         let held = Held {
             run,
             claim: given.claim,
@@ -251,6 +263,7 @@ impl Runner {
                 &busy,
                 &self.folder,
                 self.every,
+                self.unconfined,
                 &self.notes,
             );
             let standing = self.standing();
@@ -290,6 +303,7 @@ enum Command {
         room: u32,
         steady: bool,
         fast_link: bool,
+        unconfined: bool,
         /// None for .lina-runner in the home directory.
         folder: Option<PathBuf>,
     },
@@ -315,13 +329,14 @@ fn parse(args: &[String]) -> Option<Command> {
     match args {
         [command, core, code, flags @ ..] if command == "join" => {
             let (mut room, mut folder) = (DEFAULT_ROOM, None);
-            let (mut steady, mut fast_link) = (true, true);
+            let (mut steady, mut fast_link, mut unconfined) = (true, true, false);
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match flag.as_str() {
                     "--room" => room = flags.next()?.parse().ok()?,
                     "--unsteady" => steady = false,
                     "--slow-link" => fast_link = false,
+                    "--unconfined" => unconfined = true,
                     "--folder" => folder = Some(PathBuf::from(flags.next()?)),
                     _ => return None,
                 }
@@ -332,6 +347,7 @@ fn parse(args: &[String]) -> Option<Command> {
                 room,
                 steady,
                 fast_link,
+                unconfined,
                 folder,
             })
         }
@@ -383,6 +399,7 @@ async fn join(
     room: u32,
     steady: bool,
     fast_link: bool,
+    unconfined: bool,
     folder: Option<PathBuf>,
 ) -> Result<(), Error> {
     let folder = match folder {
@@ -397,6 +414,7 @@ async fn join(
         room,
         steady,
         fast_link,
+        unconfined,
     };
     let bytes = serde_json::to_vec(&state)?;
     file.set_len(0)
@@ -428,6 +446,7 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
         facts: facts::read(state.room, state.steady, state.fast_link),
         limits,
         every,
+        unconfined: state.unconfined,
         tools,
         held: HashMap::new(),
         drives: HashMap::new(),
@@ -451,8 +470,9 @@ async fn main() -> ExitCode {
             room,
             steady,
             fast_link,
+            unconfined,
             folder,
-        }) => join(core, &code, room, steady, fast_link, folder).await,
+        }) => join(core, &code, room, steady, fast_link, unconfined, folder).await,
         Some(Command::Run {
             folder,
             limits,

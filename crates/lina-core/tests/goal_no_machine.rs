@@ -208,6 +208,7 @@ async fn claude_joins(store: &Store) {
                 cpus: 32,
                 memory: 128_000,
                 permissions: work::Permissions::default(),
+                unconfined: Vec::new(),
                 slots: 1,
                 steady: true,
                 fast_link: true,

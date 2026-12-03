@@ -1123,7 +1123,7 @@ components:
     RecordMachine:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink]
+      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined]
       properties:
         name:
           type: string
@@ -1191,6 +1191,14 @@ components:
           type: boolean
           nullable: true
           description: False when the machine's link is slow; null before the first poll.
+        unconfined:
+          type: array
+          description: >
+            The runners this machine runs without their sandbox, which it cannot start; only a machine whose runner
+            was set to `unconfined` does. From its last poll; empty when every runner runs confined, and before the
+            first poll.
+          items:
+            type: string
     DeviceAsk:
       type: object
       additionalProperties: false
