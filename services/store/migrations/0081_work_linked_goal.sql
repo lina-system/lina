@@ -10,6 +10,8 @@ ALTER TABLE memory.conversations
     ADD CONSTRAINT conversations_kind_check CHECK (kind IN ('app','goal'));
 
 -- work.items reads work.goal_stand, so it goes first. Only work.goal_stand changes: work.items is as 0065 made it.
+-- Besides the handed tasks, the pending line of a running run with no machine changes: the plain subagent's run has
+-- none, which made its line NULL, and a reading with a NULL line failed in the core and ended its goals' driver.
 DROP VIEW work.items;
 DROP VIEW work.goal_stand;
 
@@ -29,7 +31,7 @@ WITH ready AS (
       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
 ), pending AS (
     SELECT t.goal_id, t.n, NULL::timestamptz AS at,
-           CASE r.state WHEN 'running' THEN 'run on ' || m.name || ': '
+           CASE r.state WHEN 'running' THEN coalesce('run on ' || m.name, 'running') || ': '
                         WHEN 'queued' THEN 'queued: '
                         ELSE 'checks: ' END || t.title AS line
     FROM work.runs r JOIN work.tasks t USING (task_id) LEFT JOIN work.machines m USING (machine_id)
