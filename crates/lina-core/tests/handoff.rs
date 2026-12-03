@@ -432,3 +432,42 @@ async fn a_part_goes_only_to_another_served_agent_and_dropping_it_stops_the_link
     let goal = handed["tasks"][0]["goal"].as_str().unwrap();
     assert_eq!(linked, [format!("{goal} | stopped | {why}")]);
 }
+
+#[tokio::test]
+async fn a_linked_goal_that_stops_gives_the_first_goal_the_move_with_its_why() {
+    let (database, store) = store("handoff_part_stopped").await;
+    let why = "No vendor ships here.";
+    let mut replies = Vec::from(opening());
+    replies.extend([
+        ("alpha", call("plan", handing("beta"))),
+        ("alpha", text("I handed the vendor look-up to beta.")),
+        (
+            "beta",
+            call("goal_set", json!({"state": "stopped", "why": why})),
+        ),
+        ("beta", text("I stopped my part.")),
+        (
+            "alpha",
+            call("goal_set", json!({"state": "stopped", "why": why})),
+        ),
+        ("alpha", text("The goal is stopped.")),
+    ]);
+    let magpie = Magpie::keyed(session, replies);
+    let core = Core::start(&database, &magpie);
+    talk(&core, "Buy chairs, and have beta look up five vendors.").await;
+
+    until("alpha was not woken for the stopped part", async || {
+        asked(&magpie, "alpha").len() == 4 && settled(&store, "alpha").await
+    })
+    .await;
+    let woken = &asked(&magpie, "alpha")[2];
+    let digest = content(&woken.body["messages"][1]);
+    assert!(
+        digest.contains(&format!("; handed to beta, whose goal stopped: {why}")),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("Why you are woken: decide what is next"),
+        "{digest}"
+    );
+}

@@ -17,10 +17,10 @@ DROP VIEW work.goal_stand;
 
 -- The reading of a goal (W6). Its agent has the move when a run is unverified or nothing is pending; pending are the
 -- runs on their way (queued, running, checking), the tasks ready to start, the open to-dos and the planned handed
--- tasks. A task is ready when it is planned, has no doer, never had a run, every task in its `after` list is done and
--- no open to-do names it. A handed task is pending until the doer's goal makes it done, so the first goal waits for it
--- as it waits for a run. `detail` is what the agent has to do when it has the move, else one line for each pending
--- thing.
+-- tasks whose linked goal is open. A task is ready when it is planned, has no doer, never had a run, every task in its
+-- `after` list is done and no open to-do names it. A handed task is pending while the doer's goal is open, so the first
+-- goal waits for it as it waits for a run, and a linked goal that stops gives the first goal's agent the move.
+-- `detail` is what the agent has to do when it has the move, else one line for each pending thing.
 CREATE VIEW work.goal_stand WITH (security_invoker = true) AS
 WITH ready AS (
     SELECT t.goal_id, t.n, t.title
@@ -39,7 +39,9 @@ WITH ready AS (
     UNION ALL
     SELECT goal_id, n, NULL, 'to start: ' || title FROM ready
     UNION ALL
-    SELECT goal_id, n, NULL, doer || ': ' || title FROM work.tasks WHERE state = 'planned' AND doer IS NOT NULL
+    SELECT t.goal_id, t.n, NULL, t.doer || ': ' || t.title
+    FROM work.tasks t JOIN work.goals l ON l.task_id = t.task_id AND l.state = 'open'
+    WHERE t.state = 'planned'
     UNION ALL
     SELECT goal_id, NULL, created_at, awaited || ': ' || what FROM work.todos
     WHERE state = 'open' AND goal_id IS NOT NULL
