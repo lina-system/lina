@@ -24,7 +24,7 @@ use lina_core::work::{self, GoalId, NewTask, RunId, TaskId, TaskKind};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use server::{Core, TOKEN};
+use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
@@ -362,7 +362,12 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
     )
     .await;
     let magpie = Magpie::start(Vec::new());
-    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
+    let core = Core::launch(
+        &database,
+        &magpie,
+        &[("LINA_HOME", home.to_str().unwrap())],
+        GOAL_DRIVER_ON,
+    );
     let runner = Runner::new(&core, &token);
 
     let first = runner.take().await;
@@ -440,7 +445,7 @@ async fn a_result_with_its_three_fields_is_kept_and_the_woken_session_reads_how_
             ("goal", text("The run waits for the site.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     let result = "result: blocked\nstands: Two of five vendors are read.\nnext: Read the other three when the site is \
                   back.\n\nThe vendors' site went down.";
@@ -486,7 +491,7 @@ async fn a_code_tasks_run_that_stops_for_approval_waits_for_the_goal_session() {
             ("goal", text("The run waits for the approval.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     let proposal = "result: blocked\nstands: The schema change is written and not applied.\nnext: Apply the schema \
                     change.\n\nProposal: drop the column vendors.fax.";
@@ -522,7 +527,7 @@ async fn a_result_without_one_of_the_three_fields_is_recorded_as_no_result() {
             ("goal", text("The run left no result.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
 
     let given = runner.take().await;
@@ -582,7 +587,7 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
             ("goal", text("The goal is done.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     let proposal = "result: blocked\nstands: The five emails are drafted and none is sent.\nnext: Send the five \
                     emails.\n\nProposal: send the drafts in out/emails.md to the five vendors.";
