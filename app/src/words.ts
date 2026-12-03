@@ -62,6 +62,7 @@ export const W = {
   appToken: "앱 토큰",
   appTokenAsk: "코어의 앱 토큰",
   appTokenUnkept: "이 브라우저에는 보관할 수 없습니다",
+  appTokenRefused: "이 토큰은 거절되었습니다",
   enter: "들어가기",
   thisDevice: "이 기기",
   forgetDevice: "이 기기에서 잊기",
