@@ -1377,6 +1377,34 @@ describe("talk", () => {
   });
 });
 
+describe("an open task's current line in its detail (lina-app#431)", () => {
+  for (const [id, state] of [["k-102", "running"], ["T11", "stuck"]] as const) {
+    test(`a ${state} task's detail reads its line, on its page and in the to-do panel`, async () => {
+      for (const hash of [`#/items/${id}`, `#/todos?detail=${id}`]) {
+        const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+        const task = source.scene.rows.find((row) => row.id === id);
+        if (task?.kind !== "task" || task.state !== state) throw new Error(`${id} is a ${state} task`);
+        task.line = "가짜 목록 셋을 차례로 맞추는 중";
+        const view = await open(hash, { wide: true, source });
+        const detail = await waitFor(() => view.getByTestId("screen-item"), { timeout: 5_000 });
+        await waitFor(() => expect(within(detail).getByTestId("task-line").textContent, hash).toBe("가짜 목록 셋을 차례로 맞추는 중"));
+        view.unmount();
+      }
+    });
+  }
+});
+
+test("a planned task's detail reads no current line, as its card page did not", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const task = source.scene.rows.find((row) => row.id === "k-106");
+  if (task?.kind !== "task" || task.state !== "not_started") throw new Error("k-106 is a task not started");
+  task.line = "가짜 목록 셋을 차례로 맞추는 중";
+  const view = await open("#/items/k-106", { wide: true, source });
+  const detail = await waitFor(() => view.getByTestId("screen-item"), { timeout: 5_000 });
+  await waitFor(() => expect(within(detail).getByTestId("state")).toBeTruthy());
+  expect(within(detail).queryByTestId("task-line")).toBeNull();
+});
+
 describe("a stopped run's result in a task's log (lina-app#406)", () => {
   test("a stopped task's own page reads its result under its state", async () => {
     const view = await open("#/items/k-103", { wide: true });

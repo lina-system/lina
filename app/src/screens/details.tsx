@@ -4,6 +4,7 @@ import type { Answer } from "../api/client";
 import type { ItemDetail } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { chatHolding, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, todoState, type ItemLine, type Model } from "../model";
+import { nowMayShow } from "../model/fold";
 import { stopResult } from "../model/items";
 import { answerOf } from "../model/timeline";
 import { plainText } from "../model/plain";
@@ -280,6 +281,8 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   const item = store.get("item", detail.id);
   const stopped = item?.kind === "task" && line.state === "stopped" && !line.reason;
   const result = stopped ? stopResult(item) : null;
+  // An open task's current line, as its card page drew it, unless the result above already says it.
+  const current = item?.kind === "task" && (line.state === "in_progress" || line.state === "waiting" || line.state === "stopped") && detail.why && detail.why !== result && nowMayShow(detail.why, true) ? detail.why : null;
   // An answered decision no longer waits on the owner: the head reads 답함 and when, until the item moves on (lina-app#153).
   // So does one whose answer waits for its toast (lina-app#166).
   const answered = (detail.decision?.answered || (detail.decision && answering(`decide:${detail.id}`))) && detail.state !== "done";
@@ -304,6 +307,11 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
         ) : null}
       </div>
       {result ? <WholeReason text={result} /> : null}
+      {current ? (
+        <span class="sub" data-testid="task-line">
+          {current}
+        </span>
+      ) : null}
       {/* The one sentence the agent wrote for the goal's state (lina-app#337). */}
       {detail.kind === "goal" && detail.why ? (
         <span class="sub" data-testid="goal-line">
