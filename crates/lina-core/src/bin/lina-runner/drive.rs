@@ -18,6 +18,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use lina_core::run_result::RunResult;
 
 use crate::folder::{Checkout, Folder, SetUp, note};
+use crate::large::{self, Large};
 use crate::limit;
 use crate::protocol::{Cause, Core, Given, Held, Report};
 use crate::tools::{Brief, Tool};
@@ -122,11 +123,15 @@ async fn upload(core: &Core, held: Held, folder: &Folder, text: &str) {
             );
             continue;
         };
-        let sent = match tokio::fs::read(&path).await {
-            Ok(bytes) => core
-                .upload(held, name, bytes)
-                .await
-                .map_err(|error| error.to_string()),
+        let sent = match large::upload(core, held, name, &path).await {
+            Ok(Large::Stored) => Ok(()),
+            Ok(Large::ByCore) => match tokio::fs::read(&path).await {
+                Ok(bytes) => core
+                    .upload(held, name, bytes)
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            },
             Err(error) => Err(error.to_string()),
         };
         if let Err(error) = sent {
