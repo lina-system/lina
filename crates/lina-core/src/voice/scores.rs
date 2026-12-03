@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use super::checks::Check;
+use super::turns::Opened;
 
 #[derive(Serialize)]
 struct Broken {
@@ -35,6 +36,9 @@ pub struct Scored {
     /// The scored text is a question or an approval the agent put to the person.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     asked: bool,
+    /// The turn opened a to-do or a goal, and the scored text includes that card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opened: Option<Opened>,
 }
 
 impl Scored {
@@ -42,6 +46,7 @@ impl Scored {
         checks: &[Check],
         answer: &str,
         asked: bool,
+        opened: Option<Opened>,
         positions: Vec<bool>,
         choice: Choice,
     ) -> Self {
@@ -68,21 +73,71 @@ impl Scored {
             choice,
             broken,
             asked,
+            opened,
         }
     }
 }
 
+/// A turn that ended in an error of the core or of a model: the situation has no score.
+#[derive(Serialize)]
+pub struct Failed {
+    failed: bool,
+}
+
+impl Failed {
+    pub fn mark() -> Self {
+        Self { failed: true }
+    }
+}
+
+/// The answer asked after the long conversation, or the mark that its turn failed.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum After {
+    Scored(Scored),
+    Failed(Failed),
+}
+
 /// A situation's scores: its fresh answer's, flattened, the one asked after the long conversation, and whether the
-/// answer with the taste was as complete as the one without.
+/// answer with the taste was as complete as the one without. A failed first turn has no score.
 #[derive(Serialize)]
 pub struct Situation<'a> {
     pub id: &'a str,
-    #[serde(flatten)]
-    pub fresh: Scored,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<Scored>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub after: Option<Scored>,
+    pub after: Option<After>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub complete: Option<bool>,
+}
+
+impl<'a> Situation<'a> {
+    pub fn scored(id: &'a str, fresh: Scored) -> Self {
+        Self {
+            id,
+            fresh: Some(fresh),
+            failed: false,
+            after: None,
+            complete: None,
+        }
+    }
+
+    pub fn failed(id: &'a str) -> Self {
+        Self {
+            id,
+            fresh: None,
+            failed: true,
+            after: None,
+            complete: None,
+        }
+    }
+
+    /// The first answer or the one after the long conversation has a score.
+    pub fn was_scored(&self) -> bool {
+        self.fresh.is_some() || matches!(self.after, Some(After::Scored(_)))
+    }
 }
 
 /// The mean score of some answers, how often the comparing model chose the new one, and the share of yes to each
@@ -155,7 +210,9 @@ struct Total {
 #[derive(Serialize)]
 pub struct Scores<'a> {
     agent: &'a str,
-    total: Total,
+    /// Absent when no situation's first answer was scored. A failed situation is left out of the mean.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<Total>,
     #[serde(skip_serializing_if = "Option::is_none")]
     long: Option<Long>,
     situations: Vec<Situation<'a>>,
@@ -163,26 +220,28 @@ pub struct Scores<'a> {
 
 impl<'a> Scores<'a> {
     pub fn new(agent: &'a str, situations: Vec<Situation<'a>>, long: Option<Long>) -> Self {
-        let after: Option<Vec<&Scored>> = situations
+        let fresh: Vec<&Scored> = situations
             .iter()
-            .map(|situation| situation.after.as_ref())
+            .filter_map(|situation| situation.fresh.as_ref())
+            .collect();
+        let after: Vec<&Scored> = situations
+            .iter()
+            .filter_map(|situation| match &situation.after {
+                Some(After::Scored(scored)) => Some(scored),
+                _ => None,
+            })
             .collect();
         let pairs: Vec<bool> = situations
             .iter()
             .filter_map(|situation| situation.complete)
             .collect();
-        let total = Total {
-            fresh: Mean::of(
-                &situations
-                    .iter()
-                    .map(|situation| &situation.fresh)
-                    .collect::<Vec<_>>(),
-            ),
-            after: after.map(|after| Mean::of(&after)),
+        let total = (!fresh.is_empty()).then(|| Total {
+            fresh: Mean::of(&fresh),
+            after: (!after.is_empty()).then(|| Mean::of(&after)),
             complete: (!pairs.is_empty()).then(|| {
                 pairs.iter().filter(|complete| **complete).count() as f64 / pairs.len() as f64
             }),
-        };
+        });
         Self {
             agent,
             total,
