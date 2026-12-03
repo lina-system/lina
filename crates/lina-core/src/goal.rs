@@ -464,7 +464,8 @@ pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The digest's task lines: each task with its state and done condition, then one line for each run. A verified run's/// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now.
+/// The digest's task lines: each task with its state and done condition, then one line for each run. A verified run's
+/// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now.
 fn plan(rows: &[Row]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut last = None;

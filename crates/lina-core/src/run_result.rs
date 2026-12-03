@@ -93,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_memo_has_its_keys_empty_when_absent() {
+    fn a_blocked_run_result_has_its_keys_empty_when_absent() {
         let run_result = RunResult::parse("result: blocked\n\nNo access to the site.").unwrap();
         assert_eq!(run_result.result, Outcome::Blocked);
         assert_eq!(run_result.title, "");
@@ -102,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn a_memo_with_no_result_line_or_a_bad_one_does_not_parse() {
+    fn a_run_result_with_no_result_line_or_a_bad_one_does_not_parse() {
         assert_eq!(RunResult::parse("title: Flights\n\nbody"), None);
         assert_eq!(RunResult::parse("just words"), None);
         assert_eq!(RunResult::parse("result: maybe\n\nbody"), None);
