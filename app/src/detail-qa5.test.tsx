@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./app";
 import { Store } from "./data/store";
@@ -37,25 +37,10 @@ const scene = () => new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
 
 
 
-test("item 1: the head reads the name of the row that was tapped; the card's own title is the line under it when it differs", async () => {
+test("#/running shows the to-do list", async () => {
   const view = await open("#/running", scene());
-  const links = [...view.getByTestId("screen-running").querySelectorAll<HTMLAnchorElement>("[data-testid=row] > a[href^='#/cards/']")];
-  expect(links.length).toBeGreaterThan(2);
-  let differs = 0;
-  for (const hash of links.map((link) => link.getAttribute("href") ?? "")) {
-    const link = view.getByTestId("screen-running").querySelector<HTMLAnchorElement>(`[data-testid=row] > a[href='${hash}']`);
-    const rowTitle = link?.querySelector(".title")?.textContent ?? "";
-    fireEvent.click(link!);
-    const card = await frame(view);
-    await waitFor(() => expect(card.querySelector("h1.detail-title")?.textContent, hash).toBe(rowTitle));
-    const own = card.querySelector("[data-testid=card-own-title]")?.textContent ?? null;
-    if (own !== null) {
-      differs += 1;
-      expect(own).not.toBe(rowTitle);
-    }
-  }
-  // The scene has cards whose row leads with the goal's title (lina-app#122): their own title is under the head.
-  expect(differs).toBeGreaterThan(0);
+  expect(view.queryByTestId("screen-running")).toBeNull();
+  expect(view.getByTestId("screen-todos")).toBeTruthy();
 });
 
 

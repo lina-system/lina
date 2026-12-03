@@ -24,9 +24,9 @@ function readable(text) {
   return latin.length === 0;
 }
 
-// The same screens the bell opens: a decision in 수신함, a reply on its goal or to-do, a stopped card on its page.
+// The same screens the bell opens: a decision on 할 일, a reply on its goal or to-do, a stopped card on its page.
 function routeOf(kind, target) {
-  if (kind === "ask") return "#/inbox";
+  if (kind === "ask") return "#/todos";
   if (kind === "reply") return `#/items/${encodeURIComponent(target)}`;
   return `#/cards/${encodeURIComponent(target)}`;
 }

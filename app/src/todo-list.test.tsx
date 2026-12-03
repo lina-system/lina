@@ -28,6 +28,16 @@ afterEach(() => {
 
 // lina-app#295: a run's `at` is its last state change, not its start, so the contract never says how long a finished
 // task took. Its page says when it ended and no time taken (k-105 ran 9 minutes by its run's `at` alone).
+test.each(["#/home", "#/running"])("%s shows the to-do list, and a goal opened from it stays beside that list", async (hash) => {
+  const view = await open(hash, new SyntheticSource());
+  expect(view.queryByTestId("screen-running")).toBeNull();
+  const list = view.getByTestId("screen-todos");
+  fireEvent.click(within(list).getAllByTestId("goal-row")[0].querySelector("button")!);
+  await waitFor(() => expect(view.getByTestId("todo-panel")).toBeTruthy());
+  expect(view.getByTestId("screen-todos")).toBeTruthy();
+  expect(view.queryByTestId("screen-running")).toBeNull();
+});
+
 test("a finished task's page says when it ended and no time taken", async () => {
   const view = await open("#/cards/k-105", new SyntheticSource());
   const card = await waitFor(() => view.getByTestId("screen-card"));

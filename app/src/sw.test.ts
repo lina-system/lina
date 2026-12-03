@@ -162,7 +162,7 @@ describe("choosing a notification", () => {
     await sw.push(show({ kind: "question", tag: "question:k-102:7", target: "k-102" }));
     for (const note of sw.shown()) await sw.click(note);
     expect(sw.opened).toEqual([
-      openedAt("ask:T2:1700000000", "#/inbox"),
+      openedAt("ask:T2:1700000000", "#/todos"),
       openedAt("reply:G2:n1", "#/items/G2"),
       openedAt("question:k-102:7", "#/cards/k-102"),
     ]);

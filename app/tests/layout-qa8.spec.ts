@@ -131,6 +131,11 @@ test.describe("at 1280", () => {
       ["running", "#/running"],
     ] as const) {
       await page.goto(`/app/${hash}`);
+      if (hash === "#/running") {
+        await expect(page.getByTestId("screen-running")).toHaveCount(0);
+        await expect(page.getByTestId("screen-todos")).toBeVisible();
+        continue;
+      }
       await page.locator(".list-pane").locator("a[href^='#/cards/'], a[href^='#/items/'], a[href^='#/goals/']").first().click();
       await expect(page.getByTestId("detail-pane")).toBeVisible();
       await settled(page);
