@@ -361,9 +361,9 @@ async fn hold(owner: &Client, when: &str) {
     owner
         .batch_execute(&format!(
             "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+                BEGIN IF {when} THEN PERFORM pg_advisory_xact_lock(1089); END IF; RETURN NEW; END $$;
             CREATE TRIGGER hold BEFORE INSERT ON memory.messages FOR EACH ROW
-                WHEN ({when}) EXECUTE FUNCTION memory.hold();
+                EXECUTE FUNCTION memory.hold();
             SELECT pg_advisory_lock(1089);"
         ))
         .await
