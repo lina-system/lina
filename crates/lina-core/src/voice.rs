@@ -25,7 +25,7 @@ use crate::model::Magpie;
 use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
-use crate::turn::Services;
+use crate::turn::{Running, Services};
 use compare::Compare;
 use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
@@ -111,6 +111,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A
         // compression runs the summary refiner itself.
         refine: Notify::new(),
+        running: Running::default(),
         shells: Shells::default(),
         steers: Steers::default(),
         store,

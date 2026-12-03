@@ -122,19 +122,29 @@ async fn a_reload_shows_a_running_turn_and_then_its_stop_and_partial_reply() {
     read(&mut stream, &mut body, Some("stop03")).await;
     let content = stored(&database).await.1[0].1.clone();
 
-    let (owner, reply) = last_turn(&history(&core, "alpha").await);
+    let seen = history(&core, "alpha").await;
+    let (owner, reply) = last_turn(&seen);
     assert_eq!(owner, json!([content, "running"]));
     assert_eq!(reply, Value::Null);
+    let draft = seen["reply"]
+        .as_array()
+        .expect("a running turn hands out its reply");
+    assert_eq!(draft.len(), 1);
+    assert_eq!(draft[0]["content"], "stop01 stop02 stop03");
+    let draft_id = draft[0]["id"].clone();
 
     assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
     read(&mut stream, &mut body, None).await;
     let frames = frames(&body);
     let id = &data(&frames, "message.started")[0]["message"]["id"];
+    assert_eq!(*id, draft_id);
     assert_eq!(data(&frames, "run.cancelled")[0]["message_id"], *id);
     for _ in 0..2 {
-        let (owner, reply) = last_turn(&history(&core, "alpha").await);
+        let seen = history(&core, "alpha").await;
+        let (owner, reply) = last_turn(&seen);
         assert_eq!(owner, json!([content, "interrupted"]));
         assert_eq!(reply, json!([id, "assistant", "stop01 stop02 stop03"]));
+        assert!(seen["reply"].is_null());
     }
 }
 
