@@ -6,13 +6,18 @@ app's session token. The token of a machine that is removed or never joined is a
 
 To join a machine, `lina-core machine invite <name> --keeper <agent> --core <url>`, run with `LINA_STORE_DSN`, prints
 the command to run on it: `lina-runner join <url> <code>`. The code is valid for 10 minutes and works once; `POST /join`
-trades it for the machine token and records the machine's room, its slot count. A code that is unknown, used or past
-its time is answered `401 bad_code`. The core keeps only the sha256 of the code and of the token. Each poll records the
-tools the machine names and the time it was seen.
+trades it for the machine token and nothing else. A code that is unknown, used or past its time is answered
+`401 bad_code`. The core keeps only the sha256 of the code and of the token. Each poll records the tools the machine
+names and the time it was seen.
+
+Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
+`os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, and the marks `steady` and `fast_link`. When they
+differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices
+read follows. The devices read's `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
-  its run. When the runner has room and names a tool, it hands out at most one queued run under a new claim. A renewal
-  moves no state and appends no event.
+  its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim. A
+  renewal moves no state and appends no event.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
@@ -55,7 +60,7 @@ A runner that cannot reach the core lets the tool finish and keeps the result in
 upload, then the end report, until the core answers.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
-`state.json` in the folder (`core`, `token` and `room`), polls at a third of the lease, and drives each run with a
+`state.json` in the folder (`core`, `token`, `room`, `steady` and `fast_link`), polls at a third of the lease, and drives each run with a
 coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
 beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
@@ -65,8 +70,12 @@ else one hour from now. With `limit_until` set, the runner uploads no file. The 
 later only on the files it uploads then. A later run of a task in a folder the machine already has
 first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
 
-`lina-runner join <url> <code> [--room <n>] [--folder <path>]` is the one command on a new machine. It trades the code
-for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by default, and goes on as
-`lina-runner run` on that folder in the foreground. The machine drives 2 runs at once unless `--room` says otherwise.
+`lina-runner join <url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]` is the one command on a new
+machine. It trades the code for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by
+default, and goes on as `lina-runner run` on that folder in the foreground. The machine drives 2 runs at once unless
+`--room` says otherwise. `--unsteady` says the machine may go away or restart without warning, and `--slow-link` that
+its link is slow; both are kept in `state.json`, and a `state.json` without them reads as neither. The runner reads
+`os`, `arch`, `cpus` and `memory` from the system at start; to change a set value, edit `state.json` and start the
+runner again.
 A machine whose slots are all taken asks for no run, and a machine whose runner is stopped asks for nothing, so
 neither is offered one. After a restart, `lina-runner run ~/.lina-runner` picks up where it was.

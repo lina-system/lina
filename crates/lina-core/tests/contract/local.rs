@@ -144,7 +144,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
         .shared(async |transaction| {
             let kept = work::machine_invite(transaction, "box", &alpha, "code-1", lease).await?;
             let gone = work::machine_invite(transaction, "gone", &alpha, "code-2", lease).await?;
-            work::machine_join(transaction, "code-1", "token-1", 2).await?;
+            work::machine_join(transaction, "code-1", "token-1").await?;
             Ok((kept, gone))
         })
         .await
@@ -155,7 +155,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
             // No core function sets a machine's capacity or runners before lina#1107, so the test writes them.
             transaction
                 .execute(
-                    "UPDATE work.machines SET room = 2, seen_at = now(),
+                    "UPDATE work.machines SET facts = '{\"slots\": 2}', seen_at = now(),
                         tools = '{\"codex\": {}, \"claude\": {}}' WHERE machine_id = $1",
                     &[&box_machine.0],
                 )

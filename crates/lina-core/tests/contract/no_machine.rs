@@ -47,11 +47,20 @@ async fn a_queued_run_reads_no_machine_until_a_machine_that_can_take_it_joins() 
                 Duration::from_secs(600),
             )
             .await?;
-            work::machine_join(transaction, "code-1", "token-1", 1)
+            work::machine_join(transaction, "code-1", "token-1")
                 .await?
                 .unwrap();
             let tools = vec!["codex".to_owned()];
-            work::machine_seen(transaction, machine, &tools).await?;
+            let facts = work::Facts {
+                os: work::Os::Linux,
+                arch: "x86_64".to_owned(),
+                cpus: 32,
+                memory: 128_000,
+                slots: 1,
+                steady: true,
+                fast_link: true,
+            };
+            work::machine_seen(transaction, machine, &tools, &facts).await?;
             Ok(())
         })
         .await

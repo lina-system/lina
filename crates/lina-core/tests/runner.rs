@@ -48,6 +48,11 @@ const TABLES: [&str; 11] = [
 /// The cause the core gives an ended run of another kind than code that left no RESULT.md, after the end's own cause.
 const UNREAD: &str = ": RESULT.md is missing or does not parse";
 
+/// What a scripted machine says it has.
+fn facts() -> Value {
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "slots": 1, "steady": true, "fast_link": true})
+}
+
 /// A scripted runner: one machine's token against the core's runner paths.
 struct Runner {
     client: reqwest::Client,
@@ -58,6 +63,10 @@ struct Runner {
 impl Runner {
     /// The poll's answer, with each held claim as (run, claim).
     async fn poll(&self, room: u32, claims: &[(&str, &str)]) -> Value {
+        self.poll_with(room, claims, &facts()).await
+    }
+
+    async fn poll_with(&self, room: u32, claims: &[(&str, &str)], facts: &Value) -> Value {
         let claims: Vec<Value> = claims
             .iter()
             .map(|(run, claim)| json!({"run": run, "claim": claim}))
@@ -66,7 +75,7 @@ impl Runner {
             .client
             .post(format!("{}/poll", self.base))
             .bearer_auth(&self.token)
-            .json(&json!({"room": room, "tools": ["claude"], "claims": claims}))
+            .json(&json!({"room": room, "tools": ["claude"], "claims": claims, "facts": facts}))
             .send()
             .await
             .unwrap();
@@ -147,7 +156,7 @@ async fn machine(store: &Store, name: &str) -> (MachineId, String) {
     let machine = shared(store, async |transaction| {
         let keeper = AgentId::new("alpha");
         work::machine_invite(transaction, name, &keeper, name, Duration::from_secs(600)).await?;
-        work::machine_join(transaction, name, &token, 1).await
+        work::machine_join(transaction, name, &token).await
     })
     .await
     .unwrap();
@@ -211,6 +220,43 @@ fn text(value: &Value) -> &str {
 }
 
 #[tokio::test]
+async fn a_poll_stores_the_facts_and_appends_a_machine_event_only_when_they_change() {
+    let database = support::database("runner_facts");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let (id, token) = machine(&store, "box").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let runner = Runner {
+        client: reqwest::Client::new(),
+        base: format!("{}/runner", core.agents.strip_suffix("/agents").unwrap()),
+        token,
+    };
+    let mut changed = facts();
+    changed["steady"] = json!(false);
+
+    for (sent, appended) in [(facts(), 1), (facts(), 0), (changed, 1)] {
+        let cursor = store.last_event().await.unwrap();
+        runner.poll_with(0, &[], &sent).await;
+        let stored: Value = shared(&store, async |transaction| {
+            let sql = "SELECT facts FROM work.machines WHERE machine_id = $1";
+            Ok(transaction.query_one(sql, &[&id.0]).await?.get(0))
+        })
+        .await;
+        assert_eq!(stored, sent);
+        let events = store.events_after(cursor).await.unwrap();
+        let events: Vec<_> = events
+            .iter()
+            .map(|event| (event.source.as_str(), event.kind.as_str(), event.id.clone()))
+            .collect();
+        assert_eq!(
+            events,
+            vec![("work", "machine", id.0.to_string()); appended]
+        );
+    }
+}
+
+#[tokio::test]
 async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_nothing() {
     let database = support::database("runner_claim");
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
@@ -229,6 +275,9 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     };
     let (first, second) = (runner(&first_token), runner(&second_token));
 
+    // A machine's first poll stores its facts and appends a machine event; both are in before the race.
+    first.poll(0, &[]).await;
+    second.poll(0, &[]).await;
     let cursor = store.last_event().await.unwrap();
     let (a, b) = tokio::join!(first.poll(1, &[]), second.poll(1, &[]));
     assert_eq!(a["lease"].as_f64(), Some(2.0));
