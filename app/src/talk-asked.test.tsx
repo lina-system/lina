@@ -95,6 +95,35 @@ test("answered questions of the history are folded to one line in their places, 
   expect(conversation(reloaded.view)).toEqual(before);
 });
 
+// lina-app#399: each folded line is named in the accessibility tree by what it shows, before and after a reload.
+test("each folded question and approval line is found by its role and the words it shows, before and after a reload", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  history(source, () => [
+    said("u-1", "user", "표지를 골라 주세요"),
+    asked("call-1", "clarify", "어느 쪽으로 할까요?", ["그림", "제목"], "제목", "그림"),
+    asked("call-2", "approval", "recursive delete", ["approve", "reject"], null, "reject"),
+    asked("call-3", "clarify", "제목은 뭐로 할까요?", [], null, "봄 소식으로 해 주세요"),
+  ]);
+  const names = ["어느 쪽으로 할까요? · 그림", "승인 · 거절", "제목은 뭐로 할까요? · 봄 소식으로 해 주세요"];
+  const first = await open(source);
+  for (const name of names) expect(first.box.getByRole("group", { name }).getAttribute("data-testid")).toBe("talk-answered");
+  first.view.unmount();
+  const reloaded = await open(source);
+  for (const name of names) expect(reloaded.box.getByRole("group", { name }).getAttribute("data-testid")).toBe("talk-answered");
+});
+
+test("a to-do's question answered in the chat folds to a line found by its role and the words it shows", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  const view = render(<App store={new Store(new SyntheticSource({ cards: true, now: Math.floor(Date.now() / 1000) }))} />);
+  const tiles = await view.findByRole("group", { name: "앨범 표지는 어느 사진으로 할까요?" });
+  fireEvent.click(within(tiles).getByRole("button", { name: "바다" }));
+  const folded = await view.findByRole("group", { name: "앨범 표지는 어느 사진으로 할까요? · 바다" });
+  expect(folded.classList.contains("is-folded")).toBe(true);
+  expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();
+});
+
 test("a declined approval fold carries no green tick, before and after a reload", async () => {
   vi.useFakeTimers(TIMERS);
   const source = new SyntheticSource();
