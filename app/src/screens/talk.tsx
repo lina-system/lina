@@ -1156,6 +1156,8 @@ export interface Sent {
   absorbed?: boolean;
   /** Its stream has ended: a turn that took an answer is `done` between messages while it still runs. */
   ended?: boolean;
+  /** A steer an earlier load of this tab sent (`KeptSteer`). */
+  restored?: boolean;
 }
 
 /** The window open on an agent now: it redraws a streaming turn, says so when a reply broke off, and shows a refusal. */
@@ -1197,11 +1199,43 @@ const liveOwner = new WeakMap<Sent, Sent>();
 const handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
+/**
+ * A steer the core took waits in its memory, not in the history, until the running turn's next step. The tab keeps it
+ * until a history holds it, so a reload still draws it where it was sent (lina-app#371).
+ */
+interface KeptSteer {
+  readonly id: string;
+  readonly message: string;
+  readonly at: number;
+}
+
+const steersKey = (agent: string) => `lina-app:steers:${agent}`;
+
+function keptSteers(agent: string): KeptSteer[] {
+  try {
+    return JSON.parse(sessionStorage.getItem(steersKey(agent)) ?? "[]") as KeptSteer[];
+  } catch {
+    return [];
+  }
+}
+
+function keepSteers(agent: string, steers: readonly KeptSteer[]) {
+  try {
+    if (steers.length) sessionStorage.setItem(steersKey(agent), JSON.stringify(steers));
+    else sessionStorage.removeItem(steersKey(agent));
+  } catch {
+    // A tab that keeps nothing draws the steer until it is closed or reloaded.
+  }
+}
+
 function outbox(source: Source, agent: string): Outbox {
   let agents = outboxes.get(source);
   if (!agents) outboxes.set(source, (agents = new Map()));
   let box = agents.get(agent);
-  if (!box) agents.set(agent, (box = { turns: [], window: null, known: null, last: null, started: 0, applied: 0, refusal: null, picked: new Map() }));
+  if (!box) {
+    const turns = keptSteers(agent).map((steer): Sent => ({ key: `t${++sentKeys}`, message: steer.message, bubbles: [], state: "done", id: steer.id, after: null, prior: null, base: null, from: null, at: steer.at, replyAt: steer.at, told: true, ended: true, restored: true }));
+    agents.set(agent, (box = { turns, window: null, known: null, last: null, started: 0, applied: 0, refusal: null, picked: new Map() }));
+  }
   return box;
 }
 
@@ -1324,7 +1358,8 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     const assistants = held.slice(1).filter((index) => !kept[index].asked).length;
     const settled = turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped";
     // A taken steer leaves the running turn with no bubble of its own. The history holds that message and nothing after it.
-    const covered = assistants >= turn.bubbles.length && (turn.bubbles.length > 0 || (assistants === 0 && turn.replyTaken === true));
+    // A steer whose reply this page did not stream, after a reload, is drawn from the history's reply (lina-app#371).
+    const covered = assistants >= turn.bubbles.length && (assistants > 0 || turn.replyTaken === true);
     // The history holds each answer in its question's entry (lina-app#335), once the turn's stream has ended.
     if (settled && covered && (!turn.answers?.length || turn.ended)) confirmed.push(turn);
     else {
@@ -1437,11 +1472,17 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
       // turn started when the core took it is (`Sent.from`).
       if (box.turns.some((turn) => unsure(kept, number, turn))) return;
       readApplied.current = token;
+      const flight = historyFlight(result.data);
+      const ids = new Set(kept.flatMap((line) => (line.id === undefined ? [] : [line.id])));
+      // A kept steer that a history with no turn in flight does not hold was never stored: the core dropped it.
+      const dropped = flight.streaming || flight.queued ? [] : box.turns.filter((turn) => turn.restored && turn.id !== null && !ids.has(turn.id));
+      for (const turn of dropped) box.turns.splice(box.turns.indexOf(turn), 1);
+      keepSteers(agent, keptSteers(agent).filter((steer) => !ids.has(steer.id) && !dropped.some((turn) => turn.id === steer.id)));
       for (const turn of withTurns(kept, number, box.turns).confirmed) box.turns.splice(box.turns.indexOf(turn), 1);
       box.known = kept.length;
       box.last = kept.at(-1)?.id ?? null;
       box.applied = number;
-      setFlight(historyFlight(result.data));
+      setFlight(flight);
       setLines(kept);
       if (!box.turns.length) keepLastLine(store.source, agent, lastLineOf(result.data));
     });
@@ -1559,6 +1600,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
           case "talk.started":
             turn.id = event.data.message_id ?? turn.id;
             delivery = deliveryOf(event);
+            if (delivery === "steered" && turn.id !== null) keepSteers(agent, [...keptSteers(agent), { id: turn.id, message, at: turn.at }]);
             if (turn.absorbed && delivery !== "answered") {
               turn.absorbed = false;
               if (asking && placed) asking.answers = (asking.answers ?? []).filter((answer) => answer !== placed);
