@@ -111,6 +111,10 @@ Each title the goal leaves is one row that never changes, and opening a goal wri
 writer. When the new title differs, it inserts the old title as the next `n`, sets the goal's title, and appends one
 `goal` event. The same title again writes nothing.
 
+Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
+`work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one
+`machine` event when they differ from the stored ones. A machine reads as 0 slots until its next poll.
+
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
 with no claim or lease, `not_before` the time its tool's usage limit resets and cause `usage limit`: the same row waits
