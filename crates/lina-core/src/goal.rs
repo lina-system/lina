@@ -93,10 +93,11 @@ const UNTOLD: &str = concat!(
                    WHERE last.state IN ('failed', 'interrupted')) < $4))"
 );
 
-/// The agent's goals as the work view shows them.
-const GOALS: &str = "SELECT item_id, title, state, detail, line FROM work.items
-    WHERE kind = 'goal' AND agent = $1
-    ORDER BY born, item_id";
+/// The agent's goals as the work view shows them. Detail is the stand's lines, which the agent is told.
+const GOALS: &str = "SELECT i.item_id, i.title, i.state, s.detail, i.line FROM work.items i
+    JOIN work.goal_stand s ON s.goal_id = i.item_id
+    WHERE i.kind = 'goal' AND i.agent = $1
+    ORDER BY i.born, i.item_id";
 
 /// The goal lines the conversation's last note carried.
 const SEEN: &str = "SELECT native #> '{note,goals}' FROM memory.messages

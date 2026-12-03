@@ -31,7 +31,8 @@ macro_rules! item_select {
                                 ORDER BY d.decision_id)
                             FROM work.decisions d WHERE d.goal_id = g.goal_id), '[]'),
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
-                        'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END)
+                        'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END,
+                        'waits', i.waits)
                     FROM work.goals g
                     CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state = 'done') AS verified,
                             count(*) FILTER (WHERE state <> 'dropped') AS planned
