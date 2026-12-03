@@ -1134,9 +1134,9 @@ export interface Sent {
    */
   readonly base: number | null;
   /**
-   * The number of the first history read that began after the core took the turn (null: not taken yet). Only a read from
-   * here on can hold the turn, with a `base` or without: an earlier read cannot, so an earlier or another device's
-   * exchange that reads the same is never taken for it, whatever the two clocks say.
+   * The number of the first history read that began after the core took the turn (null: not taken yet). A read from
+   * before that can still hold the turn when the history line has its id (lina-app#365). Without an id, only a read
+   * from here on can, so an earlier or another device's exchange that reads the same is never taken for it.
    */
   from: number | null;
   /** When the message went out and when its reply last moved, in seconds. */
@@ -1259,18 +1259,18 @@ function openedIds(turn: Sent): ReadonlySet<string> {
 
 /**
  * Where the history holds the turn: the owner's message and the assistant messages after it (indexes into `kept`),
- * or null. The history `read` (the number of the read it came from) must have begun after the core took the turn,
- * whether or not a `base` is known: an older read cannot hold it, and a same-worded message another device added since
- * is not it. With the core's ids (lina#753) it is the line with the turn's id; else it looks from the newest line back
- * to `base` for the same words. The replies are not compared: the core may keep them in other marks than it streamed.
+ * or null. With the core's ids (lina#753) it is the line with the turn's id, whichever read returned it: a read that
+ * left before the send can come back holding it (lina-app#365). Without ids, the read must have begun after the core
+ * took the turn, and the same words from `base` on are the turn, so a same-worded message another device added is not
+ * it. The replies are not compared: the core may keep them in other marks than it streamed.
  */
 function holdOf(kept: readonly ThreadLine[], read: number, turn: Sent, used: ReadonlySet<number>): readonly number[] | null {
-  if (turn.from === null || read < turn.from) return null;
   if (turn.id !== null && kept.some((line) => line.id !== undefined)) {
     const own = kept.findIndex((line, index) => line.id === turn.id && !used.has(index));
     if (own < 0) return null;
     return [own, ...assistantRun(kept, own + 1, used, openedIds(turn))];
   }
+  if (turn.from === null || read < turn.from) return null;
   for (let own = kept.length - 1; own >= (turn.base ?? 0); own -= 1) {
     const line = kept[own];
     if (used.has(own) || !line.mine || line.text !== turn.message) continue;
