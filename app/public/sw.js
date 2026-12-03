@@ -3,7 +3,7 @@
 // item's key, so a later message for the same item replaces it, and a `close` message takes it away.
 
 // A copy of PUSH_LINE in src/words.ts; src/sw.test.ts holds the two equal.
-const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 피드백 대기", question: "중단됨 · 피드백 대기" };
+const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" };
 
 // A copy of foldReason in src/model/fold.ts (src/sw.test.ts runs both on the same sentences): a sentence that shows a
 // path, a command, a hash, an issue number, an address, a cut-off fragment or an English word is not shown.
@@ -24,9 +24,9 @@ function readable(text) {
   return latin.length === 0;
 }
 
-// The same screens the bell opens: a decision in 수신함, a reply on its goal or to-do, a stopped card on its page.
+// The same screens the bell opens: a decision on 할 일, a reply on its goal or to-do, a stopped card on its page.
 function routeOf(kind, target) {
-  if (kind === "ask") return "#/inbox";
+  if (kind === "ask") return "#/todos";
   if (kind === "reply") return `#/items/${encodeURIComponent(target)}`;
   return `#/cards/${encodeURIComponent(target)}`;
 }

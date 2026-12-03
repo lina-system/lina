@@ -136,7 +136,7 @@ test("at 390 a stream that opens 2 s after the first read draws no band over the
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
-    if (view.queryAllByTestId("row").length) bands.push(band());
+    if (view.container.querySelector("[data-testid=todo-row], [data-testid=goal-row]")) bands.push(band());
   }
   expect(bands.length).toBeGreaterThan(0);
   expect(bands.filter(Boolean)).toEqual([]);
@@ -164,7 +164,7 @@ for (const wide of [false, true]) {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(view.getAllByTestId("row").length).toBeGreaterThan(0);
+    expect(view.container.querySelectorAll("[data-testid=todo-row], [data-testid=goal-row]").length).toBeGreaterThan(0);
     expect(view.queryByTestId("read-failed")).toBeNull();
   });
 
@@ -193,7 +193,7 @@ for (const wide of [false, true]) {
       fireEvent.click(view.getByRole("button", { name: "다시 시도" }));
       await vi.advanceTimersByTimeAsync(100);
     });
-    expect(view.getAllByTestId("row").length).toBeGreaterThan(0);
+    expect(view.container.querySelectorAll("[data-testid=todo-row], [data-testid=goal-row]").length).toBeGreaterThan(0);
     expect(view.queryByTestId("read-failed")).toBeNull();
   });
 }

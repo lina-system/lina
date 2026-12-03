@@ -9,7 +9,7 @@ import { buildModel, chatHolding, firstChat, sidebarAgents, type Model } from ".
 import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, linkClick, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
-import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, RunningScreen, StatusScreen, TodayScreen } from "./screens/lists";
+import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, StatusScreen, TodayScreen } from "./screens/lists";
 import { PinnedBar } from "./screens/pinned-bar";
 import { AgentTalk, TalkHead, TalkNameLine, TalkPreview } from "./screens/talk";
 import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
@@ -17,7 +17,7 @@ import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-lis
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
-import { BackIcon, BellIcon, CalendarIcon, DoneIcon, GearIcon, GoalIcon, InboxIcon, MenuIcon, ReportIcon } from "./ui/icons";
+import { BackIcon, BellIcon, CalendarIcon, DoneIcon, GearIcon, GoalIcon, MenuIcon, ReportIcon } from "./ui/icons";
 import { AgentMark, CountPair, Ctx, Disclosure, PersonFace, useApp, type AppContext } from "./ui/parts";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
@@ -91,8 +91,10 @@ function itemWants(id: string, store: Store, reports: boolean): Want {
 
 function wantsFor(route: Route, store: Store): Want {
   if (WORK_ONLY) {
-    // Item and goal pages read the record; everything else is in the first-refresh lists.
-    return route.name === "goal" || route.name === "item" ? itemWants(route.id, store, false) : [];
+    // Item and goal pages, and a detail in the to-do list's panel, read the record. Reports stay out.
+    if (route.name === "goal" || route.name === "item") return itemWants(route.id, store, false);
+    if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store, false);
+    return [];
   }
   switch (route.name) {
     case "talk":
@@ -138,12 +140,12 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
       case "card":
       case "group":
       case "report":
-        return <RunningScreen />;
+        return <TodoListScreen />;
     }
   }
   switch (route.name) {
     case "home":
-      return <RunningScreen />;
+      return <TodoListScreen />;
     case "today":
       return <TodayScreen />;
     case "talks":
@@ -169,7 +171,7 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
     case "inbox":
       return <InboxScreen />;
     case "running":
-      return <RunningScreen />;
+      return <TodoListScreen />;
     case "due":
       return <DueScreen />;
     case "done":
@@ -287,7 +289,6 @@ function WorkSidebar({ current }: { current?: Route }) {
         <NavRow to={{ name: "today" }} icon={<CalendarIcon />} label={W.today} current={is("today")} testid="nav-today" />
       </ul>
       <ul class="nav-group">
-        <NavRow to={{ name: "inbox" }} icon={<InboxIcon />} label={W.inbox} count={model.counts.inbox} current={is("inbox")} testid="nav-inbox" />
         <NavRow to={{ name: "due" }} icon={<CalendarIcon />} label={W.due} count={model.counts.due} current={is("due")} testid="nav-due" />
         <NavRow to={{ name: "done" }} icon={<DoneIcon />} label={W.done} count={doneCount} current={is("done")} testid="nav-done" />
       </ul>
@@ -360,20 +361,20 @@ export function Freshness() {
 
 /**
  * Where a chosen notification opens: the chat that holds its card, else the first chat (`#/talk`). A work-only build has
- * no chats: a decision opens 수신함, a reply its goal or to-do, a stopped card the home.
+ * no chats: a decision opens 할 일, a reply its goal or to-do, a stopped card 할 일.
  */
 export function pushHref(model: Model, request: OpenRequest): string {
   if (!WORK_ONLY) {
     const agent = chatHolding(model, request.target);
     return href(agent ? { name: "talk", id: agent } : { name: "talks" });
   }
-  if (request.kind === "ask") return href({ name: "inbox" });
+  if (request.kind === "ask") return href({ name: "todos" });
   if (request.kind === "reply") {
     const item = model.items.get(request.target);
-    return item ? href({ name: item.kind === "goal" ? "goal" : "item", id: request.target }) : href({ name: "home" });
+    return item ? href({ name: item.kind === "goal" ? "goal" : "item", id: request.target }) : href({ name: "todos" });
   }
-  if (request.kind === "blocked" || request.kind === "question") return href({ name: "home" });
-  return isHiddenInWork(parse(request.hash, false).name) ? href({ name: "home" }) : request.hash;
+  if (request.kind === "blocked" || request.kind === "question") return href({ name: "todos" });
+  return isHiddenInWork(parse(request.hash, false).name) ? href({ name: "todos" }) : request.hash;
 }
 
 /**
@@ -653,7 +654,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   const frame = isFrame(route) ? route : null;
   const base = baseOf(route, stack);
   const tab = tabOf(base);
-  const listRoute: Route = base.name === "home" ? { name: "running" } : isList(base) ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
+  const listRoute: Route = base.name === "home" ? { name: "todos" } : isList(base) ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
   const detailRoute = frame ?? (isList(route) || route.name === "home" ? null : route);
   // The to-do list's panel stands beside the list, which stays as it is: its scroll is the list's own (lina-app#295).
   const panel = !frame && listRoute.name === "todos" ? (listRoute.panel ?? null) : null;
@@ -714,9 +715,9 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   // when the swap finally renders.
   useScrollKeeping({ main: mainRef, detail: sheetRef }, { list: "", detail: sheet ? href(sheet) : "", main: href(screen) }, scroll);
   const first = firstChat(model, store.get("settings")?.lina_agent);
-  const parent = parentOf(screen, screenStack, WORK_ONLY ? { name: "home" } : first ? { name: "talk", id: first } : { name: "talks" });
-  // The work-only home, and before a chat opens: no back control.
-  const isRoot = screen.name === (WORK_ONLY ? "home" : "talks");
+  const parent = parentOf(screen, screenStack, WORK_ONLY ? { name: "todos" } : first ? { name: "talk", id: first } : { name: "talks" });
+  // The work-only to-do list, and before a chat opens: no back control. A panel is a step of its own.
+  const isRoot = WORK_ONLY ? screen.name === "todos" && !screen.panel : screen.name === "talks";
   const large = isRoot || isList(screen);
   // An agent's 대화 window has a chat app's bar: the menu, the agent's mark and name, the chip and the bell (lina-app#191).
   const talkAgent = !sheet && screen.name === "talk" && !screen.goal ? screen.id : null;

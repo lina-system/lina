@@ -29,6 +29,10 @@ test("words.ts and the time line builders carry no banned phrase", () => {
   expect([...new Set(found)]).toEqual([]);
 });
 
+test("a gate the person has to approve reads 승인 필요", () => {
+  expect(words.STOP_WORD.why.gate).toBe("승인 필요");
+});
+
 test("a running row counts from its start with words from the table: n분 전 시작", () => {
   expect(duration(30)).toBe("1분 전 시작");
   expect(duration(12 * 60)).toBe("12분 전 시작");

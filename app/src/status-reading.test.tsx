@@ -23,14 +23,17 @@ afterEach(() => {
 });
 
 // lina-app#337: the core reads a task running as soon as it has any run, even one no machine took.
+// #/running is the to-do list (lina-app#349), so these rows are read on the agent's list.
 test("the status line is the core's reading: a queued task and its goal never read 진행 중, a checking one reads 검증 중, a running one n분 전 시작, and a code row has no icon", async () => {
-  const list = await open("#/running");
-  const screen = list.getByTestId("screen-running");
-  expect(row(screen, "k-107").line).toBe("대기열");
+  const pesk = await open("#/agents/ag-1");
+  const screen = pesk.getByTestId("screen-agent");
   expect(row(screen, "k-108").line).toBe("검증 중 · 25분 전 시작");
   expect(row(screen, "k-101")).toEqual({ line: "진행 중 · 12분 전 시작", icon: null });
-  expect(row(screen, "k-102").icon).toBe("docs");
-  list.unmount();
+  pesk.unmount();
+
+  const mirel = await open("#/agents/ag-2");
+  expect(row(mirel.getByTestId("screen-agent"), "k-102").icon).toBe("docs");
+  mirel.unmount();
 
   const goal = await open("#/goals/G10");
   const detail = await waitFor(() => goal.container.querySelector("article.detail")!);

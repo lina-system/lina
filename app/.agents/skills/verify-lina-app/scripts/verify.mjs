@@ -1641,7 +1641,7 @@ const drivers = {
       await openApp(page, "#/items/T2");
       const why = (await page.getByTestId("item-why").innerText()).replace(/\s+/g, " ");
       check(why.includes("금요일 오후가 사용량이 가장 적어요."), "왜 reads " + why);
-      await page.getByRole("button", { name: "금요일 오후" }).click();
+      await page.getByTestId("screen-item").getByRole("button", { name: "금요일 오후" }).click();
       const answered = page.getByTestId("decision-answered");
       await answered.waitFor({ timeout: 3_000 });
       const box = (await answered.innerText()).replace(/\s+/g, " ");

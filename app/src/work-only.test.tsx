@@ -17,7 +17,9 @@ vi.mock("./mode", () => ({
   },
 }));
 
-import { App } from "./app";
+import { App, pushHref } from "./app";
+import { nowSeconds } from "./data/source";
+import { buildModel } from "./model";
 import { AGENT_OPS_ROUTES, LIST_ROUTES, SLOW_ROUTES, Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
 import type { RouteName } from "./api/client";
@@ -72,7 +74,8 @@ describe("work-only mode", () => {
     const source = new SyntheticSource();
     const spy = asked(source);
     const { view } = await open("", source);
-    expect(view.getByTestId("screen-running")).toBeTruthy();
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
+    expect(view.queryByTestId("screen-running")).toBeNull();
     // Startup and the synthetic stream's first synchronization each read the same lists.
     expect(spy.reads).toEqual(["items", "items:final:50", "agents", "approvals", "items", "items:final:50", "agents", "approvals"]);
     expect(spy.talks).toEqual([]);
@@ -86,10 +89,10 @@ describe("work-only mode", () => {
     expect(AGENT_OPS_ROUTES.has("devices")).toBe(true);
     expect(AGENT_OPS_ROUTES.has("report")).toBe(true);
     expect(AGENT_OPS_ROUTES.has("reports")).toBe(true);
-    expect(parse("#/talk")).toEqual({ name: "home" });
-    expect(parse("#/status")).toEqual({ name: "home" });
-    expect(parse("#/cards/k-101")).toEqual({ name: "home" });
-    expect(parse("#/reports/rep_1")).toEqual({ name: "home" });
+    expect(parse("#/talk")).toEqual({ name: "todos" });
+    expect(parse("#/status")).toEqual({ name: "todos" });
+    expect(parse("#/cards/k-101")).toEqual({ name: "todos" });
+    expect(parse("#/reports/rep_1")).toEqual({ name: "todos" });
     expect(href({ name: "home" })).toBe("#/");
   });
 
@@ -120,7 +123,7 @@ describe("work-only mode", () => {
     expect(view.queryByTestId("nav-settings")).toBeNull();
     expect(view.container.querySelector("[data-testid^=nav-agent-]")).toBeNull();
     expect(view.container.querySelector("[data-testid^=nav-talk-]")).toBeNull();
-    expect(view.getByTestId("nav-inbox")).toBeTruthy();
+    expect(view.queryByTestId("nav-inbox")).toBeNull();
     expect(view.getByTestId("nav-due")).toBeTruthy();
     expect(view.getByTestId("nav-done")).toBeTruthy();
     expect(view.getByTestId("nav-goals")).toBeTruthy();
@@ -137,9 +140,10 @@ describe("work-only mode", () => {
       expect(view.queryByTestId("tabs"), hash).toBeNull();
       expect(view.queryByTestId("screen-status"), hash).toBeNull();
       expect(view.queryByTestId("pick-agent"), hash).toBeNull();
-      expect(view.getByTestId("screen-running"), hash).toBeTruthy();
-      expect(parse(window.location.hash).name, hash).toBe("home");
-      expect(window.location.hash === "" || window.location.hash === "#/", hash).toBe(true);
+      expect(view.getByTestId("screen-todos"), hash).toBeTruthy();
+      expect(view.queryByTestId("screen-running"), hash).toBeNull();
+      expect(parse(window.location.hash).name, hash).toBe("todos");
+      expect(hash === "#/running" ? window.location.hash === "#/running" : window.location.hash === "" || window.location.hash === "#/", hash).toBe(true);
       view.unmount();
     }
   });
@@ -191,6 +195,14 @@ describe("work-only mode", () => {
     expect(store.get("devices")).toBeUndefined();
   });
 
+  test("an ask, and a reply whose item is gone, open the to-do list and not 수신함", async () => {
+    const store = new Store(new SyntheticSource(), { afterPaint: async () => {} });
+    await store.refresh();
+    const model = buildModel(store.input(), nowSeconds());
+    expect(pushHref(model, { kind: "ask", target: "T2", hash: "#/inbox", tag: "ask:T2:1" })).toBe("#/todos");
+    expect(pushHref(model, { kind: "reply", target: "gone", hash: "#/items/gone", tag: "reply:gone:1" })).toBe("#/todos");
+  });
+
   test("a goal's question opens as its item and is answered there, its row leaving the inbox, with no card page in the work install", async () => {
     const { view } = await open("#/inbox");
     const link = () => view.queryAllByRole("link").find((each) => each.getAttribute("href") === href({ name: "item", id: "k-102-ask" }));
@@ -206,5 +218,25 @@ describe("work-only mode", () => {
       fireEvent.submit(box.querySelector("form")!);
     }
     await waitFor(() => expect(link()).toBeUndefined());
+  });
+
+  test("a goal or a finished row opened from the home list reads its record and not its reports", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const spy = asked(source);
+    const { view } = await open("#/", source);
+    const openRow = async (row: Element) => {
+      const id = row.getAttribute("data-id");
+      fireEvent.click(row.querySelector("button")!);
+      await waitFor(() => expect(spy.reads).toContain(`item:${id}`));
+      expect(spy.reads.some((name) => name.startsWith("reports:"))).toBe(false);
+      const panel = view.getByTestId("todo-panel");
+      await waitFor(() => expect(panel.querySelector("[data-testid=detail-loading]")).toBeNull());
+      expect(panel.querySelector("[data-testid=screen-goal], [data-testid=screen-item], [data-testid=screen-card]")).toBeTruthy();
+      fireEvent.click(view.getByTestId("panel-close"));
+      await waitFor(() => expect(view.queryByTestId("todo-panel")).toBeNull());
+    };
+    await openRow(view.getAllByTestId("goal-row")[0]);
+    fireEvent.click(view.getByTestId("todo-finished-toggle"));
+    await openRow(await waitFor(() => view.getAllByTestId("finished-row")[0]));
   });
 });
