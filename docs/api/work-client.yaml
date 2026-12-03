@@ -1424,16 +1424,38 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided, tasks_verified, tasks_planned]
+          required: [direction, decided, decisions, tasks_verified, tasks_planned]
           properties:
             direction:
               type: string
               description: Where the goal is headed, as the person set it.
             decided:
               type: array
-              description: What is already decided for it.
+              description: The sentences of `decisions`, kept until the app reads `decisions`.
               items:
                 type: string
+            decisions:
+              type: array
+              description: What is already decided for it, in the order it was decided.
+              items:
+                type: object
+                additionalProperties: false
+                required: [sentence, origin, tier]
+                properties:
+                  sentence:
+                    type: string
+                    description: What was decided, in one sentence.
+                  origin:
+                    type: string
+                    enum: [person, agent, default]
+                    description: Who made it.
+                  tier:
+                    type: integer
+                    nullable: true
+                    enum: [1, 2, 3, null]
+                    description: >-
+                      1 an agent's own to make, 2 worth noting and easy to undo, 3 the person's ground; null when it
+                      has none.
             tasks_verified:
               type: integer
               nullable: true

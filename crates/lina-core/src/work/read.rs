@@ -26,7 +26,13 @@ macro_rules! item_select {
             'conversation_id', i.conversation_id, 'due', i.due,
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
-                        'direction', g.direction, 'decided', g.decided,
+                        'direction', g.direction,
+                        'decided', ARRAY(SELECT d.sentence FROM work.decisions d WHERE d.goal_id = g.goal_id
+                            ORDER BY d.decision_id),
+                        'decisions', coalesce((SELECT json_agg(json_build_object(
+                                    'sentence', d.sentence, 'origin', d.origin, 'tier', d.tier)
+                                ORDER BY d.decision_id)
+                            FROM work.decisions d WHERE d.goal_id = g.goal_id), '[]'),
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
                         'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END)
                     FROM work.goals g
