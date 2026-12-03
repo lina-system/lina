@@ -202,7 +202,8 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
     })
     .await;
     assert_eq!(raised, [("open".to_owned(), None, "alpha".to_owned())]);
-    assert!(tools(&store, machine).await.get("codex").is_some());
+    // An update round takes every idle tool off the list until its own check ends, so codex comes back on its own time.
+    eventually(async || tools(&store, machine).await.get("codex").map(|_| ())).await;
 
     // A run for the failing tool stays queued, a run for the other tool is taken, and more polls open no second to-do.
     let held = queued(&store, "claude").await;
@@ -215,7 +216,13 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
     // The tool is repaired: its next proof passes, the core ends the to-do itself, and the run is taken.
     fs::remove_file(bin.join("broken")).unwrap();
     reaches_checking(&store, held).await;
-    let ended = todos(&store, &key).await;
+    let ended = eventually(async || {
+        let kept = todos(&store, &key).await;
+        let offered = tools(&store, machine).await;
+        (kept.iter().all(|todo| todo.0 != "open") && offered.get("claude").is_some())
+            .then_some(kept)
+    })
+    .await;
     assert_eq!(
         ended,
         [(
@@ -224,5 +231,4 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
             "alpha".to_owned()
         )]
     );
-    assert!(tools(&store, machine).await.get("claude").is_some());
 }

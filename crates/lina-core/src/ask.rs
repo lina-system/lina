@@ -25,7 +25,11 @@ const WITHDRAWN: &str =
 /// The question a call puts to the person before it runs.
 pub enum Question {
     /// May the call run? The answer is bound to the call's name and arguments.
-    Approval { target: String, summary: String },
+    Approval {
+        target: String,
+        summary: String,
+        code: Option<&'static str>,
+    },
     /// A question in words with the choices offered; no choices for a free-form answer. `recommend` is one of
     /// `choices` when the call names one. A `secret` answer is never stored: the history shows only that it came.
     Clarify {
@@ -34,6 +38,12 @@ pub enum Question {
         recommend: Option<String>,
         secret: bool,
     },
+}
+
+pub(crate) struct ApprovalAsk<'a> {
+    pub target: &'a str,
+    pub summary: &'a str,
+    pub code: Option<&'static str>,
 }
 
 /// What the person is asked, as their to-do and the history show it.
@@ -78,6 +88,8 @@ pub struct Approval {
     request_id: String,
     target: String,
     action_summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
     content_version: String,
     expires_at: f64,
     state: &'static str,
@@ -169,20 +181,20 @@ impl Questions {
         turn: &Turn,
         name: &str,
         arguments: &Value,
-        target: &str,
-        summary: &str,
+        ask: ApprovalAsk<'_>,
         frames: &UnboundedSender<Frame>,
     ) -> Option<Verdict> {
-        if self.granted(turn.conversation, name, arguments, summary) {
+        if self.granted(turn.conversation, name, arguments, ask.summary) {
             return Some(Verdict::Approved);
         }
         let content_version = todo::content_version(name, arguments);
-        let action_summary = redact::file_content(summary, true);
+        let action_summary = redact::file_content(ask.summary, true);
         let shown = Approval {
             agent: turn.agent.as_str().to_owned(),
             request_id: Uuid::new_v4().simple().to_string(),
-            target: redact::file_content(target, true),
+            target: redact::file_content(ask.target, true),
             action_summary,
+            code: ask.code,
             content_version,
             expires_at: self.expiry(),
             state: "pending",

@@ -1,7 +1,7 @@
-//! plan: the goal session's change of its plan. It adds tasks, drops planned ones with the reason, records decided
-//! lines and the session's line on the goal, in one commit. A task handed to another agent opens that agent's linked
-//! goal in the same commit, with its card in the app conversation of the agent that plans. It writes no message with
-//! words: the plan is the goal's items, and what the session says of it is its own reply.
+//! plan: the goal session's change of its plan. It adds tasks, drops planned ones with the reason, records its
+//! decisions with their tier and the session's line on the goal, in one commit. A task handed to another agent opens
+//! that agent's linked goal in the same commit, with its card in the app conversation of the agent that plans. It writes
+//! no message with words: the plan is the goal's items, and what the session says of it is its own reply.
 
 use std::path::Path;
 
@@ -16,7 +16,7 @@ use crate::point;
 use crate::skills;
 use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::turn;
-use crate::work::{self, NewTask, TaskId, TaskKind};
+use crate::work::{self, Decision, NewTask, Origin, TaskId, TaskKind};
 
 /// Every result is the added tasks' numbers, titles and linked goals, or one short refusal.
 const BUDGET: usize = 4_000;
@@ -33,7 +33,7 @@ struct Arguments {
     #[serde(default)]
     drop: Vec<Removal>,
     #[serde(default)]
-    decided: Vec<String>,
+    decided: Vec<Decided>,
     line: Option<String>,
 }
 
@@ -64,6 +64,13 @@ enum AddKind {
 struct Removal {
     task: i32,
     why: String,
+}
+
+/// A choice the session made; one with no tier does not deserialise, so plan refuses it.
+#[derive(Deserialize)]
+struct Decided {
+    said: String,
+    tier: i16,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -118,7 +125,18 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "required": ["task", "why"]
                         }
                     },
-                    "decided": {"type": "array", "items": {"type": "string"}, "description": "Lines on what is now decided, one fact each, kept for every later turn"},
+                    "decided": {
+                        "type": "array",
+                        "description": "What you have now decided, one fact each, kept for every later turn as your own choice",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "said": {"type": "string", "description": "The decision in one sentence"},
+                                "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: worth noting and easy to undo; 3: the person's ground (money, people outside, what cannot be undone, what a thing is)"}
+                            },
+                            "required": ["said", "tier"]
+                        }
+                    },
                     "line": {"type": "string", "description": "Your one sentence on where the goal stands, which the person sees on it"}
                 }
             }),
@@ -198,8 +216,9 @@ async fn change(
             hand(transaction, &goal.agent, taker, *id, task).await?;
         }
     }
-    if !arguments.decided.is_empty() {
-        work::goal_decide(transaction, goal.id, &arguments.decided).await?;
+    for decided in &arguments.decided {
+        let decision = chosen(&decided.said, Some(decided.tier));
+        work::decision_add(transaction, goal.id, decision).await?;
     }
     if let Some(line) = &arguments.line {
         work::line_set(transaction, goal.id.0, line).await?;
@@ -218,6 +237,17 @@ async fn change(
         })
         .collect();
     Ok(json!({"tasks": tasks}))
+}
+
+/// A decision of the goal's session or of the agent that hands it a part.
+fn chosen(sentence: &str, tier: Option<i16>) -> Decision<'_> {
+    Decision {
+        sentence,
+        origin: Origin::Agent,
+        tier,
+        todo: None,
+        message: None,
+    }
 }
 
 /// The agent a part is handed to, with what its linked goal and card are made of.
@@ -275,7 +305,7 @@ async fn takers(
 
 /// Opens the taker's linked goal for the handed task, written as the taker's own rows, and the goal's one card in the
 /// app conversation of the agent that hands it. The brief is the goal's direction and the done condition its first
-/// decided line, both in the handing agent's words.
+/// decision, both in the handing agent's words.
 async fn hand(
     transaction: &Transaction<'_>,
     own: &AgentId,
@@ -293,7 +323,7 @@ async fn hand(
         Some(id),
     )
     .await?;
-    work::goal_decide(transaction, linked, std::slice::from_ref(&task.done_when)).await?;
+    work::decision_add(transaction, linked, chosen(&task.done_when, None)).await?;
     store::scope(transaction, own).await?;
     point::card(transaction, taker.chat, linked.0).await?;
     Ok(())
@@ -374,6 +404,13 @@ fn refused(arguments: &Arguments) -> Option<&'static str> {
         && arguments.line.is_none()
     {
         return Some("plan needs at least one of add, drop, decided or line");
+    }
+    if arguments
+        .decided
+        .iter()
+        .any(|decided| decided.said.trim().is_empty() || !(1..=3).contains(&decided.tier))
+    {
+        return Some("every decided entry needs said and a tier of 1, 2 or 3");
     }
     arguments
         .drop

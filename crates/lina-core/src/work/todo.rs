@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use super::{GoalId, Kind, TaskId, TodoId, event, lock, touch};
+use super::{Decision, GoalId, Kind, Origin, TaskId, TodoId, decision_add, event, lock, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
@@ -25,7 +25,7 @@ const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING
 const CLOSE: &str =
     "UPDATE work.todos SET state = 'done', answer = $2, ended_by = $3, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
-    RETURNING goal_id";
+    RETURNING goal_id, what";
 
 const REVISE: &str =
     "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
@@ -94,7 +94,10 @@ pub enum Answered {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndedBy {
     Person,
-    Agent,
+    /// `word` is the person's message in the turn the agent ended the to-do in.
+    Agent {
+        word: Option<i64>,
+    },
     Core,
 }
 
@@ -102,8 +105,18 @@ impl EndedBy {
     fn as_str(self) -> &'static str {
         match self {
             EndedBy::Person => "person",
-            EndedBy::Agent => "agent",
+            EndedBy::Agent { .. } => "agent",
             EndedBy::Core => "core",
+        }
+    }
+
+    /// Whose decision the answer is and the message that holds it; None when it is nobody's.
+    fn decides(self) -> Option<(Origin, Option<i64>)> {
+        match self {
+            EndedBy::Person => Some((Origin::Person, None)),
+            EndedBy::Agent { word: Some(word) } => Some((Origin::Person, Some(word))),
+            EndedBy::Agent { word: None } => Some((Origin::Agent, None)),
+            EndedBy::Core => None,
         }
     }
 }
@@ -167,7 +180,8 @@ pub async fn todo_line(
     Ok(true)
 }
 
-/// Ends an open to-do with the answer and who ended it.
+/// Ends an open to-do with the answer and who ended it. On a goal, the person's or an agent's answer is also a decision
+/// of the goal.
 pub async fn todo_close(
     transaction: &Transaction<'_>,
     todo: TodoId,
@@ -183,7 +197,19 @@ pub async fn todo_close(
     };
     event(transaction, Kind::Todo, todo.0).await?;
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
-        touch(transaction, GoalId(goal)).await?;
+        let goal = GoalId(goal);
+        touch(transaction, goal).await?;
+        if let Some((origin, message)) = ended_by.decides() {
+            let sentence = format!("{} -> {answer}", row.get::<_, &str>(1));
+            let decision = Decision {
+                sentence: &sentence,
+                origin,
+                tier: None,
+                todo: Some(todo),
+                message,
+            };
+            decision_add(transaction, goal, decision).await?;
+        }
     }
     Ok(true)
 }

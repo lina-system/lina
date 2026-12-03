@@ -1517,7 +1517,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     let digest = messages(&asked(&magpie, "goal")[0]);
     let first = content(&digest[0]);
-    assert!(first.contains("-> Go on. (answered by person)"), "{first}");
+    assert!(first.contains("-> Go on. (person)"), "{first}");
     assert!(
         first.contains("Why you are woken: a to-do of this goal, which is stopped, was answered"),
         "{first}"
@@ -1579,7 +1579,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     let digest = messages(&asked(&magpie, "goal")[0]);
     let first = content(&digest[0]);
     assert!(
-        first.contains("- Pick a budget -> 500 euros (answered by agent)"),
+        first.contains("- Pick a budget -> 500 euros (person)"),
         "{first}"
     );
     assert!(
@@ -1598,9 +1598,74 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     )
     .await;
     assert_eq!(ended_by, "agent");
+    // A's decision is the person's and cites their words, which its turn held; B's turn held none.
+    let cited: String = one(
+        &store,
+        "SELECT d.origin || ': ' || m.content FROM work.decisions d JOIN memory.messages m USING (message_id)
+         WHERE d.todo_id = $1 AND m.speaker = 'owner'",
+        a.0,
+    )
+    .await;
+    assert!(
+        cited.starts_with("person: ") && cited.ends_with("The budget is 500 euros."),
+        "{cited}"
+    );
+    let own: String = one(
+        &store,
+        "SELECT concat_ws(' ', origin, message_id) FROM work.decisions WHERE todo_id = $1",
+        b.0,
+    )
+    .await;
+    assert_eq!(own, "agent");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(asked(&magpie, "goal").len(), 2);
     assert_eq!(goal_state(&store, goal).await, "stopped");
+}
+
+#[tokio::test]
+async fn a_choice_the_session_records_through_plan_is_the_agents_and_needs_a_tier() {
+    let (database, store) = store("goal_decided").await;
+    let (goal, _, _) = goal(&store, "Find chair vendors", Vec::new()).await;
+    let decide = |entry: Value| call("plan", json!({"decided": [entry]}));
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("goal", decide(json!({"said": "Prices are in dollars"}))),
+            (
+                "goal",
+                decide(json!({"said": "Prices are in euros", "tier": 2})),
+            ),
+            ("goal", text("Noted.")),
+            (
+                "goal",
+                call("goal_set", json!({"state": "stopped", "why": "enough"})),
+            ),
+            ("goal", text("Stopped.")),
+        ],
+    );
+    let _core = Core::start(&database, &magpie);
+    reads(&store, goal, Reading::Stopped, &["enough"]).await;
+
+    let requests = asked(&magpie, "goal");
+    let refused = messages(&requests[1]);
+    let refusal = content(refused.last().unwrap());
+    assert!(refusal.contains("missing field `tier`"), "{refusal}");
+    let rows: String = one(
+        &store,
+        "SELECT string_agg(concat_ws(' ', origin, tier, sentence), '; ' ORDER BY decision_id)
+         FROM work.decisions WHERE goal_id = $1",
+        goal.0,
+    )
+    .await;
+    assert_eq!(rows, "agent 2 Prices are in euros");
+    // The next wake's digest holds the choice once, as the agent's own.
+    let digest = messages(&requests[3]);
+    let first = content(&digest[0]);
+    assert!(
+        first.contains("Decided:\n- Prices are in euros (agent, tier 2)\n"),
+        "{first}"
+    );
+    assert_eq!(first.matches("Prices are in euros").count(), 1, "{first}");
 }
 
 #[tokio::test]

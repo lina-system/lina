@@ -1707,7 +1707,63 @@ async fn each_write_path_appends_one_event_for_each_to_do_it_changes() {
         answered(&rest),
         [colours.0.to_string(), sizes.0.to_string()]
     );
-    assert_eq!(appended().await, 2);
+    // Each of the two also records a decision of the goal, with the goal's event.
+    assert_eq!(appended().await, 4);
+}
+
+#[tokio::test]
+async fn each_to_do_the_person_s_answer_ends_is_one_decision_of_the_person_on_its_goal() {
+    let database = support::database("contract_write_decisions");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let day = todo(&store, "alpha", Some(goal), "Which day?").await;
+    let colours = ask(&store, "alpha", Some(goal), "Which colour?", "", &[], "Red").await;
+    let sizes = ask(&store, "alpha", Some(goal), "Which size?", "", &[], "Large").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let decision = |sentence: &str| json!({"sentence": sentence, "origin": "person", "tier": null});
+
+    let first = answer(&core, day.0, json!({"text": "Tuesday"})).await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let read = item(&core, goal.0).await;
+    assert_eq!(
+        read["goal"]["decisions"],
+        json!([decision("Which day? -> Tuesday")])
+    );
+
+    let rest = answer(&core, colours.0, json!({"rest": "as_recommended"})).await;
+    assert_eq!(rest.status, 200, "{}", rest.body);
+    let read = item(&core, goal.0).await;
+    assert_eq!(
+        read["goal"]["decisions"],
+        json!([
+            decision("Which day? -> Tuesday"),
+            decision("Which colour? -> Red"),
+            decision("Which size? -> Large"),
+        ])
+    );
+    assert_eq!(
+        read["goal"]["decided"],
+        json!([
+            "Which day? -> Tuesday",
+            "Which colour? -> Red",
+            "Which size? -> Large"
+        ])
+    );
+    let named: Vec<Uuid> = store
+        .shared(async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT todo_id FROM work.decisions WHERE goal_id = $1 ORDER BY decision_id",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await
+        .unwrap();
+    assert_eq!(named, [day.0, colours.0, sizes.0]);
 }
 
 #[tokio::test]

@@ -29,7 +29,9 @@ limit: 600 seconds, ten minutes, unless `lina-core serve --question-limit <secon
 - A decision names the content it was made on by `content_version`, the SHA-256 of the call's name and arguments
   in canonical JSON. A decision for other content is answered 409, the request stays pending, and nothing runs.
 - The answer to a clarify question goes to the call, and the call's result carries it to the model.
-- `target` and `action_summary` have secrets masked, in the frame and in the list alike. `expires_at` is the Unix
+- `target` and `action_summary` have secrets masked, in the frame and in the list alike. `code` names the
+  terminal danger rule that asked, and is absent otherwise. The codes are the `code` enum of `Approval` in
+  [`docs/api/approval-client.yaml`](../api/approval-client.yaml). `expires_at` is the Unix
   time the wait ends: when the approval was asked plus the question limit.
 
 `GET /api/lina/approvals` lists the pending approvals in the order they were asked. A pending clarify question is

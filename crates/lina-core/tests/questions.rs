@@ -671,7 +671,7 @@ async fn told(name: &str, answer_by: impl AsyncFnOnce(&str, &Value)) {
     let mut stream = send(&api, "Book the room.").await;
     let mut body = String::new();
     let asked = read(&mut stream, &mut body, Some("clarify.request")).await;
-    let user = json!({"role": "user", "content": "Book the room."});
+    let user = |state: &str| json!({"role": "user", "content": "Book the room.", "state": state});
     let question = |state: &str, answer: Value| {
         json!({
             "id": "call_probe",
@@ -690,7 +690,7 @@ async fn told(name: &str, answer_by: impl AsyncFnOnce(&str, &Value)) {
 
     assert_eq!(
         entries(&history(&api).await),
-        (vec![user.clone(), question("open", json!(null))], None)
+        (vec![user("running"), question("open", json!(null))], None)
     );
 
     let before = now();
@@ -702,7 +702,7 @@ async fn told(name: &str, answer_by: impl AsyncFnOnce(&str, &Value)) {
     assert_eq!(
         shown,
         [
-            user,
+            user("complete"),
             question("answered", json!(answer_of(name))),
             json!({"role": "assistant", "content": "Booked."}),
         ]
@@ -752,7 +752,7 @@ async fn an_approval_comes_back_in_the_history_with_its_decision() {
     let mut stream = send(&api, "Send the report.").await;
     let mut body = String::new();
     let asked = read(&mut stream, &mut body, Some("approval.request")).await;
-    let user = json!({"role": "user", "content": "Send the report."});
+    let user = |state: &str| json!({"role": "user", "content": "Send the report.", "state": state});
     let approval = |state: &str, answer: Value| {
         json!({
             "id": "call_probe",
@@ -770,7 +770,7 @@ async fn an_approval_comes_back_in_the_history_with_its_decision() {
     };
     assert_eq!(
         entries(&history(&api).await),
-        (vec![user.clone(), approval("open", json!(null))], None)
+        (vec![user("running"), approval("open", json!(null))], None)
     );
 
     let before = now();
@@ -782,7 +782,7 @@ async fn an_approval_comes_back_in_the_history_with_its_decision() {
     assert_eq!(
         shown,
         [
-            user,
+            user("complete"),
             approval("answered", json!("approve")),
             json!({"role": "assistant", "content": "Sent."}),
         ]
