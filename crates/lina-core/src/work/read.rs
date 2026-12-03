@@ -56,6 +56,7 @@ macro_rules! item_select {
                                               END
                                           AND (r.pin IS NULL OR r.pin = able.machine_id
                                                OR r.state_at < now() - interval '5 minutes')
+                                          AND work.machine_has(able.facts, t.needs->'joined')
                                     ),
                                 'cause', r.cause, 'machine', m.name,
                                 'tool', r.tool, 'at', floor(extract(epoch FROM r.state_at))::bigint,

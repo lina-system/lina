@@ -37,7 +37,7 @@ pub use machine::{
     Ask, Asked, Facts, FailingTool, Os, machine_ask, machine_ask_end, machine_by_token,
     machine_invite, machine_join, machine_remove, machine_seen, machine_tools,
 };
-pub use plan::{NewTask, TaskKind, plan_change};
+pub use plan::{Needs, NewTask, Permission, TaskKind, plan_change};
 pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };

@@ -115,6 +115,14 @@ Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` 
 `work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one
 `machine` event when they differ from the stored ones. A machine reads as 0 slots until its next poll.
 
+Migration `0105_task_needs.sql` adds `work.tasks.needs` (lina#1602), `{}` for the rows that were there, which needs
+nothing. A task planned with it holds `own`, the planning agent's needs, and `joined`, the needs the match reads. No
+other source is joined yet, so `joined` is `own`. The migration also adds `work.machine_has(facts, needs)`, the one
+match: `os` equal, `memory` at least the need, every permission in `facts.permissions`, and `steady` and `fast_link`
+true where needed. A need left out asks nothing. No poll reports `permissions` yet, so a task that needs one matches no
+machine. `run_claim` ([runner.md](runner.md)) and the item read's `no_machine`
+([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
+
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
 with no claim or lease, `not_before` the time its tool's usage limit resets and cause `usage limit`: the same row waits

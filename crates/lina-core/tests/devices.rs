@@ -175,6 +175,7 @@ async fn running(store: &Store, machine: MachineId) -> Claimed {
         skills: Vec::new(),
         tool: None,
         after: Vec::new(),
+        needs: Default::default(),
     };
     store
         .shared(async |transaction| {
