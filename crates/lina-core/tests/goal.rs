@@ -1004,13 +1004,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
     let second = runner.take().await;
     assert_eq!(second.run, followed[1].id);
     runner.exit(&second, NOTES).await;
-    let asking = reads(
-        &store,
-        goal,
-        Reading::Waiting,
-        &[&format!("person: {what}")],
-    )
-    .await;
+    let asking = reads(&store, goal, Reading::Waiting, &[what]).await;
     assert!(asking.since > queued.since);
     let both = runs(&store, task).await;
     assert_eq!(both.len(), 2);
@@ -1153,7 +1147,6 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
                 why: "The run needs a list to read.",
                 recommend: "Point it at last year's list",
                 material: "",
-                awaited: None,
                 once_key: None,
                 options: &[],
                 due: None,
@@ -1177,7 +1170,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
     let waiting = stand(&store, goal).await;
     assert_eq!(
         (waiting.reading, waiting.detail),
-        (Reading::Waiting, vec![format!("person: {what}")])
+        (Reading::Waiting, vec![what.to_owned()])
     );
 
     let answered = reqwest::Client::new()
@@ -1491,7 +1484,6 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
                 why,
                 recommend: "Say whether it should go on",
                 material: "",
-                awaited: None,
                 once_key: Some("limit"),
                 options: &[],
                 due: None,
@@ -1549,7 +1541,6 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
                     why,
                     recommend: "Say which",
                     material: "",
-                    awaited: None,
                     once_key: Some(key),
                     options: &[],
                     due: None,
