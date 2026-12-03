@@ -808,6 +808,12 @@ button:disabled {
   margin-top: 6px;
 }
 
+.box-list {
+  margin: 0;
+  padding-left: 1.3em;
+  list-style: disc;
+}
+
 .fold summary {
   cursor: pointer;
   list-style: none;
@@ -2790,6 +2796,18 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   border-radius: 4px;
 }
 
+.detail-head .stop-reason {
+  white-space: pre-line;
+}
+
+.detail-head .stop-reason.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
 /* lina-app#167: a title, a done condition, a decision's question and its context line, and a check's line wrap at a
    word instead of ending in an ellipsis, so they read beside an open detail (a 380 px list), in the 320 px goal pane of
    대화 and at 390. One line stays where one line is the design: tabs, chips, an agent row's last message and the folded
@@ -4129,4 +4147,55 @@ button.item-card-title:focus-visible::after {
 .stack .desk-row {
   padding-left: calc(12px + var(--depth) * 28px);
   padding-right: 12px;
+}
+
+/* Audio, video and office files shown in place (lina-app#392). */
+.desk-audio {
+  display: grid;
+  gap: 8px;
+}
+
+.desk-wave {
+  width: 100%;
+  height: 64px;
+  color: var(--label-3);
+  cursor: pointer;
+}
+
+.desk-audio audio,
+.desk-video {
+  display: block;
+  width: 100%;
+}
+
+.desk-video {
+  max-height: 70vh;
+  background: #000;
+}
+
+/* A file's own styles may restyle its shadow host, even as fixed; containment keeps that inside this box. */
+.desk-office {
+  overflow-x: auto;
+  contain: content;
+}
+
+.desk-sheet table {
+  border-collapse: collapse;
+  font-size: var(--text-small);
+}
+
+.desk-sheet td {
+  padding: 4px 8px;
+  border: var(--line) solid var(--separator);
+  white-space: nowrap;
+}
+
+.desk-sheet > h3 {
+  margin: 16px 0 8px;
+  font-size: var(--text-small);
+  color: var(--label-2);
+}
+
+.desk-sheet > h3:first-child {
+  margin-top: 0;
 }

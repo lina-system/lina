@@ -5,13 +5,12 @@ import { kindLabel, previewOf, sizeLabel, type Preview } from "../model/desk";
 import { blockFence } from "../report/blocks";
 import { useApp } from "../ui/parts";
 import { SEP, W } from "../words";
+import { AudioPreview, useAddress, VideoPreview, type Content } from "./desk-media";
+import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
 import { Header } from "./details";
 
-/** A file's contents: its own bytes, or the address a large file is read from. */
-type Content = Blob | string;
-
-/** One Desk file shown in place (lina-app#79): its name, size and kind, then its preview when its kind has one. */
+/** One Desk file shown in place (lina-app#79, #392): its name, size and kind, then its preview when its kind has one. */
 export function DeskFileScreen({ repo, path }: { repo: string; path: string }) {
   const { store } = useApp();
   const [file, setFile] = useState<DeskFile | null>(null);
@@ -41,6 +40,11 @@ function Contents({ preview, name, content }: { preview: Preview; name: string; 
     markdown: () => <TextPreview content={content} markdown />,
     image: () => <ImagePreview name={name} content={content} />,
     pdf: () => <PdfPages content={content} />,
+    audio: () => <AudioPreview content={content} />,
+    video: () => <VideoPreview content={content} />,
+    document: () => <OfficePreview kind="document" content={content} />,
+    sheet: () => <OfficePreview kind="sheet" content={content} />,
+    slides: () => <OfficePreview kind="slides" content={content} />,
   };
   return views[preview]();
 }
@@ -77,17 +81,8 @@ function TextPreview({ content, markdown = false }: { content: Content; markdown
 }
 
 function ImagePreview({ name, content }: { name: string; content: Content }) {
-  const [url, setUrl] = useState<string | null>(null);
+  const url = useAddress(content);
   const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (typeof content === "string") {
-      setUrl(content);
-      return;
-    }
-    const made = URL.createObjectURL(content);
-    setUrl(made);
-    return () => URL.revokeObjectURL(made);
-  }, [content]);
   if (failed) return <p class="empty">{W.readFailed()}</p>;
   return url ? <img class="desk-image" alt={name} src={url} onError={() => setFailed(true)} /> : null;
 }

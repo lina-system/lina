@@ -1,9 +1,10 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Answer } from "../api/client";
 import type { ItemDetail } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { chatHolding, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, todoState, type ItemLine, type Model } from "../model";
+import { stopResult } from "../model/items";
 import { answerOf } from "../model/timeline";
 import { plainText } from "../model/plain";
 import { choiceLabel } from "../model/todos";
@@ -12,7 +13,7 @@ import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf } fr
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp } from "../ui/parts";
-import { CRUMB, SEP, W } from "../words";
+import { CRUMB, DETAIL_WORD, SEP, STOP_WORD, W } from "../words";
 import { SendButton } from "./comments";
 import { FinishedLine } from "../ui/rows";
 import { ItemHistory, Talk } from "./talk";
@@ -259,11 +260,11 @@ function useItemLine(detail: ItemDetail): ItemLine {
 }
 
 /** A goal's or to-do's state line with its time: its state words, 지남 when it is overdue (itemWords, lina-app#221). */
-function ItemState({ line, time }: { line: ItemLine; time: string }) {
+function ItemState({ line, time, none = false }: { line: ItemLine; time: string; none?: boolean }) {
   return (
     <span class="sub">
       <span class="state" data-state={line.state} data-testid="state">
-        {itemWords(line)}
+        {none ? [itemWords(line), STOP_WORD.none].join(SEP) : itemWords(line)}
       </span>
       {time ? <span class="time">{`${SEP}${time}`}</span> : null}
     </span>
@@ -273,8 +274,12 @@ function ItemState({ line, time }: { line: ItemLine; time: string }) {
 /** The head's state line, a goal's question, its due date and the agent it was handed to. */
 function DoneHead({ detail }: { detail: ItemDetail }) {
   const answering = useAnswering();
-  const { model, now } = useApp();
+  const { model, now, store } = useApp();
   const line = useItemLine(detail);
+  // A stopped task's result from its runs, under its state; 이유 없음 only when it has none (lina-app#406).
+  const item = store.get("item", detail.id);
+  const stopped = item?.kind === "task" && line.state === "stopped" && !line.reason;
+  const result = stopped ? stopResult(item) : null;
   // An answered decision no longer waits on the owner: the head reads 답함 and when, until the item moves on (lina-app#153).
   // So does one whose answer waits for its toast (lina-app#166).
   const answered = (detail.decision?.answered || (detail.decision && answering(`decide:${detail.id}`))) && detail.state !== "done";
@@ -295,9 +300,10 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
             {answer ? <span class="time">{`${SEP}${ago(now - answer.at)}`}</span> : null}
           </span>
         ) : decision ? (
-          <ItemState line={line} time={itemTime(line, now)} />
+          <ItemState line={line} time={itemTime(line, now)} none={stopped && !result} />
         ) : null}
       </div>
+      {result ? <WholeReason text={result} /> : null}
       {/* The one sentence the agent wrote for the goal's state (lina-app#337). */}
       {detail.kind === "goal" && detail.why ? (
         <span class="sub" data-testid="goal-line">
@@ -432,6 +438,34 @@ function TodoBody({ detail }: { detail: ItemDetail }) {
         </Box>
       ) : null}
     </article>
+  );
+}
+
+/**
+ * A stop's reason that the one gate passes, all of it (lina-app#241): three lines at most until 더 보기 opens it, so the
+ * question it asks the owner is always in it or one tap away; 더 보기 shows only when the three lines cut it.
+ */
+function WholeReason({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const reason = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const measure = () => setCut(Boolean(reason.current && reason.current.scrollHeight > reason.current.clientHeight + 1));
+    if (!open) measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [text, open]);
+  return (
+    <>
+      <span ref={reason} class={open ? "sub wrap-line stop-reason" : "sub wrap-line stop-reason is-clamped"} data-testid="stop-reason">
+        {text}
+      </span>
+      {cut || open ? (
+        <button type="button" class="fold-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? DETAIL_WORD.close : DETAIL_WORD.more}
+        </button>
+      ) : null}
+    </>
   );
 }
 

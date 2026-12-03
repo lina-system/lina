@@ -114,7 +114,18 @@ function readingOf(item: Item): { state: WorkState; reason: string | null } {
 const open = (item: Item) => item.state !== "done" && item.state !== "dropped";
 const agentOf = (item: Item) => item.doer ?? item.agent;
 /** The one line a stopped or waiting row says: what it waits for or why it stopped, else the agent's sentence. */
-const askOf = (item: Item, line: string) => item.detail[0] ?? (line || null);
+const askOf = (item: Item, line: string) => item.detail[0] ?? (line || null) ?? latestCause(item);
+
+/** The cause of a task's latest run, or null when it has none (lina-app#406). */
+function latestCause(item: Item): string | null {
+  if (item.kind !== "task") return null;
+  return [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0]?.cause || null;
+}
+
+/** What a stopped task says of why: its core lines, the agent's sentence, else its latest run's cause; null when none (lina-app#406). */
+export function stopResult(item: Item): string | null {
+  return item.kind === "task" && workState(item.state) === "stopped" ? askOf(item, item.line) : null;
+}
 
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
 export function workCard(item: Item, goalTitle: string | null, at: number): WorkCardSummary {

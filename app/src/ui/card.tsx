@@ -67,7 +67,7 @@ export function ItemCard({ id }: { id: string }) {
   const busy = actions.cardBusy(id);
   const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question"].filter(Boolean).join(" ");
   return (
-    <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id}>
+    <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
       <div class="item-card-row">
         <CardMark card={card} />
         <span class="item-card-text">

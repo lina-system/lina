@@ -72,3 +72,13 @@ test("a card's run reads the core's check in its story and its item history, and
   ]);
   expect(itemRows.find((row) => row.includes("검증 중"))).not.toContain("완료");
 });
+
+test("a goal's why draws its bullet lines as a list and its other lines as text", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const goal = source.scene.rows.find((row) => row.id === "G1")!;
+  (goal as { goal: { direction: string } }).goal.direction = "릴리스 전에 끝낼 일:\n- 바뀐 점을 모두 적음\n* 노트를 한곳에 올림";
+  const view = await open("#/items/G1", source);
+  const why = await waitFor(() => view.getByTestId("item-why"));
+  expect(within(why).getByText("릴리스 전에 끝낼 일:").tagName).toBe("P");
+  expect(within(why).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["바뀐 점을 모두 적음", "노트를 한곳에 올림"]);
+});

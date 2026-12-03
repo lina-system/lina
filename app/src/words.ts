@@ -506,6 +506,13 @@ export function toolName(key: string): string {
   return Object.hasOwn(TOOL_NAME, bare) ? TOOL_NAME[bare] : bare;
 }
 
+export const DETAIL_WORD = {
+  /** Opens a stop's reason longer than its three lines (lina-app#241). */
+  more: "더 보기",
+  /** Closes an opened reason (lina-app#241). */
+  close: "접기",
+};
+
 /**
  * lina-app#160: a stopped row's word by the reason the core sends (work_api._block_stop), said first whoever has to act.
  * `hold` is a time wait only when the core runs it again by itself (`retry: scheduled`).
