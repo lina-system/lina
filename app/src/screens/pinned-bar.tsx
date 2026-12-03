@@ -28,7 +28,7 @@ function jumpTo(from: HTMLElement, id: string): void {
 
 export function PinnedBar({ agent }: { agent: string }) {
   const { store } = useApp();
-  const todos = pinnedTodos(store.record()?.todos ?? [], agent, store.approvals(agent));
+  const todos = pinnedTodos(store.record()?.todos ?? [], agent, store.approvals(agent), store.record()?.goals.goals);
   if (!todos.length) return null;
   return (
     <details class="pinned-bar" data-testid="pinned-bar">

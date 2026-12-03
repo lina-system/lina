@@ -8,6 +8,7 @@ import { foldReason, wholeText } from "../model/fold";
 import { plainText } from "../model/plain";
 import { stopReason } from "../model/stop-reason";
 import { answerOf } from "../model/timeline";
+import { choiceLabel } from "../model/todos";
 import type { CardKind } from "../model/kind";
 import type { Store } from "../data/store";
 import { WORK_ONLY } from "../mode";
@@ -150,7 +151,7 @@ function DecisionBox({ text, agent, at, word = ROUND11_WORD.decisionWait, title 
  * Where the owner answers, in the detail frame (lina-app#142): the choices, or a field with 보내기. The answer goes
  * the way it goes from 수신함 (Actions.answer, keyed as its 수신함 row), so the row leaves there too.
  */
-function AnswerPlace({ answerKey, target, label, choices = [], recommended = null, draft = null, onSend, testid }: { answerKey: string; target: { kind: "item" | "card"; id: string }; label: string; choices?: readonly string[]; recommended?: string | null; draft?: string | null; onSend?: (answer: string) => void; testid: string }) {
+function AnswerPlace({ answerKey, target, label, choices = [], labelOf = (choice) => choice, recommended = null, draft = null, onSend, testid }: { answerKey: string; target: { kind: "item" | "card"; id: string }; label: string; choices?: readonly string[]; labelOf?: (choice: string) => string; recommended?: string | null; draft?: string | null; onSend?: (answer: string) => void; testid: string }) {
   const actions = useActions();
   const error = actions.error(answerKey);
   const [text, setText] = useState(error?.text ?? draft ?? "");
@@ -167,8 +168,8 @@ function AnswerPlace({ answerKey, target, label, choices = [], recommended = nul
       {choices.length ? (
         <div class="choices" role="group" aria-label={label}>
           {choices.map((choice) => (
-            <button key={choice} type="button" class="choice" disabled={busy} aria-label={choice === recommended ? `${choice}${SEP}${W.recommended}` : choice} onClick={() => send(choice)}>
-              {choice}
+            <button key={choice} type="button" class="choice" disabled={busy} aria-label={choice === recommended ? `${labelOf(choice)}${SEP}${W.recommended}` : labelOf(choice)} onClick={() => send(choice)}>
+              {labelOf(choice)}
               {choice === recommended ? <span class="tag">{W.recommended}</span> : null}
             </button>
           ))}
@@ -218,6 +219,8 @@ function AnsweredDecision({ detail, sent = null }: { detail: ItemDetail; sent?: 
 }
 
 function ItemDecision({ detail }: { detail: ItemDetail }) {
+  const { store } = useApp();
+  const item = store.get("item", detail.id);
   const answering = useAnswering();
   const key = `decide:${detail.id}`;
   const [sent, setSent] = useState<string | null>(null);
@@ -235,7 +238,7 @@ function ItemDecision({ detail }: { detail: ItemDetail }) {
           {W.waitingOn(waiting.join(", "))}
         </p>
       ) : null}
-      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: detail.id }} label={W.answerField} choices={detail.decision.choices} recommended={detail.decision.recommended} draft={sent} onSend={setSent} testid="decision-answer" />
+      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: detail.id }} label={W.answerField} choices={detail.decision.choices} labelOf={(choice) => (item ? choiceLabel(item, choice) : choice)} recommended={detail.decision.recommended} draft={sent} onSend={setSent} testid="decision-answer" />
     </>
   );
 }

@@ -1,5 +1,5 @@
 import type { DevicesView, DueGroups, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemRow, ItemSummary, Machine, MachinesView, MineRow, Person, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
-import { openTodos } from "./todos";
+import { choiceLabel, goalAsk, openTodos, todoTitle } from "./todos";
 
 /**
  * The core's work record (`Item[]`, work-client.yaml) in the shapes the version 1 view model reads: its cards, goals,
@@ -194,20 +194,22 @@ function itemSummary(item: Item, todos: ItemSummary["todos"]): ItemSummary {
 }
 
 /** One row as the record's item page: a goal, a to-do of the person (a wait with no goal) or a wait. */
-export function itemDetail(item: Item): ItemDetail {
+export function itemDetail(item: Item, goalTitle?: string): ItemDetail {
   const wait = item.kind === "todo" ? item.todo : null;
+  const asked = goalAsk(item);
   return {
     ...itemSummary(item, null),
+    title: todoTitle(item, goalTitle),
     artifacts: [],
     basis: [],
     children: [],
     // An answered wait keeps the answer's words as the one comment the page reads them from (answerOf).
-    comments: wait?.answer ? [{ at: item.since, by: wait.answered_by ?? "", cid: item.id, kind: "answer", replies: [], status: "resolved", text: wait.answer }] : [],
-    decision: wait ? { answered: wait.answered_by !== null, at: null, choices: wait.options, cid: item.id, kind: "ask", recommended: wait.recommend || null, text: wait.reason } : null,
+    comments: wait?.answer ? [{ at: item.since, by: wait.answered_by ?? "", cid: item.id, kind: "answer", replies: [], status: "resolved", text: choiceLabel(item, wait.answer) }] : [],
+    decision: wait ? { answered: wait.answered_by !== null, at: null, choices: wait.options, cid: item.id, kind: "ask", recommended: wait.recommend || null, text: asked ? "" : wait.reason } : null,
     links: [],
     ownerDone: null,
     runs: [],
-    why: item.line || null,
+    why: asked ? null : item.line || null,
     workCards: [],
   };
 }
@@ -244,7 +246,7 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
     finished: every
       .filter((item) => !open(item))
       .sort((a, b) => b.since - a.since)
-      .map((item) => ({ id: item.id, item, title: item.title, keeper: item.kind === "todo" ? item.agent : agentOf(item), done: item.state === "done", at: item.since })),
+      .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? titles.get(item.goal_id) : undefined), keeper: item.kind === "todo" ? item.agent : agentOf(item), done: item.state === "done", at: item.since })),
     items: {
       agents: agents.map((agent) => ({ id: agent.id, name: agent.name, ...(agent.avatar ? { avatar: true as const } : {}) })),
       at,
@@ -270,7 +272,10 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
     cards: { cards },
     inbox: {
       blocked: [],
-      questions: waits.filter((wait) => wait.goal_id).map((wait) => ({ agent: wait.agent, askedAt: wait.since, body: wait.title, cardId: wait.id, commentId: 0, title: wait.title })),
+      questions: waits.filter((wait) => wait.goal_id).map((wait) => {
+        const title = todoTitle(wait, wait.goal_id ? titles.get(wait.goal_id) : undefined);
+        return { agent: wait.agent, askedAt: wait.since, body: title, cardId: wait.id, commentId: 0, title };
+      }),
     },
     mine: waits.filter((wait) => !wait.goal_id).map((wait): MineRow => ({ agent: wait.agent, due: wait.due, id: wait.id, title: wait.title, waiting: false })),
     dueRows: items.filter((item) => open(item) && item.due && (item.kind !== "todo" || !item.goal_id)).map((item): ItemRow => ({ agent: agentOf(item), due: item.due, id: item.id, kind: item.kind === "goal" ? "goal" : "todo", title: item.title })),
@@ -314,7 +319,7 @@ export function todoList(view: RecordView | undefined, today: string, more: bool
     const kind = todo.todo.options.length > 0 ? "question" : "todo";
     const group: TodoGroup["id"] = todo.due ? (todo.due <= today ? "today" : todo.due <= weekEnd ? "week" : "later") : todo.goal_id || todo.task_id || kind === "question" ? "today" : "later";
     const goal = todo.goal_id ? { id: todo.goal_id, title: titles.get(todo.goal_id) ?? "" } : null;
-    const row: TodoRow = { kind, id: todo.id, item: todo, title: todo.title, keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal: goal?.title ? goal : null, note: todo.todo.reason || todo.line || null };
+    const row: TodoRow = { kind, id: todo.id, item: todo, title: todoTitle(todo, goal?.title), keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal: goal?.title ? goal : null, note: goalAsk(todo) ? null : todo.todo.reason || todo.line || null };
     return { group, row };
   });
   const groups = (["today", "week", "later"] as const).map((id) => ({ id, rows: rows.filter((each) => each.group === id).map((each) => each.row) })).filter((group) => group.rows.length > 0);
