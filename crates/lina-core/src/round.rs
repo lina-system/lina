@@ -462,6 +462,7 @@ impl Round {
                     choices,
                     recommend,
                     secret,
+                    ..
                 } => {
                     let text = questions
                         .clarify(

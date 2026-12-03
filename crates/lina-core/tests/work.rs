@@ -194,6 +194,7 @@ fn todo(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewTodo<'_> {
         once_key: None,
         options: &[],
         due: None,
+        judgement: false,
     }
 }
 

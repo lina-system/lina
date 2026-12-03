@@ -17,7 +17,8 @@ its turn is interrupted at the next start as any running turn is ([lock.md](lock
 ## How a call asks
 
 Each tool says which of its calls ask, and what: an approval, with a target and a summary, or a clarify question,
-with the choices it offers or none for a free-form answer, and `recommend` when the call names one of the choices.
+with the choices it offers or none for a free-form answer, `recommend` when the call names one of the choices, and
+`judgement` when the call marks the question as one ([work.md](work.md)).
 In a round ([tools.md](tools.md#the-tool-round)), after
 the calls are staged and before any of them runs, the core puts each question to the person, one at a time and in
 the order of the reply. The turn's stream carries `approval.request` or `clarify.request`
@@ -79,13 +80,15 @@ on the paths above is answered 404. The turn does not hold on to it.
 
 In the transaction that stores the round's results, the question becomes the person's to-do: an open row of
 `work.todos` ([work.md](work.md)) with no goal and no task, kept by the agent whose turn asked. A clarify question
-keeps its words, its choices and its `recommend` as the to-do's recommendation; an approval keeps its
-`action_summary`, masked as the app was shown it, with the options `approve` and `reject`, and no recommendation. Its
+keeps its words, its choices and its `recommend` as the to-do's recommendation, and one marked `judgement` becomes a
+judgement; an approval keeps its `action_summary`, masked as the app was shown it, with the options `approve` and
+`reject`, and no recommendation, and is no judgement. Its
 `once_key` is `question:<conversation>:<approval|clarify>:<content_version>`, so the same call left unanswered twice
 in one conversation is one open to-do.
 
 - An answer on `POST /api/lina/work/items/{id}/answer`, an option, free text or `rest: as_recommended` (the
-  recommendation as the answer), ends the to-do as the person's and, in the same commit, queues a new turn of the owner's in that conversation whose message is
+  recommendation as the answer; refused on a judgement), ends the to-do as the person's and, in the same commit, queues
+  a new turn of the owner's in that conversation whose message is
   `My answer to "<question>": <answer>`. The turn runs as a talk turn does, behind any turn of the conversation, and
   no client reads its stream. When the agent that kept the to-do is no longer served, the answer ends the to-do and
   starts no turn.

@@ -40,6 +40,7 @@ pub struct Todo {
     options: Vec<String>,
     /// The Clarify's `recommend`, or "" for none.
     recommend: String,
+    judgement: bool,
     key: Key,
 }
 
@@ -94,19 +95,21 @@ impl Key {
 }
 
 impl Todo {
-    /// The to-do of a call's question: a Clarify's question, choices and recommendation, or an approval's summary
-    /// masked as its approval.request shows it, with the options approve and reject.
+    /// The to-do of a call's question: a Clarify's question, choices, recommendation and judgement mark, or an
+    /// approval's summary masked as its approval.request shows it, with the options approve and reject.
     pub fn new(conversation: Uuid, name: &str, arguments: &Value, question: &Question) -> Self {
         let Asked {
             kind,
             what,
             options,
             recommend,
+            judgement,
         } = question.asked();
         Self {
             what,
             options,
             recommend: recommend.unwrap_or_default(),
+            judgement,
             key: Key {
                 kind,
                 conversation,
@@ -134,6 +137,7 @@ impl Todo {
             once_key: Some(&once_key),
             options: &self.options,
             due: None,
+            judgement: self.judgement,
         };
         if let Some(todo) = work::todo_open(transaction, keeper, new).await? {
             point::card(transaction, self.key.conversation, todo.0).await?;

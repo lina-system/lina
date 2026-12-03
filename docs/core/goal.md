@@ -181,10 +181,12 @@ goal, never by id.
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | stops, resumes or ends the goal |
-| `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
+| `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, `judgement`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
 | `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent; on a goal the answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
 
-A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused.
+A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused. `judgement`,
+false unless set, marks a decision on the person's ground ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it
+too, for the to-do its question becomes when nobody answers.
 
 The reading's detail for a run with no verdict is `verify: <task>`, a word of the view; the session answers such a wake
 with `verify`. A retry first takes the events lock, as the driver does, then counts the goal's runs queued or running
