@@ -21,4 +21,5 @@ The system prompt does not list skills, so it stays as the conversation was crea
 one user row (`native` `{"skills": true}`) that lists, as `- name: description` with the description on one line and cut
 to 60 characters, every skill the agent's role may start that no earlier such row of the conversation listed; the first
 turn lists them all, and a skill added mid-conversation is told once, on the next turn. Every later request carries the
-row as stored, and the history leaves it out.
+row as stored, and the history leaves it out. A turn of a goal's conversation stands alone and is
+offered no skill tool, so it gets no such row ([goal.md](../goal.md)).

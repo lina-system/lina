@@ -20,6 +20,7 @@ use crate::work;
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents/{agent}/avatar", get(avatar))
+        .route("/person/avatar", get(person_avatar))
         .route("/devices", get(devices))
         .route("/status/checks", get(status_checks))
 }
@@ -49,4 +50,15 @@ async fn avatar(
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     avatar::read(&app, agent, &headers).await
+}
+
+async fn person_avatar(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    avatar::person(&app, &headers).await
+}
+
+pub(super) fn person_has_picture(home: &std::path::Path) -> bool {
+    avatar::has_picture(home)
 }

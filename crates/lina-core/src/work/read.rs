@@ -15,7 +15,8 @@ const PERSON_TODOS: &str =
         created_at
     FROM work.person_todos";
 
-/// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model.
+/// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model. A
+/// goal counts its tasks done of those not dropped, so a proven task moves the goal's item and writes no message.
 macro_rules! item_select {
     () => {
         "SELECT json_build_object(
@@ -104,8 +105,9 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
 
 const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 
-const RAISED: &str =
-    "SELECT keeper, what, once_key FROM work.todos WHERE todo_id = $1 AND once_key IS NOT NULL";
+const PERSON: &str = "SELECT front_agent, name FROM work.person";
+
+const RAISED: &str = "SELECT keeper, what, once_key, recommend FROM work.todos WHERE todo_id = $1 AND once_key IS NOT NULL";
 
 const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
@@ -133,6 +135,12 @@ pub struct Agent {
     pub specialty: String,
 }
 
+#[derive(Debug, Default)]
+pub struct Person {
+    pub front_agent: Option<String>,
+    pub name: Option<String>,
+}
+
 /// One work machine of the record, in the contract's `Machine` shape.
 #[derive(Debug, Serialize)]
 pub struct Machine {
@@ -156,6 +164,7 @@ pub struct Raised {
     pub keeper: AgentId,
     pub what: String,
     pub once_key: String,
+    pub recommend: String,
 }
 
 /// Where a goal stands, read from its rows (W6).
@@ -279,6 +288,14 @@ pub async fn agent_served(
         .get(0))
 }
 
+pub async fn person(transaction: &Transaction<'_>) -> Result<Person, StoreError> {
+    let row = transaction.query_opt(PERSON, &[]).await?;
+    Ok(row.map_or_else(Person::default, |row| Person {
+        front_agent: row.get(0),
+        name: row.get(1),
+    }))
+}
+
 /// Every agent the core serves, by id.
 pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreError> {
     let rows = transaction.query(AGENTS, &[]).await?;
@@ -319,6 +336,7 @@ pub async fn todo_raised(
         keeper: AgentId::new(row.get::<_, String>(0)),
         what: row.get(1),
         once_key: row.get(2),
+        recommend: row.get(3),
     }))
 }
 

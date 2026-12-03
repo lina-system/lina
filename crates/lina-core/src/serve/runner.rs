@@ -4,7 +4,7 @@
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
 use crate::run_skills::{self, Skills};
+use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
@@ -83,7 +84,29 @@ struct Given {
     skills: Option<Skills>,
 }
 
-/// The claimed run with its skills. A run whose skills cannot be read is not given: it ends unverified.
+const AGENT: &str = "SELECT goals.agent FROM work.runs AS runs
+    JOIN work.tasks USING (task_id)
+    JOIN work.goals AS goals USING (goal_id)
+    WHERE runs.run_id = $1";
+
+async fn agent_role(transaction: &Transaction<'_>, run: Uuid) -> Result<String, StoreError> {
+    let agent: String = transaction.query_one(AGENT, &[&run]).await?.get(0);
+    transaction
+        .query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+        .await?;
+    let role: String = transaction
+        .query_one(
+            "SELECT role FROM memory.agents WHERE agent_id = $1",
+            &[&agent],
+        )
+        .await?
+        .get(0);
+    transaction
+        .query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+        .await?;
+    Ok(role)
+}
+
 async fn give(
     transaction: &Transaction<'_>,
     home: &FsPath,
@@ -92,7 +115,10 @@ async fn give(
     let skills = if claimed.skills.is_empty() {
         None
     } else {
-        match run_skills::gather(&home.join("skills"), &claimed.skills) {
+        let role = agent_role(transaction, claimed.run.0).await?;
+        match run_skills::gather(&home.join("skills"), &claimed.skills, |_, text| {
+            skills::role_may_start(text, &role)
+        }) {
             Ok(skills) => Some(skills),
             Err(error) => {
                 let cause = format!("skills: {error}");
@@ -138,12 +164,15 @@ struct Report {
     exit_code: Option<i32>,
     result: Option<String>,
     head: Option<String>,
+    /// When the tool's usage limit resets, in epoch seconds: the run hit it, and waits for the reset to run again.
+    #[serde(default)]
+    limit_until: Option<i64>,
 }
 
 /// How big a run's file may be.
 const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 
-/// How often the lapsed leases are looked for, and the checking runs judged.
+/// How often the lapsed leases are looked for, and the plain subagent's queued runs started.
 pub(super) const TICK: Duration = Duration::from_secs(10);
 
 fn unauthorized() -> Refusal {
@@ -287,15 +316,21 @@ async fn end(
             if work::machine_by_token(transaction, token).await?.is_none() {
                 return Ok(None);
             }
+            let (run, claim) = (RunId(run), Claim(report.claim));
+            if let Some(until) = report.limit_until {
+                // A reset in the past lets the run go again at once.
+                let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
+                return Ok(Some(
+                    work::run_limited(transaction, run, claim, until).await?,
+                ));
+            }
             let end = End {
                 cause: report.cause.as_str(),
                 exit_code: report.exit_code,
                 memo: report.result.as_deref(),
                 head: report.head.as_deref(),
             };
-            Ok(Some(
-                work::run_end(transaction, RunId(run), Claim(report.claim), end).await?,
-            ))
+            Ok(Some(work::run_end(transaction, run, claim, end).await?))
         })
         .await
         .map_err(Refusal::store)?
@@ -303,7 +338,11 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    // So the report does not wait for the tick.
+    // A run that waits for its tool's reset ended nothing to judge.
+    if report.limit_until.is_some() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    // So the judgement does not wait for the tick.
     let store = app.services.store.clone();
     tokio::spawn(async move {
         if let Err(error) = judge::judge(&store, RunId(run)).await {
@@ -405,8 +444,8 @@ pub(super) async fn leases(app: Arc<App>) {
     }
 }
 
-/// Starts the queued runs of the plain subagent and judges the runs that are checking, at once and then every TICK, so
-/// a run whose judgement or report failed, or whose core went down after its end, is tried again.
+/// Starts the queued runs of the plain subagent, at once and then every TICK. The runs that are checking are judged by
+/// the goals' rules (crate::drive).
 pub(super) async fn judging(app: Arc<App>) {
     let mut interval = tokio::time::interval(TICK);
     loop {
@@ -415,7 +454,6 @@ pub(super) async fn judging(app: Arc<App>) {
             let app = Arc::clone(&app);
             tokio::spawn(async move { subagent::run(&app.services, claimed, app.lease).await });
         }
-        judge::drive(&app.services.store).await;
     }
 }
 

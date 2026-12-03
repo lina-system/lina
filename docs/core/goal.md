@@ -1,0 +1,172 @@
+# The goal session
+
+A goal has its own conversation, of kind `goal`, and a session in it that drives the goal's tasks through runs
+(lina#1080, build 3 design on lina#1306). The session plans and verifies; it never does the work itself. A task is done
+only by facts the core checked ([judge.md](judge.md)). No migration: every decision is read from rows of the work
+record ([work.md](work.md)) and of `memory.messages`. `crates/lina-core/src/goal.rs` joins the record to the turns,
+and `crates/lina-core/src/drive.rs` holds the rules that need no model turn.
+
+## Opening a goal
+
+The agent opens a goal from its app conversation with `goal_open`. One transaction inserts the goal's conversation,
+whose system prompt is the base text, then the fixed goal section (`crates/lina-core/src/goal.md`, the same for every
+agent), then the agent's name, field and persona, the goal row, and the goal's one card in the turn's conversation
+([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the driver
+wakes its session.
+
+## A turn stands alone
+
+A request of a goal turn is the system prompt and the rows of that turn only, so its conversation is never compressed
+([compress.md](compress.md)). Its first message, labelled
+`[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
+and direction; the reading of `work.goal_stand` with its detail lines; the decided lines and each answered to-do of
+the goal; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
+one that waits for a verdict with its whole result); the open to-dos with their ids; the runs and wakes used; the last
+eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
+ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
+a request only appends to the one before it within the turn.
+
+A message the person writes in the goal's conversation (`POST /api/lina/work/items/{item_id}/talk` on the goal or one
+of its items) opens a turn there: the digest first, woken because the person wrote, then the person's message, which
+points at the item. The history of that conversation (`GET` on the same path) never shows a digest or a note row.
+
+## What the person said elsewhere
+
+A message of the person in the app conversation points at a goal when it carries `native.ref = {kind: item, id:
+<goal>}`: the item talk path stores it so, and `goal_tell` sets it on the person's latest message of the turn. Such
+words reach the goal's session through the digest or the note that renders them, which sets `native.told` on the row in
+the same transaction to the id of the goal turn that carries them, so no later turn reads them again while that turn
+is queued, running or complete. When that turn failed or was interrupted (the person stopped it, or a restart of the
+core cut it off), the session may never have read them, so the next digest or note carries them again and names its
+own turn.
+
+The driver wakes the session (rule 2) for words never told, and for words whose turn failed at most `tries` times in a
+row: once the goal conversation's last `tries` turns all failed or were interrupted, it wakes no more for them. Words
+of an interrupted turn wake nothing, since the person's stop and a restart leave the same state and a stop must not
+start the session again. The session's next turn for any other reason (new words of the person, an answer, a rule 6
+wake, the person's message in the goal's conversation) carries them. For a stopped goal, such words wait for that turn,
+and nothing tells the person their words did not get through; they see their own turns fail on the same model.
+
+## The one appended note
+
+Right before each request of a turn, after the steering messages are taken ([talk.md](talk.md)), the core may store
+one `user` row in the running turn, labelled `[LINA note]` with speaker `gateway` and `native.note` set:
+
+- In a goal turn, the person's untold words about the goal.
+- In an app turn, the line of each goal of the agent whose line changed since the conversation's last note:
+  `<title> (goal <id>): <state> - <detail>`, then the goal's own line. The note keeps the lines it showed in
+  `native.note.goals`, and the next step compares with them. A goal that is done drops out after one last line.
+
+No change, no row. An agent with no goal never gets a note, so its requests stay as they were. A note is a stored row
+of the turn, so a later request carries it unchanged and the cached prefix stays. The history does not show it.
+
+## The driver
+
+`drive::pass` runs when `lina-core serve` starts, after each commit that appended an event, and at least every 10
+seconds. It first judges every `checking` run ([judge.md](judge.md)). Then it reads each goal that is `open` or
+`stopped`, oldest first, and applies the rules in order in one transaction of the goal's agent. Every action is
+guarded by state, so a second pass over the same rows changes nothing, and no rule calls the model. An error in one
+goal's transaction is reported and the pass goes on with the next goal.
+
+| Rule | When | Action |
+| --- | --- | --- |
+| 1. Agent | the core does not serve the goal's agent | skip the goal |
+| 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or a turn that carried them failed and the conversation's last `tries` turns did not all fail or end interrupted, or the goal is stopped and a to-do of it was answered since its session last read the record | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
+| 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal and open one to-do for the person (`limit:<goal>`) with its card |
+| 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
+| 5. Start | a task is ready: planned, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
+| 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail |
+| 7. Stuck | the goal reads `stuck` and no turn of its conversation is queued or running | open one to-do for the person (`stuck:<goal>`) with its card |
+
+In rule 2 a to-do is answered when it is `done` and the person ended it through the record after the session's last
+turn was admitted, or an agent ended it with `todo_close`, as the conversation session does on the person's answer in
+the chat, after that turn ended. The person's answer during a turn came after that turn's digest, so it wakes the
+session again; a to-do the session closes itself is older than its own turn's end, so it wakes nothing. A to-do the
+core ended never counts. One answer is missed: an agent's close from the chat while a turn of the stopped goal's
+session is queued or running, since that turn's digest was written when it was admitted.
+
+| Limit | Value | Counts |
+| --- | --- | --- |
+| `live` | 3 | runs of one goal queued or running at once; rules 4 and 5 and a retry through `verify` start none past it |
+| `attempts` | 3 | runs of one task whose cause is not `lost` |
+| `follow_ups` | 1 | runs the core queues by itself after its own rejection, since the last run it did not queue |
+| `runs` | 40 | runs of one goal since it last opened |
+| `wakes` | 60 | wakes of one goal's session; resuming the goal starts a fresh count |
+| `tries` | 3 | wakes in a row for the person's words that did not complete, before the driver stops waking for them |
+
+A run's brief is the task's brief, or a retry's, then the person's answers on the task, then for a follow-up the
+rejection's cause and the run's result. A run lost with its machine is queued again by the lease rule
+([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
+
+## What reads stuck
+
+`work.goal_stand` reads `stuck` when the goal's agent has the move and the session was woken three times with no
+change to the goal. A failed turn checks nothing and changes nothing, so it counts. The third wake reads `stuck` while
+its turn runs, and only its end shows whether it changed nothing, so rule 7 waits for that end. It then asks the
+person, with the error of the latest failed turn of the goal's conversation as the reason, or `three wakes changed
+nothing`. A to-do the core raises does not reset the count. While it is open the goal reads `waiting` on the person,
+or still `stuck` when a run waits for the session's verdict, and it is not woken. The answer changes the goal, which
+resets the count, and rule 6 wakes the session again.
+
+## A usage limit
+
+A runner whose tool stopped on its usage limit ends the run with `limit_until` ([runner.md](runner.md)). The same run
+goes back to `queued` with no claim, not before that time, with the cause `usage limit`. It is not judged, and no new
+attempt is made. It still counts toward `live`, and the goal reads `waiting`.
+
+## The tools
+
+Which tools a turn is offered depends on its conversation's kind, decided when the turn starts.
+
+| Kind | Tools |
+| --- | --- |
+| `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close` and `todo_open` |
+| `goal` | `goal_set`, `plan`, `report`, `todo_close`, `todo_open` and `verify` only: no file, terminal, MCP, routine or skill tool |
+
+Each runs in one transaction of its agent, so the record's change and the one card or report it writes commit
+together. A refusal is an `{"error": ...}` result the model can act on. Tasks are named by their number `n` in the
+goal, never by id.
+
+| Tool | Takes | Does |
+| --- | --- | --- |
+| `goal_open` | `title`, `direction` | opens a goal with its conversation and its one card, as above |
+| `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; writes no message |
+| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `tool`, `after`), `drop` (`task`, `why`), `decided`, `line` | changes the plan, the decided lines and the goal's line, and returns the tasks it added; writes no message |
+| `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
+| `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
+| `goal_set` | `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | stops, resumes or ends the goal |
+| `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
+| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent |
+
+A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused.
+
+The reading's detail for a run with no verdict is `judge: <task>`, a word of the view; the session answers such a wake
+with `verify`. A retry first takes the events lock, as the driver does, then counts the goal's runs queued or running
+with the driver's own count (`drive::live`). At `live` it changes nothing and is refused: the refusal says to retry
+the task when one of those runs has ended, and to reject now a run that waits for a verdict.
+
+## Done
+
+`goal_set` with `done` takes `line`, one sentence for the person on what now stands. It is refused while a task is
+planned or a run has no verdict, and the refusal names each. When it is taken, one transaction ends the goal with its
+retro, `worked` and `failed`, and sets the goal's line to that sentence. It writes no message and no card: the goal's
+item reads `done` with the agent's sentence, and the note of the agent's app conversation carries the line at its next
+step.
+
+## What the person sees
+
+The core writes no words of its own into a conversation. What the person sees of a goal is its one item, which the app
+draws from the item read ([work.md](work.md)); the record changes, and the item changes in place.
+
+- The goal's one card, written by `goal_open` in the conversation the goal was opened from. No task gets a card.
+- The goal's counts: the item's `goal.tasks_verified` of `goal.tasks_planned`, its tasks `done` of its tasks not
+  `dropped`, read from the rows, both null while no task is left that is not dropped. A task is done when the core
+  proved its run ([judge.md](judge.md)) or the session accepted it with `verify`. A proven run moves the counts and
+  `since` in its own commit.
+- The goal's line, the sentence the session wrote last through `plan`, `verify` or `goal_set`.
+- The finish report, which is the session's own turn. At the goal's end it writes the report in its own words, with
+  `report` when it is longer than a few chat messages, else as its reply, then calls `goal_set` with `done`. What it
+  planned it says in its own reply too.
+
+The digest and the note are rows the core writes into a turn for the model, hidden from every history. The to-dos the
+driver raises (stuck, limit) are rows of the work record, shown by their cards.

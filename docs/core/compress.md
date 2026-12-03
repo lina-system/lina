@@ -32,6 +32,10 @@ Before every model request of a turn, also between two tool rounds, the turn com
 A compression asked by the token rule that changes nothing leaves the request as it was; the rule is checked again
 after the next answer.
 
+A goal's conversation is never compressed: a goal turn stands alone ([goal.md](goal.md#a-turn-stands-alone)), so its
+request carries no summary block, the trigger is not checked, and a request magpie refuses as too long fails the turn
+with magpie's message.
+
 ## A compression
 
 1. Cover. The summary refiner runs for this conversation until it has no input, with a tail of a quarter of the

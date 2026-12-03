@@ -1,5 +1,5 @@
-//! The judge: the check's only direct model call, to the set's judge model with no tools. Each call gets the two
-//! answers as `a` and `b` in an order drawn at random, and nothing in the request says which is which.
+//! The comparing model: the check's only direct model call, to the set's `compare` model with no tools. Each call gets
+//! the two answers as `a` and `b` in an order drawn at random, and nothing in the request says which is which.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -49,20 +49,21 @@ struct Completeness {
     more_complete: More,
 }
 
-/// The judge's verdict on a new answer: its share of yes to the rubric, and the answer it chose.
-pub struct Judged {
-    pub rubric: f64,
+/// The comparing model's verdict on a new answer: its yes or no to each rubric question by position, and the answer it
+/// chose.
+pub struct Compared {
+    pub rubric: Vec<bool>,
     pub choice: Choice,
 }
 
-pub struct Judge<'a> {
+pub struct Compare<'a> {
     pub model: &'a Magpie,
     pub set: &'a Set,
     /// Sent as every call's session id.
     pub session: String,
 }
 
-impl Judge<'_> {
+impl Compare<'_> {
     /// Answers the rubric for the new answer and the accepted one, and chooses between them. Err is why the call or its
     /// reply failed.
     pub async fn rubric(
@@ -70,7 +71,7 @@ impl Judge<'_> {
         situation: &str,
         new: &str,
         accepted: &str,
-    ) -> Result<Judged, String> {
+    ) -> Result<Compared, String> {
         let new_is_a = coin();
         let message = json!({
             "rubric": self.set.rubric,
@@ -81,7 +82,8 @@ impl Judge<'_> {
         let length = self.set.rubric.len();
         if verdict.a.len() != length || verdict.b.len() != length {
             return Err(
-                "the judge did not answer every rubric question for both answers".to_owned(),
+                "the comparing model did not answer every rubric question for both answers"
+                    .to_owned(),
             );
         }
         let (new_side, yes) = if new_is_a {
@@ -94,8 +96,8 @@ impl Judge<'_> {
         } else {
             Choice::Accepted
         };
-        Ok(Judged {
-            rubric: yes.iter().filter(|yes| **yes).count() as f64 / length as f64,
+        Ok(Compared {
+            rubric: yes,
             choice,
         })
     }
@@ -112,15 +114,15 @@ impl Judge<'_> {
         })
     }
 
-    /// The judge's reply to one message, parsed from its first `{` to its last `}`.
+    /// The comparing model's reply to one message, parsed from its first `{` to its last `}`.
     async fn ask<T: DeserializeOwned>(&self, system: &str, message: &Value) -> Result<T, String> {
         let messages = [Message::User {
             content: message.to_string(),
             parts: Vec::new(),
         }];
         let request = Request {
-            model: &self.set.judge.model,
-            effort: &self.set.judge.reasoning_effort,
+            model: &self.set.compare.model,
+            effort: &self.set.compare.reasoning_effort,
             conversation: &self.session,
             system,
             messages: &messages,
@@ -136,7 +138,9 @@ impl Judge<'_> {
             .zip(reply.rfind('}'))
             .and_then(|(first, last)| reply.get(first..=last))
             .and_then(|object| serde_json::from_str(object).ok())
-            .ok_or_else(|| "the judge's reply is not the JSON object it was asked for".to_owned())
+            .ok_or_else(|| {
+                "the comparing model's reply is not the JSON object it was asked for".to_owned()
+            })
     }
 }
 

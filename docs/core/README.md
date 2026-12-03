@@ -16,6 +16,8 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 - `GET /api/lina/agents/{agent}/talk` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
 - `POST /api/lina/agents/{agent}/talk` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
 - `POST /api/lina/agents/{agent}/talk/stop` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
+- `GET /api/lina/work/items/{item_id}/talk` and `POST /api/lina/work/items/{item_id}/talk` of
+  [`docs/api/talk-client.yaml`](../api/talk-client.yaml) ([goal.md](goal.md))
 - `GET /api/lina/approvals`, `POST /api/lina/approvals/{request_id}` and `POST /api/lina/clarify/{request_id}`
   ([questions.md](questions.md))
 - `POST /api/lina/events/ticket` ([events.md](events.md))
@@ -26,6 +28,7 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 - `POST /api/lina/push/subscriptions/remove` of [`docs/api/push-client.yaml`](../api/push-client.yaml) ([push.md](push.md))
 - `PATCH /api/lina/work/settings` of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([settings.md](settings.md))
 - `POST /api/lina/work/settings/rollback` of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([settings.md](settings.md))
+- `GET /api/lina/person/avatar` of [`docs/api/board-client.yaml`](../api/board-client.yaml) ([settings.md](settings.md))
 - `POST /api/lina/runner/poll`, `POST /api/lina/runner/runs/{run}/end` and
   `PUT /api/lina/runner/runs/{run}/artifacts/{name}` of [`docs/api/runner.yaml`](../api/runner.yaml), with a machine
   token ([runner.md](runner.md), [judge.md](judge.md))
@@ -47,6 +50,10 @@ stay staged and every Desk path but the lookup answers `502 forge_error`.
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
+`--cors-origin <origin>` answers CORS for that one origin on the talk route, `POST /api/lina/events/ticket` and the
+events socket only. The value is the origin as the browser sends it (`http` or `https`, an ASCII host, optional port). A
+matching `OPTIONS` is answered `204` and does not pass the token check. A real request from that origin still passes
+the token check. Unset, or from any other origin, the core sends no CORS header.
 
 ## Parts
 
@@ -57,12 +64,13 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [desk.md](desk.md): the Desk's repositories on the forge, its paths, who writes, and the inbox the agents read
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
+- [goal.md](goal.md): the goal session, its digest and note, the driver's rules and limits, and the tools by kind
 - [hooks.md](hooks.md): the shell hooks and outbound webhooks of `LINA_HOME/hooks.json`, and when each fires
-- [judge.md](judge.md): judging an ended run, its report, the files of a run and the plain subagent
+- [judge.md](judge.md): judging an ended run, the files of a run and the plain subagent
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
 - [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
-- [point.md](point.md): messages that point at a work item or a report, and their writer
+- [point.md](point.md): messages that point at a work item or a report, and who writes them
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [compress.md](compress.md): when a turn compresses its conversation, and what a compression writes

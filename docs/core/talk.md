@@ -10,14 +10,18 @@ Migration `0034_core_turns.sql` adds `memory.conversations`, `memory.turns` and 
 
 Every statement of a talk request runs in `Store::scoped` for the agent in the path, so a turn sees only that
 agent's rows.
+`--cors-origin <origin>` answers CORS for the talk route ([`lina-core serve`](README.md#lina-core-serve)).
 
 ## How a turn is stored
 
 The system prompt is assembled when the conversation is created and changes only at a compression
 ([compress.md](compress.md)): the base text (`crates/lina-core/src/base.md`), then the agent's name, its field and its
-persona. Each request to magpie is that prompt, then the conversation's summary block when it has one, plus the
-stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's message, every row
-of a complete or interrupted turn, and every row of the turn that is running. A call with no stored result is left
+persona; a goal's conversation has the goal section right after the base text. A turn in a goal's conversation stands
+alone: its request is that prompt and the rows of the turn only, so a goal's conversation is never compressed
+([goal.md](goal.md)). Each request of any other turn is that prompt, then the conversation's summary block when it has
+one, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's
+message, every row of a complete or interrupted turn, and every row of the turn that is running. A call with no
+stored result is left
 out of the request, and so is a row that then holds neither text nor a call. The message of a turn that waits behind it is not in
 the request. A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn
 before it has ended, and ends `complete`, `failed` or `interrupted`. A message that arrives while a turn runs steers
@@ -26,7 +30,15 @@ runs](#a-message-while-a-turn-runs)). The owner's message is written when the tu
 when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
-`GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)).
+`GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)), and never a row the
+core wrote for the model alone, a goal's digest or a note (`native.note`, [goal.md](goal.md)).
+
+`POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
+goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app
+conversation. The person's message is stored with `native.ref` pointing at the item, and the body, the steering and
+the frames are those of the agent's talk route. `GET` on the same path answers the history of that conversation in
+the same shape. An item that is unknown, or an id that is not a uuid, is answered `404 unknown_item`. The stop path
+of the agent ends these turns too.
 
 The shell hooks ([hooks.md](hooks.md)) fire at three points of a turn: `pre_llm_call` before its first request,
 which may veto the turn or add context; `pre_verify` before a reply ends a turn that edited files, which may keep it
@@ -66,7 +78,8 @@ ends as `interrupted` at once, so the message is stored and its stream ends with
 that dies forgets the messages no turn has taken. Their streams break with no `done`, which tells the client that
 the message was not stored.
 
-No part of the core sends a message from another agent or from a run yet. A schedule's turn is queued, as before.
+No part of the core sends a message from another agent or from a run yet. A schedule's turn is queued, as before,
+and so is a wake of a goal's session ([goal.md](goal.md#the-driver)).
 
 ## Images with a message
 

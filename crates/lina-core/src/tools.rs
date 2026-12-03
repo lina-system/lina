@@ -6,9 +6,13 @@ mod checkpoint;
 mod clarify;
 pub(crate) mod file_policy;
 mod fuzzy;
+mod goal_open;
+mod goal_set;
+mod goal_tell;
 pub mod guard;
 mod open;
 mod patch;
+mod plan;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
@@ -19,7 +23,10 @@ mod search_files;
 mod skill_view;
 mod skills_list;
 pub(crate) mod terminal;
+mod todo_close;
+mod todo_open;
 mod v4a;
+mod verify;
 mod write_file;
 mod write_policy;
 
@@ -39,7 +46,7 @@ pub use terminal::{Shells, end_recorded, end_terminals};
 use crate::ask::Question;
 use crate::frames::Frame;
 use crate::store::AgentId;
-use crate::turn::{Services, Turn};
+use crate::turn::{Kind, Services, Turn};
 use checkpoint::Checkpoint;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question,
@@ -109,6 +116,8 @@ pub struct Needs<'a> {
     pub conversation: Uuid,
     /// The turn's frames, where an MCP call asks the person a server's questions.
     pub frames: &'a UnboundedSender<Frame>,
+    /// The kind of the turn's conversation, which decides the table.
+    pub kind: Kind,
     /// The agent's stored role, which decides the skills it is offered.
     pub role: &'a str,
     pub services: &'a Services,
@@ -137,32 +146,49 @@ impl Tools {
         }
     }
 
-    /// The table a turn offers. Each tool registers from its own file; a new tool adds its file and one line here, in
-    /// name order.
+    /// The table a turn offers, by the kind of its conversation. Each tool registers from its own file; a new tool adds
+    /// its file and one line here, in name order. A goal session never does the work itself, so it gets no file,
+    /// terminal, routine, skill or server tool.
     pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
-        // patch and write_file share one checkpoint: it is taken before the first write of the turn, by either.
-        let checkpoint = Arc::new(Checkpoint::new(
-            needs.workdir.clone(),
-            needs.services.home.clone(),
-        ));
-        checklist::register(&mut tools);
-        clarify::register(&mut tools);
-        patch::register(&mut tools, needs, &checkpoint);
-        #[cfg(feature = "test-tools")]
-        probe::register(&mut tools);
-        open::register(&mut tools, needs);
-        read_file::register(&mut tools, needs);
-        report::register(&mut tools, needs);
-        routine_set::register(&mut tools, needs);
-        search::register(&mut tools, needs);
-        search_files::register(&mut tools, needs);
-        skill_view::register(&mut tools, needs);
-        skills_list::register(&mut tools, needs);
-        terminal::register(&mut tools, needs);
-        write_file::register(&mut tools, needs, checkpoint);
-        // The servers' tools go in after the core's own.
-        needs.services.servers.register(&mut tools, needs).await;
+        match needs.kind {
+            Kind::App => {
+                // patch and write_file share one checkpoint: it is taken before the first write of the turn, by either.
+                let checkpoint = Arc::new(Checkpoint::new(
+                    needs.workdir.clone(),
+                    needs.services.home.clone(),
+                ));
+                checklist::register(&mut tools);
+                clarify::register(&mut tools);
+                goal_open::register(&mut tools, needs);
+                goal_tell::register(&mut tools, needs);
+                open::register(&mut tools, needs);
+                patch::register(&mut tools, needs, &checkpoint);
+                #[cfg(feature = "test-tools")]
+                probe::register(&mut tools);
+                read_file::register(&mut tools, needs);
+                report::register(&mut tools, needs);
+                routine_set::register(&mut tools, needs);
+                search::register(&mut tools, needs);
+                search_files::register(&mut tools, needs);
+                skill_view::register(&mut tools, needs);
+                skills_list::register(&mut tools, needs);
+                terminal::register(&mut tools, needs);
+                todo_close::register(&mut tools, needs);
+                todo_open::register(&mut tools, needs);
+                write_file::register(&mut tools, needs, checkpoint);
+                // The servers' tools go in after the core's own.
+                needs.services.servers.register(&mut tools, needs).await;
+            }
+            Kind::Goal => {
+                goal_set::register(&mut tools, needs);
+                plan::register(&mut tools, needs);
+                report::register(&mut tools, needs);
+                todo_close::register(&mut tools, needs);
+                todo_open::register(&mut tools, needs);
+                verify::register(&mut tools, needs);
+            }
+        }
         tools
     }
 

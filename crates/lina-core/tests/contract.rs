@@ -60,7 +60,7 @@ const FILES: [(&str, &str); 7] = [
 ];
 
 /// The operations of the seven files the core does not serve yet, each with the issue that brings it.
-const NOT_YET: &[(&str, &str, u32)] = &[("talk", "POST /work/items/{item_id}/talk", 1080)];
+const NOT_YET: &[(&str, &str, u32)] = &[];
 
 /// A VAPID private key no core uses: 32 bytes of 1 as base64url.
 const PUSH_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
@@ -574,6 +574,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         b"\x89PNG\r\n\x1a\n a picture",
     )
     .unwrap();
+    fs::create_dir_all(home.join("person")).unwrap();
+    fs::write(
+        home.join("person/avatar.png"),
+        b"\x89PNG\r\n\x1a\n a picture",
+    )
+    .unwrap();
     // A run of that task holds one uploaded file.
     let run = store
         .shared(async |transaction| {
@@ -613,9 +619,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let forge = desk::forge(&output);
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
     // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
-    // until its row answers it. The talk row consumes the stream; each magpie read after it takes the next reply, the
-    // model check two. The question rows come last: an answered turn goes back to the model, for one of the two
-    // streams at the end.
+    // until its row answers it. The two talk rows consume a stream each, the agent's and then the goal's; each magpie
+    // read after them takes the next reply, the model check two. The question rows come last: an answered turn goes
+    // back to the model, for one of the two streams at the end.
     database.lina_core(&["agent", "set", "gamma", "--model", "test-model"]);
     let log = output.join("probe");
     let probe = |id: &str, question: Value| {
@@ -630,6 +636,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             "call_clarify",
             json!({"ask": "Which day suits you?", "choices": ["Friday", "Monday"]}),
         ),
+        stream(),
         stream(),
         magpie_reads::quotas(),
         magpie_reads::usage(),
@@ -696,6 +703,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             fails: Some(Call::to("/agents/nobody/avatar")),
         },
         Row {
+            file: "board",
+            operation: "GET /person/avatar",
+            succeeds: Call::to("/person/avatar"),
+            fails: None,
+        },
+        Row {
             file: "push",
             operation: "GET /push/key",
             succeeds: Call::to("/push/key"),
@@ -713,6 +726,24 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             operation: "GET /agents/{agent}/talk",
             succeeds: Call::to("/agents/alpha/talk"),
             fails: Some(Call::to("/agents/nobody/talk")),
+        },
+        Row {
+            file: "talk",
+            operation: "POST /work/items/{item_id}/talk",
+            succeeds: Call::with(
+                format!("/work/items/{}/talk", goal.0),
+                json!({"message": "Hi."}),
+            ),
+            fails: Some(Call::with(
+                format!("/work/items/{NO_ITEM}/talk"),
+                json!({"message": "Hi."}),
+            )),
+        },
+        Row {
+            file: "talk",
+            operation: "GET /work/items/{item_id}/talk",
+            succeeds: Call::to(format!("/work/items/{}/talk", goal.0)),
+            fails: Some(Call::to(format!("/work/items/{NO_ITEM}/talk"))),
         },
         Row {
             file: "talk",
