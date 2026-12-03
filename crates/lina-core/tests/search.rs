@@ -248,7 +248,7 @@ async fn on_one_connection_a_search_never_returns_another_agents_row_but_returns
                     .get(0);
                 let rows = transaction
                     .query(
-                        "SELECT ref FROM memory.search(ARRAY['복숭아'], 50) ORDER BY ref",
+                        "SELECT ref FROM memory.search(ARRAY['복숭아'], 50) ORDER BY ref COLLATE \"C\"",
                         &[],
                     )
                     .await?;
