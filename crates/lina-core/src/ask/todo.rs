@@ -1,13 +1,14 @@
 //! A question whose wait ran out becomes the person's to-do: a to-do of the work record with no goal and no task, kept
 //! by the agent whose turn asked. Its once_key, `question:<conversation>:<approval|clarify>:<content version>`, ties
 //! a later answer back to the conversation and the call that asked, so the same call left unanswered twice in one
-//! conversation is one open to-do.
+//! conversation is one open to-do, with one card in that conversation.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::Question;
+use crate::point;
 use crate::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::tools::guard::canonical;
@@ -123,7 +124,8 @@ impl Todo {
         }
     }
 
-    /// Opens the to-do on the person, kept by `keeper`; an open one with the same key stays as it is.
+    /// Opens the to-do on the person, kept by `keeper`, with its card in the conversation that asked; an open one with
+    /// the same key stays as it is, with the card it has.
     pub async fn open(
         &self,
         transaction: &Transaction<'_>,
@@ -142,7 +144,9 @@ impl Todo {
             options: &self.options,
             due: None,
         };
-        work::todo_open(transaction, keeper, new).await?;
+        if let Some(todo) = work::todo_open(transaction, keeper, new).await? {
+            point::card(transaction, self.key.conversation, todo.0).await?;
+        }
         Ok(())
     }
 }
