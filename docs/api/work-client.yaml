@@ -414,7 +414,9 @@ paths:
       summary: The bytes of one file a run uploaded; the one read path of a run's files.
       description: >
         `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in
-        `artifacts`; the task's item lists those names under the run's `artifacts`.
+        `artifacts`; the task's item lists those names under the run's `artifacts`. A large file, one the run sent to
+        the large-file store, is answered with a signed address of its bytes instead, signed from the row's sha256
+        before and after the commit, so this read never needs the forge for it.
       parameters:
         - name: run
           in: path
@@ -429,12 +431,15 @@ paths:
             type: string
       responses:
         "200":
-          description: The file.
+          description: The file's bytes, or for a large file the address to fetch them from.
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+            application/vnd.lina.large-file+json:
+              schema:
+                $ref: "#/components/schemas/LargeFile"
         "401":
           description: "`unauthorized`: no token, or a wrong one."
           content:
@@ -455,6 +460,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "502":
           description: "`forge_error`: the file is committed to the forge, and the forge cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "`large_files_off`: the file is a large file, and the core has no large-file store."
           content:
             application/json:
               schema:
@@ -809,6 +820,25 @@ components:
           type: array
           items:
             type: string
+    LargeFile:
+      type: object
+      additionalProperties: false
+      description: >
+        A file over 8 MiB, held by the large-file store under its sha256 (lina#1588). The address is a signed GET of
+        its bytes; past `expires_at`, read this path again for a new one.
+      required: [sha256, size, url, expires_at]
+      properties:
+        sha256:
+          type: string
+          description: The file's sha256, 64 lowercase hex digits.
+        size:
+          type: integer
+          description: The file's bytes.
+        url:
+          type: string
+        expires_at:
+          type: integer
+          description: When the address stops working, one hour after it was signed.
     WorkerRun:
       type: object
       additionalProperties: false
