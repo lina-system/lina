@@ -25,6 +25,7 @@ use crate::store::{StoreError, Transaction};
 pub use artifact::{
     Artifact, Commit, Touch, areas, artifact, artifact_accept, artifact_add, artifact_lookup,
 };
+pub(crate) use goal::goal_link;
 pub use goal::{
     Marked, goal_area, goal_decide, goal_done, goal_done_by_person, goal_open, goal_resume,
     goal_stop, goal_wake,
