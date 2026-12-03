@@ -20,8 +20,8 @@ Behavior tests: tests/ci/test_codex_review_gate.py. Workflow: .github/workflows/
 - failure otherwise, including a pull request opened without an issue.
 
 ``dev green``: only the pull request that fixes a red ``dev`` may merge while ``dev`` is red.
-A push run whose earlier attempt failed counts as red while its newer attempt has not ended,
-and a first attempt that is still running is skipped so the newest finished run stands.
+A dev push run that is being re-run is not green until that attempt ends, whatever its earlier
+attempt said, and a first attempt that is still running is skipped as before.
 
 - success: the latest completed push CI run on ``dev`` passed; or the pull request carries the
   ``dev-red-fix`` label, at least one of that run's red jobs passes on its head (skipped is not
