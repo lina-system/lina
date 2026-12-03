@@ -145,7 +145,7 @@ export interface CardRow {
 }
 
 /**
- * A stop reason longer than its row says (lina-app#171): the words before it (`결정 대기`) and all of it, for the detail,
+ * A stop reason longer than its row says (lina-app#171): the words before it (`결정 필요`) and all of it, for the detail,
  * where the row cuts it at a word. `folded` when the one gate does not pass it: the detail draws one folded line that
  * opens to it as written (lina-app#241). Absent when the row says the whole reason.
  */
@@ -663,8 +663,8 @@ export function buildModel(input: ModelInput, now: number): Model {
       const agent = agents.find((each) => each.id === waitingOn.slice(6) || each.name === waitingOn.slice(6));
       return { words: agent ? `${agent.name} ${W.waitReview}` : W.waitReview, known: true, owner: false, retry: false };
     }
-    // A decision or feedback stop nobody asks the owner of (a device to come back, G138) waits on something else: 결정 대기
-    // and 피드백 대기 are said only where the owner's answer is what it waits for.
+    // A decision or feedback stop nobody asks the owner of (a device to come back, G138) waits on something else: 결정 필요
+    // and 승인 필요 are said only where the owner's answer is what it waits for.
     if (reason === "decision" || reason === "feedback") return { words: STOP_WORD.why.blocked_by_item, known: true, owner: false, retry: false };
     if (reason === "review") return { words: W.waitReview, known: true, owner: false, retry: false };
     const word = why ?? reasonWord(reason);
@@ -973,7 +973,7 @@ export function cardCount(lines: readonly CardRow[]): number {
 /**
  * A card's state as a short sentence of what it waits for (G138), from the values the app already has and only as far as
  * the core says: the owner's answer (`waitingOn: owner`, or a question of the card's in the work inbox) reads its wait
- * word (결정 대기, 피드백 대기); another to-do, an agent, a review, a gate or a set time reads what it waits for. Null
+ * word (결정 필요, 승인 필요); another to-do, an agent, a review, a gate or a set time reads what it waits for. Null
  * for any other: what the card does is never guessed.
  */
 function todoLine(card: Pick<CardSummary, "reason" | "waitingOn" | "retry">, asked: boolean): string | null {
@@ -1052,7 +1052,7 @@ export function itemLine(model: Pick<Model, "inbox" | "today">, id: string, fold
 
 /**
  * The words of a goal's or to-do's state line: its state label, and 지남 after it when it is overdue; a planned one reads
- * 지남 alone, never 예정 (lina-app#221), any other keeps its word (`피드백 대기 · 지남`, lina-app#225).
+ * 지남 alone, never 예정 (lina-app#221), any other keeps its word (`승인 필요 · 지남`, lina-app#225).
  */
 export function itemWords(line: ItemLine): string {
   if (!line.overdue) return stateLabel(line.state, line.reason);

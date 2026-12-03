@@ -28,8 +28,8 @@ test("a card's top line reads the core's now line first, else the wait its state
   // Over 40 letters: no now line, so the state's words.
   expect(cardNow({ state: "waiting", plain: plain("가".repeat(41)), reason: "review" })).toEqual({ text: "검증 중", from: "state" });
   // The owner's answer: a question in the work inbox, or the core saying so.
-  expect(cardNow(going, true)).toEqual({ text: "결정 대기", from: "state" });
-  expect(cardNow({ state: "waiting", plain: plain(null), reason: "feedback", waitingOn: "owner" })).toEqual({ text: "피드백 대기", from: "state" });
+  expect(cardNow(going, true)).toEqual({ text: "결정 필요", from: "state" });
+  expect(cardNow({ state: "waiting", plain: plain(null), reason: "feedback", waitingOn: "owner" })).toEqual({ text: "승인 필요", from: "state" });
   expect(cardNow({ state: "waiting", plain: plain(null), reason: "blocked_by_item" })?.text).toBe("다른 일을 기다리는 중");
   expect(cardNow({ state: "waiting", plain: plain(null), reason: "gate" })?.text).toBe("검사를 기다리는 중");
   expect(cardNow({ state: "waiting", plain: plain(null), reason: null, waitingOn: "agent:ag-2" })?.text).toBe("다른 에이전트를 기다리는 중");
@@ -57,7 +57,7 @@ test("a wait line made from the reason the state already reads is a restatement;
   const { restatesReason } = await import("./index");
   expect(restatesReason("review", "검증 중")).toBe(true);
   expect(restatesReason("blocked_by_item", "다른 일을 기다리는 중")).toBe(true);
-  expect(restatesReason("decision", "결정 대기")).toBe(true);
+  expect(restatesReason("decision", "결정 필요")).toBe(true);
   expect(restatesReason("review", "실패 화면 세 곳 문구 비교 중")).toBe(false);
   expect(restatesReason("hold", "정한 시각을 기다리는 중")).toBe(false);
   expect(restatesReason("gate", "검사를 기다리는 중")).toBe(false);

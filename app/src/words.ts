@@ -54,7 +54,7 @@ export function reasonWord(reason: string | null | undefined): string | null {
 
 /**
  * What a wait waits for, by the core's reason, the one word a record's line and a stopped card's row read for it
- * (lina-app#174): 결정 대기, 피드백 대기 (STOP_WAIT), 다른 일 대기 (STOP_WORD.why); null for any other reason.
+ * (lina-app#174): 결정 필요, 승인 필요 (STOP_WAIT), 다른 일 대기 (STOP_WORD.why); null for any other reason.
  */
 export function todoWord(reason: string | null | undefined): string | null {
   if (!reason) return null;
@@ -541,7 +541,7 @@ export const REPORT_WORD = {
  * A push notification's first body line, by the kind of item it is about (push-client.yaml ShowMessage.kind).
  * public/sw.js keeps a copy; src/sw.test.ts holds the two equal.
  */
-export const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 피드백 대기", question: "중단됨 · 피드백 대기" } as const;
+export const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
 
 /** The kind word beside a work card's icon in its detail. */
 export const KIND_WORD = { code: "코드", docs: "문서", research: "조사", device: "기기" } as const;
@@ -643,7 +643,7 @@ export const REPLY_RESULT: Readonly<Record<string, string>> = {
 export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "준 기다림", "멈춤", "막힘", "끝남", "끝난", "샌 것", "심박", "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "OCX"];
 
 /** lina-app#156: what a stopped card that waits on the owner waits for, by the core's reason; no person is named. */
-export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 대기", feedback: "피드백 대기" };
+export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 필요", feedback: "승인 필요" };
 
 /** G138: what a card at work or waiting waits for, as its top line, when the core says so and gives no now line of its own. */
 export const NOW_WORD = {
@@ -702,7 +702,7 @@ export const DETAIL_WORD = {
  * `hold` is a time wait only when the core runs it again by itself (`retry: scheduled`).
  */
 export const STOP_WORD = {
-  why: { blocked_by_item: "다른 일 대기", failed: "실패", rejected: "실패", gate: "관문 대기", budget: "예산 초과" } as Readonly<Record<string, string>>,
+  why: { blocked_by_item: "다른 일 대기", failed: "실패", rejected: "실패", gate: "승인 필요", budget: "예산 초과" } as Readonly<Record<string, string>>,
   timeWait: "시각 대기",
   /** A time wait with the time the core gives for it. */
   timeWaitUntil: (time: string) => `시각 대기 · ${time}`,
