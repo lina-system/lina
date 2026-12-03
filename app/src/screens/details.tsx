@@ -20,7 +20,6 @@ import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progr
 import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, STOP_WORD, W, stateLabel, todoWord } from "../words";
 import { FoldLine, SendButton } from "./comments";
 import { FinishedLine } from "./lists";
-import { ItemHistory, Talk } from "./talk";
 import { StoryBoxes } from "./item-detail";
 import { CardReports } from "../report/viewer";
 
@@ -166,10 +165,10 @@ function AnswerPlace({ answerKey, target, label, choices = [], labelOf = (choice
     <div class="answer-place" data-testid={testid}>
       {choices.length ? (
         <div class="choices" role="group" aria-label={label}>
-          {choices.map((choice) => (
-            <button key={choice} type="button" class="choice" disabled={busy} aria-label={choice === recommended ? `${labelOf(choice)}${SEP}${W.recommended}` : labelOf(choice)} onClick={() => send(choice)}>
+          {/* The recommended choice first and filled, with no word, as the chat card's tiles (lina-app#430). */}
+          {[...choices].sort((a, b) => Number(b === recommended) - Number(a === recommended)).map((choice) => (
+            <button key={choice} type="button" class={`choice${choice === recommended ? " is-filled" : ""}`} disabled={busy} onClick={() => send(choice)}>
               {labelOf(choice)}
-              {choice === recommended ? <span class="tag">{W.recommended}</span> : null}
             </button>
           ))}
           {busy ? (
@@ -346,7 +345,7 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
 }
 
 function GoalBody({ detail }: { detail: ItemDetail }) {
-  const { model, wide } = useApp();
+  const { model } = useApp();
   const { cards } = goalCards(model, detail, undefined);
   const words = detail.basis.map((basis) => basis.text).filter((text, index, all) => Boolean(text) && all.indexOf(text) === index);
   const decisionRow = useDecisionRow(detail.id);
@@ -354,6 +353,7 @@ function GoalBody({ detail }: { detail: ItemDetail }) {
     <article class="detail" data-testid="screen-goal">
       <Header title={itemHead(model, detail)} line={decisionRow?.text}>
         <DoneHead detail={detail} />
+        {WORK_ONLY ? null : <TodoKeeper detail={detail} />}
       </Header>
       <StoryBoxes id={detail.id} />
       <ItemDecision key={detail.id} detail={detail} />
@@ -376,15 +376,11 @@ function GoalBody({ detail }: { detail: ItemDetail }) {
           </ul>
         </Box>
       ) : null}
-      {WORK_ONLY ? null : talkWindowOpen(wide) ? <ItemHistory key={detail.id} detail={detail} /> : <Talk key={detail.id} detail={detail} />}
     </article>
   );
 }
 
-/**
- * Whether the agent's own talk window stands beside the frame: a detail opened in 대화 on a wide window. A goal
- * then has no talk box of its own, so there is one place to talk to that agent (lina-app#153).
- */
+/** Whether the agent's own talk window stands beside the frame: a detail opened in 대화 on a wide window. */
 function talkWindowOpen(wide: boolean): boolean {
   if (!wide) return false;
   const hash = window.location.hash || "#/";
@@ -393,7 +389,7 @@ function talkWindowOpen(wide: boolean): boolean {
 }
 
 /**
- * Who keeps a to-do and the one way to that agent's chat, opened at the to-do's card (lina-app#386): in the 할 일 view
+ * Who keeps a goal or a to-do and the one way to that agent's chat, opened at its card (lina-app#386, #430): in the 할 일 view
  * its panel's chat, else the agent's window. Beside that agent's window at 1280 the card is already there, so no way.
  */
 function TodoKeeper({ detail }: { detail: ItemDetail }) {

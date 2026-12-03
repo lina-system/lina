@@ -258,7 +258,6 @@ export const W = {
   writeFailed: "보내지 못함",
 
   answerField: "답 달기",
-  recommended: "추천",
   waitingOn: (titles: string) => `진행 대기: ${titles}`,
   answered: "답함",
   undo: "되돌리기",
