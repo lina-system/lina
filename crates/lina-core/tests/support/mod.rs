@@ -46,6 +46,41 @@ fn output(command: &mut Command) -> Output {
         .unwrap_or_else(|error| panic!("could not run {command:?}: {error}"))
 }
 
+/// macOS refuses to start Postgres when the locale is empty ("postmaster became multithreaded during
+/// startup"). `en_US.UTF-8` is on the macOS runners. A Linux host may only have `C.UTF-8`, and `initdb`
+/// rejects a locale that is not installed.
+fn postgres_locale() -> &'static str {
+    static LOCALE: OnceLock<String> = OnceLock::new();
+    LOCALE
+        .get_or_init(|| {
+            let listed = Command::new("locale")
+                .arg("-a")
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                .unwrap_or_default();
+            let names: Vec<&str> = listed
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            for wanted in ["en_US.UTF-8", "en_US.utf8", "C.UTF-8", "C.utf8", "C"] {
+                if let Some(found) = names.iter().find(|name| name.eq_ignore_ascii_case(wanted)) {
+                    return (*found).to_string();
+                }
+            }
+            // `locale` missing: keep the locale the macOS runners have.
+            "en_US.UTF-8".to_string()
+        })
+        .as_str()
+}
+
+fn localized(command: &mut Command) -> &mut Command {
+    let locale = postgres_locale();
+    command.env("LANG", locale).env("LC_ALL", locale)
+}
+
 fn run(command: &mut Command) -> String {
     let output = output(command);
     assert!(
@@ -98,7 +133,9 @@ fn watchdog<S: AsRef<OsStr>>(script: &str, args: &[S]) -> Child {
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .env("LANG", postgres_locale())
+        .env("LC_ALL", postgres_locale());
     // A terminal interrupt or a job kill signals this process's whole group. The child that removes the
     // store has to be outside that group, or it dies before the removal and the store stays up.
     unsafe {
@@ -191,17 +228,19 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
         &[bin.as_os_str(), dir.as_os_str()],
     );
 
-    run(Command::new(bin.join("initdb"))
-        .args([
-            "-U",
-            "lina",
-            "--auth=trust",
-            "-E",
-            "UTF8",
-            "--no-sync",
-            "-D",
-        ])
-        .arg(&data));
+    run(localized(
+        Command::new(bin.join("initdb"))
+            .args([
+                "-U",
+                "lina",
+                "--auth=trust",
+                "-E",
+                "UTF8",
+                "--no-sync",
+                "-D",
+            ])
+            .arg(&data),
+    ));
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -212,12 +251,14 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
     let options = format!(
         "-c listen_addresses=127.0.0.1 -c port={port} -c unix_socket_directories='' -c fsync=off -c {MAX_CONNECTIONS}"
     );
-    run(Command::new(bin.join("pg_ctl"))
-        .args(["-w", "-o", &options, "-D"])
-        .arg(&data)
-        .arg("-l")
-        .arg(dir.join("log"))
-        .arg("start"));
+    run(localized(
+        Command::new(bin.join("pg_ctl"))
+            .args(["-w", "-o", &options, "-D"])
+            .arg(&data)
+            .arg("-l")
+            .arg(dir.join("log"))
+            .arg("start"),
+    ));
 
     // The script calls psql by name.
     let path = format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default());
