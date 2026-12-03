@@ -250,7 +250,7 @@ components:
       description: >
         What the machine has, sent whole with every poll. When it differs from what the core holds, the core stores it
         and appends one `work` event of kind `machine`.
-      required: [os, arch, cpus, memory, slots, steady, fast_link]
+      required: [os, arch, cpus, memory, permissions, slots, steady, fast_link]
       properties:
         os:
           type: string
@@ -267,6 +267,14 @@ components:
           type: integer
           minimum: 0
           description: The machine's memory, in MiB.
+        permissions:
+          type: array
+          description: >
+            The grants that hold now, read before every poll. A name is present only when the screen driver says that
+            grant holds. Empty when the machine is not macOS, has no screen driver, or the driver does not answer.
+          items:
+            type: string
+            enum: [screen_recording, accessibility]
         slots:
           type: integer
           minimum: 0

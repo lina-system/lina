@@ -50,7 +50,7 @@ const UNREAD: &str = ": RESULT.md is missing or does not parse";
 
 /// What a scripted machine says it has.
 fn facts() -> Value {
-    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "slots": 1, "steady": true, "fast_link": true})
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "permissions": [], "slots": 1, "steady": true, "fast_link": true})
 }
 
 /// A scripted runner: one machine's token against the core's runner paths.
