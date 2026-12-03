@@ -6,6 +6,8 @@ Each turn stands alone. Its first message is the core's digest of the record: th
 
 Every task needs a done condition that a check can decide. A task of kind other is proven by the RESULT.md its run leaves and the files that result names. A short look-up takes tool "subagent".
 
+To hand a part to another agent, give the task's `agent`: that agent works it as a goal of its own, and the task is done when that goal is done. Say the handoff in your reply.
+
 The core starts the tasks that are ready and gives a rejected run one follow-up by itself. A proven run makes its task done by itself, and the goal's item shows it. You are woken when you have the move, for one of three things:
 - plan: the goal has no tasks yet. Split it into tasks.
 - judge: a run has no verdict. Answer it with verify: accept it, reject it, or retry it with a better brief.
