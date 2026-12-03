@@ -36,9 +36,11 @@ pub use goal::{
     goal_stop, goal_wake,
 };
 pub use line::line_set;
+pub(crate) use machine::machines_note;
 pub use machine::{
-    Ask, Asked, Facts, FailingTool, Os, Permissions, machine_ask, machine_ask_end,
-    machine_by_token, machine_invite, machine_join, machine_remove, machine_seen, machine_tools,
+    Ask, Asked, Facts, FailingTool, Failure, FailureKind, Os, Permissions, machine_ask,
+    machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
+    machine_tools,
 };
 pub use plan::{NewTask, TaskKind, plan_change};
 pub use push::{

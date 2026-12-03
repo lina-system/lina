@@ -123,9 +123,10 @@ const ITEM: &str = concat!(item_select!("$2"), " WHERE i.item_id = $1");
 
 const AGENT_SERVED: &str = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1)";
 
-/// A machine not removed, with its runs now and the runners its own runner reports, which `tools` names, each in the
-/// contract's `{name, signIn, signingIn}`: whether a sign-in ask for it is open, and the state the newest ended one
-/// ended with. A `tools` that is not an object is no list of runners.
+/// A machine not removed, with its runs now and the runners its own runner reports, passing ones named by `tools` and
+/// failing ones by `failing`, each in the contract's `{name, state, failure, signIn, signingIn}`: why it fails,
+/// whether a sign-in ask for it is open, and the state the newest ended one ended with. A `tools` that is not an object
+/// is no list of runners.
 const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         floor(extract(epoch FROM m.seen_at))::bigint,
         coalesce((m.facts->>'slots')::int, 0),
@@ -133,6 +134,10 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
             SELECT coalesce(json_agg(json_build_object(
                 'name', k,
+                'state', CASE WHEN m.failing ? k THEN 'failing' ELSE 'passing' END,
+                'failure', CASE WHEN m.failing ? k THEN json_build_object(
+                    'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
+                    'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
                 'signIn', (SELECT a.state FROM work.machine_asks a
                            WHERE a.machine_id = m.machine_id AND a.action = 'sign-in' AND a.target = k
                              AND a.ended_at IS NOT NULL
@@ -141,7 +146,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                                      WHERE a.machine_id = m.machine_id AND a.action = 'sign-in' AND a.target = k
                                        AND a.ended_at IS NULL))
                 ORDER BY k), '[]')
-            FROM jsonb_object_keys(m.tools) AS k)
+            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)) AS named(k))
         ELSE '[]' END,
         m.facts->>'os',
         m.facts->>'arch',
@@ -208,7 +213,7 @@ pub struct Machine {
     pub cap: i32,
     /// Its runs in state running.
     pub running: i64,
-    /// Its runners by name, each `{name, signIn, signingIn}`, built by the SELECT.
+    /// Its runners by name, each `{name, state, failure, signIn, signingIn}`, built by the SELECT.
     pub runners: serde_json::Value,
     /// From the last poll. Null when that key is absent, which is before the first poll.
     pub os: Option<String>,
