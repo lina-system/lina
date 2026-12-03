@@ -68,8 +68,22 @@ impl SettingsRevision {
     /// The revision and a hash of its settings, so a read of a revision that changed nothing is 304 and a write
     /// names the revision it was made on.
     pub fn etag(&self) -> String {
+        self.etag_with(None, None, false)
+    }
+
+    pub fn etag_with(
+        &self,
+        front_agent: Option<&str>,
+        name: Option<&str>,
+        picture: bool,
+    ) -> String {
         let mut hasher = DefaultHasher::new();
         self.settings.to_string().hash(&mut hasher);
+        if front_agent.is_some() || name.is_some() || picture {
+            front_agent.hash(&mut hasher);
+            name.hash(&mut hasher);
+            picture.hash(&mut hasher);
+        }
         format!("\"r{}-{:016x}\"", self.rev, hasher.finish())
     }
 }
@@ -88,9 +102,13 @@ pub enum SettingsWrite {
     Written {
         revision: SettingsRevision,
         changes: Vec<Value>,
+        etag: String,
     },
-    /// `expect` is not the newest revision's ETag; this is the newest.
-    Stale(SettingsRevision),
+    /// `expect` is not the newest revision's ETag; this is the newest and its tag.
+    Stale {
+        revision: SettingsRevision,
+        etag: String,
+    },
     /// The settings would not be valid: (dotted path, message) for each fault.
     Invalid(Vec<(String, String)>),
 }
@@ -139,11 +157,21 @@ pub async fn settings_write(
     expect: &str,
     edit: SettingsEdit<'_>,
     by: &Value,
+    picture: bool,
 ) -> Result<SettingsWrite, StoreError> {
     lock(transaction).await?;
     let newest = newest(transaction).await?;
-    if expect != newest.etag() {
-        return Ok(SettingsWrite::Stale(newest));
+    let person = super::read::person(transaction).await?;
+    let etag = newest.etag_with(
+        person.front_agent.as_deref(),
+        person.name.as_deref(),
+        picture,
+    );
+    if expect != etag {
+        return Ok(SettingsWrite::Stale {
+            revision: newest,
+            etag,
+        });
     }
     let mut by = by.clone();
     let (settings, rollback_of, kind) = match edit {
@@ -174,6 +202,7 @@ pub async fn settings_write(
         return Ok(SettingsWrite::Written {
             revision: newest,
             changes,
+            etag,
         });
     }
     let rev = newest.rev + 1;
@@ -193,9 +222,16 @@ pub async fn settings_write(
     transaction
         .execute(EVENT, &[&kind, &format!("r{rev}")])
         .await?;
+    let revision = SettingsRevision::from_row(&row);
+    let etag = revision.etag_with(
+        person.front_agent.as_deref(),
+        person.name.as_deref(),
+        picture,
+    );
     Ok(SettingsWrite::Written {
-        revision: SettingsRevision::from_row(&row),
+        revision,
         changes,
+        etag,
     })
 }
 

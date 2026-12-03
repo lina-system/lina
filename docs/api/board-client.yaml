@@ -2,7 +2,8 @@
 # (lina#738); the agents the core serves (lina#1365); the change stream's messages (lina#150, a WebSocket: see
 # ChangeMessage). Served by hermes_cli/web_routers/lina_board.py behind the dashboard auth
 # gate (session token); `lina-core serve` (crates/lina-core) serves GET /agents, /devices, /status/checks, /quota,
-# /usage, /models/state, the agent avatar and the device restart and sign-in behind the token check of /api/lina.
+# /usage, /models/state, the agent avatar, the person's picture and the device restart and sign-in behind the token
+# check of /api/lina.
 # tests/hermes_cli/test_lina_board_api.py validates served JSON against it, so a shape change here and in the code
 # land together. WorkState is the same enum as work-client.yaml.
 openapi: 3.0.3
@@ -335,6 +336,50 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /person/avatar:
+    get:
+      operationId: getPersonAvatar
+      summary: >
+        The person's picture (lina#1487): `<LINA_HOME>/person/avatar.png` or `.jpg`, a PNG or JPEG of at most 1 MB,
+        served as stored (no resizing). Cached privately for an hour; the ETag, over the stored bytes, answers 304.
+        Ask only when the settings read has `person_picture: true`.
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The picture.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Cache-Control:
+              schema:
+                type: string
+                enum: ["private, max-age=3600"]
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            `unknown_avatar`: no picture: none stored, or one that is empty, over 1 MB, not a PNG or JPEG, or a link
+            out of the person's folder.
           content:
             application/json:
               schema:

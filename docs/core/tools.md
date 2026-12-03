@@ -8,7 +8,8 @@ Migration `0040_core_tool_calls.sql` adds `memory.tool_calls`.
 
 ## The tool round
 
-Each request offers the core's own tools, one file each under [The tools](#the-tools). A reply that ends with tool calls is a round. A
+Each request offers the core's own tools, one file each under [The tools](#the-tools). A turn of a goal's
+conversation is offered only the goal tools ([goal.md](goal.md#the-tools)). A reply that ends with tool calls is a round. A
 reply whose arguments are not all JSON (empty arguments count as `{}`) is neither stored nor run, and the model is asked
 again; the third such reply in a row is stored with `{}` in place of each invalid call's arguments, and each call gets
 an error result without running. Of identical calls, same name and same arguments in any key order, the first is kept.
@@ -52,12 +53,17 @@ restarts. The rows keep their parts.
 
 ## The tools
 
-Each tool has its own file under `tools/`. A new tool adds its file and one line here, in name order.
+Each tool has its own file under `tools/`. A new tool adds its file and one line here, in name order. The goal tools
+are described together in [goal.md](goal.md#the-tools).
 
 - [`checklist`](tools/checklist.md)
 - [`clarify`](tools/clarify.md)
+- [`goal_open`](goal.md#the-tools)
+- [`goal_set`](goal.md#the-tools)
+- [`goal_tell`](goal.md#the-tools)
 - [`open`](tools/open.md)
 - [`patch`](tools/patch.md)
+- [`plan`](goal.md#the-tools)
 - [`read_file`](tools/read_file.md)
 - [`report`](tools/report.md)
 - [`search`](tools/search.md)
@@ -65,4 +71,7 @@ Each tool has its own file under `tools/`. A new tool adds its file and one line
 - [`skill_view`](tools/skill_view.md)
 - [`skills_list`](tools/skills_list.md)
 - [`terminal`](tools/terminal.md)
+- [`todo_close`](goal.md#the-tools)
+- [`todo_open`](goal.md#the-tools)
+- [`verify`](goal.md#the-tools)
 - [`write_file`](tools/write_file.md)

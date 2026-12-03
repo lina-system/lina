@@ -1,4 +1,5 @@
-//! The app's talk route and its stop path: the handlers, and the turns that wait in each conversation.
+//! The app's talk routes, an agent's and an item's, and the stop path: the handlers, the turns that wait in each
+//! conversation, and the loops that admit turns with no client: the schedules' fires and the goals' wakes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -18,15 +19,17 @@ use futures_util::stream;
 use serde::Deserialize;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{App, Refusal};
+use super::{App, Refusal, items};
+use crate::drive;
 use crate::frames::{Delivery, Envelope, Frame};
 use crate::references::{self, Scope, TooLarge};
 use crate::steer::Steer;
 use crate::store::AgentId;
 use crate::tick;
-use crate::turn::{self, Admission, History, Turn};
+use crate::turn::{self, Admission, History, Target, Turn};
 
 const MAX_CHARS: usize = 4000;
 /// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
@@ -36,8 +39,15 @@ const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// The stops a turn may fall behind while it waits; one owner sends them by hand.
 pub(super) const STOPS: usize = 16;
-/// How often the due schedules fire.
+/// How often the due schedules fire, and the longest the goals' rules wait for a pass.
 const TICK: Duration = Duration::from_secs(10);
+/// The goals' rules look at the store at most this often, as the events socket sends its batches.
+const GAP: Duration = Duration::from_millis(300);
+
+/// Where talk about an item goes: the agent and conversation of its goal, else the keeper of a to-do with no goal.
+const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id
+    FROM work.items i LEFT JOIN work.goals g ON g.conversation_id = i.conversation_id
+    WHERE i.item_id = $1";
 
 /// The contract's `TalkRequest`. As the relay does, a body without a string `message` is an empty message.
 #[derive(Default, Deserialize)]
@@ -65,6 +75,13 @@ pub(super) fn routes() -> Router<Arc<App>> {
                 .get(history),
         )
         .route("/agents/{agent}/talk/stop", post(stop))
+        // `{id}` as the work view's other item paths name it, which a route of another name there would conflict with.
+        .route(
+            "/work/items/{id}/talk",
+            post(item_talk)
+                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES + MAX_IMAGE_BYTES))
+                .get(item_history),
+        )
 }
 
 fn empty() -> Refusal {
@@ -105,6 +122,71 @@ async fn talk(
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
+    let target = Target {
+        conversation: None,
+        item: None,
+    };
+    said(&app, AgentId::new(agent), target, body).await
+}
+
+/// A message about an item: it is said in the conversation of the item's goal, as the goal's agent, and points at the
+/// item. An item with no goal, a to-do the person added, is talked about in its keeper's conversation.
+async fn item_talk(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let (item, agent, conversation) = item_place(&app, &id).await?;
+    let target = Target {
+        conversation,
+        item: Some(item),
+    };
+    said(&app, agent, target, body).await
+}
+
+/// The history of the conversation a message about the item is said in.
+async fn item_history(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<History>, Refusal> {
+    let (_, agent, conversation) = item_place(&app, &id).await?;
+    let store = &app.services.store;
+    let history = match conversation {
+        Some(conversation) => Some(turn::history_of(store, &agent, conversation).await),
+        None => turn::history(store, &agent).await.transpose(),
+    };
+    match history {
+        Some(history) => Ok(Json(history.map_err(Refusal::store)?)),
+        None => Err(Refusal::unknown_agent(&agent)),
+    }
+}
+
+/// The item, the agent whose conversation holds talk about it, and that conversation: its goal's, or None for the
+/// agent's app conversation.
+async fn item_place(app: &App, id: &str) -> Result<(Uuid, AgentId, Option<Uuid>), Refusal> {
+    let item = Uuid::parse_str(id).map_err(|_| items::unknown_item())?;
+    let place = app
+        .services
+        .store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_opt(PLACE, &[&item])
+                .await?
+                .map(|row| (AgentId::new(row.get::<_, String>(0)), row.get(1))))
+        })
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(items::unknown_item)?;
+    Ok((item, place.0, place.1))
+}
+
+/// Settles a message to the agent in the target's conversation, and streams its turn's frames.
+async fn said(
+    app: &Arc<App>,
+    agent: AgentId,
+    target: Target,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
     // The limit admits every message the contract allows with the largest images, so only images make a body over it.
     let body = body.map_err(|_| too_large())?;
     let Json(request) = Json::<TalkRequest>::from_bytes(&body).unwrap_or_default();
@@ -119,13 +201,13 @@ async fn talk(
     if request.images.iter().map(String::len).sum::<usize>() > MAX_IMAGE_BYTES {
         return Err(too_large());
     }
-    let agent = AgentId::new(agent);
     // Before expansion, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
-    let words = expand(&app, &agent, words).await?;
+    let words = expand(app, &agent, words).await?;
     let (receiver, envelope) = enqueue(
-        &app,
+        app,
         agent,
+        target,
         &words,
         request.images,
         request.after_this,
@@ -186,16 +268,20 @@ async fn stop(State(app): State<Arc<App>>, Path(agent): Path<String>) -> StatusC
 async fn enqueue(
     app: &Arc<App>,
     agent: AgentId,
+    target: Target,
     words: &str,
     images: Vec<String>,
     after_this: bool,
     stops: broadcast::Receiver<AgentId>,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
     let mut waiting = app.waiting.lock().await;
-    let conversation = turn::conversation(&app.services.store, &agent)
-        .await
-        .map_err(Refusal::store)?
-        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+    let conversation = match target.conversation {
+        Some(conversation) => conversation,
+        None => turn::conversation(&app.services.store, &agent)
+            .await
+            .map_err(Refusal::store)?
+            .ok_or_else(|| Refusal::unknown_agent(&agent))?,
+    };
     let session_id = conversation.to_string();
     let started = |message_id, delivery| Frame::TalkStarted {
         agent: agent.as_str().to_owned(),
@@ -215,6 +301,7 @@ async fn enqueue(
     if !after_this && alive {
         let steer = Steer {
             agent: agent.clone(),
+            target,
             id: Uuid::new_v4(),
             words: words.to_owned(),
             images,
@@ -231,7 +318,7 @@ async fn enqueue(
         return Ok((receiver, envelope));
     }
     let id = Uuid::new_v4();
-    let turn = match turn::admit(&app.services.store, &agent, id, words, &images)
+    let turn = match turn::admit(&app.services.store, &agent, target, id, words, &images)
         .await
         .map_err(Refusal::store)?
     {
@@ -266,6 +353,37 @@ pub(super) async fn schedules(app: Arc<App>) {
         let mut waiting = app.waiting.lock().await;
         for turn in tick::tick(&app.services.store, SystemTime::now().into()).await {
             // A fire has no client to read its frames.
+            let (frames, _) = mpsc::unbounded_channel();
+            push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
+        }
+    }
+}
+
+/// Runs the goals' rules (crate::drive) at once, after every commit that appended an event since the last pass, and at
+/// least every TICK, and queues the turns they admit. Every commit wakes it, its own reads' too, so it passes only when
+/// the last event moved. The lock is held from before the pass to the last push, as in [`schedules`].
+pub(super) async fn goals(app: Arc<App>) {
+    let store = &app.services.store;
+    let mut commits = store.subscribe();
+    let mut interval = tokio::time::interval(TICK);
+    let mut passed = None;
+    let mut looked = Instant::now();
+    loop {
+        let ticked = tokio::select! {
+            _ = interval.tick() => true,
+            _ = commits.changed() => false,
+        };
+        // The commits of one step of a turn come close together, so they are looked at once.
+        tokio::time::sleep_until(looked + GAP).await;
+        looked = Instant::now();
+        let last = store.last_event().await.ok();
+        if !ticked && last.is_some() && last == passed {
+            continue;
+        }
+        passed = last;
+        let mut waiting = app.waiting.lock().await;
+        for turn in drive::pass(store).await {
+            // A wake has no client to read its frames.
             let (frames, _) = mpsc::unbounded_channel();
             push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
         }
@@ -307,6 +425,7 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
     let admitted = turn::admit(
         &app.services.store,
         &steer.agent,
+        steer.target,
         steer.id,
         &steer.words,
         &steer.images,

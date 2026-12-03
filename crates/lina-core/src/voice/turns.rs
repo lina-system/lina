@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 use super::set::Agent;
 use crate::frames::Frame;
+use crate::point::{Pointer, PointerKind};
 use crate::store::AgentId;
-use crate::turn::{self, Admission, Services};
+use crate::turn::{self, Admission, Services, Target};
 
 const AGENT: &str = "INSERT INTO memory.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";
@@ -19,6 +20,8 @@ const WINDOW: &str = "UPDATE memory.agents SET context_window = $2 WHERE agent_i
 
 const CUT: &str =
     "SELECT after_turn FROM memory.conversations WHERE agent_id = $1 AND kind = 'app'";
+
+const OPENED: &str = "the agent opened a to-do or a goal, which a voice check must not make, so the turn was stopped; the row stays";
 
 /// What one turn said: the text of every message it said, joined by a blank line, or, when it asked the person a
 /// question or for an approval, that request as the person sees it.
@@ -57,14 +60,20 @@ pub async fn make(
 
 /// What one turn of `agent` said to `words`. Err says why there is none. A question to the person is answered at once
 /// with `answer`, and without one it stops the turn: it would wait its limit and become a to-do nobody answers. An
-/// approval is denied, and the turn goes on so the model reads the refusal.
+/// approval is denied, and the turn goes on so the model reads the refusal. A to-do or a goal the turn opens stops it
+/// too; it is committed before its card streams and so stays.
 pub async fn ask(
     services: &Services,
     agent: &AgentId,
     words: &str,
     answer: Option<&str>,
 ) -> Result<Said, String> {
-    let admitted = turn::admit(&services.store, agent, Uuid::new_v4(), words, &[])
+    // The agent's app conversation, as the talk route's own turn.
+    let target = Target {
+        conversation: None,
+        item: None,
+    };
+    let admitted = turn::admit(&services.store, agent, target, Uuid::new_v4(), words, &[])
         .await
         .map_err(turn::stored)?;
     let Admission::Admitted(admitted) = admitted else {
@@ -90,6 +99,18 @@ pub async fn ask(
                             approval.content_version(),
                             false,
                         );
+                    }
+                    // Only goal_open and todo_open stream a card that points at an item.
+                    Frame::MessageStarted {
+                        pointer:
+                            Some(Pointer {
+                                kind: PointerKind::Item,
+                                ..
+                            }),
+                        ..
+                    } => {
+                        ended = Err(OPENED.to_owned());
+                        asked.notify_one();
                     }
                     Frame::ClarifyRequest {
                         request_id,

@@ -14,7 +14,9 @@ tools the machine names and the time it was seen.
   its run. When the runner has room and names a tool, it hands out at most one queued run under a new claim. A renewal
   moves no state and appends no event.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
-  does not hold the run is answered `409 stale_claim`, and no row and no event changes.
+  does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
+  says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
+  before that time and with cause `usage limit`, and it is not judged ([goal.md](goal.md#a-usage-limit)).
 
 The core's skills folder is `<LINA home>/skills`, at any depth, one folder per skill, named after it and holding
 `SKILL.md`; the skills it calls are the list `metadata.hermes.related_skills` of that file's frontmatter. The claim's
@@ -39,9 +41,12 @@ the core was down, so a runner gets a whole lease to poll again.
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
 `state.json` in the folder (`core`, `token` and `room`), polls at a third of the lease, and drives each run with a
 coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
-beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. A later run of a task in a folder the
-machine already has first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to
-it.
+beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
+than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
+429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
+when one is given, else the time "reset", "try again" or "retry" in or after a number of seconds, minutes or hours,
+else one hour from now. A later run of a task in a folder the machine already has first fetches the task's branch, and
+starts from a new clone when the folder cannot fast-forward to it.
 
 `lina-runner join <url> <code> [--room <n>] [--folder <path>]` is the one command on a new machine. It trades the code
 for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by default, and goes on as

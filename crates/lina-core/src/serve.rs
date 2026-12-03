@@ -198,6 +198,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(runner::judging(Arc::clone(&app)));
+    tokio::spawn(talk::goals(Arc::clone(&app)));
     if app.forge.is_some() {
         tokio::spawn(artifacts::committing(Arc::clone(&app)));
     }
