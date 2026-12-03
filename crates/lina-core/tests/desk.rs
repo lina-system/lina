@@ -505,3 +505,77 @@ async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrot
         .unwrap();
     assert_eq!(ok_json(get(&core, &lookup).await).await, looked_up("final"));
 }
+
+#[tokio::test]
+async fn the_brain_repository_is_listed_read_and_saved_and_the_index_takes_the_save() {
+    let database = support::database("desk_brain");
+    let root = folder("brain");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["album", "inbox", "brain"]);
+    let page = "peach.md";
+    let planted = "The peach is green.\n";
+    let ripe = "The peach is ripe.\n";
+    seed(
+        &forge,
+        "brain",
+        &[(page, planted.as_bytes())],
+        SOMEONE,
+        "Plant the peach",
+    );
+    seed(
+        &forge,
+        "inbox",
+        &[("hello.md", b"hello")],
+        SOMEONE,
+        "Say hello",
+    );
+    let (store, _) = goal_in(&database, "album").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    assert_eq!(
+        tree["brain"],
+        json!({"repo": "brain", "entries": [{"path": page, "kind": "file"}]})
+    );
+    assert_eq!(tree["inbox"]["repo"], "inbox");
+    assert_eq!(tree["areas"][0]["area"], "album");
+    assert_eq!(
+        ok_bytes(get(&core, &format!("/desk/file?repo=brain&path={page}")).await).await,
+        (planted.into(), "text/markdown; charset=utf-8".to_owned())
+    );
+
+    let save = format!("/desk/file?repo=brain&path={page}");
+    let saved = ok_json(write(&core, Method::PUT, &save, ripe.into()).await).await;
+    let commit = saved["commit"].as_str().unwrap();
+    assert_eq!(
+        show(
+            &forge,
+            "brain",
+            &["--format=%an <%ae>%n%s", "--name-only", commit]
+        ),
+        format!("owner@example.com <owner@example.com>\nSave {page}\n\n{page}\n")
+    );
+    assert_eq!(show(&forge, "brain", &[&format!("{commit}:{page}")]), ripe);
+
+    let mut compiled: Option<String> = None;
+    for _ in 0..30 {
+        compiled = store
+            .shared(async |transaction| {
+                let row = transaction
+                    .query_opt(
+                        "SELECT compiled_truth FROM brain.pages WHERE path = 'peach.md'",
+                        &[],
+                    )
+                    .await?;
+                Ok(row.map(|row| row.get::<_, String>(0)))
+            })
+            .await
+            .unwrap();
+        if compiled.as_deref() == Some(ripe) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(compiled.as_deref(), Some(ripe));
+}
