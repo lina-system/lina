@@ -24,6 +24,11 @@ const ROWS: &[(Option<Task>, &str)] = &[
          against the task. `next` is one line on the next step. A result without one of the three is read as no result.",
     ),
     (
+        None,
+        "Write `stands`, `next` and the free text in the person's own language, the one their words in this brief \
+         are in.",
+    ),
+    (
         Some(Task::Other),
         "Name each file you made for the person in `artifacts`, a comma list of paths in this folder such as \
          `out/report.md`. A file it names that is not there fails the run.",

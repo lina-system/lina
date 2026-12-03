@@ -99,6 +99,30 @@ path. On `202` it sends `PUT <url>` with exactly the answer's headers and the fi
 cannot be reached or answers another server error, the runner waits and starts the file again, as for any upload.
 Any other answer, and a PUT the store does not take, is a failed upload, logged and not sent again.
 
+The runner's folder holds a local copy of the large files a work machine fetched, one for all its tasks. The coding tool
+runs `lina-runner fetch [--disk <GiB>] <pointer path | sha256>` from inside a task's `work/`, and every run's brief
+names that command with the runner's own path and the run's `--disk`. The argument is a pointer file inside `work/`, or
+an object's sha256. The bytes are kept as `files/<sha256>` with mode 0444. When that file is not there, the runner asks
+`GET /large-files/{sha256}`, fetches the signed address and refuses bytes with another sha256. It then links the file
+into `work/large/` under the pointer's path relative to `work/`, or under the sha256. The checkout excludes `/large/`,
+the clone's own top folder, from git, as it does `out/`; each run adds the line to a clone an older runner made.
+
+`--disk <GiB>`, a positive whole number and 50 by default, limits `tasks/` and `files/` of the runner's folder together,
+by the files' apparent lengths. `join` takes no `--disk`. `run` measures before each poll that has room for a run, and
+`fetch` before it writes a file, with that file's size counted in. Each measure first drops every entry of `files/`, a
+partial file included, that was last used more than 30 days ago; each link sets the file's modified time, which is its
+last use. While the total is over the limit, it then drops fetched files and the partial files of a fetch that was cut off,
+least recently used first, and after them task
+folders, the one whose `log.txt` was written longest ago first, a folder with no `log.txt` before all. A later run of a
+dropped task starts from a new clone. Never dropped are the folder of a running task and the files it links under
+`work/large/`. A task is running while a runner holds its `log.txt` locked, from the start of the run until its files
+are uploaded. A measure, and a fetch's check of `files/` and its link, hold a lock on `tasks/`, so no file is dropped
+while a fetch links it. A run's start takes that lock while it locks its `log.txt`. Downloads go one at a time under a
+lock on the runner's folder, and a partial file is dropped only by a measure that holds that lock.
+When there is still no room, `fetch` fails with `lina-runner: the disk limit of <n> GiB is reached, raise
+--disk`, and `run` asks for no new run, still renews its leases and prints that line once each time the disk becomes
+full.
+
 `lina-runner join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link]
 [--folder <path>]` is the one command on a new machine. It trades the code for the token, writes `state.json` with mode
 0600 into the folder, `~/.lina-runner` by default, and goes on as `lina-runner run` on that folder in the foreground.
