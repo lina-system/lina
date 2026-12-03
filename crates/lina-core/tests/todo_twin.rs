@@ -134,7 +134,6 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
                 why: "The release plan waits on it.",
                 recommend: EARLIER,
                 material: "",
-                awaited: None,
                 once_key: None,
                 options: if held == WHAT { &options } else { &[] },
                 due: None,
@@ -215,7 +214,6 @@ async fn decision_row(store: &Store) -> (Uuid, Option<Uuid>, Option<Uuid>, bool)
 
 /// The goal reads waiting on the person for the decision, its task waits on it and has no run.
 async fn held(store: &Store, goal: GoalId, task: TaskId) {
-    let line = format!("person: {WHAT}");
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {
         let stand = store
@@ -223,7 +221,7 @@ async fn held(store: &Store, goal: GoalId, task: TaskId) {
             .await
             .unwrap()
             .unwrap();
-        if stand.reading == Reading::Waiting && stand.detail == [line.clone()] {
+        if stand.reading == Reading::Waiting && stand.detail == [WHAT] {
             break;
         }
         assert!(Instant::now() < deadline, "{stand:?}");
@@ -422,7 +420,6 @@ async fn an_answer_to_one_of_two_same_decisions_ends_both_and_tells_each_opener(
                     why: "The release plan waits on it.",
                     recommend: "12월 11일",
                     material: "",
-                    awaited: None,
                     once_key: None,
                     options: &options,
                     due: None,
@@ -554,7 +551,6 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task() {
                     why: "The announcement waits on it.",
                     recommend: "Yes",
                     material: "",
-                    awaited: None,
                     once_key: None,
                     options: &[],
                     due: None,
