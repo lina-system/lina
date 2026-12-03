@@ -112,12 +112,17 @@ These three are the first cut. Processors and memory are reported and shown, and
 - **The agent that plans the task** says what this one task needs, as `needs` on a task of the `plan` tool. "Build
   it on macOS" is `os: macos`.
 
-The core joins them when the task is planned and writes the result on the task: the tool's row, the frontmatter of
-the task's skills and of the skills those call, and the agent's own. The strictest wins: the largest `gpu_memory`,
-every permission, and one `os`. Two sources that name different `os` values refuse the plan, and so does a need or
-a value the core does not know; the refusal names the source. A task keeps the needs it was planned with. A task the
-core or an agent does itself (`tool: subagent`, or a doer) takes no needs, and `plan` refuses them, as it refuses
-skills on a subagent's task.
+The core joins them when the task is planned and writes the result on the task: the tool's row, the frontmatter of the
+task's skills and of the skills those call, and the agent's own. The strictest wins: the largest `gpu_memory`, every
+permission, and one `os`. Two sources that name different `os` values refuse the plan, and so does a need or a value
+the core does not know; the refusal names the source. A task the core or an agent does itself (`tool: subagent`, or a
+doer) takes no needs, and `plan` refuses them, as it refuses skills on a subagent's task.
+
+A task keeps the needs it was planned with, and a skill may change while the run waits. The claim gathers the skills'
+files as they are then ([runner.md](../core/runner.md)), so it reads their needs again there. When a skill it gives
+now needs more than the task's needs hold, the run ends `unverified` with cause `skills: ...`, which names the skill
+and the need, and waits for the goal's agent, as a run whose skill is missing does today. So a run never starts a
+skill on a machine the skill's needs rule out, or without the GPU it needs.
 
 One column is the reason. The agent cannot be trusted to copy a program's memory need from a skill it may not have
 read, and a skill cannot know that one task must run on macOS. With one column the match and the reading both read
@@ -253,7 +258,7 @@ Each is one pull request and changes `docs/core` and the contract it touches in 
 | 3 | `feat(runner): a machine reports the GPUs it offers` | `gpus` with their memory, read before every poll; `--gpu` and `--gpu-slots` at join | M | 1 |
 | 4 | `feat(board): the devices read shows a machine's facts` | the new fields of `GET /api/lina/devices`, all but `busy` | S | 1 |
 | 5 | `feat(work): a task says what it needs` | `work.tasks.needs`; `needs` on `plan` with its refusals; `os` and `permissions` matched in `run_claim` and in `no_machine` | M | 1 |
-| 6 | `feat(skills): a skill says what it needs` | `needs:` in a skill's frontmatter, joined into the task's needs when it is planned | S | 5 |
+| 6 | `feat(skills): a skill says what it needs` | `needs:` in a skill's frontmatter, joined into the task's needs when it is planned; a run whose skills need more at the claim ends `unverified` | S | 5 |
 | 7 | `feat(work): a batch run waits for a GPU` | `gpu_memory` matched; `free_gpus`, `work.runs.gpu`, `Given.gpu`; the slots a batch run holds; a GPU free only when its processes are gone; `busy` in the devices read | M | 3, 5 |
 | 8 | `feat(runner): a tool row with needs and its own proof` | the tool table read by the core; a row's needs joined into the task's; such a tool taken only by name; its own proof, holding a GPU | M | 7 |
 | 9 | `feat(runner): the first GPU tool` | one outside program gets its row and its proof job | S | 8 |
