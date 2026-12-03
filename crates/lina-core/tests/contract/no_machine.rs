@@ -56,6 +56,7 @@ async fn a_queued_run_reads_no_machine_until_a_machine_that_can_take_it_joins() 
                 arch: "x86_64".to_owned(),
                 cpus: 32,
                 memory: 128_000,
+                permissions: work::Permissions::default(),
                 slots: 1,
                 steady: true,
                 fast_link: true,
