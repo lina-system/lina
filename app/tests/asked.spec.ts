@@ -102,7 +102,7 @@ test("a live question is answered with a tap: it folds to one line, and a reload
 
   await open.getByRole("button", { name: "금요일 오후" }).click();
   const folded = talk.getByTestId("talk-answered");
-  await expect(folded).toHaveText("배포는 언제 할까요 · 금요일 오후");
+  await expect(folded).toHaveText("배포는 언제 할까요? · 금요일 오후");
   await expect(open).toHaveCount(0);
   await expect.poll(() => answers).toEqual([{ answer: "금요일 오후" }]);
 
@@ -124,7 +124,7 @@ test("a live question is answered with a tap: it folds to one line, and a reload
   expect(before[4]).toContain("금요일 오후");
 
   await page.reload();
-  await expect(folded).toHaveText("배포는 언제 할까요 · 금요일 오후");
+  await expect(folded).toHaveText("배포는 언제 할까요? · 금요일 오후");
   await expect(talk.getByTestId("talk-reply")).toHaveCount(3);
   await expect.poll(() => conversation(page)).toEqual(before);
   await folded.scrollIntoViewIfNeeded();
