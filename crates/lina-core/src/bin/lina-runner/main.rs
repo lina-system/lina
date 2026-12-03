@@ -47,7 +47,7 @@ const DEFAULT_EVERY: Every = Every {
 const DEFAULT_ROOM: u32 = 2;
 
 /// The wait before the next round after a call to the core failed.
-const PAUSE: Duration = Duration::from_secs(5);
+pub(crate) const PAUSE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 enum Error {

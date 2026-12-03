@@ -31,14 +31,15 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
-                       [--goal-driver on|off] [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
-                       [--owner-login <login>] [--question-limit <seconds>] [--safe-mode on|off]
-                       [--tailscale <command>] [--ticket-life <seconds>] [--tool-limit <seconds>]
-                       [--web-seed on|off]
+                       [--goal-driver on|off] [--hold <seconds>] [--lease <seconds>] [--owner-agents <a,b>]
+                       [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
+                       [--safe-mode on|off] [--tailscale <command>] [--ticket-life <seconds>]
+                       [--tool-limit <seconds>] [--web-seed on|off]
        lina-core voice check <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
+const DEFAULT_HOLD: Duration = Duration::from_secs(1800);
 const DEFAULT_LEASE: Duration = Duration::from_secs(90);
 const DEFAULT_QUESTION_LIMIT: Duration = Duration::from_secs(600);
 const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
@@ -123,6 +124,8 @@ struct ServeFlags<'a> {
     forge: Option<&'a str>,
     /// Whether the core drives the goals (crate::drive).
     goal_driver: bool,
+    /// How long a silent machine's run waits for it before another machine may take it.
+    hold: Duration,
     lease: Duration,
     listen: &'a str,
     owner: Owner,
@@ -156,6 +159,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut cors = None;
     let mut forge = None;
     let mut goal_driver = true;
+    let mut hold = DEFAULT_HOLD;
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
     let mut owner = Owner {
@@ -177,6 +181,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--forge" => forge = Some(value),
             "--goal-driver" => goal_driver = switch(value)?,
+            "--hold" => {
+                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
+                hold = Duration::from_secs(seconds);
+            }
             "--lease" => {
                 lease = value
                     .parse::<f64>()
@@ -211,6 +219,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         cors,
         forge,
         goal_driver,
+        hold,
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
@@ -255,6 +264,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         cors: flags.cors,
         forge,
         goal_driver: flags.goal_driver,
+        hold: flags.hold,
         home,
         hooks,
         lease: flags.lease,

@@ -967,3 +967,142 @@ async fn the_store_refuses_a_state_outside_the_table() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_silent_machine_s_run_is_held_until_its_hold_is_over() {
+    const HOLD: Duration = Duration::from_secs(1800);
+    let record = Record::new("work_hold", 2).await;
+    let first = record.machine("box").await;
+    let second = record.machine("spare").await;
+    let goal = record.goal("hold").await;
+    let tasks = record
+        .add(goal, &[task("one", &[]), task("two", &[])])
+        .await;
+    let run = record.queue(tasks[0], None).await.unwrap();
+    let claimed = record.claim(first, "codex", LEASE).await;
+    // The run had been running for `ran` when its lease ran out, `silent` ago.
+    let age = async |run: RunId, ran: &str, silent: &str| {
+        let sql = format!(
+            "UPDATE work.runs SET lease_until = now() - interval '{silent}',
+                state_at = now() - interval '{silent}' - interval '{ran}'
+             WHERE run_id = $1"
+        );
+        record
+            .shared(async |transaction| Ok(transaction.execute(&sql, &[&run.0]).await?))
+            .await;
+    };
+    let take = async || {
+        record
+            .shared(async |transaction| {
+                work::run_take(transaction, second, &["codex".to_owned()], HOLD, LEASE).await
+            })
+            .await
+    };
+
+    age(run, "1 minute", "20 minutes").await;
+    assert_eq!(take().await, None, "inside --hold");
+    let passed = record
+        .shared(async |transaction| work::runs_lapsed(transaction).await)
+        .await;
+    assert_eq!(passed, [], "the 10-second pass leaves a machine's run");
+    age(run, "5 hours", "40 minutes").await;
+    assert_eq!(take().await, None, "the hold grew with the time it ran");
+    // Its holder still ends it.
+    let ended = record
+        .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
+        .await;
+    assert!(ended);
+
+    // The hold is never more than 12 hours.
+    let run = record.queue(tasks[1], None).await.unwrap();
+    let claimed = record.claim(first, "codex", LEASE).await;
+    age(run, "30 hours", "13 hours").await;
+    let taken = take().await.expect("the hold is over");
+    assert_ne!(taken.run, run);
+    assert_eq!(
+        record
+            .one(
+                "SELECT state || ' ' || cause FROM work.runs WHERE run_id = $1",
+                run.0
+            )
+            .await,
+        "rejected lost"
+    );
+    assert_eq!(
+        record
+            .one(
+                "SELECT state || ' ' || machine_id FROM work.runs WHERE run_id = $1",
+                taken.run.0
+            )
+            .await,
+        format!("running {}", second.0)
+    );
+    let late = record
+        .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
+        .await;
+    assert!(!late);
+}
+
+#[tokio::test]
+async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
+    const HOLD: Duration = Duration::from_secs(1800);
+    let record = Record::new("work_cancel_silent", 2).await;
+    let machine = record.machine("box").await;
+    let goal = record.goal("cancel").await;
+    let task = record.add(goal, &[task("one", &[])]).await[0];
+    let run = record.queue(task, None).await.unwrap();
+    // A lease of nothing: the machine is silent from the claim on.
+    let claimed = record.claim(machine, "codex", Duration::ZERO).await;
+    record
+        .shared(async |transaction| {
+            work::machine_seen(transaction, machine, &["codex".to_owned()]).await
+        })
+        .await;
+    let silent_since = async |hold: Duration| {
+        let item = record
+            .shared(async |transaction| work::item(transaction, task.0, hold).await)
+            .await;
+        serde_json::to_value(item).unwrap()["task"]["runs"][0]["silent_since"].clone()
+    };
+    let cancel = async |hold: Duration| {
+        record
+            .shared(async |transaction| work::run_cancel_silent(transaction, run, hold).await)
+            .await
+    };
+
+    assert_eq!(silent_since(HOLD).await, Value::Null);
+    assert!(!cancel(HOLD).await);
+    assert_eq!(record.run_state(run).await, "running");
+
+    let seen = record
+        .one(
+            "SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM work.machines
+             WHERE machine_id = $1",
+            machine.0,
+        )
+        .await;
+    assert_eq!(silent_since(Duration::ZERO).await.to_string(), seen);
+    assert!(cancel(Duration::ZERO).await);
+    assert_eq!(
+        record
+            .one(
+                "SELECT state || ' ' || cause FROM work.runs WHERE run_id = $1",
+                run.0
+            )
+            .await,
+        "cancelled lost"
+    );
+    assert_eq!(
+        record
+            .one(
+                "SELECT state || ' ' || started_by FROM work.runs WHERE task_id = $1 AND attempt = 2",
+                task.0
+            )
+            .await,
+        "queued rule"
+    );
+    let late = record
+        .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
+        .await;
+    assert!(!late);
+}
