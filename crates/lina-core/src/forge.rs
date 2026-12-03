@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 use crate::artifacts;
+use crate::large_files::{Pointer, Sha256};
 use crate::store::{Store, StoreError};
 use crate::turn;
 use crate::work::RunId;
@@ -696,9 +697,10 @@ impl Forge for Git {
 }
 
 /// The runs of a task of another kind than code that ended `proven` or `accepted` and have a file with no commit: the
-/// run, its goal, the goal's area and the task's title, and the names and hashes of those files.
+/// run, its goal, the goal's area and the task's title, and the names, hashes and, for a large file, sizes of those files.
 const UNCOMMITTED: &str = "SELECT r.run_id, g.goal_id, g.area, t.title,
-        array_agg(a.name ORDER BY a.name), array_agg(a.sha256 ORDER BY a.name)
+        array_agg(a.name ORDER BY a.name), array_agg(a.sha256 ORDER BY a.name),
+        array_agg(CASE WHEN a.large THEN a.bytes END ORDER BY a.name)
     FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
     JOIN work.goals g USING (goal_id)
     WHERE a.commit IS NULL AND r.state IN ('proven', 'accepted') AND t.kind <> 'code'
@@ -717,13 +719,20 @@ const MOVED: &str = "UPDATE work.artifacts a SET repo = $3, commit = $4
     WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.repo = $2
       AND (a.name, a.sha256) IN (SELECT * FROM unnest($5::text[], $6::bytea[]))";
 
-/// One run whose files wait for their commit, with the name and sha256 of each.
+/// One run whose files wait for their commit.
 struct Uncommitted {
     run: RunId,
     goal: Uuid,
     area: Option<String>,
     title: String,
-    files: Vec<(String, Vec<u8>)>,
+    files: Vec<RunFile>,
+}
+
+struct RunFile {
+    name: String,
+    sha256: Vec<u8>,
+    /// The size of a large file, whose bytes are an object of the large-file store; None for a staged file.
+    large: Option<i64>,
 }
 
 /// The repository of a goal's files: its area's, or the inbox's for a goal with no area.
@@ -749,12 +758,22 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
                 .map(|row| {
                     let names: Vec<String> = row.get(4);
                     let hashes: Vec<Vec<u8>> = row.get(5);
+                    let large: Vec<Option<i64>> = row.get(6);
                     Uncommitted {
                         run: RunId(row.get(0)),
                         goal: row.get(1),
                         area: row.get(2),
                         title: row.get(3),
-                        files: names.into_iter().zip(hashes).collect(),
+                        files: names
+                            .into_iter()
+                            .zip(hashes)
+                            .zip(large)
+                            .map(|((name, sha256), large)| RunFile {
+                                name,
+                                sha256,
+                                large,
+                            })
+                            .collect(),
                     }
                 })
                 .collect::<Vec<_>>())
@@ -860,9 +879,14 @@ async fn move_files(
             Err(error) => return Err(error.into()),
         }
     }
+    // A large file's row has the hash of the object its pointer names.
     let (names, hashes): (Vec<&str>, Vec<Vec<u8>>) = same
         .iter()
-        .map(|(path, bytes)| (&path[prefix.len()..], artifacts::sha256(bytes).to_vec()))
+        .map(|(path, bytes)| {
+            let sha256 = Pointer::parse(bytes)
+                .map_or_else(|| artifacts::sha256(bytes), |pointer| pointer.sha256.0);
+            (&path[prefix.len()..], sha256.to_vec())
+        })
         .unzip();
     store
         .shared(async |transaction| {
@@ -896,9 +920,21 @@ async fn commit(
     run: &Uncommitted,
 ) -> Result<(), CommitError> {
     let mut files = Vec::new();
-    for (name, sha256) in &run.files {
-        let bytes = tokio::fs::read(artifacts::blob(home, run.run, sha256)).await?;
-        files.push((path(run.goal, name), bytes));
+    for file in &run.files {
+        // A large file is never staged: its pointer goes in place of the bytes.
+        let bytes = match file.large {
+            Some(size) => Pointer {
+                sha256: Sha256(
+                    file.sha256[..]
+                        .try_into()
+                        .expect("a stored sha256 is 32 bytes"),
+                ),
+                size: size.cast_unsigned(),
+            }
+            .bytes(),
+            None => tokio::fs::read(artifacts::blob(home, run.run, &file.sha256)).await?,
+        };
+        files.push((path(run.goal, &file.name), bytes));
     }
     let message = format!("{} (run {})", run.title, run.run.0);
     let repo = repo(run.area.as_deref());
@@ -914,7 +950,10 @@ async fn commit(
         })
         .await?;
     let staged = home.join("artifacts").join(run.run.0.to_string());
-    if let Err(error) = tokio::fs::remove_dir_all(&staged).await {
+    // A run with only large files has no staged folder.
+    if let Err(error) = tokio::fs::remove_dir_all(&staged).await
+        && error.kind() != io::ErrorKind::NotFound
+    {
         eprintln!(
             "lina-core: run {}: removing the staged files: {error}",
             run.run.0

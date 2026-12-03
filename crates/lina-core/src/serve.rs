@@ -10,6 +10,7 @@ mod devices;
 mod events;
 mod gate;
 mod items;
+mod large_files;
 mod local;
 mod magpie;
 mod push;
@@ -90,10 +91,6 @@ pub struct Core {
 
 struct App {
     forge: Option<Git>,
-    #[expect(
-        dead_code,
-        reason = "the runner's large-file paths read it, and they are not built yet"
-    )]
     large_files: Option<LargeFiles>,
     lease: Duration,
     owner: Owner,
@@ -215,7 +212,10 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let router = Router::new()
         .nest("/api/lina", api)
         // Beside the layer above: a work machine holds its machine token, not the app's.
-        .nest("/api/lina/runner", runner::routes())
+        .nest(
+            "/api/lina/runner",
+            runner::routes(large_files::artifact_limit(&app)).merge(large_files::routes()),
+        )
         .with_state(Arc::clone(&app));
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
