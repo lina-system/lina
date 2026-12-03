@@ -44,6 +44,37 @@ const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
     WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
     ORDER BY created_at, todo_id";
 
+/// Two open to-dos are the same decision when one agent keeps both, outside any `once_key`, and they ask the same `what`
+/// with the same options. An open reuses one only when neither names another goal or another task than it: a task holds
+/// only on a to-do that names it.
+const TWIN: &str = "SELECT todo_id FROM work.todos
+    WHERE keeper = $1 AND what = $2 AND options = $3 AND cardinality(options) > 0 AND once_key IS NULL
+        AND state = 'open' AND (goal_id IS NULL OR $4::uuid IS NULL OR goal_id = $4)
+        AND (task_id IS NULL OR $5::uuid IS NULL OR task_id = $5)
+    ORDER BY goal_id IS NOT DISTINCT FROM $4 DESC, task_id IS NOT DISTINCT FROM $5 DESC, created_at, todo_id
+    LIMIT 1";
+
+/// The twin a goal's open finds outside any goal becomes that goal's, on its task, and a judgement opened again stays
+/// one, so `rest` never ends it. No row when nothing changes.
+const ADOPT: &str = "UPDATE work.todos
+    SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4
+    WHERE todo_id = $1
+        AND (goal_id IS NULL AND $2::uuid IS NOT NULL OR task_id IS NULL AND $3::uuid IS NOT NULL
+             OR NOT judgement AND $4)
+    RETURNING goal_id";
+
+/// The other open to-dos that are the same decision as this one, judgements left out when $2 is true. A to-do on
+/// another task is no twin: each task waits for its own answer.
+const TWINS: &str =
+    "SELECT twin.todo_id FROM work.todos twin JOIN work.todos todo ON todo.todo_id = $1
+    WHERE twin.todo_id <> todo.todo_id AND twin.keeper = todo.keeper AND twin.what = todo.what
+        AND twin.options = todo.options AND cardinality(todo.options) > 0
+        AND twin.once_key IS NULL AND todo.once_key IS NULL AND twin.state = 'open'
+        AND (twin.goal_id IS NULL OR todo.goal_id IS NULL OR twin.goal_id = todo.goal_id)
+        AND (twin.task_id IS NULL OR todo.task_id IS NULL OR twin.task_id = todo.task_id)
+        AND NOT (twin.judgement AND $2)
+    ORDER BY twin.created_at, twin.todo_id";
+
 #[derive(Clone, Copy, Debug)]
 pub struct NewTodo<'a> {
     pub goal: Option<GoalId>,
@@ -169,6 +200,38 @@ pub async fn todo_open(
     Ok(Some(todo))
 }
 
+/// The open to-do of `keeper` that is the same decision as `new`, if one is: of `new`'s goal, else of no goal, and of
+/// any goal when `new` has none; on `new`'s task, else on no task, and on any task when `new` has none. A goal's open makes a twin of no goal the goal's, on its task; a judgement's open makes
+/// it a judgement.
+pub async fn todo_twin(
+    transaction: &Transaction<'_>,
+    keeper: &AgentId,
+    new: NewTodo<'_>,
+) -> Result<Option<TodoId>, StoreError> {
+    lock(transaction).await?;
+    let (goal, task) = (new.goal.map(|goal| goal.0), new.task.map(|task| task.0));
+    let Some(row) = transaction
+        .query_opt(
+            TWIN,
+            &[&keeper.as_str(), &new.what, &new.options, &goal, &task],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let twin = TodoId(row.get(0));
+    if let Some(row) = transaction
+        .query_opt(ADOPT, &[&twin.0, &goal, &task, &new.judgement])
+        .await?
+    {
+        event(transaction, Kind::Todo, twin.0).await?;
+        if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+            touch(transaction, GoalId(goal)).await?;
+        }
+    }
+    Ok(Some(twin))
+}
+
 /// Writes the sentence of a to-do the core raised, without marking the goal changed. False when no to-do has the id.
 pub async fn todo_line(
     transaction: &Transaction<'_>,
@@ -252,8 +315,9 @@ pub async fn todo_revise(
     Ok(true)
 }
 
-/// Ends the open to-do with the person's answer, each to-do it ends as the person's. `Rest` also ends every other open
-/// to-do of the goal that has a recommendation, each with its own, so the answer to one to-do can release others.
+/// Ends the open to-do with the person's answer, each to-do it ends as the person's, with every open to-do that is the
+/// same decision. `Rest` also ends every other open to-do of the goal that has a recommendation, each with its own and
+/// with its twins, so the answer to one to-do can release others.
 /// A judgement is neither answered by `Rest` nor ended with the rest.
 pub async fn todo_answer(
     transaction: &Transaction<'_>,
@@ -282,14 +346,38 @@ pub async fn todo_answer(
         Answer::Option(words) | Answer::Text(words) => words,
         Answer::Rest => recommend,
     };
-    todo_close(transaction, todo, closing, EndedBy::Person).await?;
-    let mut ended = vec![todo];
-    if let (Answer::Rest, Some(goal)) = (answer, row.get::<_, Option<Uuid>>(3)) {
+    let rest = matches!(answer, Answer::Rest);
+    let mut ended = Vec::new();
+    person_close(transaction, todo, closing, rest, &mut ended).await?;
+    if let (true, Some(goal)) = (rest, row.get::<_, Option<Uuid>>(3)) {
         for other in transaction.query(RECOMMENDED, &[&goal, &todo.0]).await? {
-            let other_todo = TodoId(other.get(0));
-            todo_close(transaction, other_todo, other.get(1), EndedBy::Person).await?;
-            ended.push(other_todo);
+            person_close(
+                transaction,
+                TodoId(other.get(0)),
+                other.get(1),
+                rest,
+                &mut ended,
+            )
+            .await?;
         }
     }
     Ok(Answered::Ended(ended))
+}
+
+/// Ends the to-do as the person's and every open to-do that is the same decision with the same answer, adding each one
+/// it ends to `ended`. A `Rest` answer ends no judgement twin.
+async fn person_close(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+    answer: &str,
+    rest: bool,
+    ended: &mut Vec<TodoId>,
+) -> Result<(), StoreError> {
+    let twins = transaction.query(TWINS, &[&todo.0, &rest]).await?;
+    for closing in std::iter::once(todo).chain(twins.iter().map(|twin| TodoId(twin.get(0)))) {
+        if todo_close(transaction, closing, answer, EndedBy::Person).await? {
+            ended.push(closing);
+        }
+    }
+    Ok(())
 }
