@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewRun, NewTask, StartedBy, TaskKind};
+use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind};
 use magpie::Magpie;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -163,6 +163,67 @@ async fn goal_in(database: &Database, area: &str) -> (Store, GoalId) {
         .await
         .unwrap();
     (store, goal)
+}
+
+/// A task of the goal and its run, which left `notes.md` in the area's repository `repo` at `commit`.
+async fn ran(store: &Store, goal: GoalId, repo: &str, commit: &str) -> (TaskId, RunId) {
+    store
+        .shared(async |transaction| {
+            let new = NewTask {
+                title: "Write the notes".to_owned(),
+                done_when: "written".to_owned(),
+                kind: TaskKind::Other { doer: None },
+                brief: "write".to_owned(),
+                skills: Vec::new(),
+                tool: None,
+                after: Vec::new(),
+            };
+            let task = work::plan_change(transaction, goal, &[new], &[]).await?[0];
+            let new = NewRun {
+                brief: "write",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            let run = work::run_queue(transaction, task, new).await?.unwrap();
+            transaction
+                .execute(
+                    "INSERT INTO work.artifacts (run_id, name, sha256, bytes, repo, commit)
+                     VALUES ($1, 'notes.md', '\\x00', 1, $2, $3)",
+                    &[&run.0, &repo, &commit],
+                )
+                .await?;
+            Ok((task, run))
+        })
+        .await
+        .unwrap()
+}
+
+/// The core accepts the run, as its verdict does, and marks its task done.
+async fn verified(store: &Store, task: TaskId, run: RunId) {
+    store
+        .shared(async |transaction| {
+            transaction
+                .execute(
+                    "UPDATE work.runs SET state = 'accepted', judged_by = 'alpha' WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "UPDATE work.tasks SET state = 'done' WHERE task_id = $1",
+                    &[&task.0],
+                )
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// The kind the lookup gives the goal's `notes.md` in `repo`.
+async fn kind(core: &Core, repo: &str, goal: GoalId) -> Value {
+    let lookup = format!("/desk/lookup?repo={repo}&path={}/notes.md", goal.0);
+    ok_json(get(core, &lookup).await).await["artifacts"][0]["kind"].clone()
 }
 
 /// The core over the forge at `url`, its writes behind the owner's gate with the fake tailscale in `root`.
@@ -434,35 +495,7 @@ async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrot
         "Write the lyrics",
     );
     let (store, goal) = goal_in(&database, "album").await;
-    let (task, run) = store
-        .shared(async |transaction| {
-            let new = NewTask {
-                title: "Write the notes".to_owned(),
-                done_when: "written".to_owned(),
-                kind: TaskKind::Other { doer: None },
-                brief: "write".to_owned(),
-                skills: Vec::new(),
-                tool: None,
-                after: Vec::new(),
-            };
-            let task = work::plan_change(transaction, goal, &[new], &[]).await?[0];
-            let new = NewRun {
-                brief: "write",
-                started_by: StartedBy::Plan,
-                tool: None,
-            };
-            let run = work::run_queue(transaction, task, new).await?.unwrap();
-            transaction
-                .execute(
-                    "INSERT INTO work.artifacts (run_id, name, sha256, bytes, repo, commit)
-                     VALUES ($1, 'notes.md', '\\x00', 1, 'album', $2)",
-                    &[&run.0, &written],
-                )
-                .await?;
-            Ok((task, run))
-        })
-        .await
-        .unwrap();
+    let (task, run) = ran(&store, goal, "album", &written).await;
     let magpie = Magpie::start(Vec::new());
     let core = launch(&database, &magpie, &root, &url);
 
@@ -476,7 +509,8 @@ async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrot
         ]})
     );
 
-    // A lookup of a run's file names the run, task and goal that wrote it: a draft, then final once accepted.
+    // A lookup of a run's file names the run, task and goal that wrote it: a draft, still a draft once the core accepted
+    // the run, and final once the person accepted the file.
     let path = format!("{}/notes.md", goal.0);
     let lookup = format!("/desk/lookup?repo=album&path={path}");
     let looked_up = |kind: &str| {
@@ -491,19 +525,52 @@ async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrot
         })
     };
     assert_eq!(ok_json(get(&core, &lookup).await).await, looked_up("draft"));
+    verified(&store, task, run).await;
+    assert_eq!(ok_json(get(&core, &lookup).await).await, looked_up("draft"));
+    let accept = json!({"repo": "album", "path": path})
+        .to_string()
+        .into_bytes();
+    assert_eq!(
+        ok_json(write(&core, Method::POST, "/desk/accept", accept).await).await,
+        looked_up("final")
+    );
+    assert_eq!(ok_json(get(&core, &lookup).await).await, looked_up("final"));
+}
+
+#[tokio::test]
+async fn the_person_marking_a_goal_done_accepts_its_files_and_a_goal_its_agent_ends_accepts_none() {
+    let database = support::database("desk_goal_done");
+    let root = folder("goal_done");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["album", "inbox"]);
+    let written = seed(
+        &forge,
+        "album",
+        &[("notes.md", b"the notes")],
+        SOMEONE,
+        "Write",
+    );
+    let (store, by_agent) = goal_in(&database, "album").await;
+    let (_, by_person) = goal_in(&database, "album").await;
+    let (task, run) = ran(&store, by_agent, "album", &written).await;
+    verified(&store, task, run).await;
     store
-        .shared(async |transaction| {
-            transaction
-                .execute(
-                    "UPDATE work.runs SET state = 'accepted', judged_by = 'alpha' WHERE run_id = $1",
-                    &[&run.0],
-                )
-                .await?;
-            Ok(())
-        })
+        .shared(async |transaction| work::goal_done(transaction, by_agent, None, &[], &[]).await)
         .await
         .unwrap();
-    assert_eq!(ok_json(get(&core, &lookup).await).await, looked_up("final"));
+    let (task, run) = ran(&store, by_person, "album", &written).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    verified(&store, task, run).await;
+    let done = format!("/work/items/{}/done", by_person.0);
+    let item = ok_json(write(&core, Method::POST, &done, Vec::new()).await).await;
+    assert_eq!(item["state"], "done");
+    assert_eq!(kind(&core, "album", by_person).await, "final");
+    assert_eq!(kind(&core, "album", by_agent).await, "draft");
+    // A draft waits on nobody: no to-do is opened for it.
+    let on_person = ok_json(get(&core, "/work/items?on_person=true").await).await;
+    assert_eq!(on_person["items"], json!([]));
 }
 
 #[tokio::test]

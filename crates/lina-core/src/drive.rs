@@ -33,7 +33,8 @@ const LIVE: &str = "SELECT count(*) FROM work.runs r JOIN work.tasks t USING (ta
 /// Each planned task whose last run the core rejected for another cause than a lost machine, while the core's
 /// rejections since the last run the plan or the goal's agent started are within `$2` and the task's attempts below
 /// `$3`. As in [`READY`], no open to-do names it: the follow-up waits for the person's answer, which its brief carries.
-const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.memo
+/// The last run's brief is read with the task's: a revision the session sent lives only on that run.
+const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.memo, r.brief
     FROM work.tasks t
     JOIN LATERAL (SELECT * FROM work.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned'
@@ -46,10 +47,10 @@ const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.memo
       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
     ORDER BY t.n";
 
-/// The tasks ready to start, in plan order. Mirrors `ready` of the view work.goal_stand: planned, never had a run,
-/// every task in its `after` list done, and no open to-do names it.
+/// The tasks ready to start, in plan order. Mirrors `ready` of the view work.goal_stand: planned, no doer, never had
+/// a run, every task in its `after` list done, and no open to-do names it.
 const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM work.tasks t
-    WHERE t.goal_id = $1 AND t.state = 'planned'
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL
       AND NOT EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM work.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
@@ -74,6 +75,9 @@ const FAILED: &str =
 const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM work.todos
     WHERE task_id = $1 AND state = 'done'
     ORDER BY created_at, todo_id";
+
+/// The skills the task names, written into the run's brief.
+const SKILLS: &str = "SELECT skills FROM work.tasks WHERE task_id = $1";
 
 const SAID: &str = "the person said something about this goal";
 
@@ -151,8 +155,13 @@ pub(crate) struct Rejected<'a> {
     pub result: Option<&'a str>,
 }
 
-/// A run's brief: `base` (the task's own or a retry's), then the person's answers on the task, then for a run that
-/// follows a rejected one its cause and result.
+/// What [`brief`] appends, in that order. A follow-up recovers a revised base as the run's brief before the first.
+const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
+const BRIEF_SKILLS: &str = "\n\nSkills: ";
+const BRIEF_REJECTED: &str = "\n\nThe last run was rejected: ";
+
+/// A run's brief: `base` (the task's own or a retry's), then the person's answers on the task, then the skills the
+/// task names, then for a run that follows a rejected one its cause and result.
 pub(crate) async fn brief(
     transaction: &Transaction<'_>,
     task: TaskId,
@@ -167,15 +176,38 @@ pub(crate) async fn brief(
         .map(|row| row.get(0))
         .collect();
     if !answers.is_empty() {
-        brief += &format!("\n\nThe person's answers:\n{}", answers.join("\n"));
+        brief += &format!("{BRIEF_ANSWERS}{}", answers.join("\n"));
+    }
+    let skills: Vec<String> = transaction.query_one(SKILLS, &[&task.0]).await?.get(0);
+    if !skills.is_empty() {
+        brief += &format!("{BRIEF_SKILLS}{}", skills.join(", "));
     }
     if let Some(rejected) = rejected {
-        brief += &format!("\n\nThe last run was rejected: {}", rejected.cause);
+        brief += &format!("{BRIEF_REJECTED}{}", rejected.cause);
         if let Some(result) = rejected.result {
             brief += &format!("\n\nIts result:\n{result}");
         }
     }
     Ok(brief)
+}
+
+/// The base a follow-up keeps. A rejected run that still starts with the task's brief, with only what [`brief`] added
+/// after it, keeps that brief. A run the session revised keeps the text of its brief before those additions.
+fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
+    if let Some(rest) = run_brief.strip_prefix(task_brief)
+        && (rest.is_empty()
+            || rest.starts_with(BRIEF_ANSWERS)
+            || rest.starts_with(BRIEF_SKILLS)
+            || rest.starts_with(BRIEF_REJECTED))
+    {
+        return task_brief;
+    }
+    [BRIEF_ANSWERS, BRIEF_SKILLS, BRIEF_REJECTED]
+        .into_iter()
+        .filter_map(|marker| run_brief.find(marker))
+        .min()
+        .map(|at| &run_brief[..at])
+        .unwrap_or(run_brief)
 }
 
 /// The goal's runs on their way, queued or running, which [`LIMITS`] `live` caps.
@@ -288,7 +320,16 @@ async fn drive(
             cause: follow_up.get(3),
             result: follow_up.get(4),
         };
-        if queue(transaction, &follow_up, StartedBy::Rule, Some(rejected)).await? {
+        let base = follow_base(follow_up.get(1), follow_up.get(5));
+        if queue(
+            transaction,
+            &follow_up,
+            base,
+            StartedBy::Rule,
+            Some(rejected),
+        )
+        .await?
+        {
             live += 1;
         }
     }
@@ -296,7 +337,7 @@ async fn drive(
         if live >= LIMITS.live {
             break;
         }
-        if queue(transaction, &ready, StartedBy::Plan, None).await? {
+        if queue(transaction, &ready, ready.get(1), StartedBy::Plan, None).await? {
             live += 1;
         }
     }
@@ -378,15 +419,16 @@ async fn stuck(
     ask(transaction, goal, row, &asked).await
 }
 
-/// Queues the next run of the task in `task` (its id, brief and tool); false when the record refused it.
+/// Queues the next run of the task in `task` (its id and tool) from `base`; false when the record refused it.
 async fn queue(
     transaction: &Transaction<'_>,
     task: &Row,
+    base: &str,
     started_by: StartedBy,
     rejected: Option<Rejected<'_>>,
 ) -> Result<bool, StoreError> {
     let id = TaskId(task.get(0));
-    let brief = brief(transaction, id, task.get(1), rejected).await?;
+    let brief = brief(transaction, id, base, rejected).await?;
     let new = NewRun {
         brief: &brief,
         started_by,

@@ -1,7 +1,7 @@
 # The Desk over the client API (lina#1422, lina#1505): the workbench the person and the agents share, held as the
 # forge's repositories, one for each area, the repository `inbox`, and the repository `brain` when the forge has it.
-# `lina-core serve` (crates/lina-core) serves every path here behind the token check of /api/lina; PUT /desk/file and
-# POST /desk/restore also pass its owner-device gate.
+# `lina-core serve` (crates/lina-core) serves every path here behind the token check of /api/lina; PUT /desk/file,
+# POST /desk/restore and POST /desk/accept also pass its owner-device gate.
 # crates/lina-core/tests/contract.rs and crates/lina-core/tests/desk.rs validate what it serves against this file.
 # Artifact and ArtifactLookup here are the core's shapes; those of work-client.yaml stay the relay's.
 openapi: 3.0.3
@@ -172,6 +172,41 @@ paths:
           $ref: "#/components/responses/StoreError"
         "502":
           $ref: "#/components/responses/ForgeError"
+  /desk/accept:
+    post:
+      operationId: acceptDeskFile
+      summary: The person accepts a run's file, which makes it final.
+      description: >
+        Every run's file the lookup of `(repo, path)` names becomes `final`, and the core records when; a file accepted
+        before keeps its time. It writes only the store, so it answers with no forge, and it answers the lookup. A
+        path no run wrote changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeskAccept"
+      responses:
+        "200":
+          description: The lookup after the acceptance.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtifactLookup"
+        "400":
+          description: "`invalid_body`: the body is not a DeskAccept. `invalid_path`: not a file's path."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotOwnerDevice"
+        "404":
+          $ref: "#/components/responses/UnknownRepo"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /desk/lookup:
     get:
       operationId: getDeskLookup
@@ -351,7 +386,9 @@ components:
         kind:
           type: string
           enum: [draft, final]
-          description: "`final` when the run is accepted, else `draft`."
+          description: >
+            `draft` until the person accepts the file, whatever the run's state: on the Desk (POST /desk/accept) or by
+            marking its goal done (POST /work/items/{id}/done of work-client.yaml). Then `final`.
     ArtifactLookup:
       type: object
       additionalProperties: false
@@ -381,6 +418,15 @@ components:
           items:
             type: string
             format: uuid
+    DeskAccept:
+      type: object
+      additionalProperties: false
+      required: [repo, path]
+      properties:
+        repo:
+          type: string
+        path:
+          type: string
     DeskArea:
       type: object
       additionalProperties: false

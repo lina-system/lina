@@ -539,6 +539,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let database = support::database("contract");
     agents(&database);
     let store = store(&database).await;
+    // A goal the person can mark done: no task. Its open to-do keeps it waiting, so the driver wakes no turn of it.
+    let (packed, _) = goal(&store, "alpha", "Pack the bags").await;
+    todo(&store, "alpha", Some(packed), "Which bag?").await;
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
@@ -800,6 +803,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         },
         Row {
             file: "work",
+            operation: "POST /work/items/{id}/done",
+            succeeds: Call::to(format!("/work/items/{}/done", packed.0)),
+            // Its task's run has no verdict.
+            fails: Some(Call::to(format!("/work/items/{}/done", goal.0))),
+        },
+        Row {
+            file: "work",
             operation: "GET /reports",
             succeeds: Call::to(format!("/reports?item={}", goal.0)),
             // It takes no input it refuses, so with the token it cannot fail.
@@ -989,6 +999,15 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             // The run's goal names no area, so its file is in the inbox.
             succeeds: Call::to(format!("/desk/lookup?repo=inbox&path={}/notes.md", goal.0)),
             fails: Some(Call::to("/desk/lookup?repo=nowhere&path=notes.md")),
+        },
+        Row {
+            file: "desk",
+            operation: "POST /desk/accept",
+            succeeds: Call::with(
+                "/desk/accept",
+                json!({"repo": "inbox", "path": format!("{}/notes.md", goal.0)}),
+            ),
+            fails: Some(Call::with("/desk/accept", json!({}))),
         },
         Row {
             file: "desk",

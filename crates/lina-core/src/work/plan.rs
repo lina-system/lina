@@ -2,7 +2,7 @@
 
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, TaskId, event, lock, run, touch};
+use super::{GoalId, Kind, RunId, TaskId, event, goal_stop, lock, run, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// Numbers the task after the goal's last one; a goal that is not open gets no task.
@@ -14,6 +14,8 @@ const ADD: &str = "INSERT INTO work.tasks (task_id, goal_id, n, title, done_when
 
 const DROP: &str = "UPDATE work.tasks SET state = 'dropped', state_why = $3, state_at = now()
     WHERE task_id = $1 AND goal_id = $2 AND state = 'planned'";
+
+const LINKED: &str = "SELECT goal_id FROM work.goals WHERE task_id = $1";
 
 const LIVE_RUN: &str =
     "SELECT run_id FROM work.runs WHERE task_id = $1 AND state IN ('queued','running')";
@@ -35,12 +37,12 @@ pub struct NewTask {
 pub enum TaskKind {
     /// Commits on a branch of `repo`, from `base` or the default branch.
     Code { repo: String, base: Option<String> },
-    /// Anything else, done by a coding tool or, when `doer` names one, by another character.
+    /// Anything else, done by a coding tool or, when `doer` names one, by another character in a linked goal.
     Other { doer: Option<AgentId> },
 }
 
 /// Adds tasks to an open goal and drops planned ones with their reasons, cancelling a dropped task's queued or running
-/// run. Returns the ids of the added tasks, in order.
+/// run and stopping its linked goal with the reason. Returns the ids of the added tasks, in order.
 pub async fn plan_change(
     transaction: &Transaction<'_>,
     goal: GoalId,
@@ -89,6 +91,9 @@ pub async fn plan_change(
         touch(transaction, goal).await?;
         for row in transaction.query(LIVE_RUN, &[&task.0]).await? {
             run::cancel(transaction, RunId(row.get(0))).await?;
+        }
+        for row in transaction.query(LINKED, &[&task.0]).await? {
+            goal_stop(transaction, GoalId(row.get(0)), why).await?;
         }
     }
     Ok(added)
