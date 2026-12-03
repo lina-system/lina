@@ -210,14 +210,9 @@ describe("machines, quota and checks", () => {
 });
 
 describe("every count equals the length of the list it labels", () => {
-  test("agent rows count their running cards, hidden at 0", async () => {
+  test("an agent's section heads count their rows", async () => {
     for (const index of [0, 1, 2]) {
       const view = await open(`#/agents/ag-${index + 1}`, { wide: true });
-      const nav = view.getByTestId(`nav-talk-${index}`);
-      const running = view.queryByTestId("section-running");
-      const said = (id: string) => Number(nav.querySelector(`[data-testid=${id}]`)?.textContent?.match(/\d+/)?.[0] ?? 0);
-      expect(rowsIn(running) - stoppedRows(running)).toBe(said("talk-running"));
-      expect(stoppedRows(running)).toBe(said("talk-stopped"));
       for (const id of ["running", "review", "goals"]) {
         const head = view.getByTestId(`agent-count-${id}`);
         const section = view.queryByTestId(`section-${id}`);
@@ -472,7 +467,7 @@ describe("agent talk", () => {
     return { box, field: box.getByRole("textbox", { name: "메시지" }) as HTMLInputElement, send: box.getByRole("button", { name: "보내기" }) as HTMLButtonElement };
   }
 
-  test("choosing an agent shows its earlier turns in the middle and its goals on the right; a sent message streams the reply and is kept", async () => {
+  test("choosing an agent shows its earlier turns and leaves the right column closed; a sent message streams the reply and is kept", async () => {
     vi.useFakeTimers(TIMERS);
     try {
       const source = new SyntheticSource();
@@ -484,10 +479,8 @@ describe("agent talk", () => {
       expect(view.getByTestId("agent-talk-name").textContent).toBe(source.scene.agents.agents[0].name);
       expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?"]);
       expect(box.getAllByTestId("talk-reply")).toHaveLength(1);
-      const card = view.getByTestId("card-pane");
-      const goals = [...card.querySelectorAll("[data-testid=section-goals] [data-testid=row] .title")].map((title) => title.textContent);
-      expect(goals).toContain("릴리스 노트 정리");
-      expect(goals).not.toContain("결제 화면 개편");
+      expect(view.queryByTestId("card-pane")).toBeNull();
+      expect(view.queryByTestId("agent-card")).toBeNull();
       field.value = "오늘 어디까지 했어요?";
       fireEvent.input(field);
       fireEvent.keyDown(field, { key: "Enter" });
@@ -509,26 +502,25 @@ describe("agent talk", () => {
     }
   });
 
-  test("on a phone the card sits folded above a window with no turns yet, and opens to the goals", async () => {
+  test("on a phone a window with no turns yet shows the conversation and no card", async () => {
     const view = await open("#/talk/ag-2", { wide: false });
-    await waitFor(() => expect(view.getByTestId("no-turns").textContent).toBe("아직 나눈 대화 없음"));
+    await waitFor(() => expect(view.queryByTestId("talk-loading")).toBeNull());
+    expect(view.queryByTestId("no-turns")).toBeNull();
+    expect(view.container.textContent).not.toContain("아직 나눈 대화 없음");
     expect(view.queryByTestId("back")).toBeNull();
     expect(view.getByRole("button", { name: "메뉴" })).toBeTruthy();
     // The phone's window has a screen title like every other screen: the agent's name, in the bar (lina-app#191).
     expect(view.getAllByTestId("screen-title").map((title) => title.textContent)).toEqual([view.getByTestId("agent-talk-name").textContent]);
-    const card = view.getByTestId("agent-card");
-    expect(card.querySelector("[data-testid=section-goals]")).toBeNull();
-    fireEvent.click(within(card).getByRole("button"));
-    await waitFor(() => expect(card.querySelector("[data-testid=section-goals]")).not.toBeNull());
-    expect([...card.querySelectorAll("[data-testid=section-goals] [data-testid=row] .title")].map((title) => title.textContent)).toContain("결제 화면 개편");
+    expect(view.queryByTestId("agent-card")).toBeNull();
+    expect(view.container.textContent).not.toContain("에이전트 · 목표");
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
   });
 
-  test("a goal chosen on the card opens in the one detail frame in the right column under 대화, beside the window, and back returns to the card (lina-app#142, #143)", async () => {
-    const view = await open("#/talk", { wide: true });
-    fireEvent.click(view.getByTestId("nav-talk-0").querySelector("a") as HTMLElement);
-    await waitFor(() => expect(view.getByTestId("card-pane")).toBeTruthy());
+  test("a goal opened in 대화 opens in the one detail frame beside the window, and back closes it (lina-app#142, #143)", async () => {
+    const view = await open("#/talk/ag-1", { wide: true });
+    expect(view.queryByTestId("card-pane")).toBeNull();
     const title = view.getByTestId("screen-title").textContent;
-    fireEvent.click(view.getByTestId("card-pane").querySelector("[data-testid=section-goals] [data-testid=row] a") as HTMLElement);
+    window.location.hash = "#/talk/ag-1?goal=G1";
     await waitFor(() => expect(view.getByTestId("card-pane").querySelector("article.detail")).not.toBeNull());
     expect(window.location.hash).toBe("#/talk/ag-1?goal=G1");
     // The same frame every detail opens in (lina-app#142); the header and the window stay.
@@ -541,29 +533,29 @@ describe("agent talk", () => {
     expect(back.textContent).toBe("에이전트");
     fireEvent.click(back);
     await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
-    await waitFor(() => expect(view.getByTestId("agent-card")).toBeTruthy());
+    await waitFor(() => expect(view.queryByTestId("card-pane")).toBeNull());
+    expect(view.queryByTestId("agent-card")).toBeNull();
   });
 
-  test("on a phone a goal chosen on the folded card opens one step deeper under 대화, and back reads the agent (lina-app#143)", async () => {
+  test("on a phone a goal in 대화 opens one step deeper, and back reads the agent (lina-app#143)", async () => {
     const source = new SyntheticSource();
     const view = await open("#/talk/ag-1", { wide: false, source });
-    const card = view.getByTestId("agent-card");
-    fireEvent.click(within(card).getByRole("button"));
-    await waitFor(() => expect(card.querySelector("[data-testid=section-goals]")).not.toBeNull());
-    fireEvent.click(card.querySelector("[data-testid=section-goals] [data-testid=row] a") as HTMLElement);
+    expect(view.queryByTestId("agent-card")).toBeNull();
+    window.location.hash = "#/talk/ag-1?goal=G1";
     await waitFor(() => expect(view.container.querySelector("article.detail")).not.toBeNull());
     expect(window.location.hash).toBe("#/talk/ag-1?goal=G1");
     expect(view.getByTestId("back").textContent).toBe(source.scene.agents.agents[0].name);
-    expect(view.queryByTestId("agent-talk")).toBeNull();
-    // It rises as the phone's one detail frame, over the card it was chosen on (lina-app#142).
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("에이전트 · 목표");
     expect(view.getByTestId("detail-frame").getAttribute("data-frame")).toBe("sheet");
     expect(within(view.getByTestId("detail-frame")).getByTestId("screen-goal")).toBeTruthy();
     fireEvent.click(view.getByTestId("back"));
     await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
-    await waitFor(() => expect(view.getByTestId("agent-talk")).toBeTruthy());
+    await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
   });
 
-  test("each agent row shows the first line of the agent's last message, or one plain line when there is none (lina-app#143, #190)", async () => {
+  test("each agent row shows the first line of the agent's last message, and nothing when there is none (lina-app#143, #190)", async () => {
     // ag-3 holds the owner's message alone: the agent has said nothing yet (lina-app#190).
     class Multiline extends SyntheticSource {
       override async agentTalkHistory(agent: string) {
@@ -577,8 +569,8 @@ describe("agent talk", () => {
       if (!wide) fireEvent.click(view.getByRole("button", { name: "메뉴" }));
       const row = (index: number) => view.getByTestId(`nav-talk-${index}`);
       await waitFor(() => expect(row(0).querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
-      await waitFor(() => expect(row(1).querySelector("[data-testid=talk-preview]")?.textContent).toBe("아직 나눈 대화 없음"));
-      await waitFor(() => expect(row(2).querySelector("[data-testid=talk-preview]")?.textContent).toBe("아직 나눈 대화 없음"));
+      expect(row(1).querySelector("[data-testid=talk-preview]")).toBeNull();
+      expect(row(2).querySelector("[data-testid=talk-preview]")).toBeNull();
       view.unmount();
     }
   });
@@ -600,22 +592,23 @@ describe("agent talk", () => {
     }
   });
 
-  test("each agent row says its stopped count in words, the same on a phone as in the wide sidebar, and its name says what is seen (lina-app#143, #207)", async () => {
-    // A lone red number beside `아직 나눈 대화 없음` read as unread messages (lina-app#207): the row writes `중단됨 n`.
-    const marker = (root: Element) => [...root.querySelectorAll("[data-testid=talk-stopped]")].map((mark) => mark.textContent);
-    const named = (root: Element) => {
-      expect(root.querySelectorAll(".count.is-stopped-count")).toHaveLength(0);
-      for (const mark of marker(root)) expect(root.querySelector("a")?.getAttribute("aria-label")).toContain(mark);
+  test("each agent row is the name, a dot when that agent waits, and one line, the same on a phone (lina-app#143)", async () => {
+    const shape = (root: Element) => {
+      expect(root.querySelectorAll("[data-testid=talk-running], [data-testid=talk-stopped], .count.is-stopped-count")).toHaveLength(0);
+      expect(root.textContent).not.toMatch(/진행 중 \d|중단됨 \d/);
+      const name = root.querySelector("[data-testid=talk-name-line] .one-line")?.textContent;
+      expect(root.querySelector("a")?.getAttribute("aria-label")).toBe(name);
+      const dot = root.querySelector("[data-testid=talk-wait]");
+      expect(dot?.getAttribute("aria-hidden")).toBe("true");
+      return name;
     };
     const wide = await open("#/talk", { wide: true });
-    const sidebar = [0, 1, 2].map((index) => marker(wide.getByTestId(`nav-talk-${index}`)));
-    expect(sidebar.flat()).toContain("중단됨 2");
-    for (const index of [0, 1, 2]) named(wide.getByTestId(`nav-talk-${index}`));
+    const sidebar = [0, 1, 2].map((index) => shape(wide.getByTestId(`nav-talk-${index}`)));
+    expect(sidebar.filter(Boolean)).toHaveLength(3);
     wide.unmount();
     const phone = await open("#/talk/ag-1", { wide: false });
     fireEvent.click(phone.getByRole("button", { name: "메뉴" }));
-    expect([0, 1, 2].map((index) => marker(phone.getByTestId(`nav-talk-${index}`)))).toEqual(sidebar);
-    for (const index of [0, 1, 2]) named(phone.getByTestId(`nav-talk-${index}`));
+    expect([0, 1, 2].map((index) => shape(phone.getByTestId(`nav-talk-${index}`)))).toEqual(sidebar);
   });
 
   test("no sidebar shows the build string, on any screen (lina-app#207)", async () => {
@@ -627,13 +620,12 @@ describe("agent talk", () => {
     }
   });
 
-  test("every number on the agent's card has its word, and red marks only 중단됨 (lina-app#143)", async () => {
+  test("the agent's window has no card beside it (lina-app#143)", async () => {
     const view = await open("#/talk/ag-2", { wide: true });
-    const counts = view.getByTestId("agent-card-counts");
-    expect(counts.textContent).toBe("진행 중 1 · 중단됨 2 · 검증 중 1 · 목표 2");
-    // No number stands alone: each one follows its word inside the same part.
-    for (const part of counts.querySelectorAll("[data-testid=agent-count]")) expect(part.textContent).toMatch(/^[가-힣 ]+ \d+$/);
-    expect([...counts.querySelectorAll(".is-red")].map((red) => red.textContent)).toEqual(["중단됨 2"]);
+    expect(view.queryByTestId("agent-card")).toBeNull();
+    expect(view.queryByTestId("agent-card-counts")).toBeNull();
+    expect(view.queryByTestId("card-pane")).toBeNull();
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
   });
 
   test("a message sent before the earlier turns arrive shows once, even when they already hold it", async () => {

@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { stripTop } from "./strip";
 
-// lina-app#143: a goal chosen in 대화 stays in 대화, and the phone's last goal row clears the field and the strip.
+// lina-app#143: a goal opened in 대화 stays in 대화. The card is not beside the conversation.
 const APP = "/app/?source=synthetic";
 
 /** `#/talk` opens the first agent's chat (lina-app#294). */
@@ -10,85 +9,60 @@ async function openFirstAgent(page: Page): Promise<void> {
   await expect(page.getByTestId("agent-talk")).toBeVisible();
 }
 
-test("a goal chosen on the agent's card opens under 대화, and back returns to the talk", async ({ page }, info) => {
-  const phone = info.project.name === "phone";
-  await openFirstAgent(page);
-  const card = page.getByTestId("agent-card");
-  if (phone) await card.getByRole("button").first().click();
-  await card.getByRole("link", { name: /릴리스 노트 정리/ }).click();
+test("a goal opened in 대화 stays under 대화, and back returns to the talk", async ({ page }) => {
+  await page.goto(`${APP}#/talk/ag-1?goal=G1`);
   await expect(page.locator("article.detail .detail-title")).toHaveText("릴리스 노트 정리");
   expect(new URL(page.url()).hash).toBe("#/talk/ag-1?goal=G1");
-  if (phone) await expect(page.getByTestId("agent-talk")).toHaveCount(0);
-  else await expect(page.getByTestId("agent-talk")).toBeVisible();
+  await expect(page.getByTestId("agent-card")).toHaveCount(0);
+  await expect(page.getByText("에이전트 · 목표")).toHaveCount(0);
+  await expect(page.getByTestId("agent-talk")).toBeVisible();
   await page.getByTestId("back").click();
   await expect(page.getByTestId("agent-talk")).toBeVisible();
   expect(new URL(page.url()).hash).toBe("#/talk/ag-1");
+  await expect(page.getByTestId("agent-card")).toHaveCount(0);
 });
 
-test("on a wide window each agent row keeps its counts inside the sidebar under its last message", async ({ page }, info) => {
+test("on a wide window an agent row stays inside the sidebar", async ({ page }, info) => {
   test.skip(info.project.name === "phone", "wide sidebar only");
   await page.goto(`${APP}#/talk`);
   const row = page.getByTestId("nav-talk-1");
-  await expect(row.getByTestId("talk-preview")).toHaveText("아직 나눈 대화 없음");
+  await expect(row.getByTestId("talk-preview")).toHaveCount(0);
+  await expect(row.getByTestId("talk-running")).toHaveCount(0);
+  await expect(row.getByTestId("talk-stopped")).toHaveCount(0);
   const sidebar = (await page.locator(".sidebar").boundingBox())!;
-  for (const count of await row.locator(".talk-running, .talk-stopped").all()) {
-    const box = (await count.boundingBox())!;
-    expect(box.x + box.width).toBeLessThanOrEqual(sidebar.x + sidebar.width);
-  }
-  // Both counts read in words, never a bare number (lina-app#207, #219).
-  await expect(row.getByTestId("talk-running")).toHaveText("진행 중 1");
-  await expect(row.getByTestId("talk-stopped")).toHaveText("중단됨 2");
+  const dot = (await row.getByTestId("talk-wait").boundingBox())!;
+  expect(dot.x).toBeGreaterThanOrEqual(sidebar.x);
+  expect(dot.x + dot.width).toBeLessThanOrEqual(sidebar.x + sidebar.width);
+  expect(await row.locator("a").getAttribute("aria-label")).not.toMatch(/진행 중|중단됨/);
 });
 
-test("an agent row's counts sit on its name line and its preview has the row's whole width (lina-app#219)", async ({ page }, info) => {
+test("an agent row with no last line draws no preview (lina-app#219)", async ({ page }, info) => {
   await page.goto(`${APP}#/talk`);
   // On a phone the rows are in the sidebar the menu opens.
   if (info.project.name === "phone") {
     await page.getByRole("button", { name: "메뉴" }).click();
-    // The sheet rises into place; it is measured once it stands.
     await page.getByRole("dialog", { name: "메뉴" }).evaluate((sheet) => Promise.all(sheet.getAnimations().map((animation) => animation.finished)));
   }
   const row = (index: number) => page.getByTestId(`nav-talk-${index}`);
-  await expect(row(1).getByTestId("talk-preview")).toHaveText("아직 나눈 대화 없음");
-  const width = async (index: number) => (await row(index).getByTestId("talk-preview").boundingBox())!.width;
-  // Row 1 has counts, row 2 none: the same preview width on both.
-  expect(Math.abs((await width(1)) - (await width(2)))).toBeLessThanOrEqual(1);
-  const counts = (await row(1).getByTestId("talk-stopped").boundingBox())!;
-  const preview = (await row(1).getByTestId("talk-preview").boundingBox())!;
-  expect(counts.y + counts.height).toBeLessThanOrEqual(preview.y + 1);
-  // A preview that fits is whole; only one longer than the row ends in an ellipsis.
-  const fits = await row(1).getByTestId("talk-preview").evaluate((element) => element.scrollWidth <= element.clientWidth);
-  expect(fits).toBe(true);
-  await expect(row(0).getByTestId("talk-preview")).toHaveCSS("text-overflow", "ellipsis");
+  await expect(row(0).getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
+  await expect(row(1).getByTestId("talk-preview")).toHaveCount(0);
+  await expect(row(2).getByTestId("talk-preview")).toHaveCount(0);
+  await expect(row(1).getByTestId("talk-running")).toHaveCount(0);
+  await expect(row(1).getByTestId("talk-stopped")).toHaveCount(0);
+  await expect(row(1).getByTestId("talk-wait")).toHaveCount(1);
+  await expect(page.getByTestId("agent-card")).toHaveCount(0);
 });
 
-test("on a phone the last goal row is fully visible above the field and the strip", async ({ page }, info) => {
+test("on a phone the conversation is on screen and the card is absent", async ({ page }, info) => {
   test.skip(info.project.name !== "phone", "phone layout only");
-  // The synthetic agent has two goals; a short window makes the open card longer than the screen, as 19 goals do.
-  await page.setViewportSize({ width: 390, height: 420 });
   await openFirstAgent(page);
-  const card = page.getByTestId("agent-card");
-  await card.getByRole("button").first().click();
-  const last = card.locator(".goal-row").last();
-  const clear = async () => {
-    const row = await last.boundingBox();
-    const form = await page.locator(".agent-talk-form").boundingBox();
-    const strip = await stripTop(page);
-    expect(row && form).toBeTruthy();
-    expect(row!.y).toBeGreaterThanOrEqual(0);
-    expect(row!.y + row!.height).toBeLessThanOrEqual(form!.y);
-    expect(row!.y + row!.height).toBeLessThanOrEqual(strip);
-  };
-  // Scrolled down just far enough to bring the row in (as a focus move or a find does), then to the end.
-  await last.evaluate((row) => row.scrollIntoView({ block: "end" }));
-  await clear();
-  await page.locator(".phone-main").evaluate((main) => (main.scrollTop = main.scrollHeight));
-  await clear();
+  await expect(page.getByTestId("agent-card")).toHaveCount(0);
+  await expect(page.getByTestId("agent-talk")).toBeVisible();
+  await expect(page.getByText("에이전트 · 목표")).toHaveCount(0);
 });
 
-// lina-app#232: in dark at 1280 the current sidebar row's white words on its fill measured 3.65:1 and an agent row's red
-// count 4.09:1. Both need 4.5:1 as the page draws them: the computed colour over every background under it.
-test("the current sidebar row's words and the agent rows' red counts reach 4.5:1 as drawn in dark at 1280 (lina-app#232)", async ({ page }, info) => {
+// lina-app#232: in dark at 1280 the current sidebar row's words need 4.5:1 as the page draws them.
+test("the current sidebar row's words reach 4.5:1 as drawn in dark at 1280 (lina-app#232)", async ({ page }, info) => {
   test.skip(info.project.name !== "wide-dark", "dark wide sidebar only");
   // Each element that draws words of its own under the selector, with its contrast on what it is drawn over.
   const drawn = (selector: string) =>
@@ -117,17 +91,13 @@ test("the current sidebar row's words and the agent rows' red counts reach 4.5:1
         return { text: element.textContent, colour: getComputedStyle(element).color, surface: surface.slice(0, 3).map(Math.round).join(","), ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
       });
     });
-  // The red count stands plain on the sidebar in a row that is not open, and white on red in the open one.
-  const stopped = await page.goto(`${APP}#/talk`).then(() => page.getByTestId("nav-talk-1").getByRole("link").getAttribute("href"));
-  for (const hash of ["#/talk/ag-1", stopped!]) {
+  for (const hash of ["#/talk/ag-1", "#/talk/ag-2"]) {
     await page.goto(`${APP}${hash}`);
     await expect(page.getByTestId("agent-talk")).toBeVisible();
     await expect(page.locator(".sidebar .nav-row.is-current a")).toHaveCount(1);
     const words = await drawn(".sidebar .nav-row.is-current a, .sidebar .nav-row.is-current a *");
-    const counts = await drawn(".sidebar [data-testid=talk-stopped]");
     expect(words.length, hash).toBeGreaterThan(0);
-    expect(counts.length, hash).toBeGreaterThan(0);
-    for (const each of [...words, ...counts]) {
+    for (const each of words) {
       console.log(`contrast ${hash} ${JSON.stringify(each)}`);
       expect(each.ratio, `${hash} ${JSON.stringify(each)}`).toBeGreaterThanOrEqual(4.5);
     }

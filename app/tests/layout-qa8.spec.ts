@@ -4,7 +4,7 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 
 // lina-app#167: UI QA round 8. The hub's titles, done conditions and decision questions run long (a done condition up
 // to 90 characters), so the synthetic scene is served through the core's client API with every title, question and done
-// condition made as long, in made-up words. At 1280 the 대화 goal pane is about 320 px and a list beside an open detail
+// condition made as long, in made-up words. At 1280 nothing in 대화 is cut, and a list beside an open detail
 // about 380 px: nothing there is cut. At 390 the 대화 field bar is opaque and the 대화 list has the 메뉴 the other tabs have.
 test.use({ serviceWorkers: "block" });
 const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
@@ -102,10 +102,11 @@ async function settled(page: Page): Promise<void> {
 test.describe("at 1280", () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, "wide layout only");
 
-  test("nothing is cut in the 대화 goal pane", async ({ page }, info) => {
+  test("nothing is cut in 대화, and the card is absent", async ({ page }, info) => {
     await serveCore(page);
     await page.goto("/app/#/talk/ag-1");
-    await expect(page.getByTestId("agent-card").locator(".goal-row").first()).toBeVisible();
+    await expect(page.getByTestId("agent-talk")).toBeVisible();
+    await expect(page.getByTestId("agent-card")).toHaveCount(0);
     await settled(page);
     await page.screenshot({ path: info.outputPath("talk-1280.png") });
     expect(await cutText(page)).toEqual([]);
@@ -154,7 +155,7 @@ test.describe("at 390", () => {
     await serveCore(page);
     await page.goto("/app/#/talk/ag-1");
     await expect(page.getByTestId("talk-mine").first()).toBeVisible();
-    await page.getByTestId("agent-card").getByRole("button").first().click();
+    await expect(page.getByTestId("agent-card")).toHaveCount(0);
     // No line under the field any more (lina-app#187): the field itself is what a turn scrolled under must not cover.
     const why = page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" });
     await expect(why).toBeVisible();

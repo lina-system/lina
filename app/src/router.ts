@@ -23,7 +23,7 @@ export type Route =
   | { readonly name: "group"; readonly id: string; readonly agent?: string; readonly goal?: string }
   /**
    * `talk` is the owner's own window on one agent (`#/talk/<agent>`); `talks` (`#/talk`) lists the agents. A goal
-   * chosen on the agent's card opens under 대화 too (`#/talk/<agent>?goal=<id>`, lina-app#143).
+   * chosen in 대화 opens under it too (`#/talk/<agent>?goal=<id>`, lina-app#143).
    */
   | { readonly name: "talk"; readonly id: string; readonly goal?: string }
   /** A list the settings push (`#/settings/runner/codex/model`): `page` is the path after `settings/`. */
@@ -125,7 +125,7 @@ export function isList(route: Route): boolean {
 
 /**
  * A goal, a to-do or a work card: each opens in the one detail frame, never as a screen of its own (lina-app#142).
- * So does a goal chosen on an agent's card in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143).
+ * So does a goal chosen in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143).
  */
 export function isFrame(route: Route): boolean {
   return route.name === "goal" || route.name === "item" || route.name === "card" || route.name === "group" || route.name === "report" || (route.name === "talk" && Boolean(route.goal));
@@ -139,7 +139,7 @@ export function isFrame(route: Route): boolean {
  */
 export function baseOf(route: Route, stack: readonly string[]): Route {
   if (!isFrame(route)) return route;
-  // A goal chosen on an agent's card stands beside that agent's window, wherever the address came from.
+  // A goal chosen in 대화 stands beside that agent's window, wherever the address came from.
   if (route.name === "talk") return { name: "talk", id: route.id };
   for (let index = stack.length - 2; index >= 0; index -= 1) {
     const below = parse(stack[index]);

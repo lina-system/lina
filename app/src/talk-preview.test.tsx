@@ -49,10 +49,13 @@ test("the agent rows read their histories at most 2 at a time and every row stil
   expect(source.started).toHaveLength(2);
   for (let answered = 0; answered < 9; answered += 1) {
     source.release();
-    await waitFor(() => expect(view.getAllByTestId("talk-preview")).toHaveLength(answered + 1));
+    const seen = Math.min(9, answered + 3);
+    await waitFor(() => expect(source.started).toHaveLength(seen));
   }
   expect(source.most).toBe(2);
   expect(new Set(source.started).size).toBe(9);
+  expect(view.getAllByTestId("talk-preview")).toHaveLength(1);
+  expect(view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
 });
 
 // lina-app#190: while a reply streamed, the agent's row read the owner's own message (at 1280) or, re-read on the
@@ -184,7 +187,7 @@ test.each([
 
 // lina-app#190: a row that reads the history while a turn sent from another device goes found the owner's message
 // last, the core holding it before the reply: the row read the owner's own words until the reply ended. It reads the
-// agent's last message, or `아직 나눈 대화 없음` when the agent has said nothing yet.
+// agent's last message. A row whose agent has said nothing draws no preview.
 test.each([
   ["1280", true],
   ["390", false],
@@ -200,7 +203,7 @@ test.each([
   if (!wide) view.getByRole("button", { name: "메뉴" }).click();
   const preview = (index: number) => view.getByTestId(`nav-talk-${index}`).querySelector("[data-testid=talk-preview]")?.textContent;
   await waitFor(() => expect(preview(0)).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
-  await waitFor(() => expect(preview(1)).toBe("아직 나눈 대화 없음"));
+  expect(preview(1)).toBeUndefined();
 });
 
 test("the open window reads its history at once, not behind the rows' reads (lina-app#162)", async () => {

@@ -11,7 +11,7 @@ import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, StatusScreen, TodayScreen } from "./screens/lists";
 import { PinnedBar } from "./screens/pinned-bar";
-import { AgentCard, AgentTalk, TalkHead, TalkNameLine, TalkPreview, talkRowName } from "./screens/talk";
+import { AgentTalk, TalkHead, TalkNameLine, TalkPreview } from "./screens/talk";
 import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
@@ -125,7 +125,7 @@ function wantsFor(route: Route, store: Store): Want {
   }
 }
 
-function Screen({ route }: { route: Route }) {
+function Screen({ route, field = true }: { route: Route; field?: boolean }) {
   if (WORK_ONLY) {
     switch (route.name) {
       case "talks":
@@ -159,10 +159,9 @@ function Screen({ route }: { route: Route }) {
     case "talk":
       if (route.goal) return <GoalScreen id={route.goal} />;
       return (
-        <AgentTalk key={route.id} agent={route.id}>
+        <AgentTalk key={route.id} agent={route.id} field={field}>
           {/* Pinned under the bar while the conversation scrolls, so the strip is never out of reach (lina-app#206). */}
           <div class="talk-strip">
-            <AgentCard agent={route.id} folded />
             <PinnedBar agent={route.id} />
           </div>
         </AgentTalk>
@@ -225,10 +224,7 @@ function PanelReport({ id, version }: { id: string; version?: number }) {
   return <ReportView id={id} version={version} onClose={wide ? close : undefined} onEscape={close} />;
 }
 
-/**
- * One sidebar row. A row whose own lines carry its counts (an agent's, TalkNameLine, lina-app#219) passes none and gives
- * its `name`.
- */
+/** One sidebar row. An agent row passes its own lines and its `name`. */
 function NavRow({ to, icon, label, name, count, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; current: boolean; testid: string; children?: ComponentChildren }) {
   const { wide } = useApp();
   const target = href(to);
@@ -249,7 +245,7 @@ function NavRow({ to, icon, label, name, count, current, testid, children }: { t
  * have faces, and an agent's row opens its chat.
  */
 function AppSidebar({ current }: { current?: Route }) {
-  const { model } = useApp();
+  const { model, store } = useApp();
   const is = (name: Route["name"]) => current?.name === name;
   return (
     <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
@@ -259,17 +255,14 @@ function AppSidebar({ current }: { current?: Route }) {
         </ul>
         <h2 class="nav-head">{W.agents}</h2>
         <ul class="nav-group" aria-label={W.agents}>
-          {sidebarAgents(model).map((agent) => {
-            const { running = 0, stopped = 0 } = model.counts.agents[agent.id] ?? {};
-            return (
-              <NavRow key={agent.id} to={{ name: "talk", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} name={talkRowName(agent.name, running, stopped)} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
-                <span class="lines nav-lines">
-                  <TalkNameLine name={agent.name} nameClass="nav-label" running={running} stopped={stopped} />
-                  <TalkPreview agent={agent.id} />
-                </span>
-              </NavRow>
-            );
-          })}
+          {sidebarAgents(model).map((agent) => (
+            <NavRow key={agent.id} to={{ name: "talk", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
+              <span class="lines nav-lines">
+                <TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id) || store.approvals(agent.id).length > 0} />
+                <TalkPreview agent={agent.id} />
+              </span>
+            </NavRow>
+          ))}
         </ul>
       </div>
       <footer class="sidebar-foot" data-testid="sidebar-foot">
@@ -352,7 +345,7 @@ export function Freshness() {
       </span>
       {failed ? (
         <span class="is-orange" data-testid="read-failed" style={again ? { overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 } : undefined}>
-          {`${line.text ? SEP : ""}${W.readFailed(model.errors.join(", "))}`}
+          {`${line.text ? SEP : ""}${W.readFailed()}`}
         </span>
       ) : null}
       {again ? (
@@ -581,9 +574,8 @@ function PanelFrame({ route }: { route: Route }) {
 }
 
 /**
- * 대화 on a wide window: the agents, the chosen agent's window in the middle and its card on the right. A goal chosen
- * on the card (`#/talk/<agent>?goal=<id>`, lina-app#143), or any detail opened from the card, opens in the one detail
- * frame in that right column, under a back control to the card; the window stays open.
+ * 대화 on a wide window: the agents and the chosen agent's window. A goal (`#/talk/<agent>?goal=<id>`, lina-app#143)
+ * or a report opens in the right column; the window stays open.
  */
 function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null; stack: readonly string[] }) {
   const { model, store } = useApp();
@@ -592,7 +584,7 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
   const panes = useRef<HTMLDivElement>(null);
   const inspector = useInspectorWidth(panes);
   const report = frame?.name === "report" ? frame : null;
-  // Back from the frame stands on the agent's card, or where a chat is chosen when there is none.
+  // Back from the frame returns to the agent's window, or to the talk list when none is chosen.
   const toCard = () => {
     const card = href(agent ? { name: "talk", id: agent } : { name: "talks" });
     if (stack.length > 1 && stack[stack.length - 2] === card) back();
@@ -641,10 +633,6 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
                 <span class="one-line">{agent ? W.agentCard : W.talk}</span>
               </button>
               <PanelFrame route={frame} />
-            </aside>
-          ) : agent ? (
-            <aside class="pane card-pane" aria-label={W.agentCard} data-testid="card-pane">
-              <AgentCard agent={agent} />
             </aside>
           ) : null}
         </div>
@@ -789,8 +777,8 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
             {titleOf(screen, model, store)}
           </h1>
         ) : null}
-        {/* Under a goal chosen in 대화 stands the card it was chosen on, not the window and its field (lina-app#143). */}
-        {panel ? <TodoPanelBody panel={panel} /> : sheet?.name === "talk" && screen.name === "talk" ? <AgentCard agent={screen.id} /> : <Screen route={screen} />}
+        {/* A goal opened in 대화 keeps this window under the sheet, and the sheet's 메시지 is the only one (lina-app#153). */}
+        {panel ? <TodoPanelBody panel={panel} /> : <Screen route={screen} field={!(sheet?.name === "talk" && screen.name === "talk")} />}
       </main>
       <footer class="bottombar">
         <span />

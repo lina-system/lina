@@ -22,7 +22,6 @@ export function usePushFor(source: Source, host: PushHost, ready: Promise<void>,
 
 const LINE: Partial<Record<PushState, string>> = {
   unknown: W.pushUnknown,
-  off: W.pushNotSetUp,
   home: W.pushAddToHome,
   unsupported: W.pushUnsupported,
   blocked: W.pushBlocked,

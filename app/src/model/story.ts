@@ -4,7 +4,7 @@ import { RUN_STATE_WORD, SEP, STATE_WORD, W } from "../words";
 /** One line of an item's history. `at` is null when the contract holds no time for it. */
 export interface StoryLine {
   readonly at: number | null;
-  readonly kind: "raised" | "run" | "asked" | "answered" | "closed";
+  readonly kind: "run" | "asked" | "answered" | "closed";
   readonly text: string;
   readonly worker?: string | null;
   readonly machine?: string | null;
@@ -38,7 +38,7 @@ export function story(item: Item, items: readonly Item[]): Story {
   const todos = items.filter((each): each is TodoItem => each.kind === "todo" && (item.kind === "goal" ? each.goal_id === item.id : each.task_id === item.id));
   const check = item.state === "done" ? (todos.find((todo) => todo.on_person && !closed(todo) && (item.kind !== "goal" || todo.task_id === null)) ?? null) : null;
 
-  const history: StoryLine[] = [{ at: null, kind: "raised", text: W.raised }];
+  const history: StoryLine[] = [];
   for (const run of item.kind === "task" ? item.task.runs : []) {
     const text = [RUN_STATE_WORD[run.state], run.cause, ...run.artifacts, run.pull_request].filter(Boolean).join(SEP);
     history.push({ at: run.at, kind: "run", text, worker: run.tool, machine: run.machine });

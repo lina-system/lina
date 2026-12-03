@@ -64,17 +64,17 @@ describe.each([
   });
 });
 
-test("a goal chosen on an agent's card in 대화 opens in the frame and keeps 대화", async () => {
+test("a goal opened in 대화 opens in the frame and keeps 대화", async () => {
   const view = await open("#/talk/ag-1", { wide: true });
-  // The card's goal rows open under 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143).
-  const goalLink = "[data-testid=section-goals] a[href^='#/talk/ag-1?goal=']";
-  await waitFor(() => expect(view.getByTestId("card-pane").querySelector(goalLink)).not.toBeNull());
-  fireEvent.click(view.getByTestId("card-pane").querySelector(goalLink) as HTMLElement);
+  expect(view.queryByTestId("card-pane")).toBeNull();
+  expect(view.queryByTestId("agent-card")).toBeNull();
+  window.location.hash = "#/talk/ag-1?goal=G1";
   const shown = await frame(view);
   expect(shown.getAttribute("data-frame")).toBe("panel");
   expect(window.location.hash).toMatch(/^#\/talk\/ag-1\?goal=/);
   expect(view.container.querySelector(".talk-pane")).not.toBeNull();
-  await goBack();
+  fireEvent.click(within(view.getByTestId("card-pane")).getByTestId("back"));
   await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
-  expect(view.getByTestId("card-pane")).toBeTruthy();
+  expect(view.queryByTestId("card-pane")).toBeNull();
+  expect(view.getByTestId("agent-talk")).toBeTruthy();
 });
