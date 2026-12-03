@@ -128,6 +128,13 @@ export interface components {
                 /** @description On `clarify` and `approval`, the Unix time the person was asked. */
                 timestamp: number | null;
             }[];
+            /** @description The core only, while a turn of this conversation is running. The assistant messages it has said that `messages` does not show yet. The stored rows of that turn that have text come first, then what it has streamed since and not stored. Absent when `messages` already shows everything the turn has said, and after the turn ends. A kill of the core stores none of the stream. */
+            reply?: {
+                /** @description What that message has said so far. */
+                content: string;
+                /** @description The id `message.started` gave this message. The same id is in `messages` once the turn is stored as `complete` or `interrupted`. */
+                id: string;
+            }[];
             /** @description The agent's app conversation, or on an item's talk the conversation of the item's goal; null before its first turn. */
             session_id: string | null;
         };

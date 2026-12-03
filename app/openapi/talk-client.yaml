@@ -490,6 +490,25 @@ components:
                     type: number
                     nullable: true
                     description: The Unix time of the answer. Null until answered.
+        reply:
+          type: array
+          description: >
+            The core only, while a turn of this conversation is running. The assistant messages it has said that
+            `messages` does not show yet. The stored rows of that turn that have text come first, then what it has
+            streamed since and not stored. Absent when `messages` already shows everything the turn has said, and
+            after the turn ends. A kill of the core stores none of the stream.
+          items:
+            type: object
+            required: [id, content]
+            properties:
+              id:
+                type: string
+                description: >
+                  The id `message.started` gave this message. The same id is in `messages` once the turn is stored
+                  as `complete` or `interrupted`.
+              content:
+                type: string
+                description: What that message has said so far.
     MessageRef:
       type: object
       required: [kind, id]
