@@ -108,13 +108,23 @@ pub async fn keep(
     let sha256 = sha256(&bytes);
     let size = i64::try_from(bytes.len()).expect("a file is smaller than i64");
     let folder = home.join("artifacts");
-    let held = tokio::task::spawn_blocking(move || staged(&folder))
-        .await
-        .map_err(io::Error::other)??;
-    if held + size.unsigned_abs() > STAGING_LIMIT {
+    let path = blob(home, run, &sha256);
+    let held = path.clone();
+    // Bytes already staged at their path, as on a retry whose answer was lost, take no more room.
+    let (staged, added) = tokio::task::spawn_blocking(move || {
+        let added = if held.exists() {
+            0
+        } else {
+            size.unsigned_abs()
+        };
+        Ok::<_, io::Error>((staged(&folder)?, added))
+    })
+    .await
+    .map_err(io::Error::other)??;
+    if staged + added > STAGING_LIMIT {
         return Err(KeepError::StagingFull);
     }
-    stage(blob(home, run, &sha256), bytes).await?;
+    stage(path, bytes).await?;
     Ok(store
         .shared(async |transaction| {
             work::artifact_add(transaction, run, Some(claim), name, &sha256, size, false).await
