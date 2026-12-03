@@ -151,9 +151,10 @@ async fn item_history(
 ) -> Result<Json<History>, Refusal> {
     let (_, agent, conversation) = item_place(&app, &id).await?;
     let store = &app.services.store;
+    let running = &app.services.running;
     let history = match conversation {
-        Some(conversation) => Some(turn::history_of(store, &agent, conversation).await),
-        None => turn::history(store, &agent).await.transpose(),
+        Some(conversation) => Some(turn::history_of(store, &agent, conversation, running).await),
+        None => turn::history(store, &agent, running).await.transpose(),
     };
     match history {
         Some(history) => Ok(Json(history.map_err(Refusal::store)?)),
@@ -462,7 +463,7 @@ async fn history(
     Path(agent): Path<String>,
 ) -> Result<Json<History>, Refusal> {
     let agent = AgentId::new(agent);
-    match turn::history(&app.services.store, &agent)
+    match turn::history(&app.services.store, &agent, &app.services.running)
         .await
         .map_err(Refusal::store)?
     {
