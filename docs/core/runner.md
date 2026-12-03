@@ -11,13 +11,23 @@ trades it for the machine token and nothing else. A code that is unknown, used o
 names and the time it was seen.
 
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
-`os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`, and
-`permissions`. `permissions` names `screen_recording` and `accessibility` only when the screen driver says the grant
-holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or any operating system
-but macOS, leaves the list empty. The runner does not read these grants from its own process. When `facts` differ
-from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices read
-follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that object, null
-before the first poll. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
+`os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`,
+`permissions`, `gpus` and `gpu_slots`. `permissions` names `screen_recording` and `accessibility` only when the screen
+driver says the grant holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or
+any operating system but macOS, leaves the list empty. The runner does not read these grants from its own process.
+
+`gpus` names each offered GPU by its `index` and its `memory` in MiB. The runner reads them before every poll. On Linux
+it asks `nvidia-smi` for each GPU's index and total memory and waits at most 10 seconds; no `nvidia-smi`, or no answer,
+leaves the list empty. Apple silicon (macOS on `aarch64`) is one GPU, index 0, with the machine's memory, which it
+shares. Other GPUs, such as AMD and Intel, are not read yet. Only the offered indexes are kept. An offered GPU whose
+memory cannot be read is left out, and the runner logs `GPU <index> is left out: its memory could not be read`.
+`gpu_slots` is the slots a batch GPU run holds. A poll without `gpus` means none, and one without `gpu_slots` reads
+as 1.
+
+When `facts` differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so
+the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that
+object, null before the first poll; it does not show `permissions` or `gpus` yet. Its `cap` and the `no_machine` rule
+read `slots` there, 0 before the first poll.
 
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim. A
@@ -71,7 +81,7 @@ A runner that cannot reach the core lets the tool finish and keeps the result in
 upload, then the end report, until the core answers.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
-`state.json` in the folder (`core`, `token`, `room`, `steady` and `fast_link`), polls at a third of the lease, and drives each run with a
+`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus` and `gpu_slots`), polls at a third of the lease, and drives each run with a
 coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
 beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
@@ -89,12 +99,15 @@ path. On `202` it sends `PUT <url>` with exactly the answer's headers and the fi
 cannot be reached or answers another server error, the runner waits and starts the file again, as for any upload.
 Any other answer, and a PUT the store does not take, is a failed upload, logged and not sent again.
 
-`lina-runner join <url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]` is the one command on a new
-machine. It trades the code for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by
-default, and goes on as `lina-runner run` on that folder in the foreground. The machine drives 2 runs at once unless
-`--room` says otherwise. `--unsteady` says the machine may go away or restart without warning, and `--slow-link` that
-its link is slow; both are kept in `state.json`, and a `state.json` without them reads as neither. The runner reads
-`os`, `arch`, `cpus` and `memory` from the system at start, and asks the screen driver for `permissions` before every
-poll. To change a set value, edit `state.json` and start the runner again.
+`lina-runner join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link]
+[--folder <path>]` is the one command on a new machine. It trades the code for the token, writes `state.json` with mode
+0600 into the folder, `~/.lina-runner` by default, and goes on as `lina-runner run` on that folder in the foreground.
+The machine drives 2 runs at once unless `--room` says otherwise. `--unsteady` says the machine may go away or restart
+without warning, and `--slow-link` that its link is slow; both are kept in `state.json`, and a `state.json` without them
+reads as neither. `--gpu 0,2` offers those GPU indexes and `--gpu none` offers none; all are offered by default.
+`--gpu-slots` is the slots a batch GPU run holds, from 1 to the room, 1 by default. `state.json` keeps them as `gpus`
+(null for all) and `gpu_slots`, and a `state.json` without them offers every GPU with `gpu_slots` 1. The runner reads
+`os`, `arch`, `cpus` and `memory` from the system at start, and before every poll asks the screen driver for
+`permissions` and reads `gpus`. To change a set value, edit `state.json` and start the runner again.
 A machine whose slots are all taken asks for no run, and a machine whose runner is stopped asks for nothing, so
 neither is offered one. After a restart, `lina-runner run ~/.lina-runner` picks up where it was.
