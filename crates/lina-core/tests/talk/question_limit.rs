@@ -247,6 +247,7 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     assert_eq!(todos[0]["title"], "Send the weekly report.");
     assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
     assert_eq!(todos[0]["todo"]["recommend"], "");
+    assert_eq!(todos[0]["todo"]["judgement"], true);
     assert_eq!(card(&core).await["ref"]["id"], todos[0]["id"]);
     assert_eq!(runs(&log), 0);
 
