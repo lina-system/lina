@@ -7,7 +7,6 @@ use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
@@ -16,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::large_files::{ArtifactBody, pointer_as_file};
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
 use crate::run_skills::{self, Skills};
@@ -177,13 +177,10 @@ struct Report {
     limit_until: Option<i64>,
 }
 
-/// How big a run's file may be.
-const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
-
 /// How often the lapsed leases are looked for, and the plain subagent's queued runs started.
 pub(super) const TICK: Duration = Duration::from_secs(10);
 
-fn unauthorized() -> Refusal {
+pub(super) fn unauthorized() -> Refusal {
     Refusal::new(
         StatusCode::UNAUTHORIZED,
         "unauthorized",
@@ -200,7 +197,7 @@ fn bad_code() -> Refusal {
 }
 
 /// The claim does not hold the run: it was cancelled, lost or ended.
-fn stale_claim() -> Refusal {
+pub(super) fn stale_claim() -> Refusal {
     Refusal::new(
         StatusCode::CONFLICT,
         "stale_claim",
@@ -208,19 +205,19 @@ fn stale_claim() -> Refusal {
     )
 }
 
-/// Under `/api/lina/runner`, outside the app's token check.
-pub(super) fn routes() -> Router<Arc<App>> {
+/// Under `/api/lina/runner`, outside the app's token check. `artifact_limit` is the largest body of a run's file.
+pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
         .route(
             "/runs/{run}/artifacts/{*name}",
-            put(upload).layer(DefaultBodyLimit::max(MAX_ARTIFACT_BYTES)),
+            put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
         )
 }
 
-fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
+pub(super) fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -364,7 +361,7 @@ async fn end(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn invalid_name() -> Refusal {
+pub(super) fn invalid_name() -> Refusal {
     Refusal::new(
         StatusCode::UNPROCESSABLE_ENTITY,
         "invalid_name",
@@ -394,7 +391,7 @@ async fn upload(
     State(app): State<Arc<App>>,
     Path((run, name)): Path<(Uuid, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    ArtifactBody(body): ArtifactBody,
 ) -> Result<StatusCode, Refusal> {
     let token = bearer(&headers)?;
     let known = app
@@ -434,6 +431,7 @@ async fn upload(
     .await
     .map_err(|error| match error {
         KeepError::Io(error) => stage_failed(&error),
+        KeepError::Pointer => pointer_as_file(),
         KeepError::Store(error) => Refusal::store(error),
     })?;
     if !added {

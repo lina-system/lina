@@ -35,7 +35,9 @@ Two views read the record; `lina_app` can select from each:
   start. The reading is `done` or `stopped` when the goal is in that state; `stuck` when the agent has the move and the
   goal was woken 3 times or more with no change; `running` when the agent has the move; `waiting` otherwise. The detail
   of `running` and `stuck` is what the agent has to do (`plan`, `verify: <task>` or `decide what is next`); of `waiting`,
-  one line for each pending thing; of `stopped`, the reason.
+  one line for each pending thing; of `stopped`, the reason. `waits` is the same pending things as data. Each names a
+  kind (`running`, `queued`, `checks`, `to_start`, `handed`, `todo`) and the task or to-do, plus the machine, doer or
+  awaited value that line was built from, when it has one.
 - `work.goal_retro` gives each goal its retro lines, the person's corrections and each redo (a rejected run or a
   dropped task).
 
@@ -48,10 +50,12 @@ to-dos gain `options`, the answers they offer, and the check `todos_recommend_is
 outside a non-empty `options`. Two views serve `lina-core serve`'s reads:
 
 - `work.items` gives one row for each goal, task and to-do: its kind, title, state, detail, `since`, line, agent,
-  doer, `on_person` (an open to-do), its goal, task and conversation, and `due`. A goal's state is its
-  `work.goal_stand` reading; a planned task is `waiting` while an open to-do names it, with one `detail` line for
-  each such to-do, `running` once it had a run and `not_started` before; a to-do is `waiting` or `done`.
-  `GET /api/lina/work/items` filters and orders it.
+  doer, `on_person` (an open to-do), its goal, task and conversation, `due`, and `waits`. A goal's state is its
+  `work.goal_stand` reading and its `waits` are the stand's. A stuck goal's detail is empty, so the app is not given
+  the core's lines for the agent. Any other goal's detail is the stand's. A planned task is `waiting` while an open
+  to-do names it, with one `detail` line for each such to-do, `running` once it had a run and `not_started` before.
+  A to-do is `waiting` or `done`, and its `waits` are empty, as are a task's. `GET /api/lina/work/items` filters and
+  orders it, and puts a goal's `waits` on `goal.waits`.
 - `work.agents` gives the id, name (the display name, else the id) and specialty of each agent with a
   model that is not deleted. `memory.agents` forces row-level security, so this view runs with the rights of the
   role that ran migrate, as `memory.recover_turns()` does, and shows those three facts only.
@@ -82,6 +86,19 @@ Who is told of the person's answer, by the kind of to-do:
 | a machine tool's failed proof run | `once_key` starts with `tool:` | nobody; the core ends it when the tool passes |
 
 A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
+
+Two open to-dos are the same decision when one agent keeps both, neither has a `once_key`, they have the same `what`
+and the same options, at least one, and they are not of two different goals (lina#1589). `todo_open` opens no such
+twin: called for a decision its agent already has open on the person, it answers with that to-do's id. When an agent
+opens it in its conversation and a session of one of its goals opens it too, in either order, the one to-do is the
+goal's: the goal's call sets its goal and task on the agent's to-do, and the agent's call leaves the goal's to-do as it
+is. So the goal waits on the person, its task is held, and the answer is the goal's decision and starts no turn in the
+conversation. A call marked `judgement` makes the to-do a judgement, and no call unmarks one. Two different goals that
+need the same decision keep one to-do each, and so do two tasks of one goal: each task is held by its own to-do and
+waits for its own answer, which does not end the other's. Twins that are already open, such as an agent's to-do of no
+goal beside a goal's, or two of no goal, end together: an answer to one ends each twin that is of no other goal and on
+no other task with the same answer, and each one's opener is told as the table says for its own kind. `rest` ends the twins of each
+to-do it ends, but no judgement twin.
 
 Migration `0087_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
 the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
@@ -114,6 +131,9 @@ writer. When the new title differs, it inserts the old title as the next `n`, se
 Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
 `work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one
 `machine` event when they differ from the stored ones. A machine reads as 0 slots until its next poll.
+
+Migration `0107_goal_waits.sql` adds `waits` to `work.goal_stand` and `work.items` (lina#1611). A stuck goal's item
+detail is empty. The stand's detail is unchanged, and that is what the goal's agent is told when it is woken.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,

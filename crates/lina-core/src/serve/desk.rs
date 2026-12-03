@@ -18,9 +18,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::gate::Device;
+use super::large_files::pointer_as_file;
 use super::{App, Refusal, query};
 use crate::artifacts;
 use crate::forge::{self, Change, Entry, EntryKind, Forge as _, ForgeError, Git};
+use crate::large_files::Pointer;
 use crate::work;
 
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -205,7 +207,7 @@ async fn brain_present(app: &App) -> Result<bool, Refusal> {
     }
 }
 
-fn media_type(path: &str) -> &'static str {
+pub(super) fn media_type(path: &str) -> &'static str {
     let extension = std::path::Path::new(path)
         .extension()
         .and_then(OsStr::to_str)
@@ -272,6 +274,9 @@ async fn save(
     body: Bytes,
 ) -> Result<Json<Value>, Refusal> {
     let path = file_path(query(&uri, "path"))?;
+    if Pointer::parse(&body).is_some() {
+        return Err(pointer_as_file());
+    }
     let forge = forge(&app)?;
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
     let message = format!("Save {path}");

@@ -46,7 +46,8 @@ output over 50,000 bytes keeps its first 20,000 and its last 30,000, with a noti
 between them. Terminal escapes are removed and secrets are masked before the model reads the output.
 
 The command's environment is the core's own without the credentials of the core (`LINA_APP_TOKEN`,
-`LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`), of model providers, tools and gateways, and without the
+`LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`, `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`), of
+model providers, tools and gateways, and without the
 supervisor's `NOTIFY_SOCKET`, `WATCHDOG_PID` and `WATCHDOG_USEC`. Its `PATH` keeps its own entries and gains the usual
 tool folders it lacks, then `~/.local/bin`. The core finds `bash` on that `PATH` once, so a command that exports a
 `PATH` without bash does not stop the next command from starting.
