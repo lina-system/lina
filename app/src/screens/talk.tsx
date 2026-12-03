@@ -71,6 +71,12 @@ function answerWord(asked: Asked): string | null {
   return asked.answer;
 }
 
+/** A declined approval is not an answered to-do, so its fold keeps the question mark and no green tick. */
+function foldMark(asked: Asked): "done" | "question" {
+  if (asked.approval && asked.answer === "reject") return "question";
+  return asked.state === "answered" ? "done" : "question";
+}
+
 /** A question as a card in the chat: open, its tiles, the recommended one first; else one line with its answer. */
 function AskedCard({ asked, onChoose }: { asked: Asked; onChoose?: (choice: string) => void }) {
   if (asked.state !== "open") {
@@ -78,7 +84,7 @@ function AskedCard({ asked, onChoose }: { asked: Asked; onChoose?: (choice: stri
     return (
       <div class="item-card is-folded" data-testid="talk-answered">
         <div class="item-card-row">
-          <span class={`item-card-mark is-${asked.state === "answered" ? "done" : "question"}`} aria-hidden="true" />
+          <span class={`item-card-mark is-${foldMark(asked)}`} aria-hidden="true" />
           <span class="item-card-text">
             <span class="item-card-title">{asked.question.replace(/\?$/, "")}</span>
             {answer ? (
