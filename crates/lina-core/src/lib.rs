@@ -1,5 +1,6 @@
 pub mod artifacts;
 mod ask;
+pub mod brain;
 mod compress;
 mod drive;
 mod events;

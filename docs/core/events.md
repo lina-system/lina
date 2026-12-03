@@ -7,6 +7,8 @@ ticket is 32 random bytes. It works once and lasts 30 seconds, or the number of 
 `lina-core serve --ticket-life <seconds>` names. A used, expired or unknown ticket, a missing credential, or
 `?token=` is answered `401 unauthorized` before the upgrade.
 The talk paths do not take `?ticket=` or `?token=`.
+`--cors-origin <origin>` answers CORS for this socket and `POST /api/lina/events/ticket`
+([`lina-core serve`](README.md#lina-core-serve)).
 
 The cursor is the `seq` of the last event the socket was sent, in decimal. With no `since`, the first message is a
 batch at the last `seq` with no events. With a `since` the core can read, it is the events after it, in order. Any

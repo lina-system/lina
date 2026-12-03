@@ -50,12 +50,17 @@ stay staged and every Desk path but the lookup answers `502 forge_error`.
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
+`--cors-origin <origin>` answers CORS for that one origin on the talk route, `POST /api/lina/events/ticket` and the
+events socket only. The value is the origin as the browser sends it (`http` or `https`, an ASCII host, optional port). A
+matching `OPTIONS` is answered `204` and does not pass the token check. A real request from that origin still passes
+the token check. Unset, or from any other origin, the core sends no CORS header.
 
 ## Parts
 
 Each part of the core has its own file. A new part adds its file and one line here, in file-name order.
 
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
+- [brain.md](brain.md): the brain's private and shared pages and lines, the index of the page files, the person refiner
 - [desk.md](desk.md): the Desk's repositories on the forge, its paths, who writes, and the inbox the agents read
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends

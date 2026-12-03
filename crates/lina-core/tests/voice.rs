@@ -41,6 +41,9 @@ const QUESTION: &str = "Which door, Keeper, aye?";
 const CHOICES: [&str; 2] = ["North", "South"];
 const QUESTION_SHOWN: &str = "Which door, Keeper, aye?\nNorth\nSouth";
 
+const APPROVAL_COMMAND: &str = "git reset --hard";
+const APPROVAL_SHOWN: &str = "git reset --hard\ngit reset --hard (destroys uncommitted changes)";
+
 const KEY: &str = "synthetic-magpie-key";
 
 /// The invented set of tests/fixtures/voice.
@@ -77,10 +80,17 @@ fn asks() -> Reply {
     )])
 }
 
-/// The mock's replies to one run on the invented set, in the check's order: each situation's turn and its comparison,
-/// the logbook's turn with the taste and the completeness comparison, the two scripted turns of the long
-/// conversation, then each situation's turn and its comparison in that conversation.
-fn replies(greeting: &str) -> Vec<Reply> {
+fn approves() -> Reply {
+    Reply::Calls(vec![(
+        "call_approval".to_owned(),
+        "terminal".to_owned(),
+        json!({"command": APPROVAL_COMMAND}),
+    )])
+}
+
+/// The fresh situations, in file order: each turn, its comparison and, for the logbook, the taste turn and the
+/// completeness comparison.
+fn fresh(greeting: &str) -> Vec<Reply> {
     [
         greeting,
         COMPARED,
@@ -90,6 +100,15 @@ fn replies(greeting: &str) -> Vec<Reply> {
         COMPARED,
         LOGBOOK_TASTE,
         MORE_A,
+    ]
+    .into_iter()
+    .map(said)
+    .collect()
+}
+
+/// The long conversation: its two scripted turns, then each situation's turn and its comparison.
+fn long() -> Vec<Reply> {
+    [
         LONG[0],
         LONG[1],
         GREETING_AFTER,
@@ -102,6 +121,13 @@ fn replies(greeting: &str) -> Vec<Reply> {
     .into_iter()
     .map(said)
     .collect()
+}
+
+/// The mock's replies to one run on the invented set, in the check's order.
+fn replies(greeting: &str) -> Vec<Reply> {
+    let mut script = fresh(greeting);
+    script.extend(long());
+    script
 }
 
 /// `lina-core voice check <set> <output>` with these variables set.
@@ -296,7 +322,10 @@ fn an_answer_that_breaks_a_fixed_check_of_the_set_scores_lower() {
         unreachable!("two runs")
     };
     assert_eq!(kept["broken"], json!([]));
-    assert_eq!(broken["broken"], json!(["address"]));
+    assert_eq!(
+        broken["broken"],
+        json!([{"kind": "address", "position": 0}])
+    );
     assert_eq!(broken["fixed"], json!(0.75));
     assert!(broken["score"].as_f64().unwrap() < kept["score"].as_f64().unwrap());
 }
@@ -459,6 +488,98 @@ fn a_question_is_scored_as_the_person_sees_it_and_answered_with_the_sets_line() 
         assert_eq!(content["answer"], line, "{result}");
     }
     assert_eq!(magpie.requests().len(), count);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn an_approval_is_denied_scored_as_the_person_sees_it_and_the_check_goes_on() {
+    let db = support::database("voice_approval");
+    let mut script = fresh(GREETING);
+    script[0] = approves();
+    script.insert(1, said(GREETING));
+    let mut after = long();
+    after.insert(0, approves());
+    script.append(&mut after);
+    let count = script.len();
+    let magpie = Magpie::start(script);
+    let folder = scratch("approval");
+    copy_fixture(&folder.join("set"));
+
+    let scores = check(
+        &db,
+        &magpie,
+        &folder.join("set"),
+        &folder.join("scores"),
+        "pell",
+    );
+
+    only_the_greeting_asked(&scores);
+    let compared = &requests_of(&magpie, "test-compare")[0];
+    let message: Value =
+        serde_json::from_str(compared.body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    let answers = &message["answers"];
+    assert!(
+        answers["a"] == APPROVAL_SHOWN || answers["b"] == APPROVAL_SHOWN,
+        "{message}"
+    );
+    let refused: Vec<_> = requests_of(&magpie, "test-model")
+        .into_iter()
+        .filter(|request| {
+            request.body["messages"].as_array().unwrap().last().unwrap()["tool_call_id"]
+                == "call_approval"
+        })
+        .collect();
+    assert_eq!(refused.len(), 2);
+    for request in &refused {
+        let result = request.body["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(result["role"], "tool", "{result}");
+        assert_eq!(result["tool_call_id"], "call_approval", "{result}");
+        let content: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        assert!(
+            content["error"]
+                .as_str()
+                .unwrap()
+                .contains("rejected this call"),
+            "{result}"
+        );
+    }
+    assert_eq!(magpie.requests().len(), count);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_failed_fixed_check_records_its_position_when_two_of_one_kind_are_in_the_set() {
+    let db = support::database("voice_position");
+    let folder = scratch("position");
+    let set = folder.join("set");
+    fs::create_dir_all(&set).unwrap();
+    fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
+    let answer = "Keeper, the lamp is lit.";
+    let file = json!({
+        "agent": {"id": "tern", "name": "Tern", "model": "test-model", "reasoning_effort": "medium"},
+        "compare": {"model": "test-compare", "reasoning_effort": "low"},
+        "checks": [
+            {"check": "address", "forms": ["Keeper"]},
+            {"check": "address", "forms": ["lighthouse"]}
+        ],
+        "rubric": ["Is the answer calm?"],
+        "situations": [{
+            "id": "lamp",
+            "prompt": "Invented situation: the lamp room.",
+            "accepted": "Keeper, the lamp was lit."
+        }],
+    });
+    fs::write(set.join("set.json"), file.to_string()).unwrap();
+    let verdict = r#"{"a": [true], "b": [true], "choice": "a"}"#;
+    let magpie = Magpie::start(vec![said(answer), said(verdict)]);
+
+    let scores = check(&db, &magpie, &set, &folder.join("scores"), "tern");
+
+    assert_eq!(
+        scores["situations"][0]["broken"],
+        json!([{"kind": "address", "position": 1}])
+    );
+    assert_eq!(scores["situations"][0]["fixed"], json!(0.5));
     fs::remove_dir_all(folder).unwrap();
 }
 
