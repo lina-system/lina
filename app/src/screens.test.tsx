@@ -80,7 +80,7 @@ afterEach(() => {
 
 // The shared term table, written out here so a change to src/words.ts cannot widen it unnoticed.
 const STATES = ["예정", "진행 중", "대기", "중단됨", "완료"];
-const REASONS = ["결정 필요", "피드백", "검토 필요", "보류", "진행 대기", "응답 없음", "실패", "결과 누락"];
+const REASONS = ["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락"];
 // A wait's word stands for 대기 on a waiting record, and follows another state's word (lina-app#174).
 const WAITS = ["결정 대기", "피드백 대기", "다른 일 대기"];
 // Latin words the term table allows on screen: the app name, CPU and the services' display names.
@@ -650,7 +650,7 @@ describe("agent talk", () => {
   test("every number on the agent's card has its word, and red marks only 중단됨 (lina-app#143)", async () => {
     const view = await open("#/talk/ag-2", { wide: true });
     const counts = view.getByTestId("agent-card-counts");
-    expect(counts.textContent).toBe("진행 중 1 · 중단됨 2 · 검토 필요 1 · 목표 2");
+    expect(counts.textContent).toBe("진행 중 1 · 중단됨 2 · 검증 중 1 · 목표 2");
     // No number stands alone: each one follows its word inside the same part.
     for (const part of counts.querySelectorAll("[data-testid=agent-count]")) expect(part.textContent).toMatch(/^[가-힣 ]+ \d+$/);
     expect([...counts.querySelectorAll(".is-red")].map((red) => red.textContent)).toEqual(["중단됨 2"]);

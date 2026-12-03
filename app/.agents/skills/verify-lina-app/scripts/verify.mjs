@@ -1550,9 +1550,21 @@ const drivers = {
       const lines = await history();
       check(lines[0] === "등록" && lines.length === 4, "기록 reads " + JSON.stringify(lines));
       check(lines.slice(1).every((line) => clock.test(line) && onMachine.test(line)), "a run does not end with its worker and machine: " + JSON.stringify(lines));
-      check(lines[2].includes("변경마다 한 줄 요약을 붙여 달라고 함"), "the second run has no cause: " + lines[2]);
+      check(lines[1].includes("검증 통과") && !lines[1].includes("완료"), "the first run reads " + lines[1]);
+      check(lines[2].includes("검증 실패") && lines[2].includes("변경마다 한 줄 요약을 붙여 달라고 함"), "the second run reads " + lines[2]);
       check(lines[3].includes("진행 중"), "the last run reads " + lines[3]);
       return lines.join(" | ");
+    });
+    await step("an unverified run reads 검증 중 on the item and on the card, never 완료", async () => {
+      await openApp(page, "#/items/k-104");
+      const lines = await history();
+      const run = lines.find((line) => line.includes("글결"));
+      check(Boolean(run && run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
+      await openApp(page, "#/cards/k-104");
+      await page.getByTestId("card-runs").waitFor();
+      const card = (await page.getByTestId("card-runs").getByTestId("history-row").allInnerTexts()).map((line) => line.trim());
+      check(card.length === 1 && card[0].includes("검증 중") && !card[0].includes("완료"), "the card run reads " + JSON.stringify(card));
+      return (run ?? "") + " | " + card.join(" | ");
     });
     await step("a stopped task: head 중단됨 · 52분 전, and the last 기록 line holds why it stopped", async () => {
       await openApp(page, "#/items/k-103");

@@ -149,7 +149,7 @@ export function roundSentence(round: { readonly result: string | null; readonly 
 }
 
 /**
- * One round's word. A verdict first (검토 통과, 검토 반려), then its own end (작업 중단, 작업 마침); a round with no
+ * One round's word. A verdict first (검증 통과, 검증 실패), then its own end (작업 중단, 작업 마침); a round with no
  * end on record is going only when it is its run's newest round, the run is live and now falls inside it (the one
  * round boundary, holds); otherwise its end is not on record (완료 기록 없음).
  */
@@ -218,7 +218,7 @@ export function timelineBlocks(records: readonly { readonly id: string; readonly
   }
   // Comments made one after another between rounds are one 댓글 block. A round with nothing drawn in it but its outcome,
   // after a round of the same outcome with nothing drawn either, is that round's line, counted (lina-app#153, #236, #269:
-  // `검토를 통과했다 ×n` at the newest time); a line with a sentence or another outcome is never in the count. What it folds
+  // `검증 통과 ×n` at the newest time); a line with a sentence or another outcome is never in the count. What it folds
   // joins that round's rows, so its folded line holds it (lina-app#241).
   const merged: TimelineBlock[] = [];
   const used = new Set<string>();
@@ -286,7 +286,8 @@ export function cardHistory(history: readonly PlainHistoryLine[] | null | undefi
       seen.add(`${round.run}:${round.startedAt}:${round.endedAt}`);
       const line = lines.find((each) => each.from <= end);
       if (!line) {
-        folded.push({ at: end, kind: "said", text: null, count: 1, source: W.outcomeSaid[outcome] });
+        const source = outcome === "accepted" || outcome === "rejected" ? W.outcome[outcome] : W.outcomeSaid[outcome];
+        folded.push({ at: end, kind: "said", text: null, count: 1, source });
         return;
       }
       const same = line.marks.findIndex((mark) => mark.outcome === outcome);

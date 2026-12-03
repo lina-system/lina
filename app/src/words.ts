@@ -16,7 +16,7 @@ export const STATE_WORD: Record<WorkState, string> = {
 export const REASON_WORD: Readonly<Record<string, string>> = {
   decision: "결정 필요",
   feedback: "피드백",
-  review: "검토 필요",
+  review: "검증 중",
   hold: "보류",
   blocked_by_item: "진행 대기",
   no_response: "응답 없음",
@@ -82,7 +82,7 @@ export const W = {
   sidebar: "메뉴",
 
   decide: "결정 필요",
-  review: "검토 필요",
+  review: "검증 중",
   mine: "내 할 일",
   ask: "질문",
   act: "요청",
@@ -93,7 +93,7 @@ export const W = {
   dueLater: "이후",
 
   agentRunning: "진행 중",
-  agentReview: "검토 필요",
+  agentReview: "검증 중",
   agentGoals: "목표",
   doneToday: (n: number) => `완료 · 오늘 ${n}`,
 
@@ -235,7 +235,7 @@ export const W = {
   stoppedCardOf: (agent: string | null) => (agent ? `${agent}의 중단 카드` : "중단 카드"),
   /** A stopped row's words for who it waits on (lina-app#116). */
   needsCheck: "확인 필요",
-  waitReview: "검토 대기",
+  waitReview: "검증 중",
   notRetried: "다시 시도 안 함",
   retryScheduled: "다시 시도 예정",
   retryText: "다시 시도해 주세요.",
@@ -346,14 +346,14 @@ export const W = {
   toolSteps: (n: number) => `도구 사용 ${n}번`,
   repeated: (n: number) => `×${n}`,
   result: "결과",
-  outcome: { accepted: "검토 통과", rejected: "검토 필요", stopped: "중단됨", ended: "완료", unknown: "완료 기록 없음", going: "진행 중" },
+  outcome: { accepted: "검증 통과", rejected: "검증 실패", stopped: "중단됨", ended: "완료", unknown: "완료 기록 없음", going: "진행 중" },
   /** A closed round's one sentence when nothing it left stands whole (criterion 2): what its outcome says, never its word alone. */
   /**
    * A closed round's verdict as a mark beside a card's history line (G138), after its time: that round's event, so never a
-   * word a card's state or reason reads (중단됨, 완료, 검토 필요), which would read as the card's state now.
+   * word a card's state or reason reads (중단됨, 완료), which would read as the card's state now.
    */
-  mark: { accepted: "검토 통과", rejected: "검토 지적", stopped: "작업 중단", ended: "작업 완료", unknown: "완료 기록 없음" },
-  outcomeSaid: { accepted: "검토를 통과했다", rejected: "검토를 통과하지 못했다", stopped: "작업이 중단됐다", ended: "작업을 마쳤다", unknown: "완료 기록이 없다" },
+  mark: { stopped: "작업 중단", ended: "작업 완료", unknown: "완료 기록 없음" },
+  outcomeSaid: { stopped: "작업이 중단됐다", ended: "작업을 마쳤다", unknown: "완료 기록이 없다" },
   yesterday: "어제",
 
   pushRow: "알림 받기",
@@ -450,8 +450,8 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: STATE_WORD.planned,
   running: STATE_WORD.in_progress,
   checking: STATE_WORD.in_progress,
-  unverified: W.outcome.ended,
-  proven: W.outcome.ended,
+  unverified: "검증 중",
+  proven: W.outcome.accepted,
   accepted: W.outcome.accepted,
   rejected: W.outcome.rejected,
   cancelled: W.outcome.stopped,
@@ -617,7 +617,7 @@ export const REPLY_RESULT: Readonly<Record<string, string>> = {
   not_applied: "반영 안 함",
 };
 
-export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "준 기다림", "멈춤", "막힘", "끝남", "끝난", "샌 것", "심박", "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "검토 반려", "OCX"];
+export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "준 기다림", "멈춤", "막힘", "끝남", "끝난", "샌 것", "심박", "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "OCX"];
 
 /** lina-app#156: what a stopped card that waits on the owner waits for, by the core's reason; no person is named. */
 export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 대기", feedback: "피드백 대기" };
@@ -626,7 +626,7 @@ export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 �
 export const NOW_WORD = {
   item: "다른 일을 기다리는 중",
   agent: "다른 에이전트를 기다리는 중",
-  review: "검토를 기다리는 중",
+  review: "검증 중",
   gate: "검사를 기다리는 중",
   time: "정한 시각을 기다리는 중",
 } as const;

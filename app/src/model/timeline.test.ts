@@ -189,7 +189,7 @@ test("the owner's comment that opens with a bracketed word is history, a machine
   expect(isMachineNotice("[받음] 대화에 들어감")).toBe(true);
 });
 
-const STATE_ONLY = new Set(["예정", "진행 중", "대기", "중단됨", "완료", "검토 통과", "검토 필요", "완료 기록 없음"]);
+const STATE_ONLY = new Set(["예정", "진행 중", "대기", "중단됨", "완료", "검증 통과", "검증 실패", "완료 기록 없음"]);
 
 /**
  * Round 5 of the UI QA on the real hub (lina-app#153; roles, times and ids in their shape, none real): comments served
