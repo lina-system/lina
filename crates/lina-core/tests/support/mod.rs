@@ -17,6 +17,9 @@ use rustix::process::{Pid, setpgid, test_kill_process};
 
 const OWNER_PASSWORD: &str = "owner";
 const APP_PASSWORD: &str = "app";
+/// macOS refuses to start Postgres when the locale is empty ("postmaster became multithreaded during
+/// startup"). This locale exists on the project's runners, macOS included.
+const POSTGRES_LOCALE: &str = "en_US.UTF-8";
 /// A binary runs a test per CPU at once, each with a core that may hold its lock and a pool of 8 connections, and its
 /// background tasks grow that pool; Postgres's default of 100 runs out on a machine of many CPUs.
 const MAX_CONNECTIONS: &str = "max_connections=400";
@@ -44,6 +47,12 @@ fn output(command: &mut Command) -> Output {
     command
         .output()
         .unwrap_or_else(|error| panic!("could not run {command:?}: {error}"))
+}
+
+fn localized(command: &mut Command) -> &mut Command {
+    command
+        .env("LANG", POSTGRES_LOCALE)
+        .env("LC_ALL", POSTGRES_LOCALE)
 }
 
 fn run(command: &mut Command) -> String {
@@ -98,7 +107,9 @@ fn watchdog<S: AsRef<OsStr>>(script: &str, args: &[S]) -> Child {
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .env("LANG", POSTGRES_LOCALE)
+        .env("LC_ALL", POSTGRES_LOCALE);
     // A terminal interrupt or a job kill signals this process's whole group. The child that removes the
     // store has to be outside that group, or it dies before the removal and the store stays up.
     unsafe {
@@ -191,17 +202,19 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
         &[bin.as_os_str(), dir.as_os_str()],
     );
 
-    run(Command::new(bin.join("initdb"))
-        .args([
-            "-U",
-            "lina",
-            "--auth=trust",
-            "-E",
-            "UTF8",
-            "--no-sync",
-            "-D",
-        ])
-        .arg(&data));
+    run(localized(
+        Command::new(bin.join("initdb"))
+            .args([
+                "-U",
+                "lina",
+                "--auth=trust",
+                "-E",
+                "UTF8",
+                "--no-sync",
+                "-D",
+            ])
+            .arg(&data),
+    ));
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -212,12 +225,14 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
     let options = format!(
         "-c listen_addresses=127.0.0.1 -c port={port} -c unix_socket_directories='' -c fsync=off -c {MAX_CONNECTIONS}"
     );
-    run(Command::new(bin.join("pg_ctl"))
-        .args(["-w", "-o", &options, "-D"])
-        .arg(&data)
-        .arg("-l")
-        .arg(dir.join("log"))
-        .arg("start"));
+    run(localized(
+        Command::new(bin.join("pg_ctl"))
+            .args(["-w", "-o", &options, "-D"])
+            .arg(&data)
+            .arg("-l")
+            .arg(dir.join("log"))
+            .arg("start"),
+    ));
 
     // The script calls psql by name.
     let path = format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default());
