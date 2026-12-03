@@ -93,7 +93,7 @@ struct App {
     push_key: Option<String>,
     services: Services,
     /// The agents the owner stopped. A talk turn hears them from when its request is accepted, before a reference
-    /// is fetched, and a schedule's turn from when it is queued, so the stop path takes no lock.
+    /// is fetched, and a routine's turn from when it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
     /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
     tickets: events::Tickets,
@@ -212,7 +212,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
-    tokio::spawn(runner::judging(Arc::clone(&app)));
+    tokio::spawn(runner::verifying(Arc::clone(&app)));
     if goal_driver {
         tokio::spawn(talk::goals(Arc::clone(&app)));
     } else {
@@ -224,8 +224,8 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services).await });
-    tokio::spawn(talk::schedules(app));
-    // The gate judges the direct peer, so each request carries the address it came from.
+    tokio::spawn(talk::routines(app));
+    // The gate checks the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service).await
 }

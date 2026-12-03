@@ -1,5 +1,5 @@
-//! The core judges a finished run (lina#1146, check W5 of the build 5 design on lina#1099): a run that ended while the
-//! core was down is judged once the core starts, however often it restarts; a proven run makes its task done and moves
+//! The core verifies a finished run (lina#1146, check W5 of the build 5 design on lina#1099): a run that ended while the
+//! core was down is verified once the core starts, however often it restarts; a proven run makes its task done and moves
 //! its goal's item, and writes no message; and the files of a run go up through the runner route and back through the
 //! app's.
 
@@ -23,11 +23,11 @@ use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
-const MEMO: &str = "result: done\ntitle: Ship\nstands: It shipped.\n\nThe notes of the run.";
+const RUN_RESULT: &str = "result: done\ntitle: Ship\nstands: It shipped.\n\nThe notes of the run.";
 
 /// A core whose LINA home is a folder of this test, with the goal driver, whose pass judges the runs left checking.
 fn start(database: &Database, name: &str) -> (Core, PathBuf) {
-    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("judge-{name}"));
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("verify-{name}"));
     fs::create_dir_all(&home).unwrap();
     let core = Core::launch(
         database,
@@ -127,12 +127,12 @@ async fn claim(store: &Store, machine: MachineId) -> Claimed {
     .unwrap()
 }
 
-/// The run ends with this memo under its claim, as the runner reports it.
-async fn end(store: &Store, claimed: &Claimed, memo: &str) {
+/// The run ends with this run result under its claim, as the runner reports it.
+async fn end(store: &Store, claimed: &Claimed, run_result: &str) {
     let end = End {
         cause: "exit",
         exit_code: Some(0),
-        memo: Some(memo),
+        result: Some(run_result),
         head: None,
     };
     let ended = shared(store, async |transaction| {
@@ -199,14 +199,14 @@ async fn connect(database: &Database) -> Store {
 }
 
 #[tokio::test]
-async fn a_run_that_ended_while_the_core_was_down_is_judged_once_whatever_the_restarts() {
-    let db = support::database("judge_w5");
+async fn a_run_that_ended_while_the_core_was_down_is_verified_once_whatever_the_restarts() {
+    let db = support::database("verify_w5");
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = connect(&db).await;
     let (machine, _) = machine(&store).await;
     let (goal, _, run) = queued(&store).await;
     let claimed = claim(&store, machine).await;
-    end(&store, &claimed, MEMO).await;
+    end(&store, &claimed, RUN_RESULT).await;
     assert_eq!(
         states(&store, run).await,
         ("checking".to_owned(), "planned".to_owned())
@@ -226,14 +226,14 @@ async fn a_run_that_ended_while_the_core_was_down_is_judged_once_whatever_the_re
     assert_eq!(counts(&core, goal.0).await, one_of_one);
     assert_eq!(pointing(&store).await, 0);
 
-    // The core dies; another run ends while it is down. Once the second start has judged that one, each goal reads its
+    // The core dies; another run ends while it is down. Once the second start has verified that one, each goal reads its
     // one task proven, and still no message points at anything.
     drop(core);
     let (second_goal, _, second_run) = queued(&store).await;
     let second = claim(&store, machine).await;
-    end(&store, &second, MEMO).await;
+    end(&store, &second, RUN_RESULT).await;
     let (core, _) = start(&db, "w5");
-    until("the second run is not judged", async || {
+    until("the second run is not verified", async || {
         states(&store, second_run).await.0 == "proven"
     })
     .await;
@@ -266,9 +266,9 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_not_uploaded_is_rejected()
+async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_one_not_uploaded_is_rejected()
  {
-    let db = support::database("judge_artifacts");
+    let db = support::database("verify_artifacts");
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = connect(&db).await;
     let (machine, token) = machine(&store).await;
@@ -295,7 +295,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
     };
     let named = "result: done\nstands: It shipped.\nartifacts: notes.md\n\nSee the file.";
 
-    // A memo that names a file the run never uploaded is rejected.
+    // A run result that names a file the run never uploaded is rejected.
     let (_, task, run) = queued(&store).await;
     let claimed = claim(&store, machine).await;
     end(&store, &claimed, named).await;
@@ -395,8 +395,8 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
 }
 
 #[tokio::test]
-async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_judged() {
-    let db = support::database("judge_w8");
+async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_verified() {
+    let db = support::database("verify_w8");
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = connect(&db).await;
     let (machine, _) = machine(&store).await;
@@ -425,7 +425,7 @@ async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_judge
             None,
         ),
     ]);
-    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("judge-w8");
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("verify-w8");
     fs::create_dir_all(&home).unwrap();
     let core = Core::start_with(&db, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
     until("the run is not proven", async || {
@@ -449,7 +449,7 @@ async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_judge
 
 #[tokio::test]
 async fn a_subagent_reply_slower_than_the_lease_keeps_its_run() {
-    let db = support::database("judge_slow_reply");
+    let db = support::database("verify_slow_reply");
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = connect(&db).await;
     let (_, task, run) = queued_with(&store, Some("subagent")).await;
@@ -460,7 +460,7 @@ async fn a_subagent_reply_slower_than_the_lease_keeps_its_run() {
         vec!["result: done\nstands: Looked up.\n\nSlowly.".to_owned()],
         held,
     )]);
-    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("judge-slow-reply");
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("verify-slow-reply");
     fs::create_dir_all(&home).unwrap();
     let _core = Core::launch(
         &db,
