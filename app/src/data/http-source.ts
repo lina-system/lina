@@ -1,7 +1,7 @@
 import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
 import { nowSeconds, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
-import { readToken } from "./token";
+import { headerToken, readToken } from "./token";
 
 /** Each frame's JSON `data` with its `event` name; a frame whose data is not JSON ends the turn as failed. */
 export async function* talkEvents<E = TalkEvent>(body: ReadableStream<Uint8Array>): AsyncGenerator<E> {
@@ -147,14 +147,25 @@ export class HttpSource implements Source {
   }
 
   /**
+   * The session token on `headers`, or null when it cannot be a header value. Fetch throws before such a request
+   * is sent, and that throw is a refused token, not an unreachable core (lina-app#316).
+   */
+  private withToken(headers: Record<string, string>): Record<string, string> | null {
+    const token = this.token();
+    if (!token) return headers;
+    if (!headerToken(token)) return null;
+    headers["X-Hermes-Session-Token"] = token;
+    return headers;
+  }
+
+  /**
    * A report image read like every other route, with the session token in its header. An `<img>` pointed at the
    * image route could not send that header: the bytes come here and are drawn from an object address, never with the
    * token in an address.
    */
   async reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage> {
-    const headers: Record<string, string> = { Accept: "image/*" };
-    const token = this.token();
-    if (token) headers["X-Hermes-Session-Token"] = token;
+    const headers = this.withToken({ Accept: "image/*" });
+    if (!headers) return { ok: false, status: 401 };
     let response: Response;
     try {
       response = await this.fetchImpl(reportImagePath(id, position), { headers, credentials: "same-origin", signal });
@@ -186,9 +197,8 @@ export class HttpSource implements Source {
 
   /** One GET with the session token and the ETag the last answer for this address carried. */
   private async get<T>(url: string): Promise<ReadResult<T>> {
-    const headers: Record<string, string> = { Accept: "application/json" };
-    const token = this.token();
-    if (token) headers["X-Hermes-Session-Token"] = token;
+    const headers = this.withToken({ Accept: "application/json" });
+    if (!headers) return { kind: "failed", offline: false, at: nowSeconds(), denied: true };
     const etag = this.etags.get(url);
     if (etag) headers["If-None-Match"] = etag;
     let response: Response;
@@ -234,9 +244,8 @@ export class HttpSource implements Source {
    * does not use it.
    */
   async stopAgentTalk(agent: string): Promise<WriteResult<null>> {
-    const headers: Record<string, string> = { Accept: "application/json" };
-    const token = this.token();
-    if (token) headers["X-Hermes-Session-Token"] = token;
+    const headers = this.withToken({ Accept: "application/json" });
+    if (!headers) return { ok: false, status: 401, detail: null };
     let response: Response;
     try {
       response = await this.fetchImpl(agentTalkStopPath(agent), { method: "POST", headers, credentials: "same-origin", keepalive: true });
@@ -262,9 +271,8 @@ export class HttpSource implements Source {
   }
 
   private async turn<E>(path: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult<E>> {
-    const headers: Record<string, string> = { Accept: "text/event-stream", "Content-Type": "application/json" };
-    const token = this.token();
-    if (token) headers["X-Hermes-Session-Token"] = token;
+    const headers = this.withToken({ Accept: "text/event-stream", "Content-Type": "application/json" });
+    if (!headers) return { ok: false, status: 401, code: null };
     let response: Response;
     try {
       response = await this.fetchImpl(path, { method: "POST", headers, body: JSON.stringify(body), credentials: "same-origin", signal });
@@ -318,10 +326,9 @@ export class HttpSource implements Source {
 
   /** One write: JSON body, the session token like the reads, and `keepalive` so a write sent as the page goes still lands. */
   private async post<T>(path: string, body: unknown, options: { method?: "POST" | "PATCH"; contentType?: string; ifMatch?: string } = {}): Promise<WriteResult<T>> {
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers = this.withToken({ Accept: "application/json" });
+    if (!headers) return { ok: false, status: 401, detail: null };
     if (body !== undefined) headers["Content-Type"] = options.contentType ?? "application/json";
-    const token = this.token();
-    if (token) headers["X-Hermes-Session-Token"] = token;
     if (options.ifMatch) headers["If-Match"] = options.ifMatch;
     let response: Response;
     try {

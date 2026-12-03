@@ -79,6 +79,12 @@ function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } 
   return { type, index: event.listEvent?.currentSelectItemIndex ?? 0 };
 }
 
+interface Kept {
+  agents: AgentList | null;
+  items: Items | null;
+  history: AgentTalkHistory | null;
+}
+
 export interface LensHost {
   setTimeout(handler: () => void, ms: number): unknown;
   readonly random: () => number;
@@ -91,9 +97,10 @@ export interface LensHost {
  */
 export class Lens {
   private view: View = { conversation: null, status: null, end: null, options: true };
-  private agents: AgentList | null = null;
-  private items: Items | null = null;
-  private history: AgentTalkHistory | null = null;
+  /** The last answer each read had, kept as it arrives: the source keeps its ETag, so the next read of it may be a 304. */
+  private kept: Kept = { agents: null, items: null, history: null };
+  /** The newest load: only it draws, so one that ends late never draws over a newer snapshot. */
+  private loads = 0;
   private drawn: string | null = null;
   private drawing: Promise<unknown> = Promise.resolve();
   private started = false;
@@ -136,30 +143,34 @@ export class Lens {
   }
 
   private async load(): Promise<void> {
-    const agents = await this.read(this.source.read("agents"), this.agents);
-    if (!agents) return;
-    this.agents = agents;
+    const run = ++this.loads;
+    const newest = () => run === this.loads;
+    const agents = await this.read(this.source.read("agents"), "agents", newest);
+    if (!agents || !newest()) return;
     const front = agents.agents[0];
     if (!front) {
       this.set({ conversation: null, status: W.lensNoAgent });
       return;
     }
-    const [items, history] = await Promise.all([this.read(this.source.read("items"), this.items), this.read(this.source.agentTalkHistory(front.id), this.history, W.historyFailed)]);
-    // Each answer is kept on its own: its ETag is kept already, so the next read of it may be a 304.
-    if (items) this.items = items;
-    if (history) this.history = history;
-    if (!items || !history) return;
+    const [items, history] = await Promise.all([this.read(this.source.read("items"), "items", newest), this.read(this.source.agentTalkHistory(front.id), "history", newest, W.historyFailed)]);
+    if (!items || !history || !newest()) return;
     const conversation = conversationOf(history, items.items);
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
     this.set({ conversation, status: null, ...(asked ? { options: true } : {}) });
   }
 
-  /** The data a read answered, or the kept copy when it is unchanged; a failure says why on the lens and answers null. */
-  private async read<T>(pending: Promise<ReadResult<T>>, kept: T | null, failed: string = W.offline): Promise<T | null> {
+  /**
+   * The data a read answered, kept, or the copy kept when it is unchanged. A failure says why on the lens, when this
+   * load is still the newest, and answers null.
+   */
+  private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline): Promise<Kept[K]> {
     const result = await pending;
-    if (result.kind === "data") return result.data;
-    if (result.kind === "unchanged" && kept) return kept;
-    this.set({ status: result.kind === "failed" && result.denied ? W.lensTokenRefused : failed });
+    if (result.kind === "data") {
+      this.kept[key] = result.data;
+      return result.data;
+    }
+    if (result.kind === "unchanged" && this.kept[key]) return this.kept[key];
+    if (newest()) this.set({ status: result.kind === "failed" && result.denied ? W.lensTokenRefused : failed });
     return null;
   }
 

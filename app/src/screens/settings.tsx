@@ -511,11 +511,12 @@ function Pending() {
 
 /** 설정: the work settings in grouped rows, each control saving as it changes. */
 export function SettingsScreen() {
-  const { edits } = useSettings();
+  const { edits, store } = useSettings();
   if (!edits.view)
     return (
       <div class="list settings" data-testid="screen-settings">
         <Pending />
+        {store.status("settings") === "pending" ? null : <ThisDeviceGroup />}
       </div>
     );
   // The revision is the core's record id: never drawn, kept on the screen for tests and the verify drivers.

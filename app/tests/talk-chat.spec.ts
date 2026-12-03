@@ -6,6 +6,8 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 // answers: a long reply with a code block and a table drawn as markdown and never as HTML, a reply that comes in while
 // the owner reads up, a refused send and a lost connection.
 test.use({ serviceWorkers: "block" });
+/** The page's clock, fixed at noon UTC: 어제 and 오늘 stay the days the history was written for whenever the run starts. */
+const NOW = Date.UTC(2026, 10, 10, 12) / 1000;
 const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
 
 const LONG_REPLY = [
@@ -53,7 +55,8 @@ async function serveCore(page: Page, ids = false): Promise<Core> {
     const result = await source.read(name, id);
     if (result.kind === "data") bodies.set(routePath(name, id), result.data);
   }
-  const now = Math.floor(Date.now() / 1000);
+  await page.clock.setFixedTime(NOW * 1000);
+  const now = NOW;
   const history = [
     { role: "user", content: "[LINA app]\n\n어디까지 왔어요?", timestamp: now - 86_400 },
     { role: "assistant", content: "변경 목록을 모으는 중이에요.", timestamp: now - 86_400 + 40 },
@@ -80,7 +83,7 @@ async function serveCore(page: Page, ids = false): Promise<Core> {
     if (url.pathname === EVENTS_TICKET_PATH) return route.fulfill({ json: { ticket: "one-use", expires_in: 30 } });
     if (url.pathname === agentTalkPath("ag-1") && route.request().method() === "POST") {
       if (core.refuse) return route.fulfill({ status: 429, json: { detail: "busy" } });
-      const ts = Math.floor(Date.now() / 1000);
+      const ts = NOW;
       if (core.send) {
         const frames = core.send((route.request().postDataJSON() as { message: string }).message, ts);
         return route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: frames.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
@@ -237,7 +240,7 @@ test("a reply that broke off before the gateway kept it stays above the next exc
   await field.press("Enter");
   await expect(talk.getByTestId("talk-reply").last()).toHaveText("금요일 오후예요.");
   // Another device's exchange, then its change: the window reads the history again, and that read draws it.
-  const at = Math.floor(Date.now() / 1000);
+  const at = NOW;
   core.history.push({ id: "m_other", role: "user", content: "[LINA app]\n\n다른 기기 질문", timestamp: at }, { id: "m_other_answer", role: "assistant", content: "다른 기기 답", timestamp: at });
   core.socket()?.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at }] }));
   await expect(talk.getByTestId("talk-reply").last()).toHaveText("다른 기기 답");
@@ -259,7 +262,7 @@ test("a refused send says why in one line and a lost connection shows in the hea
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await page.route("**/api/**", (route) => route.abort());
   // One change comes in while the core is unreachable: the read it asks for fails and the head says 연결 끊김.
-  core.socket()?.send(JSON.stringify({ cursor: "c2", events: [{ source: "work", kind: "updated", id: "T1", at: Math.floor(Date.now() / 1000) }] }));
+  core.socket()?.send(JSON.stringify({ cursor: "c2", events: [{ source: "work", kind: "updated", id: "T1", at: NOW }] }));
   await expect(page.getByTestId("freshness-line")).toHaveText("연결 끊김", { timeout: 15_000 });
   await expect(page.locator(".bottombar")).toBeVisible({ visible: (page.viewportSize()?.width ?? 0) < 900 });
   await page.screenshot({ path: info.outputPath(`talk-offline-${info.project.name}.png`) });

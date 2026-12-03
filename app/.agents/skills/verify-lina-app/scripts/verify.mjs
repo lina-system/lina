@@ -53,10 +53,8 @@ const SKIPPED = {
   bell: "the bell is named 알림 and lists no notices",
   due: "the sidebar has no 마감일 link",
   freshness: "a failed quota source on 수신함 draws no read-failed line",
-  "item-detail": "a goal has no 할 일 list to open the to-do from",
   settings: "the sidebar is not 상태's sidebar",
   status: "the frame has no 상태 tab",
-  talk: "a goal has no 할 일 list to open the to-do from",
   "talk-tab": "the frame has no tab bar",
 };
 const WIDTHS = [1280, 390];
@@ -1537,123 +1535,78 @@ const drivers = {
   },
 
   async "item-detail"(page, step) {
-    await step("open a to-do from its goal", async () => {
-      await openApp(page, "#/goals/G2");
-      await page.getByRole("list", { name: "할 일" }).getByRole("link", { name: /^카드 입력 폼 다듬기/ }).click();
+    const history = async () => {
+      const rows = page.getByTestId("item-history").getByTestId("history-row");
+      await rows.first().waitFor();
+      return (await rows.allInnerTexts()).map((line) => line.trim());
+    };
+    const clock = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · /;
+    const onMachine = / · 글결 · (?:솔방울|징검돌|모래톱|물레방아)$/;
+    await step("a running task: why, then 등록 and three runs", async () => {
+      await openApp(page, "#/items/k-101");
       await page.getByTestId("screen-item").waitFor();
-      return new URL(page.url()).hash;
+      const why = (await page.getByTestId("item-why").innerText()).replace(/\s+/g, " ");
+      check(why.includes("병합된 변경이 빠짐없이 목록에 있음"), "왜 reads " + why);
+      const lines = await history();
+      check(lines[0] === "등록" && lines.length === 4, "기록 reads " + JSON.stringify(lines));
+      check(lines.slice(1).every((line) => clock.test(line) && onMachine.test(line)), "a run does not end with its worker and machine: " + JSON.stringify(lines));
+      check(lines[2].includes("변경마다 한 줄 요약을 붙여 달라고 함"), "the second run has no cause: " + lines[2]);
+      check(lines[3].includes("진행 중"), "the last run reads " + lines[3]);
+      return lines.join(" | ");
     });
-    await step("read the check box, done condition, state, runs and thread", async () => {
-      const box = page.locator(".detail-head").getByRole("checkbox", { name: "카드 입력 폼 다듬기 완료로 표시" });
-      check((await box.getAttribute("aria-disabled")) === null, "the open to-do's check box is inert");
-      const heads = await page.locator(".detail .box-head").allInnerTexts();
-      check(JSON.stringify(heads) === JSON.stringify(["왜", "기록", "실행", "댓글", "대화"]), "boxes " + heads.join(", "));
-      const resolved = page.getByTestId("resolved");
-      check((await resolved.count()) === 1 && !(await resolved.evaluate((fold) => fold.open)), "the resolved thread is not folded");
-      const fold = (await resolved.locator("summary").innerText()).trim();
-      check(/^해결됨 · \S+/.test(fold), "the resolved thread reads " + fold);
-      const runs = await page.getByRole("list", { name: "실행" }).innerText();
-      check(/카드 입력 폼 다듬기\s*·\s*진행 중/.test(runs), "run line reads " + runs);
-      const comments = await page.getByTestId("comment").count();
-      const replies = await page.getByTestId("reply").count();
-      check(comments === 2 && replies === 2, "thread has " + comments + " comments and " + replies + " replies");
-      const byline = await page.getByTestId("reply").first().locator(".sub").innerText();
-      check(/^.+ · 1시간 전$/.test(byline), "an 80-minute-old reply reads " + byline + ", expected <author> · 1시간 전");
-      const resolvedReply = (await page.getByTestId("resolved").getByTestId("reply").locator(".sub").textContent()).trim();
-      check(/^\S+ · 55분 전 · 반영함$/.test(resolvedReply), "a 55-minute-old reply reads " + resolvedReply + ", expected <author> · 55분 전 · 반영함");
-      return heads.join(", ") + "; " + comments + " comments, " + replies + " replies";
+    await step("a stopped task: head 중단됨 · 52분 전, and the last 기록 line holds why it stopped", async () => {
+      await openApp(page, "#/items/k-103");
+      const head = (await page.locator(".detail-head .sub").first().innerText()).trim();
+      check(head === "중단됨 · 52분 전", "the head reads " + head);
+      const lines = await history();
+      check(lines.at(-1).includes("중단됨 · 응답 없음"), "the last 기록 line reads " + lines.at(-1));
+      return head + "; " + lines.at(-1);
     });
-    await step("send a comment: it shows at once with its pending line and lands in the record", async () => {
-      const field = page.getByRole("textbox", { name: "댓글 달기" });
-      const send = page.getByTestId("comments").getByRole("button", { name: "보내기", exact: true });
-      check(await send.isDisabled(), "보내기 is enabled on an empty field");
-      const empty = await buttonLook(page, send);
-      await field.fill("휴대폰 가로 화면도 봐 주세요");
-      const ready = await buttonLook(page, send);
-      check(ready.includes(ACCENT), "보내기 does not turn accent once the field has text: " + ready);
-      await send.click();
-      const pending = page.getByTestId("comment-pending");
-      await pending.waitFor({ timeout: 2_000 });
-      const line = (await pending.innerText()).trim();
-      check(/^\S+에게 보냄 · 방금$/.test(line), "the pending line reads " + line + " (button " + empty + " → " + ready + ")");
-      check((await field.inputValue()) === "", "the field still holds the sent text");
-      await page.waitForFunction(() => window.__linaScene.itemDetails.T4.comments.some((comment) => comment.text === "휴대폰 가로 화면도 봐 주세요" && comment.by === "owner"), null, { timeout: 5_000 }).catch(() => check(false, "the synthetic record has no such comment"));
-      return line;
+    await step("a closed task: the 할 일 it raised, a close, and nothing that reopens it", async () => {
+      await openApp(page, "#/items/k-105");
+      const box = page.getByTestId("item-check");
+      await box.waitFor();
+      const link = box.getByRole("link");
+      const title = (await link.innerText()).trim();
+      const prepared = (await box.locator(".sub").innerText()).trim();
+      check(title === "복구 연습에 쓸 두 시간 확인 필요", "할 일 reads " + title);
+      check(/^.+ · 이번 주 후보 시간 두 개를 골라 둠$/.test(prepared), "the line under it reads " + prepared);
+      check((await link.getAttribute("href")) === "#/items/G3-ask", "the link opens " + (await link.getAttribute("href")));
+      await link.click();
+      await page.waitForFunction(() => location.hash === "#/items/G3-ask", null, { timeout: 3_000 }).catch(() => check(false, "the link opened " + page.url()));
+      await openApp(page, "#/items/k-105");
+      const lines = await history();
+      check(clock.test(lines.at(-1)) && lines.at(-1).includes(" · 완료 · 지난 한 달 백업이 모두 끝까지 돌았음"), "기록 ends " + lines.at(-1));
+      const reopen = await page.getByTestId("screen-item").getByRole("button").evaluateAll((buttons) => buttons.map((button) => (button.getAttribute("aria-label") || button.textContent || "").trim()).filter((name) => /다시 열|되돌리|재개/.test(name)));
+      check(reopen.length === 0, "a closed item can be reopened: " + reopen.join(" | "));
+      return title + "; " + lines.at(-1);
     });
-    await step("the agent's reply arrives on a later refresh and the pending line goes", async () => {
-      await page.getByTestId("comment-pending").waitFor({ state: "detached", timeout: 25_000 }).catch(() => check(false, "the pending line stayed after the reply was due"));
-      const reply = (await page.getByTestId("reply").last().locator(".sub").innerText()).trim();
-      check(/^\S+ · 방금 · 반영함$/.test(reply), "a reply seconds old reads " + reply + ", expected <author> · 방금 · 반영함");
-      return reply;
+    await step("a follow-up links the task it follows, and its 기록 is 등록 alone", async () => {
+      await openApp(page, "#/items/k-106");
+      const box = page.getByTestId("item-follows");
+      await box.waitFor();
+      const link = box.getByRole("link");
+      const title = (await link.innerText()).trim();
+      check(title === "백업: 지난 기록 살펴보기", "이어서 reads " + title);
+      check((await link.getAttribute("href")) === "#/items/k-105", "the link opens " + (await link.getAttribute("href")));
+      const lines = await history();
+      check(JSON.stringify(lines) === JSON.stringify(["등록"]), "기록 reads " + JSON.stringify(lines));
+      await link.click();
+      await page.waitForFunction(() => location.hash === "#/items/k-105", null, { timeout: 3_000 }).catch(() => check(false, "the link opened " + page.url()));
+      return title + " → " + new URL(page.url()).hash;
     });
-    await step("from 수신함, a decision's line opens 배포 순서 정하기 headed by the row's two lines, with its decision box", async () => {
-      await openApp(page, "#/inbox");
-      const row = page.getByRole("list", { name: "결정 필요" }).locator(":scope > li").filter({ has: page.getByRole("link", { name: /배포를 금요일 오후에 할지 결정 필요/ }) });
-      const line1 = (await row.locator(".context").innerText()).trim();
-      const line2 = (await row.locator(".title").innerText()).trim();
-      await row.locator(":scope > a").click();
-      await page.waitForFunction(() => location.hash === "#/items/T2", null, { timeout: 3_000 }).catch(() => check(false, "the decision opened " + page.url()));
-      // The head is the pressed row (lina-app#157): its line 1 (`<goal> › 배포 순서 정하기`) and, under it, its line 2.
-      const title = (await page.locator(".detail-title").first().innerText()).trim();
-      check(title === line1 && line1.endsWith("배포 순서 정하기"), "the to-do opened is " + title + ", the row reads " + line1);
-      const second = (await page.getByTestId("head-line").innerText()).trim();
-      check(second === line2, "the head's second line is " + second + ", the row's is " + line2);
-      // The question once, on that line (lina-app#161), and its state word once, on the state line (lina-app#179): the box
-      // under it names the agent only, with no head and no age.
-      const box = (await page.getByTestId("decision").innerText()).replace(/\s+/g, " ");
-      check(!box.includes("배포를 금요일 오후에 할지 결정 필요") && !/대기|질문/.test(box) && !/\d+일 전/.test(box), "the decision box reads " + box);
-      const state = (await page.locator(".detail-head .sub").first().innerText()).trim();
-      check(/^결정 대기 · \d+일 전$/.test(state), "the state line reads " + state);
-      return "#/items/T2 " + title + ": " + box;
-    });
-    await step("on the hub's shape (&hub=round11), one decision reads one word and one time in 수신함, its head and its goal's 할 일", async () => {
-      await openApp(page, "#/inbox", "&hub=round11");
-      const row = page.getByRole("list", { name: "결정 필요" }).locator(":scope > li").filter({ has: page.locator('a[href="#/items/T2"]') });
-      const inbox = [(await row.locator(".kind-word").innerText()).trim(), (await row.locator(".time").innerText()).trim()].join(" · ");
-      await openApp(page, "#/items/T2", "&hub=round11");
-      const head = (await page.locator(".detail-head .head-check .sub").first().innerText()).trim();
-      await openApp(page, "#/talk/ag-1?goal=G1", "&hub=round11");
-      const goal = page.getByTestId("screen-goal");
-      await goal.waitFor();
-      const line = (await goal.locator('a[href="#/items/T2"] .sub').innerText()).trim();
-      check(inbox === "결정 대기 · 19일 전" && head === inbox && line === inbox, "T2 reads " + inbox + " in 수신함, " + head + " in its head, " + line + " in its goal");
-      // T3 waits for its date: 예정 alone, no time since it was planned (lina-app#179).
-      const planned = (await goal.locator('a[href="#/items/T3"] .sub').innerText()).trim();
-      check(planned === "예정", "T3 reads " + planned);
-      return inbox + "; T3 " + planned;
-    });
-    await step("on the hub's shape (&hub=round18), a planned to-do past its due date reads 지남, never 예정: its 내 할 일 row, its goal's 할 일 line, the 대화 goal view and its head (lina-app#221)", async () => {
-      await openApp(page, "#/", "&hub=round18");
-      const row = page.getByTestId("home-mine").locator("li[data-testid=row]").filter({ has: page.locator('a[href="#/items/T3"]') });
-      const word = (await row.locator(".trail .kind-word").innerText()).trim();
-      const date = row.locator(".due-date");
-      const red = await date.evaluate((element) => element.classList.contains("is-overdue"));
-      const label = (await row.getByRole("link").getAttribute("aria-label")) ?? "";
-      await openApp(page, "#/goals/G1", "&hub=round18");
-      const line = (await page.getByRole("list", { name: "할 일" }).locator('a[href="#/items/T3"] [data-testid=state]').innerText()).trim();
-      await openApp(page, "#/talk/ag-1?goal=G1", "&hub=round18");
-      await page.getByTestId("screen-goal").waitFor();
-      const talk = (await page.getByTestId("screen-goal").locator('a[href="#/items/T3"] [data-testid=state]').innerText()).trim();
-      await openApp(page, "#/items/T3", "&hub=round18");
-      const head = (await page.locator(".detail-head [data-testid=state]").first().innerText()).trim();
-      const due = (await page.getByTestId("item-due").innerText()).trim();
-      check(word === "지남" && red && label.endsWith(" · 지남") && !label.includes("예정"), "the 내 할 일 row reads " + word + " (red date " + red + "), named " + label);
-      check(line === "지남" && talk === "지남" && head === "지남", "T3 reads " + line + " on its goal, " + talk + " in 대화, " + head + " in its head");
-      check(/^마감일 · \d+월 \d+일$/.test(due), "its due line reads " + due);
-      return "row " + word + " + " + (await date.count()) + " red date; goal " + line + "; 대화 " + talk + "; head " + head + "; " + due;
-    });
-    // lina-app#241: a thread merges the same state word in a row as a card's history does, and its fold reads 접힌 댓글,
-    // a button that opens the comments it holds as written.
-    await step("on &hub=round24, T4's thread reads a repeated state word once with ×2 and folds as 접힌 댓글, which opens", async () => {
-      await openApp(page, "#/items/T4", "&hub=round24");
-      const thread = page.getByTestId("comments");
-      await thread.waitFor();
-      const texts = (await thread.locator(".comment-text").allInnerTexts()).map((line) => line.trim());
-      check(texts.includes("진행 중 ×2") && !texts.includes("진행 중") && !(await thread.innerText()).includes("접힌 기록"), "T4's thread reads " + JSON.stringify(texts));
-      await thread.getByRole("button", { name: "접힌 댓글 2건" }).click();
-      const held = await thread.getByTestId("held-text").allInnerTexts();
-      check(held.length === 2 && held[0] === "가짜 문구를 고쳤고 그 뒤에 세부를", "the thread's fold opens to " + JSON.stringify(held));
-      return texts.length + " comment texts; the fold opens to " + held.length;
+    await step("answering a to-do shows 질문 · 답, and the next refresh writes the question and the answer into 기록", async () => {
+      await openApp(page, "#/items/T2");
+      const why = (await page.getByTestId("item-why").innerText()).replace(/\s+/g, " ");
+      check(why.includes("금요일 오후가 사용량이 가장 적어요."), "왜 reads " + why);
+      await page.getByRole("button", { name: "금요일 오후" }).click();
+      const answered = page.getByTestId("decision-answered");
+      await answered.waitFor({ timeout: 3_000 });
+      const box = (await answered.innerText()).replace(/\s+/g, " ");
+      check(box.includes("질문 · 답") && box.includes("금요일 오후"), "the answered box reads " + box);
+      const row = page.getByTestId("item-history").getByTestId("history-row").filter({ hasText: "배포를 금요일 오후에 할지 결정 필요 · 금요일 오후" });
+      await row.waitFor({ timeout: 15_000 }).catch(() => check(false, "기록 has no question with the answer"));
+      return box;
     });
   },
 
@@ -1661,15 +1614,14 @@ const drivers = {
     const box = page.getByTestId("talk");
     const field = box.getByRole("textbox", { name: "메시지" });
     const send = box.getByRole("button", { name: "보내기", exact: true });
-    let comments = 0;
-    await step("open a to-do from its goal: 대화 sits under 댓글", async () => {
-      await openApp(page, "#/goals/G2");
-      await page.getByRole("list", { name: "할 일" }).getByRole("link", { name: /^카드 입력 폼 다듬기/ }).click();
+    let row = "";
+    await step("open a to-do: the page ends with 대화", async () => {
+      await openApp(page, "#/items/T3");
       await page.getByTestId("screen-item").waitFor();
-      const heads = await page.locator(".detail .box-head").allInnerTexts();
-      check(JSON.stringify(heads.slice(-2)) === JSON.stringify(["댓글", "대화"]), "boxes " + heads.join(", "));
+      const heads = (await page.locator(".detail .box-head").allInnerTexts()).map((head) => head.trim());
+      check(heads.at(-1) === "대화", "the page ends with " + heads.at(-1));
       check((await box.getByTestId("talk-mine").count()) === 0, "the conversation shows turns before any was sent on this page");
-      comments = await page.evaluate(() => window.__linaScene.itemDetails.T4.comments.length);
+      row = await page.evaluate(() => JSON.stringify(window.__linaScene.rows.find((item) => item.id === "T3")));
       check(await send.isDisabled(), "보내기 is enabled on an empty field");
       return heads.join(", ") + "; " + (await sendLook(page, send));
     });
@@ -1708,11 +1660,12 @@ const drivers = {
       const reply = (await box.getByTestId("talk-reply").locator(".talk-bubble").innerText()).trim();
       check(reply === "네, 확인했어요. 입력 폼 간격부터 맞추고 오늘 안에 다시 알려 드릴게요.", "the reply reads " + reply);
       check((await box.getByTestId("write-error").count()) === 0, "an error line shows after a full reply");
-      const after = await page.evaluate(() => window.__linaScene.itemDetails.T4.comments.length);
-      check(after === comments, "the talk wrote " + (after - comments) + " comment(s) into the work record");
+      const after = await page.evaluate(() => JSON.stringify(window.__linaScene.rows.find((item) => item.id === "T3")));
+      check(after === row, "the talk changed the to-do's row");
       return reply + " / " + line;
     });
     await step("the next message takes the carried line away", async () => {
+      await page.waitForTimeout(1_200);
       await field.fill("고마워요");
       await send.click();
       await box.getByTestId("talk-mine").nth(1).waitFor({ timeout: 3_000 });
@@ -1722,7 +1675,7 @@ const drivers = {
     });
     await step("with reduced motion the live mark holds still", async () => {
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await openApp(page, "#/items/T4");
+      await openApp(page, "#/items/T3");
       await field.fill("입력 폼 간격 봐 주세요");
       await field.press("Enter");
       const live = box.getByTestId("talk-live");
@@ -1734,7 +1687,7 @@ const drivers = {
     });
     for (const [talk, status, line] of [["busy", 429, "에이전트가 바쁨"], ["down", 503, "에이전트 연결 안 됨"], ["none", 409, "맡은 에이전트 없음"]]) {
       await step("refused " + status + ": one line, the message stays in the field", async () => {
-        await openApp(page, "#/items/T4", "&talk=" + talk);
+        await openApp(page, "#/items/T3", "&talk=" + talk);
         await field.fill("오늘 어디까지 했어요?");
         await field.press("Enter");
         const error = box.getByTestId("write-error");

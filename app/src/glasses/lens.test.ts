@@ -38,6 +38,32 @@ function glasses(source: Source) {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const batch = (cursor: string): ChangeMessage => ({ cursor, events: [] }) as unknown as ChangeMessage;
 
+describe("a load that ends late", () => {
+  test("does not draw over the snapshot a newer load drew", async () => {
+    const held: ((value: ReadResult<AgentTalkHistory>) => void)[] = [];
+    const streams: ChangeHandlers[] = [];
+    const source = {
+      read: async (name: string) => data(name === "agents" ? AGENTS : ITEMS),
+      agentTalkHistory: () => new Promise<ReadResult<AgentTalkHistory>>((resolve) => held.push(resolve)),
+      changes: (_since: string | null, handlers: ChangeHandlers) => {
+        streams.push(handlers);
+        return { close: () => {} };
+      },
+    } as unknown as Source;
+    const { lens, drawn } = glasses(source);
+    lens.start();
+    await settle();
+    streams[0].message(batch("c1"));
+    await settle();
+    const said = (content: string): AgentTalkHistory => ({ ...HISTORY, messages: [{ ...HISTORY.messages[0], content }] });
+    held[1](data(said("새 답이에요.")));
+    await settle();
+    held[0](data(said("지난 답이에요.")));
+    await settle();
+    expect(drawn.at(-1)).toBe("새 답이에요.");
+  });
+});
+
 describe("the lens recovers a failed read", () => {
   test("items read while the history failed are kept for the 304 that follows", async () => {
     // The first load reads the items (their ETag is now kept) but not the history; the next one is answered 304 for the items.
