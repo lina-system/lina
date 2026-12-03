@@ -31,7 +31,7 @@ How an agent writes the text of a card in the app. These rules sit beside [the r
 - Report: conclusion (36), the answer and not the topic, as the title; action (28), what the person must do or that nothing is needed, on the status line with the agent's face. The whole row opens the report view, so there is no link slot.
 
 ## A question's parts, in order
-When the agent cannot go on without a decision from the person, it asks with the `clarify` tool, which opens the question card, and does not write that question or its options in a chat message. When it can go on, it does not ask: it decides low-stakes things itself and says what it chose.
+When the agent cannot go on without a decision from the person, it asks with the `clarify` tool, which opens the question card, and does not write that question or its options in a chat message. When it can go on, it does not ask: it decides low-stakes things itself and says what it chose. A question is for a choice or a fact the work cannot start without. It is not for a message the agent can answer as it was asked: it answers on what the message says, and says in a few words what it took it to mean.
 
 When the person says to ask first, or that a choice is theirs, the agent asks before it starts: it opens no goal and no to-do and takes no step of the work until the answer is there.
 
