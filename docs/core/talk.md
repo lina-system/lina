@@ -15,8 +15,10 @@ agent's rows.
 ## How a turn is stored
 
 The system prompt is assembled when the conversation is created and changes only at a compression
-([compress.md](compress.md)): the base text (`crates/lina-core/src/base.md`), then the agent's name, its field and its
-persona; a goal's conversation has the goal section right after the base text. A turn in a goal's conversation stands
+([compress.md](compress.md)): LINA's three base texts, compiled in from `library/base/` (`how-lina-works.md`,
+`talking-to-the-person.md`, `cards-and-questions.md`, in that order), then the agent's name, its field and its persona;
+a goal's conversation has the goal section after the persona. A conversation keeps the prompt it was stored with until
+its next compression, which stores the prompt of the build that compresses it. A turn in a goal's conversation stands
 alone: its request is that prompt and the rows of the turn only, so a goal's conversation is never compressed
 ([goal.md](goal.md)). Each request of any other turn is that prompt, then the conversation's summary block when it has
 one, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's

@@ -27,11 +27,10 @@ const END: End<'static> = End {
 };
 
 /// Every table the work record has, and the events.
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 11] = [
     "work.machines",
     "work.goals",
     "work.tasks",
-    "work.parts",
     "work.runs",
     "work.artifacts",
     "work.todos",
@@ -411,7 +410,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
         .shared(async |transaction| {
             let worked = ["small tasks".to_owned()];
             let failed = ["flaky tests".to_owned()];
-            work::goal_done(transaction, goal, &worked, &failed).await
+            work::goal_done(transaction, goal, Some("one is done"), &worked, &failed).await
         })
         .await;
     assert!(done);

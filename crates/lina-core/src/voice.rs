@@ -137,9 +137,10 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 /// Scores every situation, and counts the long conversation's compressions. The model calls come one at a time in this
 /// order, which the test's mock plays its replies in: for each situation in file order, its turn, its comparison and,
 /// with a taste, the turn with the taste and the completeness comparison; then each scripted turn of the long
-/// conversation; then each situation again in that conversation, its turn and its comparison. A turn whose model asks
-/// for tools makes one call more for each round, and a compression one more for each summary. A turn that ends in an
-/// error skips its comparison and its taste, and the check scores the next situation.
+/// conversation; then each situation again in that conversation, its turn and its comparison. A comparison whose reply
+/// does not parse is asked once more before the next call. A turn whose model asks for tools makes one call more for
+/// each round, and a compression one more for each summary. A turn that ends in an error skips its comparison and its
+/// taste, and the check scores the next situation.
 async fn score<'a>(
     services: &Services,
     owner: &Client,
@@ -181,7 +182,7 @@ async fn score<'a>(
                 turns::make(owner, &tasted, &set.agent, &with_taste, None).await?;
                 match turns::ask(services, &tasted, &situation.prompt, line).await {
                     Ok(with) => compare
-                        .complete(&situation.prompt, &with.text, &answer.text)
+                        .complete(&situation.prompt, &with.messages, &answer.messages)
                         .await
                         .ok(),
                     Err(_) => None,
@@ -227,7 +228,11 @@ async fn score<'a>(
 /// The fixed checks and the comparing model's verdict, or none when that call fails.
 async fn verdict(compare: &Compare<'_>, situation: &set::Situation, said: &Said) -> Option<Scored> {
     let compared = compare
-        .rubric(&situation.prompt, &said.text, &situation.accepted)
+        .rubric(
+            &situation.prompt,
+            &said.messages,
+            std::slice::from_ref(&situation.accepted),
+        )
         .await
         .ok()?;
     Some(Scored::new(

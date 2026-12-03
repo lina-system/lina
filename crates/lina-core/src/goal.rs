@@ -44,8 +44,10 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
 
 /// The digest's read of the tasks in plan order, each with its runs in order.
 const TASKS: &str = "SELECT t.n, t.title, i.state, t.done_when, t.after,
-        r.attempt, r.state, r.verified_by, r.cause, r.result
+        r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
+        CASE WHEN l.state = 'stopped' THEN l.state_why END
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
+        LEFT JOIN work.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1
     ORDER BY t.n, r.attempt";
 
@@ -119,13 +121,14 @@ pub struct Goal {
 }
 
 /// Opens a goal of `agent` with its conversation; the driver admits its first wake. Caller's transaction is scoped to
-/// the agent. `row` is the agent row of turn::agent.
+/// the agent. `row` is the agent row of turn::agent. `task` is the handed task a linked goal carries.
 pub async fn open(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
     title: &str,
     direction: &str,
+    task: Option<TaskId>,
 ) -> Result<GoalId, StoreError> {
     let system = prompt::goal_system(
         agent.as_str(),
@@ -137,7 +140,11 @@ pub async fn open(
     transaction
         .execute(CONVERSATION, &[&conversation, &agent.as_str(), &system])
         .await?;
-    work::goal_open(transaction, agent, conversation, title, direction, None).await
+    let goal = work::goal_open(transaction, agent, conversation, title, direction, None).await?;
+    if let Some(task) = task {
+        work::goal_link(transaction, goal, task).await?;
+    }
+    Ok(goal)
 }
 
 pub async fn of_conversation(
@@ -468,6 +475,16 @@ fn plan(rows: &[Row]) -> Vec<String> {
             let (title, state, done_when, after): (&str, &str, &str, Vec<i32>) =
                 (row.get(1), row.get(2), row.get(3), row.get(4));
             let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
+            if let Some(doer) = row.get::<_, Option<&str>>(10) {
+                line += &format!("; handed to {doer}");
+                if let Some(why) = row.get::<_, Option<&str>>(12) {
+                    line += &format!(", whose goal stopped: {}", one_line(why));
+                }
+                let ended: &str = row.get(11);
+                if !ended.is_empty() {
+                    line += &format!(": {ended}");
+                }
+            }
             if !after.is_empty() {
                 let after: Vec<String> = after.iter().map(i32::to_string).collect();
                 line += &format!("; after {}", after.join(", "));

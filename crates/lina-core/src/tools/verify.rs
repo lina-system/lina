@@ -196,7 +196,7 @@ async fn retry(
     };
     if work::run_queue(transaction, task, new).await?.is_none() {
         return Ok(
-            json!({"error": format!("task {n} has a run on its way or is no longer planned")}),
+            json!({"error": format!("task {n} has a run on its way, is handed to an agent or is no longer planned")}),
         );
     }
     line(transaction, goal, arguments).await?;

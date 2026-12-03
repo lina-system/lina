@@ -27,24 +27,28 @@ ALTER TABLE work.runs ADD CONSTRAINT runs_started_by_check CHECK (started_by IN 
 
 DROP VIEW work.person_todos;
 
--- As 0065 made it, with the line of an unverified run worded `verify: <task>`.
+-- As 0087 made it, with the line of an unverified run worded `verify: <task>`.
 CREATE OR REPLACE VIEW work.goal_stand WITH (security_invoker = true) AS
 WITH ready AS (
     SELECT t.goal_id, t.n, t.title
     FROM work.tasks t
-    WHERE t.state = 'planned'
+    WHERE t.state = 'planned' AND t.doer IS NULL
       AND NOT EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM work.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
 ), pending AS (
     SELECT t.goal_id, t.n, NULL::timestamptz AS at,
-           CASE r.state WHEN 'running' THEN 'run on ' || m.name || ': '
+           CASE r.state WHEN 'running' THEN coalesce('run on ' || m.name, 'running') || ': '
                         WHEN 'queued' THEN 'queued: '
                         ELSE 'checks: ' END || t.title AS line
     FROM work.runs r JOIN work.tasks t USING (task_id) LEFT JOIN work.machines m USING (machine_id)
     WHERE r.state IN ('queued','running','checking')
     UNION ALL
     SELECT goal_id, n, NULL, 'to start: ' || title FROM ready
+    UNION ALL
+    SELECT t.goal_id, t.n, NULL, t.doer || ': ' || t.title
+    FROM work.tasks t JOIN work.goals l ON l.task_id = t.task_id AND l.state = 'open'
+    WHERE t.state = 'planned'
     UNION ALL
     SELECT goal_id, NULL, created_at, awaited || ': ' || what FROM work.todos
     WHERE state = 'open' AND goal_id IS NOT NULL
