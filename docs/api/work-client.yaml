@@ -1691,8 +1691,12 @@ components:
       type: object
       additionalProperties: false
       description: One run of a task.
-      required: [attempt, state, no_machine, silent_since, cause, machine, tool, at, pull_request, artifacts]
+      required: [run, attempt, state, no_machine, silent_since, cause, machine, tool, at, pull_request, artifacts]
       properties:
+        run:
+          type: string
+          format: uuid
+          description: The run's id, as POST /runs/{run}/cancel and GET /runs/{run}/artifacts/{name} name it.
         attempt:
           type: integer
         state:

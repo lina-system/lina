@@ -1053,9 +1053,18 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
     let run = record.queue(task, None).await.unwrap();
     // A lease of nothing: the machine is silent from the claim on.
     let claimed = record.claim(machine, "codex", Duration::ZERO).await;
+    let facts = work::Facts {
+        os: work::Os::Linux,
+        arch: "x86_64".to_owned(),
+        cpus: 32,
+        memory: 128_000,
+        slots: 1,
+        steady: true,
+        fast_link: true,
+    };
     record
         .shared(async |transaction| {
-            work::machine_seen(transaction, machine, &["codex".to_owned()]).await
+            work::machine_seen(transaction, machine, &["codex".to_owned()], &facts).await
         })
         .await;
     let silent_since = async |hold: Duration| {

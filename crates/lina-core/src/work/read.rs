@@ -39,7 +39,7 @@ macro_rules! item_select {
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
-                                'attempt', r.attempt, 'state', r.state,
+                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state,
                                 'no_machine', r.state = 'queued'
                                     AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
                                     AND NOT EXISTS (
