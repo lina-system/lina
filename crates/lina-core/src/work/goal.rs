@@ -2,12 +2,15 @@
 
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, event, lock, run};
+use super::{GoalId, Kind, RunId, TaskId, event, lock, run, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
     "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area)
     VALUES ($1, $2, $3, $4, $5, $6)";
+
+/// Part of the opening, so the goal's open event covers it.
+const LINK: &str = "UPDATE work.goals SET task_id = $2 WHERE goal_id = $1";
 
 const STOP: &str =
     "UPDATE work.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(),
@@ -27,11 +30,18 @@ const DECIDE: &str =
     "UPDATE work.goals SET decided = decided || $2, changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 
-const DONE: &str = "UPDATE work.goals g SET state = 'done', state_at = now(), changed_at = now(), wake_tries = 0
+const DONE: &str = "UPDATE work.goals g SET state = 'done', line = $2, state_at = now(), changed_at = now(),
+        wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM work.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
       AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
                       WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))";
+
+/// The task a done linked goal carried is done, with that goal's line.
+const HAND_BACK: &str = "UPDATE work.tasks t SET state = 'done', state_at = now(), line = g.line
+    FROM work.goals g
+    WHERE g.goal_id = $1 AND t.task_id = g.task_id AND t.state = 'planned'
+    RETURNING t.task_id, t.goal_id";
 
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 
@@ -64,6 +74,16 @@ pub async fn goal_open(
         .await?;
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(goal)
+}
+
+/// Makes a goal the linked goal of the handed task, in the transaction that opened it.
+pub(crate) async fn goal_link(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    task: TaskId,
+) -> Result<(), StoreError> {
+    transaction.execute(LINK, &[&goal.0, &task.0]).await?;
+    Ok(())
 }
 
 /// Stops an open goal with the reason and cancels its queued and running runs.
@@ -106,21 +126,27 @@ pub async fn goal_decide(
     Ok(true)
 }
 
-/// Ends an open goal with its retro; refused while a task is planned or a run has no verdict.
+/// Ends an open goal with its line and retro; refused while a task is planned or a run has no verdict. A linked goal's
+/// end makes the task it carries done in the same commit, so the first goal's agent has the move.
 pub async fn goal_done(
     transaction: &Transaction<'_>,
     goal: GoalId,
+    line: &str,
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
-    if transaction.execute(DONE, &[&goal.0]).await? == 0 {
+    if transaction.execute(DONE, &[&goal.0, &line]).await? == 0 {
         return Ok(false);
     }
     transaction
         .execute(RETRO, &[&goal.0, &worked, &failed])
         .await?;
     event(transaction, Kind::Goal, goal.0).await?;
+    for row in transaction.query(HAND_BACK, &[&goal.0]).await? {
+        event(transaction, Kind::Task, row.get(0)).await?;
+        touch(transaction, GoalId(row.get(1))).await?;
+    }
     Ok(true)
 }
 

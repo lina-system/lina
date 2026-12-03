@@ -133,7 +133,16 @@ async fn done(
     goal: &Goal,
     arguments: &Arguments,
 ) -> Result<Value, StoreError> {
-    if !work::goal_done(transaction, goal.id, &arguments.worked, &arguments.failed).await? {
+    let line = goal::one_line(arguments.line.as_deref().unwrap_or_default());
+    if !work::goal_done(
+        transaction,
+        goal.id,
+        &line,
+        &arguments.worked,
+        &arguments.failed,
+    )
+    .await?
+    {
         if goal.state != "open" {
             return Ok(json!({"error": format!("the goal is {}", goal.state)}));
         }
@@ -149,7 +158,5 @@ async fn done(
             left.join("; ")
         )}));
     }
-    let line = goal::one_line(arguments.line.as_deref().unwrap_or_default());
-    work::line_set(transaction, goal.id.0, &line).await?;
     Ok(json!({"goal": "done"}))
 }
