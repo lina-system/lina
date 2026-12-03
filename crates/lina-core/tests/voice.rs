@@ -491,19 +491,23 @@ fn a_model_error_fails_only_its_situation_and_the_check_ends_nonzero_only_when_n
     let set = folder.join("set");
     fs::create_dir_all(&set).unwrap();
     fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
-    fs::write(set.join("set.json"), set_of(vec![situation("dark")]).to_string()).unwrap();
+    fs::write(
+        set.join("set.json"),
+        set_of(vec![situation("dark")]).to_string(),
+    )
+    .unwrap();
     let magpie = Magpie::start(vec![model_error()]);
     let output = folder.join("scores");
     let ran = run(&db, &magpie, &set, &output);
     assert!(!ran.status.success());
     let stderr = String::from_utf8_lossy(&ran.stderr);
-    assert!(
-        stderr.contains("no situation could be scored"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("no situation could be scored"), "{stderr}");
     let written = fs::read_to_string(output.join("tern.json")).unwrap();
     let scores: Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(scores["situations"], json!([{"id": "dark", "failed": true}]));
+    assert_eq!(
+        scores["situations"],
+        json!([{"id": "dark", "failed": true}])
+    );
     assert!(scores.get("total").is_none(), "{scores}");
     assert!(!written.contains("lamp model broke"), "{written}");
     fs::remove_dir_all(folder).unwrap();
