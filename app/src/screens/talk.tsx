@@ -82,7 +82,7 @@ function AskedCard({ asked, onChoose }: { asked: Asked; onChoose?: (choice: stri
   if (asked.state !== "open") {
     const answer = answerWord(asked);
     return (
-      <div class="item-card is-folded" data-testid="talk-answered">
+      <div class="item-card is-folded" data-testid="talk-answered" role="group" aria-label={answer ? `${asked.question}${SEP}${answer}` : asked.question}>
         <div class="item-card-row">
           <span class={`item-card-mark is-${foldMark(asked)}`} aria-hidden="true" />
           <span class="item-card-text">
