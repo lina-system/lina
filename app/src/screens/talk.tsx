@@ -98,7 +98,7 @@ function shownState(open: boolean, turnState: "sending" | "streaming" | "queued"
 
 type TalkDelivery = "steered" | "queued" | "answered";
 
-/** `delivery` on `talk.started`, when the core sent one. Item talk's generated event has no field for it. */
+/** `delivery` on `talk.started`, when the core sent one. The relay's item talk has no field for it. */
 function deliveryOf(event: TalkEvent | AgentTalkEvent): TalkDelivery | undefined {
   if (event.event !== "talk.started" || !("delivery" in event.data)) return undefined;
   const delivery = event.data.delivery;
@@ -107,6 +107,8 @@ function deliveryOf(event: TalkEvent | AgentTalkEvent): TalkDelivery | undefined
 
 interface Turn {
   readonly key: number;
+  /** The id the owner's message has in the history, from `talk.started`. */
+  readonly id?: string;
   readonly mine: string;
   readonly bubbles: readonly TalkBubble[];
   readonly agent: string | null;
@@ -362,9 +364,10 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * markdown drawn; a date between days. A new message keeps the window at the bottom, and the owner's own always goes
  * there; read up, the window stays put and 맨 아래로 counts what came in (lina-app#187). `after` draws one line under
  * the group that holds the message it names. `mark` names the item whose card the window opens at, brought into view
- * and marked briefly once it is drawn (lina-app#295).
+ * and marked briefly once it is drawn (lina-app#295). `inPage`: the messages are part of a detail that opens at its
+ * top, so earlier turns arriving leave the page where it is.
  */
-function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void } }) {
+function Thread({ lines, agent, after, mark, ask, inPage = false }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void }; inPage?: boolean }) {
   const { model, now } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -406,7 +409,8 @@ function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine
     const questionArrived = questionKey !== null && questionKey !== before.question;
     seen.current = { count: lines.length, lastMine, question: questionKey };
     if (!lines.length) return;
-    if (atEnd.current || before.count === 0 || (lastMine !== null && lastMine !== before.lastMine)) toEnd();
+    if (inPage && before.count === 0 && lastMine === null) atEnd.current = false;
+    else if (atEnd.current || before.count === 0 || (lastMine !== null && lastMine !== before.lastMine)) toEnd();
     else if (lines.length > before.count || questionArrived) setUnseen((count) => count + lines.length - before.count + (questionArrived ? 1 : 0));
   }, [lines.length, last?.key, last?.text, lastMine, questionKey]);
 
@@ -497,14 +501,51 @@ function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine
   );
 }
 
+interface ItemHistoryRead {
+  readonly lines: readonly ThreadLine[];
+  readonly agent: string | null;
+  readonly error: string | undefined;
+}
+
+/** The item's conversation as the core holds it (a goal's own), read once when its box opens (lina-app#337). */
+function useItemHistory(id: string): ItemHistoryRead {
+  const { store } = useApp();
+  const [history, setHistory] = useState<ItemHistoryRead>({ lines: [], agent: null, error: undefined });
+  useEffect(() => {
+    let live = true;
+    void store.source.itemTalkHistory(id).then((result) => {
+      if (!live) return;
+      if (result.kind === "data") setHistory({ lines: keptLines(result.data), agent: result.data.agent, error: undefined });
+      else if (result.kind === "failed") setHistory({ lines: [], agent: null, error: W.historyFailed });
+    });
+    return () => {
+      live = false;
+    };
+  }, [id, store]);
+  return history;
+}
+
+/** The item's conversation with no field, for a detail that has no talk box of its own (lina-app#153, #337). */
+export function ItemHistory({ detail }: { detail: ItemDetail }) {
+  const history = useItemHistory(detail.id);
+  if (!history.lines.length && !history.error) return null;
+  return (
+    <Box title={W.talk} testid="item-talk-history">
+      {history.lines.length ? <Thread lines={history.lines} agent={history.agent ?? detail.agent} inPage /> : null}
+      <ErrorLine line={history.error} />
+    </Box>
+  );
+}
+
 /**
- * 대화 on a goal or to-do: the owner talks with the agent that owns it, in that agent's app conversation. The page
- * shows only the turns since it opened (the core has no route to read that conversation back). The owner's words sit
- * on the right, the reply streams in on the left under the agent's mark, and once the core carries the exchange into
- * the agent's own chat one line says so under the latest reply.
+ * 대화 on a goal or to-do: the owner talks with the agent that owns it, in the item's conversation. Its earlier turns
+ * are read from the core, then come the turns sent in this page. The owner's words sit on the right, the reply streams
+ * in on the left under the agent's mark, and once the core carries the exchange into the agent's own chat one line
+ * says so under the latest reply.
  */
 export function Talk({ detail }: { detail: ItemDetail }) {
   const { model, store } = useApp();
+  const history = useItemHistory(detail.id);
   const [text, setText] = useState("");
   const [turns, setTurns] = useState<readonly Turn[]>([]);
   const [posting, setPosting] = useState(false);
@@ -568,7 +609,7 @@ export function Talk({ detail }: { detail: ItemDetail }) {
         switch (event.event) {
           case "talk.started":
             delivery = deliveryOf(event);
-            update(() => ({ agent: event.data.agent, ...(delivery === "steered" ? { state: "done" as const, bubbles: [] } : delivery === "queued" ? { state: "queued" as const, bubbles: [] } : {}) }));
+            update(() => ({ id: event.data.message_id, agent: event.data.agent, ...(delivery === "steered" || delivery === "answered" ? { state: "done" as const, bubbles: [] } : delivery === "queued" ? { state: "queued" as const, bubbles: [] } : {}) }));
             if (!delivery) openReply();
             break;
           case "run.started":
@@ -649,7 +690,7 @@ export function Talk({ detail }: { detail: ItemDetail }) {
       readers.current = readers.current.filter((reader) => reader !== controller);
     }
     if (cancelled) update((turn) => ({ state: "stopped", bubbles: turn.bubbles.map((bubble) => ({ ...bubble, open: false })) }));
-    else if (delivery === "steered" && !ran) update(() => ({ state: "done", bubbles: [] }));
+    else if (delivery === "answered" || (delivery === "steered" && !ran)) update(() => ({ state: "done", bubbles: [] }));
     else if (passed && ownerKey !== undefined) {
       let broke = failed;
       setTurns((all) =>
@@ -673,7 +714,10 @@ export function Talk({ detail }: { detail: ItemDetail }) {
 
   const last = turns.at(-1);
   const replyKey = (turn: Turn, index: number) => (turn.bubbles.length === 1 ? `${turn.key}-reply` : `${turn.key}-reply-${turn.bubbles[index].id ?? index}`);
-  const lines = turns.flatMap((turn): ThreadLine[] => [
+  // A history that lands after a send may hold this page's messages: the page's own turn is the one drawn.
+  const sentIds = new Set(turns.flatMap((turn) => [turn.id, ...turn.bubbles.map((bubble) => bubble.id)]).filter(Boolean));
+  const earlier = history.lines.filter((line) => line.ref || !sentIds.has(line.id));
+  const sent = turns.flatMap((turn): ThreadLine[] => [
     { key: `${turn.key}-mine`, mine: true, text: turn.mine, at: turn.at, state: turn.state === "stopped" ? "stopped" : "done" },
     ...turn.bubbles.flatMap((bubble, index) =>
       bubble.text || (bubble.open && turn.state === "streaming")
@@ -681,13 +725,15 @@ export function Talk({ detail }: { detail: ItemDetail }) {
         : [],
     ),
   ]);
+  const lines = [...earlier, ...sent];
   const name = agentName(model, last?.agent ?? null) || last?.agent || "";
   return (
     <Box title={W.talk} testid="talk">
       {lines.length ? (
         <Thread
           lines={lines}
-          agent={last?.agent ?? detail.agent}
+          agent={last?.agent ?? history.agent ?? detail.agent}
+          inPage
           after={
             last && carried === last.key
               ? {
@@ -714,7 +760,7 @@ export function Talk({ detail }: { detail: ItemDetail }) {
         onSend={() => void send()}
         onStop={stop}
       />
-      <ErrorLine line={error ?? undefined} />
+      <ErrorLine line={error ?? history.error} />
     </Box>
   );
 }
@@ -875,9 +921,9 @@ export function TalkPreview({ agent }: { agent: string }) {
   );
 }
 
-/** The earlier turns the core's history holds, as lines. */
+/** The earlier turns the core's history holds, as lines. The owner's words on an item point at it (`ref`) and stay words. */
 function keptLines(history: AgentTalkHistory): ThreadLine[] {
-  return history.messages.map((message, index) => ({ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}) }));
+  return history.messages.map((message, index) => ({ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref && message.role !== "user" ? { ref: message.ref } : {}) }));
 }
 
 /** One turn sent from an agent's window. It lives outside the window, so leaving the window neither cancels nor drops it (lina-app#127). */

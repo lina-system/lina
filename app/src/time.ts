@@ -4,9 +4,9 @@ const MIN = 60;
 const HOUR = 3600;
 const DAY = 86400;
 
-/** How long something has been running, from its start: 시작 n분 전, then hours and days. */
+/** How long something has been running, from its start: n분 전 시작 (under a minute, 1분 전 시작), then hours and days. */
 export function duration(seconds: number): string {
-  return `시작 ${seconds < MIN ? `1분 전` : ago(seconds)}`;
+  return `${seconds < MIN ? `1분 전` : ago(seconds)} 시작`;
 }
 
 /** How long ago: 방금 under a minute, then minutes, hours and days. */

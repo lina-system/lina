@@ -177,6 +177,8 @@ export type TalkEvent = Talk["schemas"]["TalkEvent"];
 export type TalkError = Talk["schemas"]["Error"];
 /** The owner's own window on one agent (lina#482): its turns stream like a to-do's, with no item and nothing carried. */
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"];
+/** A frame of a turn on an item: the relay streams TalkEvent, the core AgentTalkEvent. */
+export type ItemTalkEvent = TalkEvent | AgentTalkEvent;
 /** The earlier turns of that window, oldest first; `session_id` is null before the first turn. */
 export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"];
 
@@ -194,6 +196,7 @@ export const PUSH_KEY_PATH = `${BOARD_BASE}/push/key`;
 export const PUSH_SUBSCRIPTIONS_PATH = `${BOARD_BASE}/push/subscriptions`;
 export const PUSH_REMOVE_PATH = `${BOARD_BASE}/push/subscriptions/remove`;
 
+/** The talk on one item: POST runs a turn, GET reads the earlier turns of its conversation (the core only). */
 export function talkPath(itemId: string): string {
   return `${BOARD_BASE}/work/items/${encodeURIComponent(itemId)}/talk`;
 }

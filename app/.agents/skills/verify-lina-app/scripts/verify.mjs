@@ -1029,7 +1029,7 @@ const drivers = {
       const lines = await page.getByRole("list", { name: "진행 중인 작업", exact: true }).locator(".sub:not(.now):not(.row-sub)").allInnerTexts();
       const stopped = await page.getByRole("list", { name: "중단됨", exact: true }).locator(".sub:not(.now):not(.row-sub)").allInnerTexts();
       check(stopped.length === 1 && /^중단됨 · 응답 없음 · \d+분 전$/.test(stopped[0]), "stopped line reads " + stopped.join(", "));
-      check(lines.every((line) => /^진행 중 · 시작 \d+(분|시간) 전$/.test(line)), "running lines read " + lines.join(", "));
+      check(lines.every((line) => /^진행 중 · \d+(분|시간) 전 시작$/.test(line)), "running lines read " + lines.join(", "));
       return [...stopped, ...lines].join(", ");
     });
     await step("a stopped card: label title, red state words, grey time", async () => stoppedCardColours(page.getByTestId("screen-running").locator('ul[aria-label="진행 중인 작업"], ul[aria-label="중단됨"]')));
@@ -1555,6 +1555,37 @@ const drivers = {
       check(lines[3].includes("진행 중"), "the last run reads " + lines[3]);
       return lines.join(" | ");
     });
+    await step("the status line is the core's reading: a queued task reads 대기열, its waiting goal 대기, a checking task 검증 중, never 진행 중 (lina-app#337)", async () => {
+      const state = async (id) => {
+        await openApp(page, "#/items/" + id);
+        const shown = page.locator("[data-testid=screen-item], [data-testid=screen-goal]").getByTestId("state").first();
+        await shown.waitFor();
+        return (await shown.innerText()).trim();
+      };
+      const read = { "k-107": await state("k-107"), G10: await state("G10"), "k-108": await state("k-108") };
+      check(read["k-107"] === "대기열", "the queued task reads " + read["k-107"]);
+      check(read.G10 === "대기", "its goal reads " + read.G10);
+      check(read["k-108"] === "검증 중", "the checking task reads " + read["k-108"]);
+      return JSON.stringify(read);
+    });
+    await step("a goal shows its own line and its conversation, the same after a reload (lina-app#337)", async () => {
+      await openApp(page, "#/items/G1");
+      const goal = page.getByTestId("screen-goal");
+      await goal.getByTestId("goal-line").waitFor();
+      const said = async () => {
+        await goal.getByTestId("talk-mine").first().waitFor();
+        return (await goal.locator("[data-testid=talk-mine], [data-testid=talk-reply]").allInnerTexts()).map((text) => text.trim());
+      };
+      const line = (await goal.getByTestId("goal-line").innerText()).trim();
+      const before = await said();
+      check(line.length > 0, "the goal line is empty");
+      check(before.length >= 3, "the conversation reads " + JSON.stringify(before));
+      await page.reload();
+      await goal.getByTestId("goal-line").waitFor();
+      const after = await said();
+      check(JSON.stringify(after) === JSON.stringify(before), "after a reload it reads " + JSON.stringify(after));
+      return line + " | " + before.join(" | ");
+    });
     await step("an unverified run reads 검증 중 on the item and on the card, never 완료", async () => {
       await openApp(page, "#/items/k-104");
       const lines = await history();
@@ -1724,7 +1755,7 @@ const drivers = {
     });
     await step("read its state, now line, to-dos, dimmed runs and comments", async () => {
       const state = await page.locator(".detail-head .sub").first().innerText();
-      check(/^진행 중 · 시작 \d+분 전$/.test(state), "state reads " + state);
+      check(/^진행 중 · \d+분 전 시작$/.test(state), "state reads " + state);
       await page.getByTestId("timeline").waitFor();
       await openEarlier(page);
       const heads = await page.locator(".detail .box-head").allInnerTexts();

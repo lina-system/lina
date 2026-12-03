@@ -26,6 +26,9 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
   result_missing: "결과 누락",
 };
 
+/** A task's reading by its latest run (lina-app#337): the word is said alone, with no state word before it. */
+export const READING_WORD = { queued: "대기열", verifying: "검증 중" } as const;
+
 export const STATE_WORDS = Object.values(STATE_WORD);
 export const REASON_WORDS = [...new Set(Object.values(REASON_WORD))];
 
@@ -46,6 +49,7 @@ export function todoWord(reason: string | null | undefined): string | null {
 
 /** A record's state with its reason's word; a wait word stands for 대기, so no line says 대기 twice (lina-app#174). */
 export function stateLabel(state: WorkState, reason?: string | null): string {
+  if (reason === "queued" || reason === "verifying") return READING_WORD[reason];
   const wait = todoWord(reason);
   if (wait) return state === "waiting" ? wait : `${STATE_WORD[state]} · ${wait}`;
   const word = reasonWord(reason);
@@ -447,9 +451,9 @@ export const W = {
 
 /** The words of a run's state (work-client.yaml Run.state). */
 export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
-  queued: STATE_WORD.planned,
+  queued: READING_WORD.queued,
   running: STATE_WORD.in_progress,
-  checking: STATE_WORD.in_progress,
+  checking: READING_WORD.verifying,
   unverified: "검증 중",
   proven: W.outcome.accepted,
   accepted: W.outcome.accepted,

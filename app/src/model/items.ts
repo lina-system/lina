@@ -98,6 +98,20 @@ export function workState(state: Item["state"]): WorkState {
   }
 }
 
+/**
+ * A row's v1 state, with the reason that reads in its place. The core reads a task running as soon as it has any run, so
+ * a running task is read by its latest run (lina-app#337): queued has not started, checking and unverified are being
+ * verified.
+ */
+function readingOf(item: Item): { state: WorkState; reason: string | null } {
+  if (item.kind === "task" && item.state === "running") {
+    const latest = [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0]?.state;
+    if (latest === "queued") return { state: "planned", reason: "queued" };
+    if (latest === "checking" || latest === "unverified") return { state: "in_progress", reason: "verifying" };
+  }
+  return { state: workState(item.state), reason: null };
+}
+
 const open = (item: Item) => item.state !== "done" && item.state !== "dropped";
 const agentOf = (item: Item) => item.doer ?? item.agent;
 /** The one line a stopped or waiting row says: what it waits for or why it stopped, else the agent's sentence. */
@@ -105,7 +119,7 @@ const askOf = (item: Item) => item.detail[0] ?? (item.line || null);
 
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
 export function workCard(item: Item, goalTitle: string | null, at: number): WorkCardSummary {
-  const state = workState(item.state);
+  const { state, reason } = readingOf(item);
   const ended = state === "done";
   const ask = askOf(item);
   return {
@@ -119,7 +133,7 @@ export function workCard(item: Item, goalTitle: string | null, at: number): Work
     id: item.id,
     now: ended ? null : item.line || null,
     plain: { title: item.title, now: ended ? null : item.line || null, result: ended ? item.line || null : null },
-    reason: item.state === "stuck" ? "failed" : null,
+    reason: item.state === "stuck" ? "failed" : reason,
     state,
     title: item.title,
     todoProgress: { done: 0, total: 0 },
@@ -151,6 +165,7 @@ export function workCardDetail(item: Item, goalTitle: string | null, at: number)
 /** One row as a line of the record's item list. */
 function itemSummary(item: Item, todos: ItemSummary["todos"]): ItemSummary {
   const ended = item.state === "done" || item.state === "dropped";
+  const { state, reason } = readingOf(item);
   return {
     addedBy: null,
     agent: agentOf(item),
@@ -166,9 +181,9 @@ function itemSummary(item: Item, todos: ItemSummary["todos"]): ItemSummary {
     mine: item.on_person,
     parent: item.goal_id,
     projects: [],
-    reason: null,
+    reason,
     runCount: item.kind === "task" ? item.task.runs.length : 0,
-    state: workState(item.state),
+    state,
     stateSince: item.since,
     title: item.title,
     todos,

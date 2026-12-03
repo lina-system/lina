@@ -1,0 +1,42 @@
+import { render, waitFor } from "@testing-library/preact";
+import { afterEach, expect, test, vi } from "vitest";
+import { App } from "./app";
+import { Store } from "./data/store";
+import { SyntheticSource } from "./data/synthetic-source";
+
+async function open(hash: string) {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
+  window.history.replaceState(null, "", `/app/${hash}`);
+  const view = render(<App store={new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }))} />);
+  await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
+  return view;
+}
+
+/** A card's row in a screen: its state line, and the kind its icon draws, or null with no icon. */
+function row(screen: Element, id: string) {
+  const link = screen.querySelector(`[data-testid=row] a[href="#/cards/${id}"]`)!;
+  return { line: link.querySelector("[data-testid=state]")!.parentElement!.textContent, icon: link.querySelector(".kind")?.getAttribute("data-kind") ?? null };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+// lina-app#337: the core reads a task running as soon as it has any run, even one no machine took.
+test("the status line is the core's reading: a queued task and its goal never read 진행 중, a checking one reads 검증 중, a running one n분 전 시작, and a code row has no icon", async () => {
+  const list = await open("#/running");
+  const screen = list.getByTestId("screen-running");
+  expect(row(screen, "k-107").line).toBe("대기열");
+  expect(row(screen, "k-108").line).toBe("검증 중 · 25분 전 시작");
+  expect(row(screen, "k-101")).toEqual({ line: "진행 중 · 12분 전 시작", icon: null });
+  expect(row(screen, "k-102").icon).toBe("docs");
+  list.unmount();
+
+  const goal = await open("#/goals/G10");
+  const detail = await waitFor(() => goal.container.querySelector("article.detail")!);
+  await waitFor(() => expect(detail.querySelector("[data-testid=row]")).not.toBeNull());
+  expect(row(detail, "k-107").line).toBe("대기열");
+  const states = [...detail.querySelectorAll("[data-testid=state]")].map((state) => state.textContent);
+  expect(states).toContain("대기");
+  expect(detail.textContent).not.toContain("진행 중");
+});

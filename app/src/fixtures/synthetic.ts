@@ -6,7 +6,7 @@ import { diffSettings } from "../model/settings";
 /**
  * The synthetic scene behind tests, captures and the verify skill. It is generated from a seed, never copied
  * from a real home: agent and machine names are invented words, titles are invented Korean work phrases, and
- * every time is relative to the `now` it is generated for, so a capture always reads "시작 12분 전", never a date.
+ * every time is relative to the `now` it is generated for, so a capture always reads "12분 전 시작", never a date.
  * Every route the app reads has its body here, shaped by the generated schema types. The work record is one list of
  * rows (`Item`): goals, tasks and waits, as the core keeps it.
  */
@@ -198,7 +198,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const delegate = options.delegatedTodos ? agentId(3) : undefined;
 
   // A task's run: its last state change `at`, on the machine it ran on.
-  const run = (attempt: number, state: Run["state"], at: number, machine: string, cause = "", tool = "글결", artifacts: string[] = []): Run => ({ attempt, state, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
+  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, cause = "", tool = "글결", artifacts: string[] = []): Run => ({ attempt, state, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
 
   const goals: GoalItem[] = [
     goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요." }),
@@ -206,6 +206,8 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     goalRow({ id: "G3", owner: agentId(2), title: "백업 주기 점검", state: "waiting", since: now - 3 * DAY, direction: "복구 연습을 한 번 마침", line: "백업이 실제로 복구되는지 확인하고 싶어요." }),
     goalRow({ id: "G4", owner: agentId(0), title: "온보딩 문서 갱신", state: "done", since: now - DAY, direction: "새 가이드가 문서 사이트에 올라감", line: "처음 온 사람이 혼자 시작할 수 있게요." }),
     goalRow({ id: "G5", owner: agentId(1), title: "검색 속도 개선", state: "running", since: now - 4 * DAY, due: day(now, 20), direction: "느린 질의 상위 열 개 1초 안에 완료", line: "검색이 느리다는 의견이 많아요." }),
+    // Work that cannot run yet (lina-app#337): the core reads this goal waiting while its task's one run is queued.
+    goalRow({ id: "G10", owner: agentId(2), title: "월간 통계 정리", state: "waiting", since: now - 30 * MIN, direction: "월별 합계가 한 표에 모임", line: "월별 합계를 한곳에서 보고 싶어요." }),
   ];
 
   // k-101 is in its third follow-up round (three runs); k-102's checked lines are all missing, so its own title stands in.
@@ -260,6 +262,9 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     taskRow({ id: "k-106", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 복구 연습 준비하기", state: "not_started", since: now - 5 * MIN, n: 2, after: [1], doneWhen: "복구 연습 날짜가 정해짐", runs: [] }),
     taskRow({ id: "T10", goal: "G4", owner: agentId(0), doer: agentId(0), title: "가이드 초안 쓰기", state: "done", since: now - DAY, line: "새 가이드를 문서 사이트에 올리고 첫 화면에 연결함", n: 1, doneWhen: "초안이 검토를 통과함", runs: [run(1, "accepted", now - DAY - 20 * MIN, machines[1])] }),
     taskRow({ id: "T11", goal: "G5", owner: agentId(1), doer: agentId(1), title: "색인 구조 비교", state: "stuck", since: now - 5 * HOUR, detail: ["두 색인 구조의 속도를 비교하지 못했어요"], n: 1, doneWhen: "두 색인 구조의 속도를 비교함", runs: [run(1, "rejected", now - 5 * HOUR, machines[0], "실패")] }),
+    // The core reads both running: no machine took the first one's only run, the second one's latest run is being checked.
+    taskRow({ id: "k-107", goal: "G10", owner: agentId(2), doer: agentId(2), title: "통계: 월별 합계 만들기", state: "running", since: now - 30 * MIN, n: 1, doneWhen: "월마다 합계가 있음", runs: [run(1, "queued", now - 30 * MIN, null)] }),
+    taskRow({ id: "k-108", owner: agentId(0), doer: agentId(0), title: "통계: 지난달 합계 맞춰 보기", state: "running", since: now - 25 * MIN, n: 1, doneWhen: "지난달 합계가 원본과 같음", runs: [run(1, "checking", now - 8 * MIN, machines[0])] }),
   ];
 
   // The owner's questions (a wait with a goal) and own to-dos (a wait with none). Another agent's wait under G5: an agent's goals count only its own.
@@ -437,13 +442,13 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
 /** The numbers the scene is built to show. The fixture test holds the scene to them. */
 export const SCENE_COUNTS = {
   agents: 3,
-  goals: 5,
-  tasks: 8,
+  goals: 6,
+  tasks: 10,
   // Waits on the person: four questions (under a goal) and two to-dos of their own (none).
   todos: 6,
   questions: 4,
   mine: 2,
-  running: 2,
+  running: 3,
   stopped: 2,
   due: 5,
   // k-105 and T10 (G4's goal is a row of its own).
