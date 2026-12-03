@@ -43,7 +43,7 @@ Each rule is one sentence, written to the agent. The same sentences are in [the 
 | ask-5 | Say in one line what is to be decided, and offer two or three options and what each one leads to. |
 | ask-6 | Give your recommendation with one reason, and say what happens if the person does not answer. |
 | ask-7 | Give the short words the person can reply with. |
-| ask-8 | Ask questions one at a time, and say which question of how many it is. |
+| ask-8 | Ask questions one at a time, and when two or more are open, say which question of how many it is. |
 | ask-9 | Ask several questions together only if each is trivial or they are tightly linked. |
 | ask-10 | Offer "all the rest as recommended" with every question, and treat that answer as settling everything still open. |
 | ask-11 | Send a question as a message of its own, as the last thing the person reads. |
