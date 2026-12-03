@@ -10,12 +10,15 @@ use crate::forge;
 use crate::store::{StoreError, Transaction};
 
 /// Only while the run is running and, when a claim is named, held by it; a second upload of a name replaces the row.
-const ADD: &str = "INSERT INTO work.artifacts (run_id, name, sha256, bytes)
-    SELECT run_id, $3, $4, $5 FROM work.runs
+const ADD: &str = "INSERT INTO work.artifacts (run_id, name, sha256, bytes, large)
+    SELECT run_id, $3, $4, $5, $6 FROM work.runs
     WHERE run_id = $1 AND state = 'running' AND ($2::uuid IS NULL OR claim = $2)
-    ON CONFLICT (run_id, name) DO UPDATE SET sha256 = EXCLUDED.sha256, bytes = EXCLUDED.bytes";
+    ON CONFLICT (run_id, name) DO UPDATE SET sha256 = EXCLUDED.sha256, bytes = EXCLUDED.bytes,
+      large = EXCLUDED.large";
 
-const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo
+const HELD: &str = "SELECT 1 FROM work.runs WHERE run_id = $1 AND claim = $2 AND state = 'running'";
+
+const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo, a.large
     FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
     WHERE a.run_id = $1 AND a.name = $2";
 
@@ -59,6 +62,8 @@ pub struct Artifact {
     pub commit: Option<Commit>,
     /// The run's goal, whose folder holds the file (crate::forge).
     pub goal: Uuid,
+    /// The bytes are an object of the large-file store (crate::large_files), never staged on the core.
+    pub large: bool,
 }
 
 /// A commit of a repository of the forge.
@@ -69,7 +74,8 @@ pub struct Commit {
 }
 
 /// Records the file of a running run, under `claim` when given; false when the run is not running or the claim does not
-/// hold it. The row is not an event: no reader waits on a run's files before its end.
+/// hold it. `large` says the bytes are an object of the large-file store. The row is not an event: no reader waits on a
+/// run's files before its end.
 pub async fn artifact_add(
     transaction: &Transaction<'_>,
     run: RunId,
@@ -77,15 +83,36 @@ pub async fn artifact_add(
     name: &str,
     sha256: &[u8],
     bytes: i64,
+    large: bool,
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let added = transaction
         .execute(
             ADD,
-            &[&run.0, &claim.map(|claim| claim.0), &name, &sha256, &bytes],
+            &[
+                &run.0,
+                &claim.map(|claim| claim.0),
+                &name,
+                &sha256,
+                &bytes,
+                &large,
+            ],
         )
         .await?;
     Ok(added > 0)
+}
+
+/// Whether `claim` holds the run while it runs. A read: the large path asks it before it asks the store, and changes
+/// the row only with [`artifact_add`].
+pub async fn artifact_claim_holds(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+) -> Result<bool, StoreError> {
+    Ok(transaction
+        .query_opt(HELD, &[&run.0, &claim.0])
+        .await?
+        .is_some())
 }
 
 /// The areas some goal names, in name order: with the inbox, the Desk's repositories (crate::forge).
@@ -160,5 +187,6 @@ pub async fn artifact(
                 .zip(row.get(2))
                 .map(|(repo, id)| Commit { repo, id }),
             goal: row.get(3),
+            large: row.get(5),
         }))
 }

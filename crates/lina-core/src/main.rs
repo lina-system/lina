@@ -12,6 +12,7 @@ use std::{env, iter};
 
 use lina_core::forge::Git;
 use lina_core::hooks::Hooks;
+use lina_core::large_files::{Address, LargeFiles};
 use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::routine::RoutineError;
@@ -31,14 +32,16 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
-                       [--goal-driver on|off] [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
-                       [--owner-login <login>] [--question-limit <seconds>] [--safe-mode on|off]
+                       [--goal-driver on|off] [--large-files <S3 endpoint url>/<bucket>]
+                       [--large-files-region <name>] [--lease <seconds>] [--owner-agents <a,b>]
+                       [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>] [--safe-mode on|off]
                        [--tailscale <command>] [--ticket-life <seconds>] [--tool-limit <seconds>]
                        [--web-seed on|off]
        lina-core voice check <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
+const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
 const DEFAULT_LEASE: Duration = Duration::from_secs(90);
 const DEFAULT_QUESTION_LIMIT: Duration = Duration::from_secs(600);
 const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
@@ -123,6 +126,10 @@ struct ServeFlags<'a> {
     forge: Option<&'a str>,
     /// Whether the core drives the goals (crate::drive).
     goal_driver: bool,
+    /// The large-file store's address: a file over 8 MiB goes there, not through the core.
+    large_files: Option<Address>,
+    /// The region name S3 signing needs.
+    large_files_region: &'a str,
     lease: Duration,
     listen: &'a str,
     owner: Owner,
@@ -156,6 +163,8 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut cors = None;
     let mut forge = None;
     let mut goal_driver = true;
+    let mut large_files = None;
+    let mut large_files_region = DEFAULT_LARGE_FILES_REGION;
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
     let mut owner = Owner {
@@ -177,6 +186,8 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--forge" => forge = Some(value),
             "--goal-driver" => goal_driver = switch(value)?,
+            "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
+            "--large-files-region" => large_files_region = value,
             "--lease" => {
                 lease = value
                     .parse::<f64>()
@@ -211,6 +222,8 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         cors,
         forge,
         goal_driver,
+        large_files,
+        large_files_region,
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
@@ -234,6 +247,25 @@ async fn end_terminals() -> Result<(), Error> {
 
 async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let dsn = required("LINA_STORE_DSN")?;
+    let large_files = match flags.large_files {
+        Some(address) => Some(LargeFiles::new(
+            address,
+            flags.large_files_region,
+            required("LINA_LARGE_FILES_KEY_ID")?,
+            required("LINA_LARGE_FILES_SECRET")?,
+        )),
+        None => {
+            eprintln!(
+                "lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before"
+            );
+            None
+        }
+    };
+    if flags.forge.is_none() {
+        eprintln!(
+            "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
+        );
+    }
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;
@@ -257,6 +289,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         goal_driver: flags.goal_driver,
         home,
         hooks,
+        large_files,
         lease: flags.lease,
         model,
         owner: flags.owner,
