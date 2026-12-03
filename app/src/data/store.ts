@@ -92,6 +92,8 @@ export class Store {
   private readonly listeners = new Set<() => void>();
   /** Approvals the talk stream asked for that no read of the list begun since has answered. */
   private readonly asked = new Map<string, Approval>();
+  /** Every approval this page was shown, decided ones too: the history keeps only a decided one's summary. */
+  private readonly seen = new Map<string, Approval>();
   private wanted: Want = [];
   /** Routes a screen read once with ensure (a stopped card comments): read again with every read of the lists, so a resync leaves them current. */
   private ensured: Want = [];
@@ -271,7 +273,13 @@ export class Store {
   approvals(agent?: string): readonly Approval[] {
     const listed = this.get("approvals")?.approvals ?? [];
     const all = [...listed, ...[...this.asked.values()].filter((each) => !listed.some((other) => other.request_id === each.request_id))];
+    for (const each of all) this.seen.set(each.request_id, each);
     return agent === undefined ? all : all.filter((each) => each.agent === agent);
+  }
+
+  /** The approval this page was shown whose masked summary a history entry of the agent's keeps. */
+  seenApproval(agent: string, summary: string): Approval | undefined {
+    return [...this.seen.values()].reverse().find((each) => each.agent === agent && each.action_summary === summary);
   }
 
   /** The talk stream asked for an approval (`approval.request`). */
