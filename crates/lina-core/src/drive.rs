@@ -1,16 +1,18 @@
-//! The rules with no model turn (build 3 design on lina#1306). [`pass`] reads the rows and applies an ordered rule
-//! table to each goal that is open or stopped; every action is guarded by state, so running it again changes nothing,
-//! and no rule calls the model. It only admits the goal session's turns, which the caller runs.
+//! The goal driver's rules (build 3 design on lina#1306). [`pass`] reads the rows and applies an ordered rule table to
+//! each goal that is open or stopped; every action is guarded by state, so running it again changes nothing, and no
+//! rule calls the model. It admits the goal session's turns, which the caller runs. The sentence of a to-do from the
+//! stuck rule or the limits rule is not a turn: [`phrase`] makes one request after that to-do has committed.
 
 use tokio_postgres::Row;
 
 use crate::events;
 use crate::goal::{self, Goal};
 use crate::judge;
+use crate::model::{self, Model};
 use crate::point;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Turn};
-use crate::work::{self, GoalId, NewRun, NewTodo, Reading, StartedBy, TaskId};
+use crate::work::{self, GoalId, NewRun, NewTodo, Reading, StartedBy, TaskId, TodoId};
 
 /// The goals a pass drives, oldest first.
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, wakes FROM work.goals
@@ -77,7 +79,47 @@ const SAID: &str = "the person said something about this goal";
 
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
 
-const STUCK: &str = "its session made no progress in three tries";
+/// What the caller asks the goal's agent to say about a to-do this pass opened.
+pub(crate) struct Say {
+    pub todo: TodoId,
+    pub agent: AgentId,
+    pub title: String,
+    pub state: &'static str,
+    pub cause: String,
+    pub recommend: &'static str,
+}
+
+/// One goal's outcome: a turn to run, a sentence to ask for, neither, or both never.
+struct Driven {
+    turn: Option<Turn>,
+    say: Option<Say>,
+}
+
+impl Driven {
+    fn turn(turn: Turn) -> Self {
+        Self {
+            turn: Some(turn),
+            say: None,
+        }
+    }
+
+    fn say(say: Option<Say>) -> Self {
+        Self { turn: None, say }
+    }
+
+    fn none() -> Self {
+        Self {
+            turn: None,
+            say: None,
+        }
+    }
+}
+
+/// A goal inside both limits, or past one. `Past` carries the sentence when this pass opened the to-do.
+enum Bound {
+    Within,
+    Past(Option<Say>),
+}
 
 pub(crate) struct Limits {
     /// Runs of one goal queued or running at once.
@@ -142,9 +184,9 @@ pub(crate) async fn live(transaction: &Transaction<'_>, goal: GoalId) -> Result<
 }
 
 /// One pass: the checking runs are checked (rule 1), then each goal that is open or stopped gets the rules in one
-/// transaction of its agent. Returns the turns it admitted, for the caller to run in their conversations' queues. An
-/// error in one goal is reported and the pass moves on.
-pub async fn pass(store: &Store) -> Vec<Turn> {
+/// transaction of its agent. Returns the turns it admitted, for the caller to run in their conversations' queues, and
+/// the sentences to ask for after those transactions commit. An error in one goal is reported and the pass moves on.
+pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     judge::drive(store).await;
     let goals = store
         .shared(async |transaction| {
@@ -169,10 +211,11 @@ pub async fn pass(store: &Store) -> Vec<Turn> {
         Ok(goals) => goals,
         Err(error) => {
             turn::report(&error);
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
     };
     let mut turns = Vec::new();
+    let mut says = Vec::new();
     for (goal, wakes) in &goals {
         let driven = store
             .scoped(&goal.agent, async |transaction| {
@@ -180,11 +223,14 @@ pub async fn pass(store: &Store) -> Vec<Turn> {
             })
             .await;
         match driven {
-            Ok(admitted) => turns.extend(admitted),
+            Ok(driven) => {
+                turns.extend(driven.turn);
+                says.extend(driven.say);
+            }
             Err(error) => turn::report(&error),
         }
     }
-    turns
+    (turns, says)
 }
 
 /// The rules 2 to 7 of one goal, in order, in its agent's transaction; a goal whose agent the core does not serve is
@@ -193,12 +239,12 @@ async fn drive(
     transaction: &Transaction<'_>,
     goal: &Goal,
     wakes: i32,
-) -> Result<Option<Turn>, StoreError> {
+) -> Result<Driven, StoreError> {
     // Every work change takes this lock first, so none commits between the rules' reads: a run the core rejects after
     // the follow-up rule read it would otherwise leave the goal's agent the move, and wake a session for nothing.
     transaction.execute(events::LOCK, &[]).await?;
     let Some(row) = turn::agent(transaction, &goal.agent).await? else {
-        return Ok(None);
+        return Ok(Driven::none());
     };
     let pending: bool = transaction
         .query_one(PENDING, &[&goal.conversation])
@@ -208,7 +254,9 @@ async fn drive(
     // or an answer to its to-do, through the record or in the chat. Words whose turn failed come again, but this wake
     // counts none, so `tries` bounds it.
     if !pending && goal::untold(transaction, goal).await? {
-        return Ok(Some(goal::admit_wake(transaction, goal, &row, SAID).await?));
+        return Ok(Driven::turn(
+            goal::admit_wake(transaction, goal, &row, SAID).await?,
+        ));
     }
     if goal.state != "open" {
         let answered: bool = transaction
@@ -216,14 +264,14 @@ async fn drive(
             .await?
             .get(0);
         if !pending && answered {
-            return Ok(Some(
+            return Ok(Driven::turn(
                 goal::admit_wake(transaction, goal, &row, ANSWER).await?,
             ));
         }
-        return Ok(None);
+        return Ok(Driven::none());
     }
-    if limited(transaction, goal, &row, wakes).await? {
-        return Ok(None);
+    if let Bound::Past(say) = limited(transaction, goal, &row, wakes).await? {
+        return Ok(Driven::say(say));
     }
     let mut live = live(transaction, goal.id).await?;
     for follow_up in transaction
@@ -259,51 +307,82 @@ async fn drive(
         Reading::Running if !pending => {
             if work::goal_wake(transaction, goal.id).await? {
                 let why = stand.detail.join("; ");
-                return Ok(Some(goal::admit_wake(transaction, goal, &row, &why).await?));
+                return Ok(Driven::turn(
+                    goal::admit_wake(transaction, goal, &row, &why).await?,
+                ));
             }
         }
         // The third wake reads stuck while it runs; only its end tells whether it changed nothing. The to-do ends no
         // run of wakes, so the goal is not woken again until the person's answer changes it.
         Reading::Stuck if !pending => {
-            let stuck = format!("stuck:{}", goal.id.0);
-            let failed: Option<String> = transaction
-                .query_opt(FAILED, &[&goal.conversation])
-                .await?
-                .and_then(|row| row.get(0));
-            let why = failed
-                .filter(|error| !error.is_empty())
-                .unwrap_or_else(|| "three wakes changed nothing".to_owned());
-            let what = format!("{} is stuck: {STUCK}", goal.title);
-            let recommend = "Tell it what to change, or stop the goal";
-            ask(transaction, goal, &row, &what, &why, recommend, &stuck).await?;
+            return Ok(Driven::say(stuck(transaction, goal, &row).await?));
         }
         _ => {}
     }
-    Ok(None)
+    Ok(Driven::none())
 }
 
-/// Stops a goal past its runs or its wakes and asks the person whether it should go on. True when the goal is past one.
+/// Stops a goal past its runs or its wakes and opens the to-do. [`Bound::Within`] while the goal is inside both.
 async fn limited(
     transaction: &Transaction<'_>,
     goal: &Goal,
     row: &Row,
     wakes: i32,
-) -> Result<bool, StoreError> {
+) -> Result<Bound, StoreError> {
     let runs: i64 = transaction.query_one(RUNS, &[&goal.id.0]).await?.get(0);
-    let why = if runs >= LIMITS.runs {
-        format!("it used its {} runs", LIMITS.runs)
+    let cause = if runs >= LIMITS.runs {
+        "runs"
     } else if wakes >= LIMITS.wakes {
-        format!("it used its {} wakes", LIMITS.wakes)
+        "wakes"
     } else {
-        return Ok(false);
+        return Ok(Bound::Within);
     };
-    if work::goal_stop(transaction, goal.id, &why).await? {
-        let what = format!("{} stopped: {why}", goal.title);
-        let key = format!("limit:{}", goal.id.0);
-        let recommend = "Say whether it should go on";
-        ask(transaction, goal, row, &what, &why, recommend, &key).await?;
+    if !work::goal_stop(transaction, goal.id, cause).await? {
+        return Ok(Bound::Past(None));
     }
-    Ok(true)
+    let key = format!("limit:{}", goal.id.0);
+    let options = ["continue".to_owned(), "stop".to_owned()];
+    let say = ask(
+        transaction,
+        goal,
+        row,
+        "stopped",
+        cause,
+        "continue",
+        &options,
+        &key,
+    )
+    .await?;
+    Ok(Bound::Past(say))
+}
+
+/// The to-do for a goal that reads stuck. The cause is the latest failed turn's error as recorded, or `no_progress`
+/// when that error is missing or empty.
+async fn stuck(
+    transaction: &Transaction<'_>,
+    goal: &Goal,
+    row: &Row,
+) -> Result<Option<Say>, StoreError> {
+    let key = format!("stuck:{}", goal.id.0);
+    let failed: Option<String> = transaction
+        .query_opt(FAILED, &[&goal.conversation])
+        .await?
+        .and_then(|row| row.get(0));
+    let cause = failed
+        .filter(|error| !error.is_empty())
+        .unwrap_or_else(|| "no_progress".to_owned());
+    let options = ["change".to_owned(), "stop".to_owned()];
+    ask(
+        transaction,
+        goal,
+        row,
+        "stuck",
+        &cause,
+        "change",
+        &options,
+        &key,
+    )
+    .await
 }
 
 /// Queues the next run of the task in `task` (its id, brief and tool); false when the record refused it.
@@ -323,32 +402,219 @@ async fn queue(
     Ok(work::run_queue(transaction, id, new).await?.is_some())
 }
 
-/// Raises one to-do on the person about the goal, kept by its agent, with its card in the agent's chat; an open to-do
-/// with the same key holds it back, so the person is asked once.
+/// Raises one to-do on the person about the goal, kept by its agent, with its card in the agent's chat. The to-do
+/// carries the state, the cause and one recommended option; the card has no text. An open to-do with the same key
+/// holds it back, so the person is asked once, and only a newly opened to-do is returned for its sentence.
 async fn ask(
     transaction: &Transaction<'_>,
     goal: &Goal,
     row: &Row,
-    what: &str,
-    why: &str,
-    recommend: &str,
+    state: &'static str,
+    cause: &str,
+    recommend: &'static str,
+    options: &[String],
     key: &str,
-) -> Result<(), StoreError> {
+) -> Result<Option<Say>, StoreError> {
     let new = NewTodo {
         goal: Some(goal.id),
         task: None,
-        what,
-        why,
+        what: state,
+        why: cause,
         recommend,
         material: "",
         awaited: None,
         once_key: Some(key),
-        options: &[],
+        options,
         due: None,
     };
-    if let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? {
-        let chat = turn::app_conversation(transaction, &goal.agent, row).await?;
-        point::card(transaction, chat, todo.0).await?;
+    let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {
+        return Ok(None);
+    };
+    let chat = turn::app_conversation(transaction, &goal.agent, row).await?;
+    point::card(transaction, chat, todo.0).await?;
+    Ok(Some(Say {
+        todo,
+        agent: goal.agent.clone(),
+        title: goal.title.clone(),
+        state,
+        cause: cause.to_owned(),
+        recommend,
+    }))
+}
+
+/// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened. A failed request or a
+/// sentence that is not one line in the language of the goal's title leaves the line empty. The caller does not ask
+/// again: the to-do's key is already held.
+pub(crate) async fn phrase(services: &turn::Services, say: Say) {
+    let loaded = services
+        .store
+        .scoped(&say.agent, async |transaction| {
+            turn::agent(transaction, &say.agent).await
+        })
+        .await;
+    let row = match loaded {
+        Ok(Some(row)) => row,
+        Ok(None) => return,
+        Err(error) => {
+            turn::report(&error);
+            return;
+        }
+    };
+    let model: String = row.get("model");
+    let effort: String = row.get("reasoning_effort");
+    let display_name: String = row.get("display_name");
+    let specialty: String = row.get("specialty");
+    let persona: String = row.get("persona");
+    let system = format!(
+        "{}\n\nWrite one sentence for the person about this goal, in the language of the goal's title. \
+         Reply with that sentence alone.",
+        crate::prompt::goal_system(say.agent.as_str(), &display_name, &specialty, &persona)
+    );
+    let content = format!(
+        "goal: {}\nstate: {}\ncause: {}\nrecommend: {}",
+        say.title, say.state, say.cause, say.recommend
+    );
+    let messages = [model::Message::User {
+        content,
+        parts: Vec::new(),
+    }];
+    let conversation = say.todo.0.to_string();
+    let request = model::Request {
+        model: &model,
+        effort: &effort,
+        conversation: &conversation,
+        system: &system,
+        messages: &messages,
+        tools: &[],
+    };
+    let (sender, mut deltas) = tokio::sync::mpsc::channel(32);
+    let (completion, ()) = tokio::join!(services.model.complete(request, sender), async {
+        while deltas.recv().await.is_some() {}
+    });
+    let sentence = match completion {
+        Ok(completion) => completion.text,
+        Err(error) => {
+            eprintln!(
+                "lina-core: to-do {} keeps no sentence: {}",
+                say.todo.0,
+                error.into_message()
+            );
+            return;
+        }
+    };
+    if !fits(&say.title, &sentence) {
+        return;
     }
-    Ok(())
+    if let Err(error) = services
+        .store
+        .scoped(&say.agent, async |transaction| {
+            work::todo_line(transaction, say.todo, &sentence).await
+        })
+        .await
+    {
+        turn::report(&error);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Hangul,
+    Latin,
+    Other,
+}
+
+enum TitleScript {
+    /// The title has no letter, so any one non-empty line is kept.
+    None,
+    One(Script),
+    /// No script is more than half of the title's letters.
+    Mixed,
+}
+
+fn script(ch: char) -> Script {
+    if hangul(ch) {
+        Script::Hangul
+    } else if latin(ch) {
+        Script::Latin
+    } else {
+        Script::Other
+    }
+}
+
+fn hangul(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{1100}'..='\u{11FF}'
+            | '\u{3130}'..='\u{318F}'
+            | '\u{A960}'..='\u{A97F}'
+            | '\u{AC00}'..='\u{D7A3}'
+            | '\u{D7B0}'..='\u{D7FF}'
+    )
+}
+
+fn latin(ch: char) -> bool {
+    ch.is_ascii_alphabetic()
+        || matches!(
+            ch,
+            '\u{00C0}'..='\u{00D6}' | '\u{00D8}'..='\u{00F6}' | '\u{00F8}'..='\u{024F}'
+        )
+}
+
+fn title_script(title: &str) -> TitleScript {
+    let mut hangul = 0;
+    let mut latin = 0;
+    let mut other = 0;
+    for ch in title.chars().filter(|ch| ch.is_alphabetic()) {
+        match script(ch) {
+            Script::Hangul => hangul += 1,
+            Script::Latin => latin += 1,
+            Script::Other => other += 1,
+        }
+    }
+    let letters = hangul + latin + other;
+    if letters == 0 {
+        return TitleScript::None;
+    }
+    let (best, count) = [
+        (Script::Hangul, hangul),
+        (Script::Latin, latin),
+        (Script::Other, other),
+    ]
+    .into_iter()
+    .max_by_key(|(_, count)| *count)
+    .unwrap();
+    if count * 2 > letters {
+        TitleScript::One(best)
+    } else {
+        TitleScript::Mixed
+    }
+}
+
+/// A sentence is kept when it is one non-empty line and more than half of its letters are the title's script. A
+/// sentence with no letters is refused. The check guards only the model's reply.
+fn fits(title: &str, sentence: &str) -> bool {
+    let sentence = sentence.trim();
+    if sentence
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+        != 1
+    {
+        return false;
+    }
+    match title_script(title) {
+        TitleScript::None => true,
+        TitleScript::Mixed => false,
+        TitleScript::One(wanted) => {
+            let mut letters = 0;
+            let mut of = 0;
+            for ch in sentence.chars().filter(|ch| ch.is_alphabetic()) {
+                letters += 1;
+                if script(ch) == wanted {
+                    of += 1;
+                }
+            }
+            of * 2 > letters
+        }
+    }
 }
