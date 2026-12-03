@@ -42,6 +42,7 @@ fn entry() -> Entry {
                 question,
                 choices,
                 recommend,
+                secret: false,
             })
         }),
         body: Box::new(|args, answer, _, _| {

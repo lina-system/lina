@@ -37,27 +37,33 @@ impl Found {
 }
 
 /// The core's check of an ended run from how it ended, its run result text and the names it uploaded; None for a task of
-/// code, which its forge checks. The hash of an upload is checked when it arrives, so a name here was uploaded with its
-/// hash. A cause starts with the end's own (exit, timeout, stopped), which the verification would otherwise replace.
+/// code, which its forge checks, unless its run says it is blocked: a run that stopped for an approval left nothing for
+/// a forge to check, and only the goal session can ask the person. The hash of an upload is checked when it arrives,
+/// so a name here was uploaded with its hash. A cause starts with the end's own (exit, timeout, stopped), which the
+/// verification would otherwise replace.
 pub fn check(
     kind: &TaskKind,
     ended: &str,
     text: Option<&str>,
     uploaded: &[String],
 ) -> Option<Found> {
-    if matches!(kind, TaskKind::Code { .. }) {
-        return None;
-    }
-    let Some(run_result) = text.and_then(RunResult::parse) else {
-        return Some(Found::Unverified(format!(
-            "{ended}: RESULT.md is missing or does not parse"
-        )));
-    };
-    if run_result.result == Outcome::Blocked {
+    let run_result = text.and_then(RunResult::parse);
+    if run_result
+        .as_ref()
+        .is_some_and(|run_result| run_result.result == Outcome::Blocked)
+    {
         return Some(Found::Unverified(format!(
             "{ended}: the run says it is blocked"
         )));
     }
+    if matches!(kind, TaskKind::Code { .. }) {
+        return None;
+    }
+    let Some(run_result) = run_result else {
+        return Some(Found::Unverified(format!(
+            "{ended}: RESULT.md is missing or does not parse"
+        )));
+    };
     Some(
         match run_result
             .artifacts

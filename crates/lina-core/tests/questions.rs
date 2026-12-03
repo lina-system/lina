@@ -612,3 +612,182 @@ async fn a_secret_in_an_approval_is_masked_on_the_stream_and_in_the_list() {
     let listed: Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(listed["approvals"][0]["action_summary"], masked);
 }
+
+/// Alpha's history as the app reads it.
+async fn history(api: &str) -> Value {
+    let (status, history) = exchange(client().get(format!("{api}/agents/alpha/talk"))).await;
+    assert_eq!(status, 200);
+    history
+}
+
+/// The history's entries without their ids and times, the person's messages without the app's first line, and the
+/// time the question's entry says it was answered.
+fn entries(history: &Value) -> (Vec<Value>, Option<f64>) {
+    let mut answered = None;
+    let entries = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let mut entry = entry.clone();
+            assert!(entry["timestamp"].is_f64(), "{entry}");
+            entry.as_object_mut().unwrap().remove("timestamp");
+            if let Some(question) = entry.get_mut("question") {
+                answered = question["answered_at"].as_f64();
+                question["answered_at"] = json!(answered.is_some());
+            } else {
+                entry.as_object_mut().unwrap().remove("id");
+            }
+            if entry["role"] == "user" {
+                let words = entry["content"]
+                    .as_str()
+                    .unwrap()
+                    .split_once("\n\n")
+                    .unwrap()
+                    .1;
+                entry["content"] = json!(words);
+            }
+            entry
+        })
+        .collect();
+    (entries, answered)
+}
+
+/// The probe asks which day, the person answers with `answer` while the question is open, and the history shows the
+/// question in its place, open while it waits and answered after, with the answer, by the person, at the time it came.
+async fn told(name: &str, answer_by: impl AsyncFnOnce(&str, &Value)) {
+    let database = support::database(name);
+    alpha(&database);
+    let log = log(name);
+    let magpie = Magpie::start(vec![
+        asks(
+            &log,
+            json!({"ask": "Which day?", "choices": ["Monday", "Friday"]}),
+        ),
+        Reply::Stream(vec!["Booked.".into()], None),
+    ]);
+    let core = probing(&database, &magpie);
+    let api = api(&core);
+    let mut stream = send(&api, "Book the room.").await;
+    let mut body = String::new();
+    let asked = read(&mut stream, &mut body, Some("clarify.request")).await;
+    let user = json!({"role": "user", "content": "Book the room."});
+    let question = |state: &str, answer: Value| {
+        json!({
+            "id": "call_probe",
+            "role": "clarify",
+            "content": "Which day?",
+            "question": {
+                "options": ["Monday", "Friday"],
+                "recommend": null,
+                "state": state,
+                "answer": answer,
+                "answered_by": if answer.is_null() { json!(null) } else { json!("person") },
+                "answered_at": !answer.is_null(),
+            },
+        })
+    };
+
+    assert_eq!(
+        entries(&history(&api).await),
+        (vec![user.clone(), question("open", json!(null))], None)
+    );
+
+    let before = now();
+    answer_by(&api, &asked[2].data["request_id"]).await;
+    read(&mut stream, &mut body, None).await;
+    let after = now();
+
+    let (shown, answered) = entries(&history(&api).await);
+    assert_eq!(
+        shown,
+        [
+            user,
+            question("answered", json!(answer_of(name))),
+            json!({"role": "assistant", "content": "Booked."}),
+        ]
+    );
+    let answered = answered.unwrap();
+    assert!(before <= answered && answered <= after, "{answered}");
+}
+
+/// The answer each history test gives.
+fn answer_of(name: &str) -> &'static str {
+    if name.ends_with("typed") {
+        "Whichever day the room is free."
+    } else {
+        "Friday"
+    }
+}
+
+#[tokio::test]
+async fn a_question_answered_by_its_option_comes_back_in_the_history() {
+    told("questions_history_option", async |api, id| {
+        assert_eq!(answer(api, id, "Friday").await.0, 200);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_question_answered_in_words_comes_back_with_them_in_the_history() {
+    told("questions_history_typed", async |api, _| {
+        let mut said = send(api, "Whichever day the room is free.").await;
+        let frames = read(&mut said, &mut String::new(), None).await;
+        assert_eq!(frames[0].data["delivery"], "answered");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_approval_comes_back_in_the_history_with_its_decision() {
+    let database = support::database("questions_history_approval");
+    alpha(&database);
+    let log = log("questions_history_approval");
+    let magpie = Magpie::start(vec![
+        asks(&log, json!({"approve": "Send the weekly report."})),
+        Reply::Stream(vec!["Sent.".into()], None),
+    ]);
+    let core = probing(&database, &magpie);
+    let api = api(&core);
+    let mut stream = send(&api, "Send the report.").await;
+    let mut body = String::new();
+    let asked = read(&mut stream, &mut body, Some("approval.request")).await;
+    let user = json!({"role": "user", "content": "Send the report."});
+    let approval = |state: &str, answer: Value| {
+        json!({
+            "id": "call_probe",
+            "role": "approval",
+            "content": "Send the weekly report.",
+            "question": {
+                "options": ["approve", "reject"],
+                "recommend": null,
+                "state": state,
+                "answer": answer,
+                "answered_by": if answer.is_null() { json!(null) } else { json!("person") },
+                "answered_at": !answer.is_null(),
+            },
+        })
+    };
+    assert_eq!(
+        entries(&history(&api).await),
+        (vec![user.clone(), approval("open", json!(null))], None)
+    );
+
+    let before = now();
+    assert_eq!(decide(&api, &asked[2].data, "approve").await.0, 200);
+    read(&mut stream, &mut body, None).await;
+    let after = now();
+
+    let (shown, answered) = entries(&history(&api).await);
+    assert_eq!(
+        shown,
+        [
+            user,
+            approval("answered", json!("approve")),
+            json!({"role": "assistant", "content": "Sent."}),
+        ]
+    );
+    let answered = answered.unwrap();
+    assert!(before <= answered && answered <= after, "{answered}");
+    assert_eq!(runs(&log), 1);
+}

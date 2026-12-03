@@ -3,21 +3,24 @@
 //! a later answer back to the conversation and the call that asked, so the same call left unanswered twice in one
 //! conversation is one open to-do, with one card in that conversation.
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::Question;
+use super::{Asked, Question};
 use crate::point;
-use crate::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::tools::guard::canonical;
 use crate::work::{self, NewTodo};
 
 /// The option that approves an approval's to-do.
 pub const APPROVE: &str = "approve";
+/// The option that refuses an approval's to-do.
+pub const REJECT: &str = "reject";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Approval,
     Clarify,
@@ -94,28 +97,16 @@ impl Todo {
     /// The to-do of a call's question: a Clarify's question, choices and recommendation, or an approval's summary
     /// masked as its approval.request shows it, with the options approve and reject.
     pub fn new(conversation: Uuid, name: &str, arguments: &Value, question: &Question) -> Self {
-        let (kind, what, options, recommend) = match question {
-            Question::Approval { summary, .. } => (
-                Kind::Approval,
-                redact::file_content(summary, true),
-                vec![APPROVE.to_owned(), "reject".to_owned()],
-                String::new(),
-            ),
-            Question::Clarify {
-                question,
-                choices,
-                recommend,
-            } => (
-                Kind::Clarify,
-                question.clone(),
-                choices.clone(),
-                recommend.clone().unwrap_or_default(),
-            ),
-        };
-        Self {
+        let Asked {
+            kind,
             what,
             options,
             recommend,
+        } = question.asked();
+        Self {
+            what,
+            options,
+            recommend: recommend.unwrap_or_default(),
             key: Key {
                 kind,
                 conversation,

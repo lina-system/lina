@@ -30,8 +30,9 @@ const GIT: [(&str, &str); 6] = [
 ];
 
 /// The stand-in coding tool, installed as `claude`: it prints its arguments, so log.txt shows them, then runs its
-/// brief, which comes on standard input, as a shell script. Every sleep a test writes in a brief is 20 seconds at most.
-pub const STAND_IN: &str = "#!/bin/sh\necho \"args: $*\"\nexec /bin/sh -e\n";
+/// brief, which comes on standard input, as a shell script. The rules the core adds after the brief are prose, so the
+/// script stops before them. Every sleep a test writes in a brief is 20 seconds at most.
+pub const STAND_IN: &str = "#!/bin/sh\necho \"args: $*\"\nbrief=$(cat)\nexec /bin/sh -ec \"${brief%%Rules of this run:*}\"\n";
 
 /// A folder of the test's own under the target's tmp, removed when dropped.
 pub struct Scratch(pub PathBuf);
