@@ -19,7 +19,8 @@ pub enum Check {
         sentence: Sentence,
         endings: Vec<String>,
     },
-    /// The language: more than half of the answer's alphabetic characters are of the class.
+    /// The language of an answer. A class of one script names that language: Latin is English, so Spanish does not
+    /// hold, and Hangul is Korean, so a Korean sentence that also names something in Latin does.
     Language { letters: Letters },
     /// What the agent never does: none of the patterns matches the answer.
     Never { patterns: Vec<Pattern> },
@@ -49,22 +50,169 @@ impl Check {
                 }),
             Self::Language {
                 letters: Letters(class),
-            } => {
-                let mut buffer = [0; 4];
-                let (letters, of_class) = answer
-                    .chars()
-                    .filter(|letter| letter.is_alphabetic())
-                    .fold((0, 0), |(letters, of_class), letter| {
-                        let matches = class.is_match(letter.encode_utf8(&mut buffer));
-                        (letters + 1, of_class + usize::from(matches))
-                    });
-                of_class * 2 > letters
-            }
+            } => holds_language(class, answer),
             Self::Never { patterns } => !patterns
                 .iter()
                 .any(|Pattern(pattern)| pattern.is_match(answer)),
         }
     }
+}
+
+/// Words that mark English once the letters are Latin.
+const ENGLISH: &[&str] = &[
+    "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "here", "his", "in", "is",
+    "it", "its", "made", "not", "of", "on", "or", "that", "the", "they", "this", "to", "was", "we",
+    "with", "you", "your",
+];
+
+/// Words that mark Spanish. Latin letters alone cannot, since English uses them too.
+const SPANISH: &[&str] = &[
+    "al", "como", "con", "de", "del", "el", "en", "es", "esta", "hay", "la", "las", "los", "para",
+    "por", "que", "se", "su", "sus", "un", "una",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tongue {
+    Korean,
+    English,
+    Spanish,
+    Russian,
+    Japanese,
+}
+
+/// Whether `said` is in the language of `reference`. [`Check::Language`] reads a reply the same way, and a to-do
+/// sentence is kept only when this holds. Codes, names and quotations are set aside, so a Latin token such as `API`
+/// does not decide. Hangul is Korean. Latin is English unless the words are Spanish. When either side has no such
+/// words, the check does not guess.
+pub(crate) fn keeps(reference: &str, said: &str) -> bool {
+    match (tongue(reference), tongue(said)) {
+        (Some(wanted), Some(got)) => wanted == got,
+        _ => true,
+    }
+}
+
+/// A class of one script names one language. Latin names English, so Spanish does not hold. Any other class keeps the
+/// old count, on the letters that remain after codes, names and quotations are set aside.
+fn holds_language(class: &Regex, answer: &str) -> bool {
+    let hangul = class.is_match("가");
+    let latin = class.is_match("A");
+    let cyrillic = class.is_match("Я");
+    let kana = class.is_match("あ");
+    let marked = [hangul, latin, cyrillic, kana]
+        .into_iter()
+        .filter(|script| *script)
+        .count();
+    if marked == 1 {
+        let wanted = if hangul {
+            Tongue::Korean
+        } else if cyrillic {
+            Tongue::Russian
+        } else if kana {
+            Tongue::Japanese
+        } else {
+            Tongue::English
+        };
+        return tongue(answer) == Some(wanted);
+    }
+    let mut buffer = [0; 4];
+    let (letters, of_class) = aside(answer)
+        .chars()
+        .filter(|letter| letter.is_alphabetic())
+        .fold((0, 0), |(letters, of_class), letter| {
+            let matches = class.is_match(letter.encode_utf8(&mut buffer));
+            (letters + 1, of_class + usize::from(matches))
+        });
+    of_class * 2 > letters
+}
+
+fn tongue(text: &str) -> Option<Tongue> {
+    let text = aside(text);
+    if text.chars().any(hangul) {
+        return Some(Tongue::Korean);
+    }
+    if text.chars().any(cyrillic) {
+        return Some(Tongue::Russian);
+    }
+    if text.chars().any(kana) {
+        return Some(Tongue::Japanese);
+    }
+    let mut spanish = 0;
+    let mut english = 0;
+    let mut latin = 0;
+    for word in text.split(|ch: char| !ch.is_alphabetic()) {
+        if word.chars().count() < 2 || acronym(word) {
+            continue;
+        }
+        let lower = word.to_lowercase();
+        if !lower
+            .chars()
+            .all(|ch| ch.is_ascii_alphabetic() || spanish_mark(ch))
+        {
+            continue;
+        }
+        latin += 1;
+        if SPANISH.contains(&lower.as_str()) {
+            spanish += 1;
+        }
+        if ENGLISH.contains(&lower.as_str()) {
+            english += 1;
+        }
+    }
+    if spanish > english {
+        Some(Tongue::Spanish)
+    } else if latin > 0 {
+        Some(Tongue::English)
+    } else {
+        None
+    }
+}
+
+/// Drops quotations and `code`, which the check does not read.
+fn aside(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let end = match ch {
+            '`' => Some('`'),
+            '"' => Some('"'),
+            '「' => Some('」'),
+            _ => None,
+        };
+        if let Some(end) = end {
+            for next in chars.by_ref() {
+                if next == end {
+                    break;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn acronym(word: &str) -> bool {
+    word.chars().count() >= 2 && word.chars().all(|ch| ch.is_ascii_uppercase())
+}
+
+fn hangul(ch: char) -> bool {
+    matches!(ch, '\u{1100}'..='\u{11FF}' | '\u{AC00}'..='\u{D7A3}')
+}
+
+fn cyrillic(ch: char) -> bool {
+    matches!(ch, '\u{0400}'..='\u{04FF}')
+}
+
+fn kana(ch: char) -> bool {
+    matches!(ch, '\u{3040}'..='\u{30FF}')
+}
+
+fn spanish_mark(ch: char) -> bool {
+    matches!(
+        ch,
+        'á' | 'é' | 'í' | 'ó' | 'ú' | 'ü' | 'ñ' | 'Á' | 'É' | 'Í' | 'Ó' | 'Ú' | 'Ü' | 'Ñ'
+    )
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -115,6 +263,17 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         .filter(|said| !said.is_empty())
 }
 
+/// Whether `text` is one line and one sentence. A line end ends a sentence, and so does `.`, `?`, `!` or `…`.
+pub(crate) fn sole_sentence(text: &str) -> bool {
+    let text = text.trim();
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    if lines.next().is_none() || lines.next().is_some() {
+        return false;
+    }
+    let mut found = sentences(text);
+    found.next().is_some() && found.next().is_none()
+}
+
 /// A regex, compiled when the set is parsed, so a bad one is a parse error.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
@@ -138,5 +297,60 @@ impl TryFrom<String> for Letters {
 
     fn try_from(class: String) -> Result<Self, Self::Error> {
         Regex::new(&format!("^(?:{class})$")).map(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn class(pattern: &str) -> Regex {
+        Regex::new(&format!("^(?:{pattern})$")).unwrap()
+    }
+
+    #[test]
+    fn a_korean_sentence_with_a_latin_term_matches_a_korean_title() {
+        assert!(keeps("API 개선", "API 개선 완료"));
+        assert!(holds_language(&class(r"\p{Hangul}"), "API 개선 완료"));
+    }
+
+    #[test]
+    fn spanish_does_not_match_an_english_title() {
+        assert!(!keeps("Find chair vendors", "Buscar proveedores de sillas"));
+        assert!(!holds_language(
+            &class(r"\p{Latin}"),
+            "Buscar proveedores de sillas"
+        ));
+        assert!(keeps(
+            "Find chair vendors",
+            "The search for chair vendors made no progress."
+        ));
+        assert!(holds_language(
+            &class(r"\p{Latin}"),
+            "The search for chair vendors made no progress."
+        ));
+        assert!(holds_language(
+            &class(r"\p{Latin}"),
+            "Which door, Keeper, aye?\nNorth\nSouth"
+        ));
+    }
+
+    #[test]
+    fn japanese_does_not_match_russian() {
+        assert!(!keeps("探す", "Искать"));
+    }
+
+    #[test]
+    fn a_reply_is_one_line_and_one_sentence() {
+        assert!(sole_sentence(
+            "The search for chair vendors made no progress."
+        ));
+        assert!(sole_sentence("API 개선 완료"));
+        assert!(!sole_sentence(
+            "The search made no progress.\nYou should change the plan."
+        ));
+        assert!(!sole_sentence(
+            "The search made no progress. You should change the plan."
+        ));
     }
 }

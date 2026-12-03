@@ -57,6 +57,7 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
 /// `lina-core serve` on a port it chose itself, killed when dropped.
 pub struct Core {
     child: Child,
+    #[allow(dead_code, reason = "only the tests that call the app read it")]
     pub agents: String,
     /// Its LINA_HOME; empty for a core started elsewhere and handed to [`Core::listening`].
     #[allow(dead_code, reason = "only the tests that write into the home read it")]
