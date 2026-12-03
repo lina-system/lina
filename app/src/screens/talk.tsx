@@ -1109,7 +1109,7 @@ function approvalWords(approval: Approval | undefined): string {
  * The earlier turns the core's history holds, as lines. An interrupted turn's message keeps 중단됨 (lina-app#353). The
  * message of a to-do's answer turn is that to-do's folded card: none when its card is already in the chat (lina-app#374).
  */
-function keptLines(history: AgentTalkHistory, store: Store): ThreadLine[] {
+export function keptLines(history: AgentTalkHistory, store: Store): ThreadLine[] {
   const carded = new Set(history.messages.flatMap((message) => (message.ref?.kind === "item" ? [message.ref.id] : [])));
   return history.messages.flatMap((message, index): ThreadLine[] => {
     if (message.answers) return carded.has(message.answers) ? [] : [{ key: `h${index}`, mine: false, text: "", at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ref: { kind: "item", id: message.answers } }];
