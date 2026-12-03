@@ -11,7 +11,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::drive::LIMITS;
-use crate::memo::Memo;
+use crate::run_result::RunResult;
 use crate::prompt;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Kind, Opener, Services, Turn};
@@ -44,7 +44,7 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
 
 /// The digest's read of the tasks in plan order, each with its runs in order.
 const TASKS: &str = "SELECT t.n, t.title, i.state, t.done_when, t.after,
-        r.attempt, r.state, r.judged_by, r.cause, r.memo
+        r.attempt, r.state, r.verified_by, r.cause, r.result
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
     WHERE t.goal_id = $1
     ORDER BY t.n, r.attempt";
@@ -478,17 +478,17 @@ fn plan(rows: &[Row]) -> Vec<String> {
         let Some(attempt) = row.get::<_, Option<i32>>(5) else {
             continue;
         };
-        let (state, judged_by, cause, result): (&str, Option<&str>, &str, Option<&str>) =
+        let (state, verified_by, cause, result): (&str, Option<&str>, &str, Option<&str>) =
             (row.get(6), row.get(7), row.get(8), row.get(9));
         let mut line = format!("   run {attempt}: {state}");
-        if let Some(judged_by) = judged_by {
-            line += &format!(" by {judged_by}");
+        if let Some(verified_by) = verified_by {
+            line += &format!(" by {verified_by}");
         }
         if !cause.is_empty() {
             line += &format!(": {cause}");
         }
         let result = result.unwrap_or_default();
-        if judged_by.is_some() {
+        if verified_by.is_some() {
             if let Some(gist) = gist(result) {
                 line += &format!(". {gist}");
             }
@@ -503,7 +503,7 @@ fn plan(rows: &[Row]) -> Vec<String> {
 
 /// A judged run's result in one line: what it says stands, else its first line with text.
 fn gist(result: &str) -> Option<String> {
-    Memo::parse(result)
+    RunResult::parse(result)
         .map(|memo| memo.stands)
         .filter(|stands| !stands.is_empty())
         .or_else(|| {

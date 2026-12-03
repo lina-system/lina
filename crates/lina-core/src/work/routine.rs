@@ -5,35 +5,35 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{Kind, ScheduleId, event, lock};
-use crate::schedule::{ScheduleError, next_slot};
+use super::{Kind, RoutineId, event, lock};
+use crate::routine::{RoutineError, next_slot};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STORED: &str =
-    "SELECT cron, zone, prompt, state = 'on' FROM work.schedules WHERE keeper = $1 AND name = $2";
+    "SELECT cron, zone, prompt, state = 'on' FROM work.routines WHERE keeper = $1 AND name = $2";
 
 /// An existing row keeps its id and its conversation.
-const SET: &str = "INSERT INTO work.schedules AS s
-        (schedule_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
+const SET: &str = "INSERT INTO work.routines AS s
+        (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
     ON CONFLICT (keeper, name) DO UPDATE SET cron = excluded.cron, zone = excluded.zone,
         prompt = excluded.prompt, state = excluded.state, next_due = excluded.next_due,
         state_at = CASE WHEN s.state = excluded.state THEN s.state_at ELSE now() END
-    RETURNING schedule_id";
+    RETURNING routine_id";
 
-const DUE: &str = "SELECT schedule_id, keeper, conversation_id, cron, zone, prompt, next_due
-    FROM work.schedules WHERE state = 'on' AND next_due <= $1 ORDER BY next_due, schedule_id";
+const DUE: &str = "SELECT routine_id, keeper, conversation_id, cron, zone, prompt, next_due
+    FROM work.routines WHERE state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
 
 /// Only while the schedule is still on and still due at the slot the tick read.
-const ADVANCE: &str = "UPDATE work.schedules SET next_due = $3
-    WHERE schedule_id = $1 AND state = 'on' AND next_due = $2";
+const ADVANCE: &str = "UPDATE work.routines SET next_due = $3
+    WHERE routine_id = $1 AND state = 'on' AND next_due = $2";
 
 const FIRE: &str =
-    "INSERT INTO work.fires (schedule_id, slot, missed, turn_id) VALUES ($1, $2, $3, $4)";
+    "INSERT INTO work.fires (routine_id, slot, missed, turn_id) VALUES ($1, $2, $3, $4)";
 
-/// What `schedule_set` writes; a field left None keeps its stored value.
+/// What `routine_set` writes; a field left None keeps its stored value.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ScheduleChange<'a> {
+pub struct RoutineChange<'a> {
     pub cron: Option<&'a str>,
     pub zone: Option<&'a str>,
     pub prompt: Option<&'a str>,
@@ -43,7 +43,7 @@ pub struct ScheduleChange<'a> {
 /// A schedule that is on and due.
 #[derive(Clone, Debug)]
 pub struct Due {
-    pub schedule: ScheduleId,
+    pub schedule: RoutineId,
     pub keeper: AgentId,
     pub conversation: Uuid,
     pub cron: String,
@@ -63,14 +63,14 @@ pub struct Fire {
 
 /// Creates the keeper's schedule `name` in `conversation`, or changes it. Every set computes `next_due` from `now`,
 /// so a schedule resumed after a pause does not fire for the slots it was off.
-pub async fn schedule_set(
+pub async fn routine_set(
     transaction: &Transaction<'_>,
     keeper: &AgentId,
     conversation: Uuid,
     name: &str,
-    change: ScheduleChange<'_>,
+    change: RoutineChange<'_>,
     now: DateTime<Utc>,
-) -> Result<Result<ScheduleId, ScheduleError>, StoreError> {
+) -> Result<Result<RoutineId, RoutineError>, StoreError> {
     lock(transaction).await?;
     let stored = transaction
         .query_opt(STORED, &[&keeper.as_str(), &name])
@@ -85,7 +85,7 @@ pub async fn schedule_set(
         field(change.zone, 1),
         field(change.prompt, 2),
     ) else {
-        return Ok(Err(ScheduleError::Incomplete));
+        return Ok(Err(RoutineError::Incomplete));
     };
     let on = change
         .on
@@ -113,12 +113,12 @@ pub async fn schedule_set(
         )
         .await?
         .get(0);
-    event(transaction, Kind::Schedule, id).await?;
-    Ok(Ok(ScheduleId(id)))
+    event(transaction, Kind::Routine, id).await?;
+    Ok(Ok(RoutineId(id)))
 }
 
 /// Every schedule that is on with `next_due <= now`, oldest first. A read: no lock, no event.
-pub async fn schedules_due(
+pub async fn routines_due(
     transaction: &Transaction<'_>,
     now: DateTime<Utc>,
 ) -> Result<Vec<Due>, StoreError> {
@@ -127,7 +127,7 @@ pub async fn schedules_due(
         .await?
         .iter()
         .map(|row| Due {
-            schedule: ScheduleId(row.get(0)),
+            schedule: RoutineId(row.get(0)),
             keeper: AgentId::new(row.get::<_, String>(1)),
             conversation: row.get(2),
             cron: row.get(3),
@@ -140,7 +140,7 @@ pub async fn schedules_due(
 
 /// Records the fire of `fire.slot` and moves `next_due` on, only while the schedule is still on and still due at
 /// `due.next_due`; of two racing ticks one gets true. The primary key of `work.fires` refuses a second fire of a slot.
-pub async fn schedule_fire(
+pub async fn routine_fire(
     transaction: &Transaction<'_>,
     due: &Due,
     fire: Fire,
@@ -171,6 +171,6 @@ pub async fn schedule_fire(
             ],
         )
         .await?;
-    event(transaction, Kind::Schedule, due.schedule.0).await?;
+    event(transaction, Kind::Routine, due.schedule.0).await?;
     Ok(true)
 }

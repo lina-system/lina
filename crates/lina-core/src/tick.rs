@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::schedule::{ScheduleError, next_slot};
+use crate::routine::{RoutineError, next_slot};
 use crate::store::{Store, StoreError};
 use crate::turn::{self, Opener, Turn};
 use crate::work::{self, Due, Fire};
@@ -12,7 +12,7 @@ use crate::work::{self, Due, Fire};
 /// queues. A schedule that fails is reported to stderr and left for the next tick; the others still fire.
 pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
     let due = match store
-        .shared(async |transaction| work::schedules_due(transaction, now).await)
+        .shared(async |transaction| work::routines_due(transaction, now).await)
         .await
     {
         Ok(due) => due,
@@ -40,7 +40,7 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
 }
 
 /// The latest slot due at `now`, counting the earlier due slots as missed, so downtime is caught up once.
-fn latest(due: &Due, now: DateTime<Utc>) -> Result<Fire, ScheduleError> {
+fn latest(due: &Due, now: DateTime<Utc>) -> Result<Fire, RoutineError> {
     let (mut slot, mut missed) = (due.next_due, 0);
     loop {
         let next = next_slot(&due.cron, &due.zone, slot)?;
@@ -65,7 +65,7 @@ async fn fire_once(store: &Store, due: &Due, fire: Fire) -> Result<Option<Turn>,
             let Some(row) = turn::agent(transaction, &due.keeper).await? else {
                 return Ok(None);
             };
-            if !work::schedule_fire(transaction, due, fire).await? {
+            if !work::routine_fire(transaction, due, fire).await? {
                 return Ok(None);
             }
             let turn = turn::queue(
@@ -74,7 +74,7 @@ async fn fire_once(store: &Store, due: &Due, fire: Fire) -> Result<Option<Turn>,
                 &row,
                 due.conversation,
                 fire.turn,
-                Opener::Schedule,
+                Opener::Routine,
                 &due.prompt,
                 &[],
             )

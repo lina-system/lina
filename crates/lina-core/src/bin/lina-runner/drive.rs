@@ -15,7 +15,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
-use lina_core::memo::Memo;
+use lina_core::run_result::RunResult;
 
 use crate::folder::{Checkout, Folder, SetUp, note};
 use crate::limit;
@@ -111,7 +111,7 @@ fn inside(work: &Path, name: &str) -> Option<PathBuf> {
 /// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report. A
 /// failed upload is only logged: the end report goes on, and the core judges the run without that file.
 async fn upload(core: &Core, held: Held, folder: &Folder, memo: &str) {
-    let Some(memo) = Memo::parse(memo) else {
+    let Some(memo) = RunResult::parse(memo) else {
         return;
     };
     for name in &memo.artifacts {

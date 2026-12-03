@@ -22,7 +22,7 @@ const LEASE: Duration = Duration::from_secs(600);
 const END: End<'static> = End {
     cause: "exit",
     exit_code: Some(0),
-    memo: Some("done"),
+    result: Some("done"),
     head: None,
 };
 
@@ -37,7 +37,7 @@ const TABLES: [&str; 12] = [
     "work.todos",
     "work.corrections",
     "work.retros",
-    "work.schedules",
+    "work.routines",
     "work.fires",
     "memory.events",
 ];
@@ -303,7 +303,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
             .check(run, Check::Unverified("tests are flaky"))
             .await
     );
-    walk.step(&[event("run", run.0)], Reading::Running, &["judge: one"])
+    walk.step(&[event("run", run.0)], Reading::Running, &["verify: one"])
         .await;
 
     for reading in [Reading::Running, Reading::Running, Reading::Stuck] {
@@ -311,7 +311,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
             .shared(async |transaction| work::goal_wake(transaction, goal).await)
             .await;
         assert!(woken);
-        walk.step(&[event("goal", goal.0)], reading, &["judge: one"])
+        walk.step(&[event("goal", goal.0)], reading, &["verify: one"])
             .await;
     }
 
@@ -624,10 +624,6 @@ async fn reading_the_record_changes_no_row() {
     for _ in 0..3 {
         let (stand, _) = record.stand(goal).await;
         assert_eq!(stand.reading, Reading::Waiting);
-        let todos = record
-            .shared(async |transaction| work::person_todos(transaction).await)
-            .await;
-        assert_eq!(todos.len(), 1);
     }
     assert_eq!(fingerprint().await, before);
 }
@@ -851,7 +847,7 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
 }
 
 #[tokio::test]
-async fn the_person_sees_each_characters_to_dos_until_one_of_them_ends_it() {
+async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it() {
     let record = Record::new("work_person_todos", 2).await;
     record
         .database
@@ -881,25 +877,28 @@ async fn the_person_sees_each_characters_to_dos_until_one_of_them_ends_it() {
     let by_alpha = open(&record.agent, "buy milk", None).await.unwrap();
     assert_eq!(open(&beta, "call the bank again", Some("bank")).await, None);
 
-    let todos = record
-        .shared(async |transaction| work::person_todos(transaction).await)
-        .await;
-    let listed: Vec<_> = todos
-        .iter()
-        .map(|todo| {
-            (
-                todo.todo,
-                todo.keeper.clone(),
-                todo.what.as_str(),
-                todo.goal,
-            )
-        })
-        .collect();
+    let open_todos = async || -> Vec<(Uuid, String, String, Option<Uuid>)> {
+        record
+            .shared(async |transaction| {
+                let rows = transaction
+                    .query(
+                        "SELECT todo_id, keeper, what, goal_id FROM work.todos WHERE state = 'open'
+                         ORDER BY keeper, created_at",
+                        &[],
+                    )
+                    .await?;
+                Ok(rows
+                    .iter()
+                    .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+                    .collect())
+            })
+            .await
+    };
     assert_eq!(
-        listed,
+        open_todos().await,
         [
-            (by_alpha, record.agent.clone(), "buy milk", None),
-            (by_beta, beta.clone(), "call the bank", None),
+            (by_alpha.0, "alpha".to_owned(), "buy milk".to_owned(), None),
+            (by_beta.0, "beta".to_owned(), "call the bank".to_owned(), None),
         ]
     );
 
@@ -927,10 +926,7 @@ async fn the_person_sees_each_characters_to_dos_until_one_of_them_ends_it() {
         })
         .await;
     assert_eq!(ended, ["agent", "person"]);
-    let todos = record
-        .shared(async |transaction| work::person_todos(transaction).await)
-        .await;
-    assert!(todos.is_empty());
+    assert!(open_todos().await.is_empty());
 }
 
 #[tokio::test]

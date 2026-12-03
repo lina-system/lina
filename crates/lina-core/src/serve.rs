@@ -209,7 +209,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
-    tokio::spawn(runner::judging(Arc::clone(&app)));
+    tokio::spawn(runner::verifying(Arc::clone(&app)));
     tokio::spawn(talk::goals(Arc::clone(&app)));
     if app.forge.is_some() {
         tokio::spawn(artifacts::committing(Arc::clone(&app)));
@@ -217,7 +217,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services).await });
-    tokio::spawn(talk::schedules(app));
+    tokio::spawn(talk::routines(app));
     // The gate judges the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service).await

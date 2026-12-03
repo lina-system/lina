@@ -5,13 +5,13 @@
 
 use tokio_postgres::Row;
 
-use crate::memo::{Memo, Outcome};
+use crate::run_result::{RunResult, Outcome};
 use crate::store::{Store, StoreError};
 use crate::turn;
 use crate::work::{self, Check, RunId, TaskKind};
 
 /// What `judge` reads of a run that is `checking`.
-const RUN: &str = "SELECT t.kind, r.memo,
+const RUN: &str = "SELECT t.kind, r.result,
         ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), r.cause
     FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'checking'";
@@ -48,7 +48,7 @@ pub fn check(
     if matches!(kind, TaskKind::Code { .. }) {
         return None;
     }
-    let Some(memo) = memo.and_then(Memo::parse) else {
+    let Some(memo) = memo.and_then(RunResult::parse) else {
         return Some(Found::Unverified(format!(
             "{ended}: RESULT.md is missing or does not parse"
         )));
@@ -94,7 +94,7 @@ impl From<&Row> for Read {
 
 /// Judges one run that is `checking`: applies the check and changes the run by it. A task of code, or a run another
 /// pass judged first, changes nothing.
-pub async fn judge(store: &Store, run: RunId) -> Result<(), StoreError> {
+pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
     store
         .shared(async |transaction| {
             let Some(read) = transaction.query_opt(RUN, &[&run.0]).await? else {
@@ -131,7 +131,7 @@ pub async fn drive(store: &Store) {
     match runs {
         Ok(runs) => {
             for run in runs {
-                if let Err(error) = judge(store, run).await {
+                if let Err(error) = one(store, run).await {
                     turn::report(&error);
                 }
             }
