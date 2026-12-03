@@ -1,6 +1,6 @@
 //! verify: the goal session's verdict on a run the core could not prove, or a retry of a task with a new brief. An
 //! accepted run makes its task done, and the goal's item shows it; a retry is one more attempt, started by the goal's
-//! agent (`StartedBy::Owner`), within the task's attempts and the goal's runs on their way.
+//! agent (`StartedBy::Agent`), within the task's attempts and the goal's runs on their way.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ const TASK: &str = "SELECT brief, tool FROM work.tasks WHERE task_id = $1";
 
 /// The task's last run, which a retry follows.
 const LAST: &str =
-    "SELECT state, cause, memo FROM work.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
+    "SELECT state, cause, result FROM work.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -191,7 +191,7 @@ async fn retry(
     let brief = drive::brief(transaction, task, base, rejected).await?;
     let new = NewRun {
         brief: &brief,
-        started_by: StartedBy::Owner,
+        started_by: StartedBy::Agent,
         tool: row.get(1),
     };
     if work::run_queue(transaction, task, new).await?.is_none() {

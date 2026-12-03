@@ -214,8 +214,13 @@ async fn one<T: for<'a> tokio_postgres::types::FromSql<'a>>(
         .unwrap()
 }
 
-async fn memo(store: &Store, run: RunId) -> String {
-    one(store, "SELECT memo FROM work.runs WHERE run_id = $1", run.0).await
+async fn result_of(store: &Store, run: RunId) -> String {
+    one(
+        store,
+        "SELECT result FROM work.runs WHERE run_id = $1",
+        run.0,
+    )
+    .await
 }
 
 async fn task_state(store: &Store, task: TaskId) -> String {
@@ -443,7 +448,7 @@ async fn a_result_with_its_three_fields_is_kept_and_the_woken_session_reads_how_
     runner.exit(&given, result).await;
     let cause = reaches(&store, task, given.run, "unverified").await;
     assert_eq!(cause, "exit: the run says it is blocked");
-    assert_eq!(memo(&store, given.run).await, result);
+    assert_eq!(result_of(&store, given.run).await, result);
 
     answered(&magpie, &store, conversation, 2).await;
     let digest = digest(&magpie, 0);
@@ -545,7 +550,7 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
     runner.exit(&first, proposal).await;
     let cause = reaches(&store, task, first.run, "unverified").await;
     assert_eq!(cause, "exit: the run says it is blocked");
-    assert_eq!(memo(&store, first.run).await, proposal);
+    assert_eq!(result_of(&store, first.run).await, proposal);
     assert_eq!(task_state(&store, task).await, "planned");
 
     // The session's wake reads the proposal and asks the person; the core queues no run by itself meanwhile.
@@ -585,7 +590,7 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
         runs(&store, task).await.len() == 2
     })
     .await;
-    assert_eq!(runs(&store, task).await[1].started_by, "owner");
+    assert_eq!(runs(&store, task).await[1].started_by, "agent");
     let second = runner.take().await;
     assert!(second.brief.contains(approval), "{}", second.brief);
     assert!(

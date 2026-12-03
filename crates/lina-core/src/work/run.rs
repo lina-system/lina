@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
-/// The `judged_by` of a run the core judged itself.
+/// The `verified_by` of a run the core verified itself.
 const CORE: &str = "core";
 
 /// Only while the task is planned and its goal open, and never for a task with a doer, which its linked goal does;
@@ -61,8 +61,8 @@ const LAPSED: &str =
 
 /// No state but `running` holds a claim, so every move clears it with its lease.
 const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
-        cause = coalesce($4, r.cause), judged_by = coalesce($5, r.judged_by),
-        exit_code = coalesce($6, r.exit_code), memo = coalesce($7, r.memo), head = coalesce($8, r.head)
+        cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
+        exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
     FROM work.tasks t
     WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
       AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
@@ -110,7 +110,7 @@ impl State {
 pub enum StartedBy {
     Plan,
     Rule,
-    Owner,
+    Agent,
 }
 
 impl StartedBy {
@@ -118,7 +118,7 @@ impl StartedBy {
         match self {
             StartedBy::Plan => "plan",
             StartedBy::Rule => "rule",
-            StartedBy::Owner => "owner",
+            StartedBy::Agent => "agent",
         }
     }
 }
@@ -162,7 +162,7 @@ pub struct End<'a> {
     /// How the tool ended: exit, timeout or stopped.
     pub cause: &'a str,
     pub exit_code: Option<i32>,
-    pub memo: Option<&'a str>,
+    pub result: Option<&'a str>,
     /// The commit the runner pushed.
     pub head: Option<&'a str>,
 }
@@ -186,7 +186,7 @@ struct Move<'a> {
     leaves: &'a [State],
     enters: State,
     cause: Option<&'a str>,
-    judged_by: Option<&'a str>,
+    verified_by: Option<&'a str>,
     /// Moves the run only under this claim.
     claim: Option<Claim>,
     /// Moves the run only when its lease ran out.
@@ -200,7 +200,7 @@ impl<'a> Move<'a> {
             leaves,
             enters,
             cause: None,
-            judged_by: None,
+            verified_by: None,
             claim: None,
             lapsed: false,
             end: None,
@@ -224,9 +224,9 @@ async fn move_run(
                 &leaves,
                 &change.enters.as_str(),
                 &change.cause,
-                &change.judged_by,
+                &change.verified_by,
                 &change.end.and_then(|end| end.exit_code),
-                &change.end.and_then(|end| end.memo),
+                &change.end.and_then(|end| end.result),
                 &change.end.and_then(|end| end.head),
                 &change.claim.map(|claim| claim.0),
                 &change.lapsed,
@@ -403,7 +403,7 @@ pub async fn run_limited(
     Ok(true)
 }
 
-/// A run the core could not give its skills, only under `claim`; it waits for the owner, as everything the core did
+/// A run the core could not give its skills, only under `claim`; it waits for the goal's agent, as everything the core did
 /// not prove does.
 pub async fn run_unstarted(
     transaction: &Transaction<'_>,
@@ -425,7 +425,7 @@ pub async fn run_lost(transaction: &Transaction<'_>, run: RunId) -> Result<bool,
     lock(transaction).await?;
     let change = Move {
         cause: Some("lost"),
-        judged_by: Some(CORE),
+        verified_by: Some(CORE),
         lapsed: true,
         ..Move::new(&[State::Running], State::Rejected)
     };
@@ -442,12 +442,12 @@ pub async fn run_check(
     lock(transaction).await?;
     let change = match check {
         Check::Proven => Move {
-            judged_by: Some(CORE),
+            verified_by: Some(CORE),
             ..Move::new(&[State::Checking], State::Proven)
         },
         Check::Rejected(cause) => Move {
             cause: Some(cause),
-            judged_by: Some(CORE),
+            verified_by: Some(CORE),
             ..Move::new(&[State::Checking], State::Rejected)
         },
         Check::Unverified(cause) => Move {
@@ -480,7 +480,7 @@ pub async fn run_verdict(
     };
     let change = Move {
         cause: Some(note),
-        judged_by: Some(by.as_str()),
+        verified_by: Some(by.as_str()),
         ..Move::new(&[State::Unverified], enters)
     };
     let Some(task) = move_run(transaction, run, change).await? else {

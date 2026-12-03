@@ -22,7 +22,7 @@ use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
-use crate::{guidance, judge, subagent};
+use crate::{guidance, subagent, verify};
 
 #[derive(Deserialize)]
 struct Join {
@@ -334,7 +334,7 @@ async fn end(
             let end = End {
                 cause: report.cause.as_str(),
                 exit_code: report.exit_code,
-                memo: report.result.as_deref(),
+                result: report.result.as_deref(),
                 head: report.head.as_deref(),
             };
             Ok(Some(work::run_end(transaction, run, claim, end).await?))
@@ -345,14 +345,14 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    // A run that waits for its tool's reset ended nothing to judge.
+    // A run that waits for its tool's reset ended nothing to verify.
     if report.limit_until.is_some() {
         return Ok(StatusCode::NO_CONTENT);
     }
-    // So the judgement does not wait for the tick.
+    // So the verification does not wait for the tick.
     let store = app.services.store.clone();
     tokio::spawn(async move {
-        if let Err(error) = judge::judge(&store, RunId(run)).await {
+        if let Err(error) = verify::one(&store, RunId(run)).await {
             turn::report(&error);
         }
     });
@@ -451,9 +451,9 @@ pub(super) async fn leases(app: Arc<App>) {
     }
 }
 
-/// Starts the queued runs of the plain subagent, at once and then every TICK. The runs that are checking are judged by
+/// Starts the queued runs of the plain subagent, at once and then every TICK. The runs that are checking are verified by
 /// the goals' rules (crate::drive).
-pub(super) async fn judging(app: Arc<App>) {
+pub(super) async fn verifying(app: Arc<App>) {
     let mut interval = tokio::time::interval(TICK);
     loop {
         interval.tick().await;

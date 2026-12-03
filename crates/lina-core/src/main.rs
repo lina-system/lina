@@ -2,7 +2,7 @@ mod agent;
 mod machine_invite;
 mod migrate;
 mod person;
-mod schedule_set;
+mod routine_set;
 
 use std::error::Error as _;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use lina_core::forge::Git;
 use lina_core::hooks::Hooks;
 use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
-use lina_core::schedule::ScheduleError;
+use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
@@ -27,7 +27,7 @@ const USAGE: &str = "usage: lina-core migrate
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
        lina-core person set [--lina-agent <id>] [--name <text>]
-       lina-core schedule set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
+       lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
@@ -69,7 +69,7 @@ enum Error {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
-    Schedule(#[from] ScheduleError),
+    Routine(#[from] RoutineError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]
@@ -296,7 +296,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             let set = person::Set::parse(flags)?;
             person::set(&mut owner_client().await?, &set).await
         }
-        ["schedule", "set", agent, name, flags @ ..] => schedule_set::set(agent, name, flags).await,
+        ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["voice", "check", set, output] => voice_check(set, output).await,
         _ => Err(Error::Usage),

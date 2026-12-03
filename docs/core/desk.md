@@ -1,7 +1,7 @@
 # The Desk
 
 The Desk is the workbench the person and the agents share (lina#1422). In the core it is the repositories of the
-forge that `lina-core serve --forge <git url>` names ([judge.md](judge.md#files)): one repository for each area some
+forge that `lina-core serve --forge <git url>` names ([verify.md](verify.md#files)): one repository for each area some
 goal names, named as the area, the repository `inbox`, and the repository `brain` when the forge has it
 ([brain.md](brain.md)). A Desk path sends no other repository name to the forge. A forge with no `brain` repository
 leaves the other Desk paths as they are. A Desk file is `(repo, path)`, `path` relative to the repository's root. The

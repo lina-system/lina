@@ -1,4 +1,4 @@
-//! The memo a run of another kind than code leaves as RESULT.md: header lines `key: value` up to the first blank
+//! The run result a run of another kind than code leaves as RESULT.md: header lines `key: value` up to the first blank
 //! line, then free text. It is the run's own account of how it ended, which the core's check reads and its report
 //! quotes. `result`, `stands` and `next` are required: a result that does not say where the work stands and what is
 //! next gives the goal session nothing to plan from, so it is read as no result.
@@ -10,7 +10,7 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Memo {
+pub struct RunResult {
     pub result: Outcome,
     pub title: String,
     /// What stands after the run, in a sentence.
@@ -22,16 +22,16 @@ pub struct Memo {
     pub body: String,
 }
 
-impl Memo {
+impl RunResult {
     /// None when the text has no header, its `result` is missing or neither `done` nor `blocked`, or its `stands` or
-    /// `next` is missing or empty: a memo the core cannot read judges nothing, and one without where the work stands
-    /// and what is next gives the goal session nothing to plan from.
-    pub fn parse(text: &str) -> Option<Memo> {
+    /// `next` is missing or empty: a run result the core cannot read verifies nothing, and one without where the work
+    /// stands and what is next gives the goal session nothing to plan from.
+    pub fn parse(text: &str) -> Option<RunResult> {
         let (header, body) = match text.split_once("\n\n") {
             Some((header, body)) => (header, body),
             None => (text, ""),
         };
-        let mut memo = Memo {
+        let mut run_result = RunResult {
             result: Outcome::Done,
             title: String::new(),
             stands: String::new(),
@@ -53,11 +53,11 @@ impl Memo {
                         _ => return None,
                     }
                 }
-                "title" => memo.title = value.to_owned(),
-                "stands" => memo.stands = value.to_owned(),
-                "next" => memo.next = value.to_owned(),
+                "title" => run_result.title = value.to_owned(),
+                "stands" => run_result.stands = value.to_owned(),
+                "next" => run_result.next = value.to_owned(),
                 "artifacts" => {
-                    memo.artifacts = value
+                    run_result.artifacts = value
                         .split(',')
                         .map(str::trim)
                         .filter(|name| !name.is_empty())
@@ -67,11 +67,11 @@ impl Memo {
                 _ => {}
             }
         }
-        memo.result = result?;
-        if memo.stands.is_empty() || memo.next.is_empty() {
+        run_result.result = result?;
+        if run_result.stands.is_empty() || run_result.next.is_empty() {
             return None;
         }
-        Some(memo)
+        Some(run_result)
     }
 }
 
@@ -80,13 +80,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_full_memo_reads_every_key_and_the_body() {
+    fn a_full_run_result_reads_every_key_and_the_body() {
         let text = "result: done\ntitle: Flights\nstands: Three options found.\nnext: Pick one.\n\
                     artifacts: flights.md, , prices.csv\nunknown: ignored\n\nThe cheapest leaves at 7.\n\nSee the file.\n";
-        let memo = Memo::parse(text).unwrap();
+        let run_result = RunResult::parse(text).unwrap();
         assert_eq!(
-            memo,
-            Memo {
+            run_result,
+            RunResult {
                 result: Outcome::Done,
                 title: "Flights".into(),
                 stands: "Three options found.".into(),
@@ -98,25 +98,28 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_memo_has_its_keys_empty_when_absent() {
-        let memo = Memo::parse(
+    fn a_blocked_run_result_has_its_keys_empty_when_absent() {
+        let run_result = RunResult::parse(
             "result: blocked\nstands: Nothing read.\nnext: Grant access.\n\nNo access to the site.",
         )
         .unwrap();
-        assert_eq!(memo.result, Outcome::Blocked);
-        assert_eq!(memo.title, "");
-        assert!(memo.artifacts.is_empty());
-        assert_eq!(memo.body, "No access to the site.");
+        assert_eq!(run_result.result, Outcome::Blocked);
+        assert_eq!(run_result.title, "");
+        assert!(run_result.artifacts.is_empty());
+        assert_eq!(run_result.body, "No access to the site.");
     }
 
     #[test]
-    fn a_memo_with_no_result_line_or_a_bad_one_does_not_parse() {
-        assert_eq!(Memo::parse("title: Flights\n\nbody"), None);
-        assert_eq!(Memo::parse("just words"), None);
-        assert_eq!(Memo::parse("result: maybe\n\nbody"), None);
-        assert_eq!(Memo::parse("result: done\nnext: Pick one.\n\nbody"), None);
+    fn a_run_result_with_no_result_line_or_a_bad_one_does_not_parse() {
+        assert_eq!(RunResult::parse("title: Flights\n\nbody"), None);
+        assert_eq!(RunResult::parse("just words"), None);
+        assert_eq!(RunResult::parse("result: maybe\n\nbody"), None);
         assert_eq!(
-            Memo::parse("result: done\nstands: Three options found.\n\nbody"),
+            RunResult::parse("result: done\nnext: Pick one.\n\nbody"),
+            None
+        );
+        assert_eq!(
+            RunResult::parse("result: done\nstands: Three options found.\n\nbody"),
             None
         );
     }
