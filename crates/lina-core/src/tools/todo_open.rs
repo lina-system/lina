@@ -28,6 +28,8 @@ struct Arguments {
     #[serde(default)]
     material: String,
     task: Option<i32>,
+    #[serde(default)]
+    judgement: bool,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -45,7 +47,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "recommend": {"type": "string", "description": "Your recommendation; one of options when options are given"},
             "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
             "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
-            "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"}
+            "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"},
+            "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"}
         },
         "required": ["what", "why", "recommend"]
     });
@@ -151,6 +154,7 @@ async fn open(
         once_key: None,
         options: &arguments.options,
         due,
+        judgement: arguments.judgement,
     };
     let todo = work::todo_open(transaction, agent, new)
         .await?
