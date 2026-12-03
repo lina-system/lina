@@ -41,14 +41,20 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
     FROM work.goals g JOIN work.goal_stand s USING (goal_id)
     WHERE g.goal_id = $1";
 
-/// The digest's read of the tasks in plan order, each with its runs in order.
-const TASKS: &str = "SELECT t.n, t.title, i.state, t.done_when, t.after,
+/// The digest's read of the tasks in plan order, each with its runs in order. The last column is the item read's
+/// `no_machine`.
+const TASKS: &str = concat!(
+    "SELECT t.n, t.title, i.state, t.done_when, t.after,
         r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
-        CASE WHEN l.state = 'stopped' THEN l.state_why END
+        CASE WHEN l.state = 'stopped' THEN l.state_why END,
+        coalesce((",
+    crate::work::no_machine!(),
+    "), false)
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
         LEFT JOIN work.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1
-    ORDER BY t.n, r.attempt";
+    ORDER BY t.n, r.attempt"
+);
 
 /// The person's words of agent `$1` pointed at the goal `$2` from another conversation than the goal's own, `$3`, that
 /// its session may not have read: never told, or told by a turn of the goal's conversation that ended in one of the
@@ -464,7 +470,8 @@ pub(crate) fn one_line(text: &str) -> String {
 }
 
 /// The digest's task lines: each task with its state and done condition, then one line for each run. A verified run's
-/// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now.
+/// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now. A queued
+/// run no joined machine can take says so on its line, so the session does not treat that wait as work in progress.
 fn plan(rows: &[Row]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut last = None;
@@ -496,12 +503,16 @@ fn plan(rows: &[Row]) -> Vec<String> {
         };
         let (state, verified_by, cause, result): (&str, Option<&str>, &str, Option<&str>) =
             (row.get(6), row.get(7), row.get(8), row.get(9));
+        let no_machine: bool = row.get(13);
         let mut line = format!("   run {attempt}: {state}");
         if let Some(verified_by) = verified_by {
             line += &format!(" by {verified_by}");
         }
         if !cause.is_empty() {
             line += &format!(": {cause}");
+        }
+        if no_machine {
+            line += "; no machine can take it";
         }
         let result = result.unwrap_or_default();
         if verified_by.is_some() {
