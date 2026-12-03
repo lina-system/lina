@@ -1,0 +1,39 @@
+# cargo-deny for the Rust workspace (docs/ci.md, "cargo-deny"). Licenses are not checked.
+
+[advisories]
+ignore = [
+    # 2026-12-03: unmaintained, no safe upgrade. lina-core's time zones move off chrono in a
+    # change of their own; drop these two then.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no safe upgrade (2026-12-03)" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no safe upgrade (2026-12-03)" },
+]
+
+[bans]
+wildcards = "deny"
+# Every workspace crate is `publish = false`, so a path dependency without a version is fine.
+allow-wildcard-paths = true
+multiple-versions = "deny"
+# 2026-12-03: crates already in Cargo.lock in more than one version (#1553 checks, it does not
+# clean up). A crate that gains a second version later fails. Remove a line once its crate is
+# down to one version (cargo-deny warns about a skip that matches nothing).
+skip = [
+    "base64",
+    "block-buffer",
+    "cpufeatures",
+    "crypto-common",
+    "digest",
+    "getrandom",
+    "phf",
+    "phf_shared",
+    "r-efi",
+    "rand",
+    "rand_core",
+    "sha2",
+    "syn",
+    "wasi",
+    "windows-sys",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
