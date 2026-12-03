@@ -2,7 +2,7 @@
 
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, event, lock, run};
+use super::{GoalId, Kind, RunId, artifact, event, lock, run};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
@@ -37,6 +37,8 @@ const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tr
     WHERE goal_id = $1 AND state = 'open' AND area IS NULL";
 
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
+
+const KNOWN: &str = "SELECT FROM work.goals WHERE goal_id = $1";
 
 const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
     WHERE goal_id = $1 AND state = 'open'";
@@ -140,6 +142,34 @@ pub async fn goal_done(
         .await?;
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(true)
+}
+
+/// What the person's marking a goal done did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Marked {
+    Done,
+    /// No goal has the id.
+    Unknown,
+    /// The goal is not open, or `goal_done` refuses it.
+    Refused,
+}
+
+/// The person marks an open goal done, with no retro, and so accepts every file of its runs (lina#1519); an agent's
+/// `goal_done` accepts none.
+pub async fn goal_done_by_person(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Marked, StoreError> {
+    if goal_done(transaction, goal, &[], &[]).await? {
+        artifact::artifacts_accept(transaction, goal).await?;
+        return Ok(Marked::Done);
+    }
+    let known = transaction.query_opt(KNOWN, &[&goal.0]).await?.is_some();
+    Ok(if known {
+        Marked::Refused
+    } else {
+        Marked::Unknown
+    })
 }
 
 /// Counts one wake of an open goal's agent. It leaves `changed_at` alone, so three wakes in a row that changed nothing
