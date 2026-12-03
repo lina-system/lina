@@ -115,13 +115,14 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// The messages the history shows, and each question a call put to the person (crate::round), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
-/// carries the state of its turn.
-const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state FROM (
+/// carries the state of its turn, and the one of a to-do's answer turn the item it answers.
+const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, answers FROM (
         SELECT place, message_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
-            CASE WHEN role = 'user' THEN state END AS state
+            CASE WHEN role = 'user' THEN state END AS state, answers
         FROM (
             SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
+                messages.native ->> 'answers' AS answers,
                 coalesce(messages.native ? 'note', false) AS note,
                 coalesce(turns.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
@@ -143,7 +144,7 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state F
                 'answer', calls.answer,
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
-            NULL
+            NULL, NULL
         FROM memory.tool_calls AS calls JOIN memory.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM memory.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -414,6 +415,9 @@ pub(crate) struct Entry {
     /// On the owner's message only: the state of the turn it opened or steered.
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
+    /// On the message of a to-do's answer turn only: the to-do's item id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answers: Option<String>,
 }
 
 pub fn uid(agent: &AgentId) -> String {
@@ -561,10 +565,11 @@ pub async fn queue_turn(
     })
 }
 
-/// Queues a turn at the end of `conversation` with its first message. Locks the conversation row.
+/// Queues a turn at the end of `conversation` with its first message and that message's `native` members. Locks the
+/// conversation row.
 #[expect(
     clippy::too_many_arguments,
-    reason = "a turn's identity, its agent row and its message"
+    reason = "a turn's identity, its agent row, its message and that message's native members"
 )]
 pub async fn queue(
     transaction: &Transaction<'_>,
@@ -575,6 +580,7 @@ pub async fn queue(
     opener: Opener,
     words: &str,
     images: &[String],
+    native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let mut turn = queue_turn(transaction, agent, row, conversation, id).await?;
     turn.content = insert_message(
@@ -585,7 +591,7 @@ pub async fn queue(
         opener,
         words,
         images,
-        None,
+        native,
     )
     .await?;
     Ok(turn)
@@ -1505,6 +1511,7 @@ pub(crate) async fn entries(
                 .get::<_, Option<Json<Value>>>("question")
                 .map(|Json(question)| question),
             state: row.get("state"),
+            answers: row.get("answers"),
         })
         .collect())
 }

@@ -170,6 +170,11 @@ async fn a_judgement_question_left_unanswered_becomes_a_todo_that_is_a_judgement
     assert_eq!(todo["todo"]["judgement"], true);
 }
 
+/// The message of the turn an answer on a to-do's card queues.
+fn answered_words(what: &str, said: &str) -> String {
+    format!("My answer to \"{what}\": {said}\n\nThat answer ended the to-do; it needs no closing.")
+}
+
 #[tokio::test]
 async fn answering_the_todo_as_recommended_starts_a_turn_that_carries_the_recommendation() {
     let database = support::database("question_limit_answer");
@@ -184,7 +189,7 @@ async fn answering_the_todo_as_recommended_starts_a_turn_that_carries_the_recomm
     assert_eq!(answered["items"][0]["id"], todo["id"]);
     let sent = requests(&magpie, 2).await;
     assert!(
-        last_said(&sent[1]).ends_with(r#"My answer to "Which day?": Friday"#),
+        last_said(&sent[1]).ends_with(&answered_words("Which day?", "Friday")),
         "{}",
         last_said(&sent[1])
     );
@@ -247,6 +252,7 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     assert_eq!(todos[0]["title"], "Send the weekly report.");
     assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
     assert_eq!(todos[0]["todo"]["recommend"], "");
+    assert_eq!(todos[0]["todo"]["judgement"], true);
     assert_eq!(card(&core).await["ref"]["id"], todos[0]["id"]);
     assert_eq!(runs(&log), 0);
 
@@ -357,11 +363,28 @@ async fn the_answer_to_a_todo_the_agent_opened_reaches_the_agent() {
     alpha(&database);
     let arguments = json!({"what": "Which venue?", "why": "The booking waits on it.", "recommend": "Hall",
         "options": ["Hall", "Garden"]});
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![("call_todo".into(), "todo_open".into(), arguments)]),
-        Reply::Stream(vec!["I asked you.".into()], None),
-        Reply::Stream(vec!["Garden it is.".into()], None),
-    ]);
+    let mut asked = 0;
+    // The answer turn closes the to-do all the same, by the id its own todo_open returned.
+    let magpie = Magpie::answering(move |request| {
+        asked += 1;
+        match asked {
+            1 => Reply::Calls(vec![(
+                "call_todo".into(),
+                "todo_open".into(),
+                arguments.clone(),
+            )]),
+            2 => Reply::Stream(vec!["I asked you.".into()], None),
+            3 => {
+                let opened: Value = serde_json::from_str(&results(&request.body)[0].1).unwrap();
+                Reply::Calls(vec![(
+                    "call_close".into(),
+                    "todo_close".into(),
+                    json!({"todo": opened["todo"], "answer": "Hall"}),
+                )])
+            }
+            _ => Reply::Stream(vec!["Garden it is.".into()], None),
+        }
+    });
     let core = Core::start(&database, &magpie);
     post(&core, "alpha", "Book the party.").await;
     let todos = on_person(&core).await;
@@ -370,12 +393,17 @@ async fn the_answer_to_a_todo_the_agent_opened_reaches_the_agent() {
     let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "Garden"})).await;
 
     assert_eq!(status, 200);
-    let sent = requests(&magpie, 3).await;
+    let sent = requests(&magpie, 4).await;
     assert!(
-        last_said(&sent[2]).ends_with(r#"My answer to "Which venue?": Garden"#),
+        last_said(&sent[2]).ends_with(&answered_words("Which venue?", "Garden")),
         "{}",
         last_said(&sent[2])
     );
+    let (call, result) = results(&sent[3].body).pop().unwrap();
+    assert_eq!(call, "call_close");
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["already_ended"], todos[0]["id"], "{result}");
+    assert_eq!(result["answer"], "Garden", "{result}");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let history = history(&core, "alpha").await;
@@ -386,6 +414,15 @@ async fn the_answer_to_a_todo_the_agent_opened_reaches_the_agent() {
             .unwrap()
             .clone();
         if last["role"] == "assistant" && last["content"] == "Garden it is." {
+            let marked: Vec<&Value> = history["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message.get("answers").is_some())
+                .collect();
+            assert_eq!(marked.len(), 1, "{history}");
+            assert_eq!(marked[0]["role"], "user");
+            assert_eq!(marked[0]["answers"], todos[0]["id"]);
             break;
         }
         assert!(Instant::now() < deadline, "{history}");

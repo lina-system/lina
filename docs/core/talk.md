@@ -41,7 +41,10 @@ it live. While a turn is running, `reply` lists the assistant messages it has sa
 yet. The stored rows of that turn that have text come first, then what it has streamed since and not stored. Each
 entry has `id` and `content`. The `id` is the one `message.started` gave, and that same id is in `messages` once the
 turn is stored as `complete` or `interrupted`. `reply` is absent when `messages` already shows everything the turn
-has said, and after the turn ends. A kill of the core stores none of the stream.
+has said, and after the turn ends. A kill of the core stores none of the stream. The message of the turn an answer
+on a to-do's card queues ([work.md](work.md)) is stored with `native.answers`, the to-do's item id, and the history
+carries it as `answers`, so the app draws the answer as that to-do's folded card and not as a message the person
+wrote.
 
 `POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
 goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app
