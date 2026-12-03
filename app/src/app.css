@@ -2098,9 +2098,26 @@ button.check:hover:not([aria-disabled="true"]):not(.is-done) {
   font-weight: 600;
 }
 
+.choice.is-filled {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.talk-question {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 100%;
+}
+
 @media (hover: hover) {
   .choice:hover:not(:disabled) {
     background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+
+  .choice.is-filled:hover:not(:disabled) {
+    background: var(--accent-fill);
   }
 }
 

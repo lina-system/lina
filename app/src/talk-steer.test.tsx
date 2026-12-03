@@ -342,3 +342,234 @@ test("a steer during a tool call draws the answer below the steering message", a
   }
   expect(shown).toEqual([...expected, "그다음", "이어서 답."]);
 });
+
+// lina-app#319. A live question is drawn from clarify.request. A tap answers it. A typed answer sits above the reply it caused.
+
+const QUESTION = { ...session, request_id: "req-1", question: "어느 쪽으로 할까요?", choices: ["그림", "제목"], recommend: "제목" };
+
+test("a live question shows its text and choices, and a tap answers it", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  const release = gate();
+  const answer = vi.spyOn(source, "answerClarify").mockResolvedValue({ ok: true, data: { request_id: "req-1", resolved: 1 } });
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({
+    ok: true as const,
+    events: (async function* () {
+      yield started("u-ask");
+      yield frame("run.started", session);
+      yield frame("message.started", { ...session, message: { id: "a-ask", role: "assistant" } });
+      yield frame("assistant.delta", { ...session, message_id: "a-ask", delta: "볼게요. " });
+      yield frame("clarify.request", QUESTION);
+      await release.promise;
+      yield frame("message.started", { ...session, message: { id: "a-after", role: "assistant" } });
+      yield frame("assistant.delta", { ...session, message_id: "a-after", delta: "그림으로 갈게요." });
+      yield frame("assistant.completed", { ...session, message_id: "a-after", content: "그림으로 갈게요." });
+      yield frame("run.completed", { ...session, message_id: "a-after" });
+      yield frame("done", session);
+    })(),
+  }));
+  const view = await open("#/talk/ag-1", source);
+  const box = within(view.getByTestId("agent-talk"));
+  const { field, send } = fieldOf(box);
+  type(field, "골라 주세요");
+  fireEvent.click(send);
+  await flush();
+  const ask = box.getByTestId("talk-question");
+  expect(ask.textContent).toContain("어느 쪽으로 할까요?");
+  const choices = within(ask).getAllByRole("button");
+  expect(choices.map((choice) => choice.textContent)).toEqual(["제목", "그림"]);
+  expect(choices[0].className).toContain("is-filled");
+  fireEvent.click(choices[1]);
+  await flush();
+  expect(answer).toHaveBeenCalledWith("req-1", "그림");
+  expect(box.queryByTestId("talk-question")).toBeNull();
+  release.open();
+  await flush();
+  const texts = bubbleText(view.getByTestId("agent-talk"));
+  expect(texts.indexOf("그림")).toBeGreaterThan(-1);
+  expect(texts.indexOf("그림으로 갈게요.")).toBeGreaterThan(texts.indexOf("그림"));
+});
+
+test("a typed answer is drawn above the reply it caused", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  const release = gate();
+  let call = 0;
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => {
+    call += 1;
+    if (call === 1) {
+      return {
+        ok: true as const,
+        events: (async function* () {
+          yield started("u-ask");
+          yield frame("run.started", session);
+          yield frame("message.started", { ...session, message: { id: "a-ask", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-ask", delta: "볼게요. " });
+          yield frame("clarify.request", QUESTION);
+          await release.promise;
+          yield frame("message.started", { ...session, message: { id: "a-after", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-after", delta: "제목으로 갈게요." });
+          yield frame("assistant.completed", { ...session, message_id: "a-after", content: "제목으로 갈게요." });
+          yield frame("run.completed", { ...session, message_id: "a-after" });
+          yield frame("done", session);
+        })(),
+      };
+    }
+    return {
+      ok: true as const,
+      events: (async function* () {
+        yield frame("talk.started", { agent: "ag-1", session_id: session.session_id, delivery: "answered" });
+        yield frame("done", session);
+      })(),
+    };
+  });
+  const view = await open("#/talk/ag-1", source);
+  const box = within(view.getByTestId("agent-talk"));
+  const { field, send } = fieldOf(box);
+  type(field, "골라 주세요");
+  fireEvent.click(send);
+  await flush();
+  expect(box.getByTestId("talk-question").textContent).toContain("어느 쪽으로 할까요?");
+  type(field, "제목으로");
+  fireEvent.click(send);
+  await flush();
+  release.open();
+  await flush();
+  const texts = bubbleText(view.getByTestId("agent-talk"));
+  const at = (part: string) => texts.findIndex((text) => text.includes(part));
+  expect(at("제목으로")).toBeGreaterThan(at("볼게요"));
+  expect(at("제목으로 갈게요.")).toBeGreaterThan(at("제목으로"));
+});
+
+// lina-app#323. A reply that moved to a steered message ends with that message's own stream.
+
+test("a stream that fails after the answer moved to a steered message ends that message and shows the error", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  const toolFinished = gate();
+  const steered = gate();
+  const broken = gate();
+  let call = 0;
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => {
+    call += 1;
+    if (call === 1) {
+      return {
+        ok: true as const,
+        events: (async function* () {
+          yield started("u-start");
+          yield frame("run.started", session);
+          yield frame("tool.started", { ...session, call_id: "call-1", tool_name: "terminal", preview: "" });
+          await toolFinished.promise;
+          yield frame("tool.completed", { ...session, call_id: "call-1", tool_name: "terminal", preview: "" });
+          await steered.promise;
+          yield frame("message.started", { ...session, message: { id: "a-answer", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-answer", delta: "앞부분" });
+          await broken.promise;
+          yield frame("error", { ...session, message: "연결이 끊겼어요" });
+        })(),
+      };
+    }
+    return {
+      ok: true as const,
+      events: (async function* () {
+        yield started("u-steer", "steered");
+        yield frame("done", session);
+        steered.open();
+      })(),
+    };
+  });
+  const view = await open("#/talk/ag-1", source);
+  const box = within(view.getByTestId("agent-talk"));
+  const { field, send } = fieldOf(box);
+  type(field, "먼저");
+  fireEvent.click(send);
+  await flush();
+  type(field, "방향");
+  fireEvent.click(send);
+  await flush();
+  toolFinished.open();
+  await flush();
+  expect(bubbleText(view.getByTestId("agent-talk"))).toContain("앞부분");
+  expect(box.getByRole("button", { name: "중단" })).toBeTruthy();
+  broken.open();
+  await flush();
+  expect(box.getByTestId("write-error").textContent).toBe("연결이 끊겼어요");
+  expect(box.queryByTestId("talk-live")).toBeNull();
+  expect(box.queryByRole("button", { name: "중단" })).toBeNull();
+  expect(bubbleText(view.getByTestId("agent-talk"))).toContain("앞부분");
+});
+
+test("a second steer during a handed-off answer leaves that answer in its bubble and starts the next in the new one", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  const toolFinished = gate();
+  const steered = gate();
+  const secondSteer = gate();
+  let call = 0;
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => {
+    call += 1;
+    if (call === 1) {
+      return {
+        ok: true as const,
+        events: (async function* () {
+          yield started("u-start");
+          yield frame("run.started", session);
+          yield frame("tool.started", { ...session, call_id: "call-1", tool_name: "terminal", preview: "" });
+          await toolFinished.promise;
+          yield frame("tool.completed", { ...session, call_id: "call-1", tool_name: "terminal", preview: "" });
+          await steered.promise;
+          yield frame("message.started", { ...session, message: { id: "a-answer", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-answer", delta: "앞부분 " });
+          await secondSteer.promise;
+          yield frame("assistant.delta", { ...session, message_id: "a-answer", delta: "뒷부분" });
+          yield frame("assistant.completed", { ...session, message_id: "a-answer", content: "앞부분 뒷부분" });
+          yield frame("message.started", { ...session, message: { id: "a-next", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-next", delta: "다음 답" });
+          yield frame("assistant.completed", { ...session, message_id: "a-next", content: "다음 답" });
+          yield frame("run.completed", { ...session, message_id: "a-next" });
+          yield frame("done", session);
+        })(),
+      };
+    }
+    if (call === 2) {
+      return {
+        ok: true as const,
+        events: (async function* () {
+          yield started("u-steer", "steered");
+          yield frame("done", session);
+          steered.open();
+        })(),
+      };
+    }
+    return {
+      ok: true as const,
+      events: (async function* () {
+        yield started("u-again", "steered");
+        yield frame("done", session);
+        secondSteer.open();
+      })(),
+    };
+  });
+  const view = await open("#/talk/ag-1", source);
+  const box = within(view.getByTestId("agent-talk"));
+  const { field, send } = fieldOf(box);
+  type(field, "먼저");
+  fireEvent.click(send);
+  await flush();
+  type(field, "방향");
+  fireEvent.click(send);
+  await flush();
+  toolFinished.open();
+  await flush();
+  expect(bubbleText(view.getByTestId("agent-talk"))).toContain("앞부분 ");
+  type(field, "다시");
+  fireEvent.click(send);
+  await flush();
+  const texts = bubbleText(view.getByTestId("agent-talk"));
+  const first = texts.indexOf("앞부분 뒷부분");
+  const next = texts.indexOf("다음 답");
+  expect(first).toBeGreaterThan(texts.indexOf("방향"));
+  expect(texts.indexOf("다시")).toBeGreaterThan(first);
+  expect(next).toBeGreaterThan(texts.indexOf("다시"));
+  expect(box.queryByTestId("talk-live")).toBeNull();
+});
