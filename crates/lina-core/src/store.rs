@@ -143,6 +143,20 @@ impl Drop for Lease {
     }
 }
 
+/// Sets whose rows the rest of the transaction reads and writes, until it ends or is set again.
+pub(crate) async fn scope(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<(), StoreError> {
+    transaction
+        .query_one(
+            "SELECT set_config('lina.agent_id', $1, true)",
+            &[&agent.as_str()],
+        )
+        .await?;
+    Ok(())
+}
+
 /// A handle on the pool; a clone shares the pool and the wake, for a tool whose run outlives the borrow of the turn.
 #[derive(Clone)]
 pub struct Store {
@@ -196,12 +210,7 @@ impl Store {
             .expect("the lease holds its connection until it ends");
         let transaction = client.transaction().await?;
         if let Some(agent) = agent {
-            transaction
-                .query_one(
-                    "SELECT set_config('lina.agent_id', $1, true)",
-                    &[&agent.as_str()],
-                )
-                .await?;
+            scope(&transaction, agent).await?;
         }
         let result = work(&transaction).await?;
         transaction.commit().await?;

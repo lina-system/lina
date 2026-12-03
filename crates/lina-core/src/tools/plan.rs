@@ -1,22 +1,30 @@
 //! plan: the goal session's change of its plan. It adds tasks, drops planned ones with the reason, records decided
-//! lines and the session's line on the goal, in one commit. It writes no message: the plan is the goal's items, and
-//! what the session says of it is its own reply.
+//! lines and the session's line on the goal, in one commit. A task handed to another agent opens that agent's linked
+//! goal in the same commit, with its card in the app conversation of the agent that plans. It writes no message with
+//! words: the plan is the goal's items, and what the session says of it is its own reply.
+
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Tools};
 use crate::goal;
-use crate::store::{StoreError, Transaction};
+use crate::point;
+use crate::skills;
+use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::turn;
-use crate::work::{self, NewTask, TaskKind};
+use crate::work::{self, NewTask, TaskId, TaskKind};
 
-/// Every result is the added tasks' numbers and titles, or one short refusal.
+/// Every result is the added tasks' numbers, titles and linked goals, or one short refusal.
 const BUDGET: usize = 4_000;
 
-/// The added tasks, in plan order.
-const ADDED: &str = "SELECT n, title FROM work.tasks WHERE task_id = ANY($1) ORDER BY n";
+/// The added tasks, in plan order, each handed one with its linked goal.
+const ADDED: &str = "SELECT t.n, t.title, g.goal_id
+    FROM work.tasks t LEFT JOIN work.goals g ON g.task_id = t.task_id
+    WHERE t.task_id = ANY($1) ORDER BY t.n";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -38,6 +46,9 @@ struct Add {
     base: Option<String>,
     brief: String,
     tool: Option<String>,
+    agent: Option<String>,
+    #[serde(default)]
+    skills: Vec<String>,
     #[serde(default)]
     after: Vec<i32>,
 }
@@ -56,10 +67,12 @@ struct Removal {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let (store, agent, conversation) = (
+    let (store, agent, conversation, home, role) = (
         needs.services.store.clone(),
         needs.agent.clone(),
         needs.conversation,
+        needs.services.home.clone(),
+        needs.role.to_owned(),
     );
     tools.register(
         "plan",
@@ -67,7 +80,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             description: "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your \
                 one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage \
                 when you are woken with nothing pending. A task starts by itself once every task in its `after` is \
-                done. Give at least one of add, drop, decided or line."
+                done. Name a task's skills from skills_list; a name that is not in that index is refused, and no run \
+                is made. A subagent task names no skills. Give at least one of add, drop, decided or line."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -84,7 +98,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                                 "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                                 "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
+                                "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from skills_list. A subagent task names none. A name that is not in that index is refused, and no run is made"},
                                 "tool": {"type": "string", "description": "The coding tool that must run it, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
+                                "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
                                 "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"}
                             },
                             "required": ["title", "done_when", "kind", "brief"]
@@ -117,7 +133,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             budget: Some(BUDGET),
             ask: Box::new(|_| None),
             body: Box::new(move |args, _, _, _| {
-                let (store, agent) = (store.clone(), agent.clone());
+                let (store, agent, home, role) =
+                    (store.clone(), agent.clone(), home.clone(), role.clone());
                 Box::pin(async move {
                     let arguments = match serde_json::from_value::<Arguments>(args) {
                         Ok(arguments) => arguments,
@@ -129,6 +146,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     };
                     if let Some(refusal) = refused(&arguments) {
                         return json!({"error": refusal});
+                    }
+                    if let Some(refusal) = subagent_skills(&add) {
+                        return json!({"error": refusal});
+                    }
+                    if let Some(name) = unindexed(&home, &role, &add) {
+                        return json!({"error": format!("the skill {name} is not in the index")});
                     }
                     store
                         .scoped(&agent, async |transaction| {
@@ -164,7 +187,17 @@ async fn change(
         };
         dropped.push((task, removal.why.as_str()));
     }
+    // A refused call still commits, so every refusal comes before the plan changes.
+    let takers = match takers(transaction, &goal.agent, add).await? {
+        Ok(takers) => takers,
+        Err(refusal) => return Ok(json!({"error": refusal})),
+    };
     let added = work::plan_change(transaction, goal.id, add, &dropped).await?;
+    for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
+        if let Some(taker) = taker {
+            hand(transaction, &goal.agent, taker, *id, task).await?;
+        }
+    }
     if !arguments.decided.is_empty() {
         work::goal_decide(transaction, goal.id, &arguments.decided).await?;
     }
@@ -176,9 +209,94 @@ async fn change(
         .query(ADDED, &[&added])
         .await?
         .iter()
-        .map(|row| json!({"n": row.get::<_, i32>(0), "title": row.get::<_, &str>(1)}))
+        .map(|row| {
+            let mut task = json!({"n": row.get::<_, i32>(0), "title": row.get::<_, &str>(1)});
+            if let Some(linked) = row.get::<_, Option<Uuid>>(2) {
+                task["goal"] = json!(linked);
+            }
+            task
+        })
         .collect();
     Ok(json!({"tasks": tasks}))
+}
+
+/// The agent a part is handed to, with what its linked goal and card are made of.
+struct Taker {
+    agent: AgentId,
+    row: Row,
+    /// The app conversation of the agent that hands the part.
+    chat: Uuid,
+}
+
+/// The taker of each new task, in order, None for a task that is not handed; or the refusal of the first part the goal
+/// cannot hand. An agent's row is its own, so it is read as that agent.
+async fn takers(
+    transaction: &Transaction<'_>,
+    own: &AgentId,
+    add: &[NewTask],
+) -> Result<Result<Vec<Option<Taker>>, String>, StoreError> {
+    let mut takers = Vec::new();
+    for task in add {
+        let TaskKind::Other { doer: Some(agent) } = &task.kind else {
+            takers.push(None);
+            continue;
+        };
+        if agent == own {
+            return Ok(Err(
+                "you cannot hand a part to yourself: plan it with no agent".to_owned(),
+            ));
+        }
+        store::scope(transaction, agent).await?;
+        let row = turn::agent(transaction, agent).await?;
+        store::scope(transaction, own).await?;
+        let Some(row) = row else {
+            let served: Vec<String> = work::agents(transaction)
+                .await?
+                .into_iter()
+                .map(|agent| agent.id)
+                .collect();
+            return Ok(Err(format!(
+                "the core serves no agent '{}'; it serves: {}",
+                agent.as_str(),
+                served.join(", ")
+            )));
+        };
+        let Some(chat) = goal::chat(transaction, own).await? else {
+            return Ok(Err(goal::UNSERVED.to_owned()));
+        };
+        takers.push(Some(Taker {
+            agent: agent.clone(),
+            row,
+            chat,
+        }));
+    }
+    Ok(Ok(takers))
+}
+
+/// Opens the taker's linked goal for the handed task, written as the taker's own rows, and the goal's one card in the
+/// app conversation of the agent that hands it. The brief is the goal's direction and the done condition its first
+/// decided line, both in the handing agent's words.
+async fn hand(
+    transaction: &Transaction<'_>,
+    own: &AgentId,
+    taker: &Taker,
+    id: TaskId,
+    task: &NewTask,
+) -> Result<(), StoreError> {
+    store::scope(transaction, &taker.agent).await?;
+    let linked = goal::open(
+        transaction,
+        &taker.agent,
+        &taker.row,
+        &task.title,
+        &task.brief,
+        Some(id),
+    )
+    .await?;
+    work::goal_decide(transaction, linked, std::slice::from_ref(&task.done_when)).await?;
+    store::scope(transaction, own).await?;
+    point::card(transaction, taker.chat, linked.0).await?;
+    Ok(())
 }
 
 /// The new tasks the table takes, or the refusal of the first it would not.
@@ -188,6 +306,19 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
             if task.title.trim().is_empty() || task.done_when.trim().is_empty() {
                 return Err("every task needs a title and a done_when".to_owned());
             }
+            if task.agent.is_some() {
+                if matches!(task.kind, AddKind::Code) {
+                    return Err(format!(
+                        "only a part of kind other is handed to an agent, and '{}' is code",
+                        task.title
+                    ));
+                }
+                if task.tool.is_some() || !task.after.is_empty() {
+                    return Err("a handed part takes no tool or after; hand a part when it can start: plan it in a \
+                         later stage"
+                        .to_owned());
+                }
+            }
             let kind = match (&task.kind, &task.repo) {
                 (AddKind::Code, Some(repo)) => TaskKind::Code {
                     repo: repo.clone(),
@@ -196,19 +327,43 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
                 (AddKind::Code, None) => {
                     return Err(format!("the code task '{}' needs a repo", task.title));
                 }
-                (AddKind::Other, _) => TaskKind::Other { doer: None },
+                (AddKind::Other, _) => TaskKind::Other {
+                    doer: task.agent.as_deref().map(AgentId::new),
+                },
             };
             Ok(NewTask {
                 title: task.title.clone(),
                 done_when: task.done_when.clone(),
                 kind,
                 brief: task.brief.clone(),
-                skills: Vec::new(),
+                skills: task.skills.clone(),
                 tool: task.tool.clone(),
                 after: task.after.clone(),
             })
         })
         .collect()
+}
+
+/// The first skill name the worker is not given. The list is the one `skills_list` shows a goal turn, so a name the
+/// session was not shown never becomes a task and no run is made.
+fn unindexed(home: &Path, role: &str, add: &[NewTask]) -> Option<String> {
+    let names: Vec<&str> = add
+        .iter()
+        .flat_map(|task| task.skills.iter().map(String::as_str))
+        .collect();
+    skills::missing(home, role, &names)
+}
+
+/// A subagent reads the brief and no skill files. Naming skills on one would make a run that never loads them.
+fn subagent_skills(add: &[NewTask]) -> Option<String> {
+    add.iter().find_map(|task| {
+        (task.tool.as_deref() == Some("subagent") && !task.skills.is_empty()).then(|| {
+            format!(
+                "the task '{}' is a subagent and does not load skills",
+                task.title
+            )
+        })
+    })
 }
 
 /// Why the arguments change nothing the table takes, if they do not.

@@ -4,6 +4,7 @@ Regression for #55 and #57, merged with Codex P1 findings on their head commits.
 Regression for #180: a pull request that merges during the ``--all`` sweep gets no status.
 Regression for #1314: a clean second review of the same head clears the first review's P1.
 Regression for #1347: a P1 that Codex writes into the review body, not an inline comment, fails the gate.
+Regression for #1532: a green dev push refreshes a merge-queue ``dev green`` that is still pending.
 """
 
 import importlib.util
@@ -281,3 +282,52 @@ def test_sweep_posts_nothing_when_the_fetched_pull_request_is_not_open(
     assert posted == []
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
     assert lines == ["#174 skipped: pull request is no longer open"]
+
+
+def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys):
+    pending = "1" * 40
+    done = "2" * 40
+    dev_sha = "e2576d6" + "a" * 33
+    posted: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            posted.append(args)
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"mergeQueue": {"entries": {"nodes": [
+                {"pullRequest": {"number": 10}, "headCommit": {"oid": pending}},
+                {"pullRequest": {"number": 11}, "headCommit": {"oid": done}},
+            ]}}}}})
+        path = next((arg for arg in args if arg.startswith("repos/")), "")
+        if "pulls?state=open" in path:
+            return ""
+        if "/actions/workflows/ci.yml/runs" in path:
+            return json.dumps({"workflow_runs": [{
+                "id": 7, "status": "completed", "conclusion": "success", "head_sha": dev_sha,
+            }]})
+        if "/actions/runs/7/jobs" in path:
+            return ""
+        if path == f"repos/{REPO}/commits/{pending}/statuses?per_page=100":
+            # Newest first. An older success must not hide the pending state.
+            return "\n".join([
+                json.dumps({"context": "Codex review", "state": "success"}),
+                json.dumps({"context": "dev green", "state": "pending"}),
+                json.dumps({"context": "dev green", "state": "success"}),
+                json.dumps({"context": "Linked issue", "state": "success"}),
+            ])
+        if path == f"repos/{REPO}/commits/{done}/statuses?per_page=100":
+            return json.dumps({"context": "dev green", "state": "success"})
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "_gh", fake_gh)
+    assert gate.main(["--repo", REPO, "--all"]) == 0
+    assert posted == [(
+        "api", "-X", "POST", f"repos/{REPO}/statuses/{pending}",
+        "-f", "state=success", "-f", "context=dev green",
+        "-f", f"description=dev push CI is green at {dev_sha[:7]}", "-f", "target_url=",
+    )]
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert lines == [
+        f"#10 dev green @ {pending[:7]}: success - dev push CI is green at {dev_sha[:7]}",
+    ]

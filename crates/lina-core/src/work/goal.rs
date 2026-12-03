@@ -2,17 +2,28 @@
 
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, event, lock, run};
+use super::{GoalId, Kind, RunId, TaskId, artifact, event, lock, run, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
     "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area)
     VALUES ($1, $2, $3, $4, $5, $6)";
 
+/// Part of the opening, so the goal's open event covers it.
+const LINK: &str = "UPDATE work.goals SET task_id = $2 WHERE goal_id = $1";
+
 const STOP: &str =
     "UPDATE work.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(),
         wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
+
+/// The goal that waits for a linked goal: the one whose planned task it carries.
+const FIRST: &str = "SELECT t.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
+    WHERE g.goal_id = $1 AND t.state = 'planned'";
+
+/// The open linked goals of the goal's planned handed tasks.
+const PARTS: &str = "SELECT g.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND g.state = 'open' ORDER BY t.n";
 
 const LIVE_RUNS: &str = "SELECT r.run_id FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
@@ -27,16 +38,25 @@ const DECIDE: &str =
     "UPDATE work.goals SET decided = decided || $2, changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 
-const DONE: &str = "UPDATE work.goals g SET state = 'done', state_at = now(), changed_at = now(), wake_tries = 0
+const DONE: &str = "UPDATE work.goals g SET state = 'done', line = coalesce($2, g.line), state_at = now(),
+        changed_at = now(), wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM work.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
       AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
                       WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))";
 
+/// The task a done linked goal carried is done, with that goal's line.
+const HAND_BACK: &str = "UPDATE work.tasks t SET state = 'done', state_at = now(), line = g.line
+    FROM work.goals g
+    WHERE g.goal_id = $1 AND t.task_id = g.task_id AND t.state = 'planned'
+    RETURNING t.task_id, t.goal_id";
+
 const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open' AND area IS NULL";
 
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
+
+const KNOWN: &str = "SELECT FROM work.goals WHERE goal_id = $1";
 
 const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
     WHERE goal_id = $1 AND state = 'open'";
@@ -69,7 +89,19 @@ pub async fn goal_open(
     Ok(goal)
 }
 
-/// Stops an open goal with the reason and cancels its queued and running runs.
+/// Makes a goal the linked goal of the handed task, in the transaction that opened it.
+pub(crate) async fn goal_link(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    task: TaskId,
+) -> Result<(), StoreError> {
+    transaction.execute(LINK, &[&goal.0, &task.0]).await?;
+    Ok(())
+}
+
+/// Stops an open goal with the reason, cancels its queued and running runs and stops the linked goals of its planned
+/// handed tasks with the same reason, and theirs in turn. The stop of a linked goal changes the first goal, whose agent
+/// then has the move.
 pub async fn goal_stop(
     transaction: &Transaction<'_>,
     goal: GoalId,
@@ -82,6 +114,12 @@ pub async fn goal_stop(
     event(transaction, Kind::Goal, goal.0).await?;
     for row in transaction.query(LIVE_RUNS, &[&goal.0]).await? {
         run::cancel(transaction, RunId(row.get(0))).await?;
+    }
+    for row in transaction.query(PARTS, &[&goal.0]).await? {
+        Box::pin(goal_stop(transaction, GoalId(row.get(0)), why)).await?;
+    }
+    for row in transaction.query(FIRST, &[&goal.0]).await? {
+        touch(transaction, GoalId(row.get(0))).await?;
     }
     Ok(true)
 }
@@ -124,22 +162,57 @@ pub async fn goal_decide(
     Ok(true)
 }
 
-/// Ends an open goal with its retro; refused while a task is planned or a run has no verdict.
+/// Ends an open goal with its retro and, when given, its line; refused while a task is planned or a run has no
+/// verdict. A linked goal's end makes the task it carries done in the same commit, so the first goal's agent has the
+/// move, also when the person marks it done.
 pub async fn goal_done(
     transaction: &Transaction<'_>,
     goal: GoalId,
+    line: Option<&str>,
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
-    if transaction.execute(DONE, &[&goal.0]).await? == 0 {
+    if transaction.execute(DONE, &[&goal.0, &line]).await? == 0 {
         return Ok(false);
     }
     transaction
         .execute(RETRO, &[&goal.0, &worked, &failed])
         .await?;
     event(transaction, Kind::Goal, goal.0).await?;
+    for row in transaction.query(HAND_BACK, &[&goal.0]).await? {
+        event(transaction, Kind::Task, row.get(0)).await?;
+        touch(transaction, GoalId(row.get(1))).await?;
+    }
     Ok(true)
+}
+
+/// What the person's marking a goal done did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Marked {
+    Done,
+    /// No goal has the id.
+    Unknown,
+    /// The goal is not open, or `goal_done` refuses it.
+    Refused,
+}
+
+/// The person marks an open goal done, with no retro, and so accepts every file of its runs (lina#1519); an agent's
+/// `goal_done` accepts none.
+pub async fn goal_done_by_person(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Marked, StoreError> {
+    if goal_done(transaction, goal, None, &[], &[]).await? {
+        artifact::artifacts_accept(transaction, goal).await?;
+        return Ok(Marked::Done);
+    }
+    let known = transaction.query_opt(KNOWN, &[&goal.0]).await?.is_some();
+    Ok(if known {
+        Marked::Refused
+    } else {
+        Marked::Unknown
+    })
 }
 
 /// Counts one wake of an open goal's agent. It leaves `changed_at` alone, so three wakes in a row that changed nothing
