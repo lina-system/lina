@@ -351,7 +351,10 @@ async fn answer_todo(
                 // Rest ended the to-do, so it has a recommendation.
                 Answer::Rest => &told.recommend,
             };
-            let words = format!("My answer to \"{}\": {said}", told.what);
+            let words = format!(
+                "My answer to \"{}\": {said}\n\nThat answer ended the to-do; it needs no closing.",
+                told.what
+            );
             let turn = match row {
                 Some(row) => Some(
                     turn::queue(
@@ -366,6 +369,7 @@ async fn answer_todo(
                         Opener::Owner,
                         &words,
                         &[],
+                        Some(json!({"answers": todo.0})),
                     )
                     .await?,
                 ),
