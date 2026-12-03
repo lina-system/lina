@@ -82,7 +82,8 @@ In the transaction that stores the round's results, the question becomes the per
 `work.todos` ([work.md](work.md)) with no goal and no task, kept by the agent whose turn asked. A clarify question
 keeps its words, its choices and its `recommend` as the to-do's recommendation, and one marked `judgement` becomes a
 judgement; an approval keeps its `action_summary`, masked as the app was shown it, with the options `approve` and
-`reject`, and no recommendation, and is no judgement. Its
+`reject`, and no recommendation, and is a judgement: what it asks cannot be undone or reaches outside, so it is the
+person's ground. The daily ceiling on to-dos, when it is built, does not hold an approval back. Its
 `once_key` is `question:<conversation>:<approval|clarify>:<content_version>`, so the same call left unanswered twice
 in one conversation is one open to-do.
 
