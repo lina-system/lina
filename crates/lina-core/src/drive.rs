@@ -76,6 +76,9 @@ const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM work.todos
     WHERE task_id = $1 AND state = 'done'
     ORDER BY created_at, todo_id";
 
+/// The skills the task names, written into the run's brief.
+const SKILLS: &str = "SELECT skills FROM work.tasks WHERE task_id = $1";
+
 const SAID: &str = "the person said something about this goal";
 
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
@@ -154,10 +157,11 @@ pub(crate) struct Rejected<'a> {
 
 /// What [`brief`] appends, in that order. A follow-up recovers a revised base as the run's brief before the first.
 const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
+const BRIEF_SKILLS: &str = "\n\nSkills: ";
 const BRIEF_REJECTED: &str = "\n\nThe last run was rejected: ";
 
-/// A run's brief: `base` (the task's own or a retry's), then the person's answers on the task, then for a run that
-/// follows a rejected one its cause and result.
+/// A run's brief: `base` (the task's own or a retry's), then the person's answers on the task, then the skills the
+/// task names, then for a run that follows a rejected one its cause and result.
 pub(crate) async fn brief(
     transaction: &Transaction<'_>,
     task: TaskId,
@@ -174,6 +178,10 @@ pub(crate) async fn brief(
     if !answers.is_empty() {
         brief += &format!("{BRIEF_ANSWERS}{}", answers.join("\n"));
     }
+    let skills: Vec<String> = transaction.query_one(SKILLS, &[&task.0]).await?.get(0);
+    if !skills.is_empty() {
+        brief += &format!("{BRIEF_SKILLS}{}", skills.join(", "));
+    }
     if let Some(rejected) = rejected {
         brief += &format!("{BRIEF_REJECTED}{}", rejected.cause);
         if let Some(result) = rejected.result {
@@ -187,11 +195,14 @@ pub(crate) async fn brief(
 /// after it, keeps that brief. A run the session revised keeps the text of its brief before those additions.
 fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
     if let Some(rest) = run_brief.strip_prefix(task_brief)
-        && (rest.is_empty() || rest.starts_with(BRIEF_ANSWERS) || rest.starts_with(BRIEF_REJECTED))
+        && (rest.is_empty()
+            || rest.starts_with(BRIEF_ANSWERS)
+            || rest.starts_with(BRIEF_SKILLS)
+            || rest.starts_with(BRIEF_REJECTED))
     {
         return task_brief;
     }
-    [BRIEF_ANSWERS, BRIEF_REJECTED]
+    [BRIEF_ANSWERS, BRIEF_SKILLS, BRIEF_REJECTED]
         .into_iter()
         .filter_map(|marker| run_brief.find(marker))
         .min()
