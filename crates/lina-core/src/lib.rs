@@ -17,6 +17,7 @@ mod prompt;
 mod redact;
 mod references;
 mod refine;
+pub mod removal;
 mod round;
 pub mod routine;
 pub mod run_result;

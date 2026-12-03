@@ -188,6 +188,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "507":
+          description: >
+            `staging_full`: the files the core has staged and this one would pass 4 GiB in all. Nothing is staged. The
+            core is full until the forge takes its files, so the upload is sent again later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /runs/{run}/large-artifacts/{name}:
     post:
       operationId: runnerLargeArtifact
@@ -413,6 +421,26 @@ components:
           items:
             type: string
             enum: [screen_recording, accessibility]
+        gpus:
+          type: array
+          description: >
+            The offered GPUs whose memory was read. The runner reads them before every poll. Absent means none.
+          items:
+            type: object
+            required: [index, memory]
+            properties:
+              index:
+                type: integer
+                minimum: 0
+                description: The GPU's index on the machine.
+              memory:
+                type: integer
+                minimum: 0
+                description: The GPU's memory, in MiB.
+        gpu_slots:
+          type: integer
+          minimum: 1
+          description: The slots a batch GPU run holds, `--gpu-slots` at join; absent reads as 1.
         slots:
           type: integer
           minimum: 0
