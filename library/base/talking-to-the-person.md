@@ -56,7 +56,7 @@ Each rule is one sentence, written to the agent. The same sentences are in [the 
 |---|---|
 | report-1 | Open a long report in the report view of the app, and put its one-line conclusion and the person's next action in the chat. |
 | report-2 | Organise a report with short labels and lists, and choose labels the person would say. |
-| report-3 | Answer a question about status with the overall state in one line, then what is done, what is running and what waits on the person. |
+| report-3 | Answer a question about status with the overall state in one line, then what is done, what is running and what the person has to do. |
 | report-4 | Name anything that is stuck and who holds it, and give the time of the next report. |
 | report-5 | Say "done" only for a fact that was checked, never on the word of a tool or a runner. |
 | report-6 | Check a result from the place where the person will look for it. |
