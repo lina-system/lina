@@ -90,9 +90,10 @@ in one conversation is one open to-do.
 - An answer on `POST /api/lina/work/items/{id}/answer`, an option, free text or `rest: as_recommended` (the
   recommendation as the answer; refused on a judgement), ends the to-do as the person's and, in the same commit, queues
   a new turn of the owner's in that conversation whose message is
-  `My answer to "<question>": <answer>`. The turn runs as a talk turn does, behind any turn of the conversation, and
-  no client reads its stream. When the agent that kept the to-do is no longer served, the answer ends the to-do and
-  starts no turn.
+  `My answer to "<question>": <answer>`, a blank line and `That answer ended the to-do; it needs no closing.`, stored
+  with `native.answers`, the to-do's item id, so the history marks it ([talk.md](talk.md)). The turn runs as a talk
+  turn does, behind any turn of the conversation, and no client reads its stream. When the agent that kept the to-do is
+  no longer served, the answer ends the to-do and starts no turn.
 - `approve` on an approval's to-do also lets that call, same name and same arguments in that conversation, run once
   without asking again, so the model's repeat of it runs. The approval is for the summary the to-do showed: a call
   whose summary has changed since, as a write that would now overwrite a file it was to create, asks again. It is
@@ -112,8 +113,7 @@ stream, the form is declined, and no to-do is made ([mcp.md](mcp.md#what-a-serve
 When a round puts a question to the person, the call's row in `memory.tool_calls` keeps `question` (its kind, words,
 options and recommendation, and for an approval its target and code) and `asked_at`. The answer adds `answer` and
 `answered_at`. No message is stored. A call that an approval given on its to-do lets run is not asked, so it keeps
-nothing. A form an MCP server sends during its
-call is not kept either.
+nothing. A form an MCP server sends during its call is not kept either.
 
 Both history reads of the talk routes ([talk.md](talk.md#how-a-turn-is-stored)) show one entry for each kept
 question, after the assistant message that carries its call. Its `role` is `clarify` or `approval`, its `id` the call
