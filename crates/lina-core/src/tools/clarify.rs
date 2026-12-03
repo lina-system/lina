@@ -26,7 +26,8 @@ fn entry() -> Entry {
             "properties": {
                 "question": {"type": "string", "description": "The question text, options excluded"},
                 "choices": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_CHOICES, "description": "The offered answers; omit for a free-form answer"},
-                "recommend": {"type": "string", "description": "One of the choices, when there is real ground for it. Leave it out otherwise."}
+                "recommend": {"type": "string", "description": "One of the choices, when there is real ground for it. Leave it out otherwise."},
+                "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"}
             },
             "required": ["question"]
         }),
@@ -37,17 +38,18 @@ fn entry() -> Entry {
         }),
         budget: None,
         ask: Box::new(|args| {
-            let (question, choices, recommend) = parse(args).ok()?;
+            let (question, choices, recommend, judgement) = parse(args).ok()?;
             Some(Question::Clarify {
                 question,
                 choices,
                 recommend,
+                judgement,
                 secret: false,
             })
         }),
         body: Box::new(|args, answer, _, _| {
             let result = match parse(&args) {
-                Ok((question, _, _)) => json!({"question": question, "answer": answer}),
+                Ok((question, ..)) => json!({"question": question, "answer": answer}),
                 Err(reason) => json!({"error": reason}),
             };
             Box::pin(future::ready(result))
@@ -62,16 +64,17 @@ fn preview(args: &Value) -> String {
     line.chars().take(PREVIEW_CHARS).collect()
 }
 
-/// The question, choices and recommendation a call asks, or why it asks nobody. The ask and the body both read the
-/// arguments here, so a call that was not asked says why in its result.
-fn parse(args: &Value) -> Result<(String, Vec<String>, Option<String>), String> {
+/// The question, choices, recommendation and judgement mark a call asks, or why it asks nobody. The ask and the body
+/// both read the arguments here, so a call that was not asked says why in its result.
+fn parse(args: &Value) -> Result<(String, Vec<String>, Option<String>, bool), String> {
     let question = args["question"].as_str().unwrap_or_default().trim();
     if question.is_empty() {
         return Err("question must be non-empty text.".to_owned());
     }
     let choices = choices(&args["choices"])?;
     let recommend = recommend(&args["recommend"], &choices)?;
-    Ok((question.to_owned(), choices, recommend))
+    let judgement = args["judgement"].as_bool().unwrap_or_default();
+    Ok((question.to_owned(), choices, recommend, judgement))
 }
 
 /// One of `choices`, or none when the call leaves it out. Any other value asks nobody.
