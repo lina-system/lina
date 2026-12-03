@@ -56,8 +56,9 @@ renews the lease, and its uploads and end report are accepted.
 
 For the hold after the lease ran out, no other machine may take the run. The hold is the larger of
 `lina-core serve --hold <seconds>`, 1800 by default, and the time the run had been running when its lease ran out, and
-never more than 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it. In
-one commit the silent run is rejected with cause `lost` and the task's next attempt runs under the poll's new claim.
+never more than 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it,
+when its facts meet the task's needs. In one commit the silent run is rejected with cause `lost` and the task's next
+attempt runs under the poll's new claim.
 The first machine's poll then lists the claim under `stop`, and its upload or end report is answered
 `409 stale_claim`. No run is taken before one lease after the core started: the leases ran on while the core was down,
 so a runner gets a whole lease to poll again.
