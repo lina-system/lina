@@ -448,6 +448,14 @@ components:
                 description: On `clarify` and `approval`, the Unix time the person was asked.
               ref:
                 $ref: "#/components/schemas/MessageRef"
+              answers:
+                type: string
+                description: >
+                  The core only, on an owner's message the person did not type: the message of the turn the core
+                  queued when the person answered a to-do on its card (POST /work/items/{id}/answer,
+                  `docs/api/work-client.yaml`). It is that to-do's item id. The app draws the message as that item's
+                  folded card, `<what> · <answer>`, never as a message the person wrote; `content` stays the words the
+                  model was sent. Absent on every other message.
               state:
                 type: string
                 enum: [queued, running, complete, failed, interrupted]
