@@ -11,6 +11,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([judge.md](judge.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
 | `work.todos` | one to-do, a thing an agent waits for, mostly from the person: what, why, a recommendation, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
+| `work.decisions` | one decision of a goal: one sentence, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
 | `work.schedules` | one scheduled prompt of an agent: cron, time zone, state `on` or `off` and the next time it is due |
@@ -59,7 +60,8 @@ The work view's writes (lina#1367) go through the same functions. `todo_open` ta
 `todo_revise` changes a to-do's question, options and recommendation in place and leaves it open, so its id stays.
 `line_set` writes the `line` of a goal, task or to-do. `todo_answer` ends an open to-do as the person's: with one of
 its options, with free text, or, for `rest`, with its recommendation and that of every other open to-do of its goal
-that has one. Each appends one `todo` event for each to-do it ends.
+that has one. Each appends one `todo` event for each to-do it ends, and `todo_answer` also a `goal` event for each one
+of a goal, whose decision it records.
 
 - `POST /api/lina/work/items` takes `{agent, text, due}` and opens a to-do with no goal. A to-do added with no
   `agent` is kept by `lina_agent`. With neither an agent nor `lina_agent`, the answer is `400 no_agent` and nothing
@@ -78,8 +80,15 @@ reads `running: <title>`. `goal_done` takes the goal's line, and for a linked go
 `plan_change` stops the linked goal of a task it drops, and `goal_stop` of a linked goal changes the first goal. `goal_stop` also stops the
 linked goals of the planned handed tasks of the goal it stops.
 
-The goal session (lina#1080, [goal.md](goal.md)) adds two functions and changes one. `goal_decide` appends lines to
-the `decided` list of an open goal. `goal_resume` also sets `wakes` to 0, so a resumed goal has a fresh budget of
-wakes. `run_limited` moves a `running` run back to `queued` under its claim, with no claim or lease, `not_before` the
-time its tool's usage limit resets and cause `usage limit`: the same row waits for the reset, and no new attempt is
-made.
+Migration `0089_work_decisions.sql` adds `work.decisions` (lina#1536) in place of the list `work.goals.decided`. It
+carries each line of that list over as the agent's and each to-do the person had ended as the person's. `decision_add`
+is the one writer: it adds one row for a goal, marks the goal changed and appends a `goal` event. `todo_close` calls
+it for a to-do of a goal that the person ended, or that an agent ended, then as the person's when the agent's turn holds
+a message of theirs, which the row cites, and else as the agent's; a to-do the core ends is no decision. The `plan`
+tool calls it for each `decided` entry and for the done condition of a handed part. No writer gives origin `default`
+yet.
+
+The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
+0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
+with no claim or lease, `not_before` the time its tool's usage limit resets and cause `usage limit`: the same row waits
+for the reset, and no new attempt is made.

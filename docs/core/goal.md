@@ -21,8 +21,8 @@ driver wakes its session.
 A request of a goal turn is the system prompt and the rows of that turn only, so its conversation is never compressed
 ([compress.md](compress.md)). Its first message, labelled
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
-and direction; the reading of `work.goal_stand` with its detail lines; the decided lines and each answered to-do of
-the goal; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
+and direction; the reading of `work.goal_stand` with its detail lines; the goal's decisions in order, each once with
+who made it and the tier of a choice that has one; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
 one that waits for a verdict with its whole result); the open to-dos with their ids; the runs and wakes used; the last
 eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
@@ -120,8 +120,8 @@ that is not code is a task with tool `subagent` ([judge.md](judge.md#the-plain-s
 - `plan` takes `agent` on a task it adds. It refuses the goal's own agent, an agent the core does not serve, a task of
   kind `code`, and a task with `tool` or `after`: a part is handed when it can start.
 - The same commit adds the task, opens the linked goal and writes its card in the first agent's app conversation. The
-  linked goal's title is the task's title, its direction the task's brief and its first decided line the task's
-  `done_when`. The call returns the task's number, title and linked goal.
+  linked goal's title is the task's title, its direction the task's brief and its first decision, of origin `agent`
+  with no tier, the task's `done_when`. The call returns the task's number, title and linked goal.
 - The handed task never gets a run. While it is planned and the linked goal is open, the first goal reads `waiting`
   with the line `<doer>: <title>`, and the digest says `handed to <doer>`.
 - When the linked goal is done, the same commit makes the task done with the linked goal's line. The first goal's agent
@@ -174,12 +174,12 @@ goal, never by id.
 | `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows and the shared rows ([tools/search.md](tools/search.md)) |
 | `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |
 | `skills_list` | nothing | the library skills a worker of this agent's role is given, each as its folder name and one line ([tools/skills_list.md](tools/skills_list.md)) |
-| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`), `drop` (`task`, `why`), `decided`, `line` | changes the plan, the decided lines and the goal's line, and returns the tasks it added; a skill name that is not in the index, or any skill on a subagent task, is refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
+| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), and returns the tasks it added; a skill name that is not in the index, or any skill on a subagent task, is refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | stops, resumes or ends the goal |
 | `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
-| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent |
+| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent; on a goal the answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
 
 A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused.
 
