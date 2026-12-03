@@ -22,7 +22,7 @@ use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{self, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_runner::Scratch;
 use magpie::Magpie;
-use serde_json::Value;
+use serde_json::{Value, json};
 use server::Core;
 use uuid::Uuid;
 
@@ -108,6 +108,29 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
+/// The arguments of the `lina-runner` command that `lina-core machine invite` prints for a machine of this name.
+fn invite(database: &support::Database, core: &Core, name: &str) -> Vec<String> {
+    let invite = Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args(["machine", "invite", name, "--keeper", "alpha", "--core"])
+        .arg(lina_runner::base(core))
+        .env("LINA_STORE_DSN", database.app_dsn())
+        .output()
+        .unwrap();
+    assert!(
+        invite.status.success(),
+        "{}",
+        String::from_utf8_lossy(&invite.stderr)
+    );
+    let printed = String::from_utf8(invite.stdout).unwrap();
+    let command: Vec<&str> = printed.split_whitespace().collect();
+    let [program, args @ ..] = command.as_slice() else {
+        panic!("no command printed: {printed:?}");
+    };
+    assert_eq!(*program, "lina-runner", "{printed:?}");
+    assert_eq!(args.first(), Some(&"join"), "{printed:?}");
+    args.iter().map(|&arg| arg.to_owned()).collect()
+}
+
 /// The process `lina-runner join` started, killed when dropped: a stopped runner is an offline machine.
 struct Machine(Child);
 
@@ -132,24 +155,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     let home = scratch.0.join("home");
     fs::create_dir_all(&home).unwrap();
 
-    let invite = Command::new(env!("CARGO_BIN_EXE_lina-core"))
-        .args(["machine", "invite", "box", "--keeper", "alpha", "--core"])
-        .arg(lina_runner::base(&core))
-        .env("LINA_STORE_DSN", database.app_dsn())
-        .output()
-        .unwrap();
-    assert!(
-        invite.status.success(),
-        "{}",
-        String::from_utf8_lossy(&invite.stderr)
-    );
-    let printed = String::from_utf8(invite.stdout).unwrap();
-    let command: Vec<&str> = printed.split_whitespace().collect();
-    let [program, args @ ..] = command.as_slice() else {
-        panic!("no command printed: {printed:?}");
-    };
-    assert_eq!(*program, "lina-runner", "{printed:?}");
-    assert_eq!(args.first(), Some(&"join"), "{printed:?}");
+    let args = invite(&database, &core, "box");
 
     // Only the stand-in: the runner proves every coding tool it finds.
     let path = env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
@@ -158,7 +164,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         Command::new(env!("CARGO_BIN_EXE_lina-runner"))
             .args(args)
             .env("HOME", &home)
-            .env("PATH", path)
+            .env("PATH", &path)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .spawn()
@@ -184,18 +190,29 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     assert_eq!(names(&home), [".lina-runner"]);
     assert_eq!(names(&folder), ["state.json", "tasks"]);
 
-    // The record holds the machine's room and tools, and the second slot takes the second run.
-    let (box_id, room, tools, seen): (Uuid, i32, Value, bool) = shared(&store, async |transaction| {
+    // The record holds the machine's facts and tools, and the second slot takes the second run.
+    let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = shared(&store, async |transaction| {
         let row = transaction
             .query_one(
-                "SELECT machine_id, room, tools, seen_at IS NOT NULL FROM work.machines WHERE name = 'box'",
+                "SELECT machine_id, facts, tools, seen_at IS NOT NULL FROM work.machines WHERE name = 'box'",
                 &[],
             )
             .await?;
         Ok((row.get(0), row.get(1), row.get(2), row.get(3)))
     })
     .await;
-    assert_eq!(room, 2);
+    assert_eq!(
+        (&facts["slots"], &facts["steady"], &facts["fast_link"]),
+        (&json!(2), &json!(true), &json!(true)),
+        "{facts}"
+    );
+    assert_eq!(
+        (&facts["os"], &facts["arch"]),
+        (&json!(env::consts::OS), &json!(env::consts::ARCH)),
+        "{facts}"
+    );
+    assert!(facts["cpus"].as_u64() > Some(0), "{facts}");
+    assert!(facts["memory"].as_u64() > Some(0), "{facts}");
     assert!(tools.get("claude").is_some(), "{tools}");
     assert!(seen);
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -227,4 +244,37 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     drop(machine);
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(run_state(&store, *third).await, ("queued".to_owned(), None));
+
+    // The two marks set at join reach the record.
+    let marked_home = scratch.0.join("marked-home");
+    fs::create_dir_all(&marked_home).unwrap();
+    let _marked = Machine(
+        Command::new(env!("CARGO_BIN_EXE_lina-runner"))
+            .args(invite(&database, &core, "marked"))
+            .args(["--unsteady", "--slow-link"])
+            .env("HOME", &marked_home)
+            .env("PATH", &path)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let facts = loop {
+        let facts: Value = shared(&store, async |transaction| {
+            let sql = "SELECT facts FROM work.machines WHERE name = 'marked'";
+            Ok(transaction.query_one(sql, &[]).await?.get(0))
+        })
+        .await;
+        if facts != json!({}) {
+            break facts;
+        }
+        assert!(Instant::now() < deadline, "the marked machine did not poll");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(
+        (&facts["steady"], &facts["fast_link"]),
+        (&json!(false), &json!(false)),
+        "{facts}"
+    );
 }
