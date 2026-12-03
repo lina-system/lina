@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import { App } from "./app";
 import { SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
 import { Store } from "./data/store";
+import type { AgentTalkEvent } from "./api/client";
 
 // lina-app#162: the live hub lists 9 agents and a gateway that does not answer holds each history read about 30 s. A
 // browser keeps 6 connections to one host, so the rows' reads all at once left none for the change stream and the
@@ -162,6 +163,74 @@ test.each([
   view.getByRole("button", { name: "메뉴" }).click();
   await waitFor(() => expect(Boolean(view.queryByTestId("sidebar")) && source.started > before && source.pending === 0).toBe(true));
   expect(preview()).toBe("하나 더 알려 주세요");
+});
+
+// lina-app#423: a row that read the history mid-turn found the owner's message running and held the agent going. The
+// page's turn left its outbox once the reply was read, and the row read 답하는 중 until the next change. The turn's end
+// moves the row.
+test.each([
+  ["1280", true],
+  ["390", false],
+])("at %s the end of a turn moves a row that read the history mid-turn to the reply (lina-app#423)", async (_width, wide) => {
+  // The core's history: the owner's message running until the reply, under the ids the stream gave.
+  class RunningHistory extends HeldReply {
+    readonly ids = new Map<string, string>();
+    /** Reads that answer late, in the order they start: the core answers one read after another that began later. */
+    late: number[] = [];
+    override async agentTalk(agent: string, body: { message: string }) {
+      const talk = await super.agentTalk(agent, body);
+      const ids = this.ids;
+      async function* named(): AsyncGenerator<AgentTalkEvent> {
+        for await (const event of talk.events) {
+          if (event.event === "talk.started" && event.data.message_id) ids.set("user", event.data.message_id);
+          if (event.event === "message.started") ids.set("assistant", event.data.message.id);
+          yield event;
+        }
+      }
+      return { ok: true as const, events: named() };
+    }
+    override agentTalkHistory(agent: string) {
+      const wait = this.late.shift() ?? 0;
+      return super.agentTalkHistory(agent).then(async (result) => {
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        if (agent !== "ag-1" || result.kind !== "data") return result;
+        const messages = result.data.messages;
+        const last = messages.at(-1);
+        if (last?.role === "user") messages[messages.length - 1] = { ...last, id: this.ids.get("user") ?? last.id, state: "running" };
+        else if (last?.role === "assistant" && messages.at(-2)?.role === "user") {
+          messages[messages.length - 2] = { ...messages.at(-2)!, id: this.ids.get("user") ?? messages.at(-2)!.id, state: "complete" };
+          messages[messages.length - 1] = { ...last, id: this.ids.get("assistant") ?? last.id };
+        }
+        return result;
+      });
+    }
+  }
+  const source = new RunningHistory();
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  const store = new Store(source);
+  const view = render(<App store={store} />);
+  const talk = within(await waitFor(() => view.getByTestId("agent-talk")));
+  const field = (await waitFor(() => talk.getByRole("textbox", { name: "메시지" }))) as HTMLTextAreaElement;
+  field.value = "하나 더 알려 주세요";
+  fireEvent.input(field);
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.textContent).toContain("네, "));
+  if (!wide) view.getByRole("button", { name: "메뉴" }).click();
+  const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+  // The core's change event mid-turn: the row reads the history, which holds the owner's message running.
+  store.talkChanged(["ag-1"]);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(preview()).toBe("답하는 중");
+  // Another change mid-turn whose reads answer after the reply: the reply's line is newer, and the row drops its read.
+  source.late = [300, 300];
+  const before = source.started;
+  store.talkChanged(["ag-1"]);
+  await waitFor(() => expect(source.started).toBe(before + 2));
+  source.finish();
+  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.textContent).toContain("알려 드릴게요."));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(preview()).toBe("네, 보고 있어요. 지금 하는 일을 정리해서 바로 알려 드릴게요.");
 });
 
 test.each([

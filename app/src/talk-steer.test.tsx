@@ -800,3 +800,45 @@ test("a steer after a reload keeps 답하는 중 while the history's turn still 
   expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
   expect(box.getByTestId("talk-stop")).toBeTruthy();
 });
+
+// lina-app#423. The end of a steer's own stream is not the end of the turn it steered: the agent's row keeps 답하는 중.
+test("a steer after a reload keeps 답하는 중 on the agent's row while the history's turn still runs", async () => {
+  vi.useFakeTimers(TIMERS);
+  class Reloaded extends SyntheticSource {
+    override async agentTalkHistory(agent: string) {
+      const result = await super.agentTalkHistory(agent);
+      if (result.kind !== "data") return result;
+      result.data.messages = [{ id: "run", role: "user", content: `${APP_FIRST_LINE}\n진행 중`, timestamp: 1, state: "running" }];
+      return result;
+    }
+
+    override agentTalk(): ReturnType<SyntheticSource["agentTalk"]> {
+      return Promise.resolve({
+        ok: true,
+        events: (async function* () {
+          yield started("u-steer", "steered");
+          yield frame("done", session);
+        })(),
+      });
+    }
+  }
+  const view = await open("#/talk/ag-1", new Reloaded());
+  const box = within(view.getByTestId("agent-talk"));
+  const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+  await waitFor(() => expect(preview()).toBe("답하는 중"));
+  const { field, send } = fieldOf(box);
+  type(field, "방향을 바꿔");
+  fireEvent.click(send);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await waitFor(() => expect(box.getAllByTestId("talk-mine").some((row) => row.textContent?.includes("방향을 바꿔"))).toBe(true));
+  await flushed();
+  expect(preview()).toBe("답하는 중");
+});
+
+async function flushed() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
