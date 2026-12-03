@@ -9,7 +9,7 @@ use lina_core::store::Store;
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use server::{Core, TOKEN};
+use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
@@ -142,7 +142,7 @@ async fn a_new_title_renames_the_goal_and_keeps_the_earlier_one() {
             ("goal", text(REPLY)),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "Find me five office chair vendors.").await;
 
     let goal: Uuid = store
