@@ -55,3 +55,19 @@ test.each([true, false])("an agent row is its name, a dot when it waits, and one
   expect(row(2).textContent).not.toMatch(/진행 중|중단됨/);
   view.unmount();
 });
+
+test.each([true, false])("a pending approval and no open to-do draws the wait dot (wide %s)", async (wide) => {
+  const source = hubShaped();
+  const quenna = source.scene.agents.agents.find((agent) => agent.name === "Quenna")!;
+  const read = source.read.bind(source);
+  const approval = { agent: quenna.id, request_id: "ap-q", target: "rm -r build", action_summary: "recursive delete", content_version: "v1", expires_at: 4_000_000_000, state: "pending" as const };
+  vi.spyOn(source, "read").mockImplementation((async (name: string, id?: string) => (name === "approvals" ? { kind: "data", data: { approvals: [approval], biometric: false }, at: 1 } : read(name as "items", id))) as typeof source.read);
+  const view = open(wide, source);
+  if (!wide) fireEvent.click(view.getByRole("button", { name: "메뉴" }));
+  await waitFor(() => {
+    const row = view.getByTestId("nav-talk-2");
+    expect(row.querySelector("[data-testid=talk-name-line] .one-line")?.textContent).toBe("Quenna");
+    expect(row.querySelector("[data-testid=talk-wait]")).toBeTruthy();
+  });
+  view.unmount();
+});

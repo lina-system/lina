@@ -245,7 +245,7 @@ function NavRow({ to, icon, label, name, count, current, testid, children }: { t
  * have faces, and an agent's row opens its chat.
  */
 function AppSidebar({ current }: { current?: Route }) {
-  const { model } = useApp();
+  const { model, store } = useApp();
   const is = (name: Route["name"]) => current?.name === name;
   return (
     <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
@@ -258,7 +258,7 @@ function AppSidebar({ current }: { current?: Route }) {
           {sidebarAgents(model).map((agent) => (
             <NavRow key={agent.id} to={{ name: "talk", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
               <span class="lines nav-lines">
-                <TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id)} />
+                <TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id) || store.approvals(agent.id).length > 0} />
                 <TalkPreview agent={agent.id} />
               </span>
             </NavRow>
