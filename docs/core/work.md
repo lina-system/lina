@@ -96,7 +96,7 @@ calls again with `same_as` set to one of them, or with `different: true` to open
 options opens as it always did. `same_as` is refused unless it names an open to-do of that agent with the same set of
 options. When that to-do is of no other goal and on no other task than the call, the one to-do is the goal's: the
 call sets its goal and task on it, a judgement call makes it a judgement and no call unmarks one, and no row is
-written, so the agent's conversation and the goal's session share one card. So the goal waits on the person, its task
+written, so the agent's conversation and the goal's session share one card. So the goal has the person's to-do open, its task
 is held, and the answer is the goal's decision and starts no turn in the conversation. When it is of another goal or on
 another task, the call opens a to-do of its own with `same_as` set to the group's first to-do, never to one that points
 on, so two goals that need the same decision, or two tasks of one goal, keep one row each, each task held by its own,
