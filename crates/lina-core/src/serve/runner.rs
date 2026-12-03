@@ -22,7 +22,7 @@ use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
-use crate::{subagent, verify};
+use crate::{guidance, subagent, verify};
 
 #[derive(Deserialize)]
 struct Join {
@@ -77,6 +77,8 @@ struct Given {
     claim: Uuid,
     task: Uuid,
     tool: Option<String>,
+    /// The stored brief, then the rules of its task's kind. They are added here and not stored: the record keeps what
+    /// the session and the driver wrote, and the kind's rules are the same for every run of that kind.
     brief: String,
     repo: Option<String>,
     base: Option<String>,
@@ -127,12 +129,17 @@ async fn give(
             }
         }
     };
+    let task = if claimed.repo.is_some() {
+        guidance::Task::Code
+    } else {
+        guidance::Task::Other
+    };
     Ok(Some(Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
         task: claimed.task.0,
         tool: claimed.tool,
-        brief: claimed.brief,
+        brief: claimed.brief + &guidance::rules(task),
         repo: claimed.repo,
         base: claimed.base,
         skills,

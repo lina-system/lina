@@ -13,6 +13,7 @@ A skill's frontmatter may list `required_environment_variables`, each a name or 
 is set when the conversation's [`terminal`](terminal.md) shell has it with a value, or, before the conversation ran a
 command, when the core's own environment does as a command would see it. When one is not set, the call first asks the
 person in the app ([questions.md](../questions.md)), one variable per call, with the choice `Skip`. An answer goes into
-the conversation's shell only, so the next commands see it; it is in no stored row, event, log line or result, and a
-restart forgets it with the shell. A variable still unset is named in `missing_environment_variables`, with a `note`
-that starts `Setup needed before using this skill: `, and the skill is returned all the same.
+the conversation's shell only, so the next commands see it; it is in no stored row, event, log line or result, the
+[history](../questions.md#in-the-history) shows only that an answer came, and a restart forgets it with the shell. A
+variable still unset is named in `missing_environment_variables`, with a `note` that starts
+`Setup needed before using this skill: `, and the skill is returned all the same.
