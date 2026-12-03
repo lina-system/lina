@@ -1398,6 +1398,12 @@ button:disabled {
   margin-top: 6px;
 }
 
+.box-list {
+  margin: 0;
+  padding-left: 1.3em;
+  list-style: disc;
+}
+
 .fold summary {
   cursor: pointer;
   list-style: none;

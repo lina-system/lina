@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { conversationItems, finalItems } from "../api/client";
-import { wholeTitle } from "../model";
+import { asWritten, wholeTitle } from "../model";
 import { story } from "../model/story";
 import { href } from "../router";
 import { clockAt } from "../time";
@@ -25,6 +25,26 @@ function DetailLink({ id, children }: { id: string; children: ComponentChildren 
   );
 }
 
+const BULLET = /^\s*[-*]\s+/;
+
+/**
+ * A why's lines as drawn (lina-app#407): a run of bullet lines (`- `, `* `) as one list, any other line as text. The why
+ * shows or not as one sentence, by the rule a row's line reads (wholeTitle, lina-app#231).
+ */
+function whyBlocks(why: string | null): (string | string[])[] | null {
+  const lines = (why ?? "").split("\n").filter((line) => line.trim());
+  if (!wholeTitle(lines.map((line) => line.replace(BULLET, "")).join(" "))) return null;
+  const blocks: (string | string[])[] = [];
+  for (const line of lines) {
+    const text = asWritten(line.replace(BULLET, ""));
+    const last = blocks[blocks.length - 1];
+    if (!BULLET.test(line)) blocks.push(text);
+    else if (Array.isArray(last)) last.push(text);
+    else blocks.push([text]);
+  }
+  return blocks;
+}
+
 /** An item's story under its head: the why, what it follows, the to-do to check, then the history in time order. */
 export function StoryBoxes({ id }: { id: string }) {
   const { model, store, now } = useApp();
@@ -35,13 +55,24 @@ export function StoryBoxes({ id }: { id: string }) {
   const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? []), ...conversation];
   // A row in both lists counts once.
   const { follows, check, history, ...told } = story(item, [...new Map(rows.map((row) => [row.id, row])).values()]);
-  // A why with an issue reference shows no sentence, by the rule a row's line reads (lina-app#231).
-  const why = wholeTitle(told.why);
+  const why = whyBlocks(told.why);
   return (
     <>
       {why ? (
         <Box title={W.why} testid="item-why">
-          <p class="box-text">{why}</p>
+          {why.map((block, index) =>
+            Array.isArray(block) ? (
+              <ul key={index} class="box-text box-list">
+                {block.map((line, at) => (
+                  <li key={at}>{line}</li>
+                ))}
+              </ul>
+            ) : (
+              <p key={index} class="box-text">
+                {block}
+              </p>
+            ),
+          )}
         </Box>
       ) : null}
       {follows ? (
