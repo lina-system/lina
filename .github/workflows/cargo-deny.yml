@@ -100,10 +100,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -uo pipefail
-          cargo-deny --format json --locked check advisories 2> "$RUNNER_TEMP/deny.jsonl"
-          status=$?
-          set -e
+          set -euo pipefail
+          status=0
+          cargo-deny --format json --locked check advisories 2> "$RUNNER_TEMP/deny.jsonl" || status=$?
           # An open issue already naming the advisory id is enough; a closed one with the hit still
           # present gets a new one.
           jq -rR 'fromjson? | select(.type == "diagnostic" and .fields.severity == "error" and .fields.advisory != null)
