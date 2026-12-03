@@ -2,9 +2,10 @@
 
 A goal has its own conversation, of kind `goal`, and a session in it that drives the goal's tasks through runs
 (lina#1080, build 3 design on lina#1306). The session plans and verifies; it never does the work itself. A task is done
-only by facts the core checked ([judge.md](judge.md)). No migration: every decision is read from rows of the work
-record ([work.md](work.md)) and of `memory.messages`. `crates/lina-core/src/goal.rs` joins the record to the turns,
-and `crates/lina-core/src/drive.rs` holds the rules that need no model turn.
+only by facts the core checked ([judge.md](judge.md)), or, for a handed task, by the end of its linked goal
+([A handed part](#a-handed-part)). Every decision is read from rows of the work record ([work.md](work.md)) and of
+`memory.messages`. `crates/lina-core/src/goal.rs` joins the record to the turns, and `crates/lina-core/src/drive.rs`
+holds the rules that need no model turn.
 
 ## Opening a goal
 
@@ -74,7 +75,7 @@ goal's transaction is reported and the pass goes on with the next goal.
 | 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or a turn that carried them failed and the conversation's last `tries` turns did not all fail or end interrupted, or the goal is stopped and a to-do of it was answered since its session last read the record | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
 | 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal and open one to-do for the person (`limit:<goal>`) with its card |
 | 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
-| 5. Start | a task is ready: planned, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
+| 5. Start | a task is ready: planned, not handed, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
 | 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail |
 | 7. Stuck | the goal reads `stuck` and no turn of its conversation is queued or running | open one to-do for the person (`stuck:<goal>`) with its card |
 
@@ -97,6 +98,30 @@ session is queued or running, since that turn's digest was written when it was a
 A run's brief is the task's brief, or a retry's, then the person's answers on the task, then for a follow-up the
 rejection's cause and the run's result. A run lost with its machine is queued again by the lease rule
 ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
+
+## A handed part
+
+One agent hands a part of its goal to another agent as a linked goal (lina#1321). The part is a task of the first goal,
+of kind `other`, whose `doer` is the other agent. The linked goal is that agent's own goal, with its own conversation
+and session, and `work.goals.task_id` names the task it carries. It plans, runs and verifies like any goal. Its work
+that is not code is a task with tool `subagent` ([judge.md](judge.md#the-plain-subagent)).
+
+- `plan` takes `agent` on a task it adds. It refuses the goal's own agent, an agent the core does not serve, a task of
+  kind `code`, and a task with `tool` or `after`: a part is handed when it can start.
+- The same commit adds the task, opens the linked goal and writes its card in the first agent's app conversation. The
+  linked goal's title is the task's title. Its direction is the task's brief, then `Done when: <done_when>`. The call
+  returns the task's number, title and linked goal.
+- The handed task never gets a run. While it is planned, the first goal reads `waiting` with the line
+  `<doer>: <title>`, and the digest says `handed to <doer>`.
+- When the linked goal is done, the same commit makes the task done with the linked goal's line. The first goal's agent
+  then has the move, so rule 6 wakes it.
+- Dropping the handed task stops the linked goal with the drop's reason, in the same commit.
+
+The core writes no words about the handoff. The first goal's session says it in its own reply. Each agent's turns stay
+in its own conversations, so only the first agent answers the person in its chat.
+
+Only the drop reaches the linked goal. Stopping the first goal leaves the linked goal running. A linked goal that stops
+leaves the handed task planned, and the first goal keeps waiting.
 
 ## What reads stuck
 
@@ -131,7 +156,7 @@ goal, never by id.
 | --- | --- | --- |
 | `goal_open` | `title`, `direction` | opens a goal with its conversation and its one card, as above |
 | `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; writes no message |
-| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `tool`, `after`), `drop` (`task`, `why`), `decided`, `line` | changes the plan, the decided lines and the goal's line, and returns the tasks it added; writes no message |
+| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `tool`, `agent`, `after`), `drop` (`task`, `why`), `decided`, `line` | changes the plan, the decided lines and the goal's line, and returns the tasks it added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | stops, resumes or ends the goal |
@@ -158,11 +183,12 @@ step.
 The core writes no words of its own into a conversation. What the person sees of a goal is its one item, which the app
 draws from the item read ([work.md](work.md)); the record changes, and the item changes in place.
 
-- The goal's one card, written by `goal_open` in the conversation the goal was opened from. No task gets a card.
+- The goal's one card, written by `goal_open` in the conversation the goal was opened from, or, for a linked goal, by
+  `plan` in the app conversation of the agent that handed the part. No task gets a card.
 - The goal's counts: the item's `goal.tasks_verified` of `goal.tasks_planned`, its tasks `done` of its tasks not
   `dropped`, read from the rows, both null while no task is left that is not dropped. A task is done when the core
-  proved its run ([judge.md](judge.md)) or the session accepted it with `verify`. A proven run moves the counts and
-  `since` in its own commit.
+  proved its run ([judge.md](judge.md)), the session accepted it with `verify`, or, for a handed task, its linked goal
+  is done. A proven run moves the counts and `since` in its own commit.
 - The goal's line, the sentence the session wrote last through `plan`, `verify` or `goal_set`.
 - The finish report, which is the session's own turn. At the goal's end it writes the report in its own words, with
   `report` when it is longer than a few chat messages, else as its reply, then calls `goal_set` with `done`. What it
