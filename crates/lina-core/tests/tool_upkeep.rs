@@ -22,7 +22,7 @@ use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{self, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_runner::Scratch;
 use magpie::Magpie;
-use serde_json::Value;
+use serde_json::{Value, json};
 use server::Core;
 use uuid::Uuid;
 
@@ -237,6 +237,9 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_
 /// 127.
 const SHIM_OF_A_GONE_TOOL: &str = "#!/bin/sh\nexec \"$(dirname \"$0\")/gone/claude\" \"$@\"\n";
 
+/// The same shim as the bash of macOS runs it: its `exec` of the missing file ends with 126.
+const MACOS_SHIM_OF_A_GONE_TOOL: &str = "#!/bin/sh\necho \"$0: line 2: exec: $(dirname \"$0\")/gone/cursor-agent: cannot execute: No such file or directory\" >&2\nexit 126\n";
+
 #[tokio::test]
 async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_and_opens_nothing() {
     let database = support::database("tool_upkeep_gone");
@@ -256,6 +259,7 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
     let bin = scratch.0.join("bin");
     fs::create_dir_all(&bin).unwrap();
     lina_runner::install(&bin, "claude", SHIM_OF_A_GONE_TOOL);
+    lina_runner::install(&bin, "cursor-agent", MACOS_SHIM_OF_A_GONE_TOOL);
     lina_runner::install(&bin, "codex", lina_runner::STAND_IN);
 
     let magpie = Magpie::start(Vec::new());
@@ -265,7 +269,8 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
 
     eventually(async || tools(&store, machine).await.get("codex").map(|_| ())).await;
     polls(&store, machine, 2).await;
-    assert!(tools(&store, machine).await.get("claude").is_none());
+    let offered = tools(&store, machine).await;
+    assert!(offered.get("claude").is_none() && offered.get("cursor").is_none());
     let (failing, raised) = shared(&store, async |transaction| {
         let failing: String = transaction
             .query_one(
@@ -281,12 +286,7 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
         Ok((failing, raised))
     })
     .await;
-    assert_eq!(
-        serde_json::from_str::<Value>(&failing)
-            .unwrap()
-            .get("claude"),
-        None
-    );
+    assert_eq!(serde_json::from_str::<Value>(&failing).unwrap(), json!({}));
     assert_eq!(raised, 0);
     let runners = shared(&store, async |transaction| {
         let machines = work::machines(transaction).await?;
@@ -298,7 +298,7 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
             .as_array()
             .unwrap()
             .iter()
-            .all(|runner| runner["name"] != "claude"),
+            .all(|runner| runner["name"] != "claude" && runner["name"] != "cursor"),
         "{runners}"
     );
 }
