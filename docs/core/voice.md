@@ -120,14 +120,18 @@ this order:
 A turn whose model asks for tools makes one more call for each round, and a compression one more for each summary.
 
 When a turn's agent asks the person a clarify question ([questions.md](questions.md)), the scored text is the question
-as the person sees it: its sentence, then each choice, one per line. Only the first question of a turn is the scored
-text. The score record then has `asked: true`. With `answer_to_questions` each question is answered at once with that
-line and the turn goes on. Without it the turn is stopped, which is not an error. Either way the check goes on, and in
-the long conversation the conversation continues.
+as the person sees it: its sentence, then each choice, one per line. With `answer_to_questions` each question is
+answered at once with that line and the turn goes on. Without it the turn is stopped, which is not an error.
 
-An approval request, a turn that opens a to-do or a goal (work a check must not make, so the check stops the turn), a
-turn that ends in an error, a model error of the comparing model and a reply of the comparing model that does not parse
-each end the check with an error that names the situation's id, never its text. A failed check writes nothing.
+When a turn's agent asks the person for an approval, the check denies it. The scored text is the request as the
+person sees it: the target, then the summary, one per line. The turn goes on and the model reads the refusal.
+
+Only the first question or approval of a turn is the scored text. The score record then has `asked: true`. The check
+goes on, and in the long conversation the conversation continues.
+
+A turn that opens a to-do or a goal (work a check must not make, so the check stops the turn), a turn that ends in an
+error, a model error of the comparing model and a reply of the comparing model that does not parse each end the check
+with an error that names the situation's id, never its text. A failed check writes nothing.
 
 ## The output
 
@@ -143,7 +147,7 @@ each end the check with an error that names the situation's id, never its text. 
     {"id": "greeting", "score": 1.0, "fixed": 1.0, "rubric": 1.0, "positions": [true, true], "choice": "new",
      "broken": [],
      "after": {"score": 0.5, "fixed": 0.0, "rubric": 1.0, "positions": [true, true], "choice": "accepted",
-               "broken": ["address"]}},
+               "broken": [{"kind": "address", "position": 0}]}},
     {"id": "tidy-notes", "score": 0.75, "fixed": 1.0, "rubric": 0.5, "positions": [true, false], "choice": "accepted",
      "broken": [],
      "after": {"score": 1.0, "fixed": 1.0, "rubric": 1.0, "positions": [true, true], "choice": "new", "broken": [],
@@ -153,13 +157,15 @@ each end the check with an error that names the situation's id, never its text. 
 }
 ```
 
-- `fixed` is the share of the set's checks that hold, 1 when there are none, and `broken` lists the kind of each
-  check that did not hold. `rubric` is the share of yes the comparing model gave the new answer. `score` is their mean.
+- `fixed` is the share of the set's checks that hold, 1 when there are none. `broken` lists each check that did not
+  hold, in the set's order, as its kind and its position in `checks`, counted from 0. `rubric` is the share of yes
+  the comparing model gave the new answer. `score` is their mean.
 - `positions` is the comparing model's yes or no to each rubric question for the new answer, in rubric order. A
   position names a rubric question by its place, never by its text.
 - `choice` is `new` or `accepted`. It is recorded beside the score and not folded into it: a blind pick between two
   equally good answers is a coin.
-- `asked` is `true` when the scored text is a question the agent asked the person, and is absent otherwise.
+- `asked` is `true` when the scored text is a question or an approval the agent put to the person, and is absent
+  otherwise.
 - `after` is the same score for the answer asked after the long conversation, and is absent without `long`.
   `complete` is the taste pair's result, only on a situation with a taste.
 - `total.score` is the mean of the situations' scores and `total.chosen` the count of situations where the comparing
