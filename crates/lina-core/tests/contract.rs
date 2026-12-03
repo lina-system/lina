@@ -352,10 +352,6 @@ async fn store(database: &Database) -> Store {
     Store::connect(&database.app_dsn(), 1).await.unwrap()
 }
 
-/// The serve arguments for a test that makes goals and moves their work itself: a running driver would plan, queue
-/// and wake them between the test's steps.
-const GOAL_DRIVER_OFF: &[&str] = &["--goal-driver", "off"];
-
 /// An open goal of `agent` in a new conversation of kind goal, which no core function makes yet, and that
 /// conversation.
 async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uuid) {
@@ -1196,7 +1192,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
     let store = store(&database).await;
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     let magpie = Magpie::start(Vec::new());
-    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_OFF);
+    let core = Core::start(&database, &magpie);
     let lease = Duration::from_secs(600);
     let read = async |verified: Option<i64>, planned: Option<i64>| {
         let one = item(&core, goal.0).await;
@@ -1270,7 +1266,7 @@ async fn each_agent_s_goal_shows_in_the_list_and_each_history_holds_only_its_own
         Reply::Stream(vec!["Alpha here.".into()], None),
         Reply::Stream(vec!["Beta here.".into()], None),
     ]);
-    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_OFF);
+    let core = Core::start(&database, &magpie);
 
     let goals: Vec<(Value, Value)> = items(&core, "")
         .await

@@ -62,7 +62,7 @@ pub struct Core {
     /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
     /// home and indexes no page.
     pub forge: Option<Git>,
-    /// Whether the goals' rules (crate::drive) run. Off only for a test that moves the work record itself.
+    /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
@@ -215,6 +215,8 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     tokio::spawn(runner::judging(Arc::clone(&app)));
     if goal_driver {
         tokio::spawn(talk::goals(Arc::clone(&app)));
+    } else {
+        eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
     if app.forge.is_some() {
         tokio::spawn(artifacts::committing(Arc::clone(&app)));
