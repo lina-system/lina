@@ -23,6 +23,8 @@ export interface TalkBubble {
   readonly id: string | null;
   readonly text: string;
   readonly open: boolean;
+  /** A card this turn opened (`message.started` with `ref`). The line draws that card. */
+  readonly ref?: MessageRef;
 }
 
 /** The empty bubble a turn shows as soon as it streams, before the first frame, as a one-message turn does today. */
