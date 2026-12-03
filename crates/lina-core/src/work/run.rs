@@ -20,7 +20,7 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
 
-/// The oldest queued run this machine may take: the design's claim statement.
+/// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run.
 const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now()
     FROM work.tasks task
@@ -30,6 +30,7 @@ const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, 
           AND (q.tool IS NULL OR q.tool = ANY ($2))
           AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
+          AND ($4::uuid IS NULL OR q.run_id = $4)
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
@@ -54,10 +55,29 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
 const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
     WHERE run_id = $1 AND claim = $2 AND state = 'running'";
 
-/// With the task's own tool, not the one the lost machine chose, so the next attempt may go to any machine.
+/// With the task's own tool, not the one the lost machine chose, so the next attempt may go to any machine. Only a run
+/// with no machine: a machine's run is held for it until another machine takes it or the person cancels it.
 const LAPSED: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
-    WHERE r.state = 'running' AND r.lease_until < now()";
+    WHERE r.state = 'running' AND r.machine_id IS NULL AND r.lease_until < now()";
+
+/// The silent run a machine with the tools $1 may take, the oldest lease first. Its hold is over: the larger of $2
+/// seconds and the time it had been running when its lease ran out, so more work at stake is waited for longer, and at
+/// most 12 hours, the runner's default wall time.
+const OPEN: &str =
+    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE r.state = 'running' AND r.machine_id IS NOT NULL AND (t.tool IS NULL OR t.tool = ANY ($1))
+      AND r.lease_until < now()
+          - least(greatest(make_interval(secs => $2), r.lease_until - r.state_at), interval '12 hours')
+    ORDER BY r.lease_until
+    FOR UPDATE OF r SKIP LOCKED LIMIT 1";
+
+/// The run, when its machine has been silent for longer than $2 seconds.
+const SILENT: &str =
+    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE r.run_id = $1 AND r.state = 'running' AND r.machine_id IS NOT NULL
+      AND r.lease_until < now() - make_interval(secs => $2)
+    FOR UPDATE OF r";
 
 /// No state but `running` holds a claim, so every move clears it with its lease.
 const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
@@ -298,14 +318,50 @@ pub async fn run_claim(
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(transaction).await?;
+    claim_queued(transaction, machine, tools, lease, None).await
+}
+
+/// Takes one silent run whose hold is over for a machine with one of `tools`: the run is rejected as lost, and its
+/// task's next attempt runs on this machine under a new claim, all in the caller's transaction.
+pub async fn run_take(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    hold: Duration,
+    lease: Duration,
+) -> Result<Option<Claimed>, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction
+        .query_opt(OPEN, &[&tools, &hold.as_secs_f64()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let silent = lapsed(&row);
+    run_lost(transaction, silent.run).await?;
+    let Some(next) = queue_again(transaction, &silent).await? else {
+        return Ok(None);
+    };
+    claim_queued(transaction, machine, tools, lease, Some(next)).await
+}
+
+/// The claim of the oldest queued run the machine may take, or of `only` that one.
+async fn claim_queued(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    lease: Duration,
+    only: Option<RunId>,
+) -> Result<Option<Claimed>, StoreError> {
+    let only = only.map(|run| run.0);
     let row = transaction
-        .query_opt(CLAIM, &[&machine.0, &tools, &lease.as_secs_f64()])
+        .query_opt(CLAIM, &[&machine.0, &tools, &lease.as_secs_f64(), &only])
         .await?;
     granted(transaction, row).await
 }
 
 /// Gives the core the oldest queued run of the plain subagent, under a new claim held for `lease`, with no machine.
-/// The lease lapses with the core, and the lost-machine rule queues the run again.
+/// The lease lapses with the core, and the lost-run rule queues the run again.
 pub async fn run_start(
     transaction: &Transaction<'_>,
     lease: Duration,
@@ -352,18 +408,32 @@ pub async fn run_renew(
     Ok(renewed > 0)
 }
 
-/// The running runs whose lease ran out.
+/// The running runs with no machine whose lease ran out.
 pub async fn runs_lapsed(transaction: &Transaction<'_>) -> Result<Vec<Lapsed>, StoreError> {
     let rows = transaction.query(LAPSED, &[]).await?;
-    Ok(rows
-        .iter()
-        .map(|row| Lapsed {
-            run: RunId(row.get(0)),
-            task: TaskId(row.get(1)),
-            brief: row.get(2),
-            tool: row.get(3),
-        })
-        .collect())
+    Ok(rows.iter().map(lapsed).collect())
+}
+
+fn lapsed(row: &tokio_postgres::Row) -> Lapsed {
+    Lapsed {
+        run: RunId(row.get(0)),
+        task: TaskId(row.get(1)),
+        brief: row.get(2),
+        tool: row.get(3),
+    }
+}
+
+/// Queues the next attempt of a run its holder lost, for any machine, with the same brief.
+async fn queue_again(
+    transaction: &Transaction<'_>,
+    lost: &Lapsed,
+) -> Result<Option<RunId>, StoreError> {
+    let next = NewRun {
+        brief: &lost.brief,
+        started_by: StartedBy::Rule,
+        tool: lost.tool.as_deref(),
+    };
+    run_queue(transaction, lost.task, next).await
 }
 
 /// Moves a running run to checking with the end report, only under `claim`; a stale claim changes nothing.
@@ -420,7 +490,7 @@ pub async fn run_unstarted(
     Ok(move_run(transaction, run, change).await?.is_some())
 }
 
-/// Rejects a running run whose lease ran out: its machine was lost.
+/// Rejects a running run whose lease ran out: its holder was lost.
 pub async fn run_lost(transaction: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let change = Move {
@@ -430,6 +500,29 @@ pub async fn run_lost(transaction: &Transaction<'_>, run: RunId) -> Result<bool,
         ..Move::new(&[State::Running], State::Rejected)
     };
     Ok(move_run(transaction, run, change).await?.is_some())
+}
+
+/// The person's cancel of a silent run: it is cancelled with cause lost, which counts as no attempt, and its task's next
+/// attempt is queued. False when the run's machine has not been silent for longer than `hold`.
+pub async fn run_cancel_silent(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    hold: Duration,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction
+        .query_opt(SILENT, &[&run.0, &hold.as_secs_f64()])
+        .await?
+    else {
+        return Ok(false);
+    };
+    let change = Move {
+        cause: Some("lost"),
+        ..Move::new(&[State::Running], State::Cancelled)
+    };
+    move_run(transaction, run, change).await?;
+    queue_again(transaction, &lapsed(&row)).await?;
+    Ok(true)
 }
 
 /// Applies the core's check: a proven run makes its task done; a rejected one is rejected; an unverified one waits for

@@ -1,6 +1,7 @@
 //! The runner protocol (docs/api/runner.yaml): a work machine joins with its join code, polls for a run, which renews
 //! the leases of the runs it holds, and reports each run's end under its claim. It authenticates by its machine token,
-//! not the app token. And the lost-machine rule, which its own tick applies to a run whose lease ran out.
+//! not the app token. A silent machine's run is held for it, and a later poll takes it. And the lost-run rule, which
+//! its own tick applies to a run with no machine whose lease ran out.
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
@@ -288,11 +289,17 @@ async fn poll(
                     stop.push(held.run);
                 }
             }
-            let claimed = if poll.room > 0 && !poll.tools.is_empty() {
-                work::run_claim(transaction, machine, &poll.tools, app.lease).await?
-            } else {
-                None
-            };
+            let mut claimed = None;
+            if poll.room > 0 && !poll.tools.is_empty() {
+                claimed = work::run_claim(transaction, machine, &poll.tools, app.lease).await?;
+                // The leases ran on while the core was down, so no run is taken before every runner had a whole lease
+                // to poll again.
+                if claimed.is_none() && app.started.elapsed() >= app.lease {
+                    claimed =
+                        work::run_take(transaction, machine, &poll.tools, app.hold, app.lease)
+                            .await?;
+                }
+            }
             let run = match claimed {
                 Some(claimed) => give(transaction, &app.services.home, claimed).await?,
                 None => None,
@@ -441,8 +448,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Applies the lost-machine rule every TICK, the first one lease after the core started. The leases ran on while the
-/// core was down, so a runner that only the core held up gets a whole lease to poll again before its runs are lost.
+/// Applies the lost-run rule every TICK, the first one lease after the core started, as no silent machine's run is
+/// taken before then either.
 pub(super) async fn leases(app: Arc<App>) {
     let mut interval = tokio::time::interval_at(Instant::now() + app.lease, TICK);
     loop {
@@ -464,8 +471,9 @@ pub(super) async fn verifying(app: Arc<App>) {
     }
 }
 
-/// The lost-machine rule: a running run whose lease ran out is rejected with cause lost, and its task's next attempt
-/// is queued for any machine with the same brief, in one commit.
+/// The lost-run rule: a running run with no machine, the plain subagent's, whose lease ran out is rejected with cause
+/// lost, and its task's next attempt is queued with the same brief, in one commit. The core that held it stopped or the
+/// run's own task died, so there is nobody to wait for.
 async fn lost(app: &App) {
     let lost = app
         .services
