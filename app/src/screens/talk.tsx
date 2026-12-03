@@ -10,7 +10,7 @@ import { href, linkClick } from "../router";
 import { clock } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
 import { AgentMark, agentName, Box, ErrorLine, useApp } from "../ui/parts";
-import { STATE_WORD, W } from "../words";
+import { SEP, STATE_WORD, W } from "../words";
 import { PinnedBar } from "./pinned-bar";
 
 /**
@@ -35,9 +35,28 @@ interface LiveQuestion {
   readonly recommend?: string;
 }
 
+/**
+ * A question a call put to the person (lina-app#335): a `clarify` or `approval` entry of the history, or one the stream
+ * asked. Open, it is the question's card; answered, the card folded to one line with the answer.
+ */
+interface Asked {
+  readonly approval: boolean;
+  readonly question: string;
+  readonly options: readonly string[];
+  readonly recommend: string | null;
+  readonly state: "open" | "answered" | "unanswered";
+  /** The option, `approve` or `reject`, or the person's own words; null when none is kept. */
+  readonly answer: string | null;
+}
+
+/** A live question's answer, drawn where it was given among the turn's bubbles. */
 interface TalkAnswer {
   readonly before: number;
-  readonly text: string;
+  readonly asked: Asked;
+}
+
+function askedOf(question: LiveQuestion): Asked {
+  return { approval: false, question: question.question, options: question.choices, recommend: question.recommend ?? null, state: "open", answer: null };
 }
 
 function orderedChoices(choices: readonly string[], recommend: string | undefined): readonly string[] {
@@ -45,18 +64,47 @@ function orderedChoices(choices: readonly string[], recommend: string | undefine
   return [recommend, ...choices.filter((choice) => choice !== recommend)];
 }
 
-function LiveQuestionView({ question, onChoose }: { question: LiveQuestion; onChoose: (choice: string) => void }) {
-  const choices = orderedChoices(question.choices, question.recommend);
-  return (
-    <div class="talk-question" data-testid="talk-question">
-      <div class="talk-turn">
-        <div class="talk-bubble">{question.question}</div>
+function answerWord(asked: Asked): string | null {
+  if (asked.approval && asked.answer === "approve") return W.approvalApprove;
+  if (asked.approval && asked.answer === "reject") return W.approvalReject;
+  return asked.answer;
+}
+
+/** A question as a card in the chat: open, its tiles, the recommended one first; else one line with its answer. */
+function AskedCard({ asked, onChoose }: { asked: Asked; onChoose?: (choice: string) => void }) {
+  if (asked.state !== "open") {
+    const answer = answerWord(asked);
+    return (
+      <div class="item-card is-folded" data-testid="talk-answered">
+        <div class="item-card-row">
+          <span class={`item-card-mark is-${asked.state === "answered" ? "done" : "question"}`} aria-hidden="true" />
+          <span class="item-card-text">
+            <span class="item-card-title">{asked.question.replace(/\?$/, "")}</span>
+            {answer ? (
+              <span class="item-card-answer">
+                {SEP}
+                {answer}
+              </span>
+            ) : null}
+          </span>
+        </div>
       </div>
-      {choices.length ? (
-        <div class="choices">
-          {choices.map((choice) => (
-            <button key={choice} type="button" class={choice === question.recommend ? "choice is-filled" : "choice"} onClick={() => onChoose(choice)}>
-              {choice}
+    );
+  }
+  const options = orderedChoices(asked.options, asked.recommend ?? undefined);
+  return (
+    <div class="item-card is-question" data-testid="talk-question">
+      <div class="item-card-row">
+        <span class="item-card-mark is-question" aria-hidden="true" />
+        <span class="item-card-text">
+          <span class="item-card-title">{asked.question}</span>
+        </span>
+      </div>
+      {options.length ? (
+        <div class="item-card-tiles" role="group" aria-label={asked.question}>
+          {options.map((option) => (
+            <button key={option} type="button" class={`item-card-tile${option === asked.recommend ? " is-recommended" : ""}`} disabled={!onChoose} onClick={() => onChoose?.(option)}>
+              {option}
             </button>
           ))}
         </div>
@@ -167,6 +215,8 @@ export interface ThreadLine {
   readonly id?: string;
   /** What a card message stands for (lina-app#293): an item, or a report with the agent's line in `text`. */
   readonly ref?: MessageRef;
+  /** A question a call put to the person, open or answered (lina-app#335). */
+  readonly asked?: Asked;
 }
 
 type MessageRef = NonNullable<AgentTalkHistory["messages"][number]["ref"]>;
@@ -175,7 +225,8 @@ type MessageRef = NonNullable<AgentTalkHistory["messages"][number]["ref"]>;
 export type ThreadPart =
   | { readonly kind: "day"; readonly key: string; readonly label: string }
   | { readonly kind: "group"; readonly key: string; readonly mine: boolean; readonly agent: string | undefined; readonly lines: readonly ThreadLine[]; readonly at: number | null }
-  | { readonly kind: "card"; readonly key: string; readonly line: ThreadLine & { readonly ref: MessageRef } };
+  | { readonly kind: "card"; readonly key: string; readonly line: ThreadLine & { readonly ref: MessageRef } }
+  | { readonly kind: "asked"; readonly key: string; readonly line: ThreadLine; readonly asked: Asked };
 
 /** A pause longer than this starts a new group, as a chat app does. */
 const GROUP_GAP_S = 5 * 60;
@@ -206,6 +257,11 @@ export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[
       day = dayOf(line.at);
       parts.push({ kind: "day", key: `day-${line.key}`, label: dayWord(line.at, now) });
       group = null;
+    }
+    if (line.asked) {
+      parts.push({ kind: "asked", key: `asked-${line.key}`, line, asked: line.asked });
+      group = null;
+      continue;
     }
     if (line.ref && !(line.mine && line.text.trim())) {
       parts.push({ kind: "card", key: `card-${line.key}`, line: { ...line, ref: line.ref } });
@@ -375,7 +431,7 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * and marked briefly once it is drawn (lina-app#295). The pending approvals' cards close the window (lina-app#334).
  * `inPage`: the messages are part of a detail that opens at its top, so earlier turns arriving leave the page where it is.
  */
-function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () => {}, inPage = false }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void }; approvals?: readonly Approval[]; onError?: (line: string | null) => void; inPage?: boolean }) {
+function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onError = () => {}, inPage = false }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void }; onAnswer?: (text: string) => void; approvals?: readonly Approval[]; onError?: (line: string | null) => void; inPage?: boolean }) {
   const { model, now } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -443,7 +499,7 @@ function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () =
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
-        {threadOf(lines, now).map((part) =>
+        {threadOf(lines, now).flatMap((part) => [
           part.kind === "day" ? (
             <li key={part.key} class="talk-day" data-testid="talk-day">
               <span>{part.label}</span>
@@ -451,6 +507,10 @@ function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () =
           ) : part.kind === "card" ? (
             <li key={part.key} class="talk-card">
               {part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />}
+            </li>
+          ) : part.kind === "asked" ? (
+            <li key={part.key} class="talk-card">
+              <AskedCard asked={part.asked} onChoose={onAnswer} />
             </li>
           ) : (
             <li key={part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
@@ -477,7 +537,6 @@ function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () =
                     </div>
                   ),
                 )}
-                {ask && !part.mine && part.lines.some((line) => line.key === ask.anchor) ? <LiveQuestionView question={ask.question} onChoose={ask.onChoose} /> : null}
                 {part.at === null ? null : (
                   <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>
                     {clock(part.at)}
@@ -487,18 +546,12 @@ function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () =
               </div>
             </li>
           ),
-        )}
-        {ask && threadOf(lines, now).some((part) => part.kind === "group" && part.mine && part.lines.some((line) => line.key === ask.anchor)) ? (
-          <li key="live-question" class="talk-group is-agent" data-testid="talk-group">
-            <AgentMark id={agent} />
-            <div class="talk-lines">
-              <span class="talk-name" data-testid="talk-name">
-                {agent ? agentName(model, agent) : name}
-              </span>
-              <LiveQuestionView question={ask.question} onChoose={ask.onChoose} />
-            </div>
-          </li>
-        ) : null}
+          ask && (part.kind === "group" ? part.lines.some((line) => line.key === ask.anchor) : part.kind === "asked" && part.line.key === ask.anchor) ? (
+            <li key="live-question" class="talk-card">
+              <AskedCard asked={askedOf(ask.question)} onChoose={ask.onChoose} />
+            </li>
+          ) : null,
+        ])}
         {approvals.map((approval) => (
           <li key={approval.request_id} class="talk-card">
             <ApprovalCard approval={approval} onError={onError} />
@@ -925,16 +978,18 @@ export function TalkPreview({ agent }: { agent: string }) {
   );
 }
 
-/** A history row of an approval. The card is drawn from the approvals list; the row's words are the danger class (lina-app#334). */
+/** A history row of an approval: never the last line. Open, the pending approval's card stands for it (lina-app#334); answered, it is folded (lina-app#335). */
 function approvalRow(message: { readonly role: string }): boolean {
   return message.role === "approval";
 }
 
 /** The earlier turns the core's history holds, as lines. */
 function keptLines(history: AgentTalkHistory): ThreadLine[] {
-  return history.messages.flatMap((message, index) =>
-    approvalRow(message) ? [] : [{ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept" as const, ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}) }],
-  );
+  return history.messages.map((message, index) => {
+    const { question } = message;
+    const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: message.content, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
+    return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
+  });
 }
 
 /** One turn sent from an agent's window. It lives outside the window, so leaving the window neither cancels nor drops it (lina-app#127). */
@@ -982,10 +1037,10 @@ export interface Sent {
   question?: LiveQuestion | null;
   /** The approval this turn's stream asked for and still waits on (lina-app#334). */
   approval?: string;
-  /** Sent while an approval was pending and taken as its answer: the core keeps no message for it. */
-  answered?: boolean;
   answers?: readonly TalkAnswer[];
   absorbed?: boolean;
+  /** Its stream has ended: a turn that took an answer is `done` between messages while it still runs. */
+  ended?: boolean;
 }
 
 /** The window open on an agent now: it redraws a streaming turn, says so when a reply broke off, and shows a refusal. */
@@ -1015,6 +1070,8 @@ interface Outbox {
   applied: number;
   /** A refusal that came while no window was open, shown by the next one. */
   refusal: { readonly line: string; readonly message: string } | null;
+  /** The answers sent to open questions of the history, by the entry's id, drawn until a read holds them. */
+  readonly picked: Map<string, string>;
 }
 
 const outboxes = new WeakMap<Source, Map<string, Outbox>>();
@@ -1029,7 +1086,7 @@ function outbox(source: Source, agent: string): Outbox {
   let agents = outboxes.get(source);
   if (!agents) outboxes.set(source, (agents = new Map()));
   let box = agents.get(agent);
-  if (!box) agents.set(agent, (box = { turns: [], window: null, known: null, last: null, started: 0, applied: 0, refusal: null }));
+  if (!box) agents.set(agent, (box = { turns: [], window: null, known: null, last: null, started: 0, applied: 0, refusal: null, picked: new Map() }));
   return box;
 }
 
@@ -1053,7 +1110,7 @@ function sentLines(turn: Sent): ThreadLine[] {
   for (const [index, answer] of (turn.answers ?? []).entries()) {
     const at = Math.min(answer.before, turn.bubbles.length);
     for (let cursor = from; cursor < at; cursor += 1) lines.push(bubbleLine(turn, turn.bubbles[cursor], cursor));
-    lines.push({ key: `${turn.key}-answer-${index}`, mine: true, text: answer.text, at: turn.replyAt, state: "done" });
+    lines.push({ key: `${turn.key}-answer-${index}`, mine: false, text: "", at: turn.replyAt, state: "done", asked: answer.asked });
     from = at;
   }
   for (let cursor = from; cursor < turn.bubbles.length; cursor += 1) lines.push(bubbleLine(turn, turn.bubbles[cursor], cursor));
@@ -1061,7 +1118,7 @@ function sentLines(turn: Sent): ThreadLine[] {
 }
 
 function questionAnchor(turn: Sent): string {
-  const lines = sentLines(turn).filter((line) => line.mine || line.text || line.state === "streaming");
+  const lines = sentLines(turn).filter((line) => line.mine || line.text || line.asked || line.state === "streaming");
   return (lines.filter((line) => !line.mine).at(-1) ?? lines.at(-1))?.key ?? `${turn.key}-mine`;
 }
 
@@ -1123,7 +1180,7 @@ function unsure(kept: readonly ThreadLine[], read: number, turn: Sent): boolean 
  */
 function placeOf(kept: readonly ThreadLine[], turn: Sent, held: readonly number[] | undefined): number | null {
   if (held) return turn.id !== null ? held[0] : null;
-  if ((turn.state !== "failed" && !turn.answered) || turn.base === null) return null;
+  if (turn.state !== "failed" || turn.base === null) return null;
   const anchor = turn.after === null ? (turn.base === 0 ? 0 : null) : kept.findIndex((line) => line.id === turn.after) + 1 || null;
   // The turn sent just before, where the history holds it: this one is after its reply, not before it.
   const prior = turn.prior === null ? -1 : kept.findIndex((line) => line.id === turn.prior);
@@ -1149,12 +1206,12 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     const held = holdOf(kept, read, turn, used);
     if (!held) continue;
     for (const index of held) used.add(index);
-    const assistants = held.length - 1;
+    const assistants = held.slice(1).filter((index) => !kept[index].asked).length;
     const settled = turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped";
     // A taken steer leaves the running turn with no bubble of its own. The history holds that message and nothing after it.
     const covered = assistants >= turn.bubbles.length && (turn.bubbles.length > 0 || (assistants === 0 && turn.replyTaken === true));
-    // An answer the history does not store stays on the page until the window is left (lina-app#319).
-    if (settled && covered && !turn.answers?.length) confirmed.push(turn);
+    // The history holds each answer in its question's entry (lina-app#335), once the turn's stream has ended.
+    if (settled && covered && (!turn.answers?.length || turn.ended)) confirmed.push(turn);
     else {
       for (const index of held) left.add(index);
       holds.set(turn, held);
@@ -1308,14 +1365,17 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     if (readAt.current !== talkChanges) read(false);
   }, [agent, store, talkChanges]);
 
-  const send = async () => {
-    const message = text.trim();
-    const queue = afterThis;
+  /** Sends the field, or `typed`: a tile of an open question of the history, which the core takes as its answer. */
+  const send = async (typed?: string) => {
+    const message = (typed ?? text).trim();
+    const queue = typed === undefined && afterThis;
     const boxNow = outbox(store.source, agent);
     if (!message || boxNow.turns.some((turn) => turn.state === "sending")) return;
     setError(null);
-    setText("");
-    setAfterThis(false);
+    if (typed === undefined) {
+      setText("");
+      setAfterThis(false);
+    }
     // The turn is in the outbox before anything is awaited, so a window opened meanwhile sees it going and does not
     // offer a second send while this post is in flight. It goes out at once, not behind the history read (a gateway
     // that does not answer holds that read for 30 s, lina-app#154); a read still out may then hold it, which
@@ -1330,7 +1390,9 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     let placed: TalkAnswer | null = null;
     if (asking) {
       asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
-      placed = { before: asking.bubbles.length, text: message };
+      const approval = approvals.find((each) => each.request_id === asking.approval);
+      const asked: Asked = asking.question ? askedOf(asking.question) : { approval: true, question: approval?.action_summary ?? "", options: [], recommend: null, state: "open", answer: null };
+      placed = { before: asking.bubbles.length, asked: { ...asked, state: "answered", answer: message } };
       asking.answers = [...(asking.answers ?? []), placed];
       asking.question = null;
       asking.approval = undefined;
@@ -1382,17 +1444,17 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
               turn.absorbed = false;
               if (asking && placed) asking.answers = (asking.answers ?? []).filter((answer) => answer !== placed);
             }
-            if (approvals.length) {
-              turn.answered = delivery === "answered" && !turn.absorbed;
-              void store.invalidate([["approvals"]]);
-            }
+            if (approvals.length) void store.invalidate([["approvals"]]);
             // An answer to the open question (lina-app#293) has no reply of its own: the question's card folds instead.
+            // The core keeps no message for it; the question's entry in the history holds it (lina-app#335).
             if (delivery === "steered" || delivery === "answered") {
               turn.state = "done";
               turn.bubbles = [];
-              if (delivery === "answered" && turn.absorbed) {
+              if (delivery === "answered") {
+                const open = [...(lines ?? [])].reverse().find((line) => line.asked?.state === "open");
+                if (!turn.absorbed && open?.id !== undefined) box.picked.set(open.id, message);
                 const index = box.turns.indexOf(turn);
-                if (index >= 0) box.turns.splice(index, 1);
+                if (index >= 0 && (turn.absorbed || open?.id !== undefined)) box.turns.splice(index, 1);
               }
             } else if (delivery === "queued") {
               turn.state = "queued";
@@ -1488,6 +1550,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
       failed = true;
       console.warn("agent talk stream ended early", reason);
     }
+    turn.ended = true;
     turn.question = null;
     // A turn that ended may have withdrawn what it asked.
     if (turn.approval !== undefined) {
@@ -1540,7 +1603,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     const pending = askingTurn.question;
     if (!pending) return;
     askingTurn.bubbles = askingTurn.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
-    const placed: TalkAnswer = { before: askingTurn.bubbles.length, text: choice };
+    const placed: TalkAnswer = { before: askingTurn.bubbles.length, asked: { ...askedOf(pending), state: "answered", answer: choice } };
     askingTurn.answers = [...(askingTurn.answers ?? []), placed];
     askingTurn.question = null;
     box.window?.redraw();
@@ -1553,8 +1616,14 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     box.window?.redraw();
   };
 
-  // A reply that broke off before its first word leaves no bubble; a card has no words and stays.
-  const shown = withTurns(lines ?? [], box.applied, box.turns).lines.filter((line) => line.mine || line.text || line.state === "streaming" || line.ref);
+  // An answer sent to an open question of the history folds it until a read holds the answer.
+  const kept = (lines ?? []).map((line) => {
+    const answer = line.asked?.state === "open" && line.id !== undefined ? box.picked.get(line.id) : undefined;
+    return answer === undefined || !line.asked ? line : { ...line, asked: { ...line.asked, state: "answered" as const, answer } };
+  });
+  // A reply that broke off before its first word leaves no bubble; a card has no words and stays. An open approval is
+  // the pending approval's card at the end.
+  const shown = withTurns(kept, box.applied, box.turns).lines.filter((line) => (line.asked ? !(line.asked.approval && line.asked.state === "open") : line.mine || line.text || line.state === "streaming" || line.ref));
   const askingTurn = box.turns.find((turn) => turn.question);
   const approvals = store.approvals(agent);
   const ask = askingTurn?.question ? { anchor: questionAnchor(askingTurn), question: askingTurn.question, onChoose: (choice: string) => void choose(askingTurn, choice) } : undefined;
@@ -1584,7 +1653,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
           </p>
         ) : null}
         {shown.length || (lines !== null && approvals.length) ? (
-          <Thread lines={shown} agent={agent} mark={card} ask={ask} approvals={approvals} onError={setError} />
+          <Thread lines={shown} agent={agent} mark={card} ask={ask} onAnswer={(choice) => void send(choice)} approvals={approvals} onError={setError} />
         ) : historyError ? (
           <p class="empty" data-testid="no-turns">
             {W.historyFailed}
