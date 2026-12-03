@@ -59,7 +59,7 @@ function cardsScene(scene: Scene): Scene {
   return { ...scene, reports: { ...scene.reports, [REPORT_IDS.long]: reports[REPORT_IDS.long] } };
 }
 
-/** The first agent's window in `&cards=demo`: a card per item (CARD_IDS) and the report, between ordinary lines, the open questions newest. */
+/** The first agent's window in `&cards=demo`: a card per item (CARD_IDS) and the report, between ordinary lines, the open questions newest. The last line is the person's words pointing at the first goal (lina-app#336). */
 function cardMessages(agent: string, at: number): AgentTalkHistory["messages"] {
   const card = (id: string, timestamp: number) => ({ id: `card-${id}`, role: "assistant" as const, content: "", timestamp, ref: { kind: "item" as const, id } });
   const said = (id: string, role: "user" | "assistant", text: string, timestamp: number) => ({ id: `${id}-${agent}`, role, content: role === "user" ? `${APP_FIRST_LINE}\n${text}` : text, timestamp });
@@ -72,6 +72,7 @@ function cardMessages(agent: string, at: number): AgentTalkHistory["messages"] {
     said("cards-more", "user", "사진첩은 어떻게 돼요?", at + 300),
     said("cards-more-reply", "assistant", "정할 게 몇 가지 있어요.", at + 360),
     ...CARD_IDS.questions.map((id, index) => card(id, at + 420 + index * 10)),
+    { id: `point-goal-${agent}`, role: "user" as const, content: `${APP_FIRST_LINE}\n제목을 견적 양식으로 바꿔 주세요`, timestamp: at + 500, ref: { kind: "item" as const, id: CARD_IDS.goals[0] } },
   ];
 }
 
