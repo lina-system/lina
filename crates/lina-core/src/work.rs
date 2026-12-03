@@ -38,7 +38,7 @@ pub use goal::{
 pub use line::line_set;
 pub(crate) use machine::machines_note;
 pub use machine::{
-    Ask, Asked, Facts, FailingTool, Failure, FailureKind, Os, Permissions, machine_ask,
+    Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Os, Permissions, machine_ask,
     machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
     machine_tools,
 };

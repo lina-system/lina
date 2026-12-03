@@ -27,8 +27,10 @@ async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no
         arch: "x86_64".to_owned(),
         cpus: 1,
         memory: 1,
+        gpus: Vec::new(),
         permissions: work::Permissions::default(),
         slots: 1,
+        gpu_slots: 0,
         steady: true,
         fast_link: true,
     };

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::large_files::{ArtifactBody, pointer_as_file};
+use super::large_files::{FileBody, pointer_as_file};
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
 use crate::run_skills::{self, Skills};
@@ -375,7 +375,7 @@ async fn upload(
     State(app): State<Arc<App>>,
     Path((run, name)): Path<(Uuid, String)>,
     headers: HeaderMap,
-    ArtifactBody(body): ArtifactBody,
+    FileBody(body): FileBody,
 ) -> Result<StatusCode, Refusal> {
     let token = bearer(&headers)?;
     let known = app
