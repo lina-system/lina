@@ -10,7 +10,7 @@ work).
 
 ## The paths
 
-[`docs/api/desk-client.yaml`](../api/desk-client.yaml) declares eight paths under `/api/lina`, each behind the token:
+[`docs/api/desk-client.yaml`](../api/desk-client.yaml) declares nine paths under `/api/lina`, each behind the token:
 
 - `GET /desk/tree`: every folder and file at the head of each Desk repository.
 - `GET /desk/file`: a file's bytes at the head or at a commit, typed by its extension.
@@ -21,17 +21,27 @@ work).
   `Restore <path> to <12 digits>`. The branch's history is never rewritten.
 - `GET /desk/lookup`: the runs, tasks and goals whose files of `work.artifacts` are this file. It reads only the
   store, so it answers with no forge.
+- `POST /desk/accept`: the person accepts a run's file; it answers the lookup. It writes only the store.
 - `GET /desk/search`: the files whose name, and the lines of text files that, hold `q`, ignoring case; at most 200.
   The inbox first, then `brain` when the forge has it, then the areas in name order.
 
 With no `--forge`, every path but the lookup answers `502 forge_error`. The detail of a failed git command goes to
 the core's stderr, never into the answer.
 
+## Draft and final
+
+A run's file is a `draft` until the person accepts it, whatever its run's state: the core's verdict says the run did
+its task, not that the person takes the file. The person accepts it on the Desk (`POST /desk/accept`) or by marking
+its goal done (`POST /work/items/{id}/done`, [work-client.yaml](../api/work-client.yaml)), which accepts every file of
+the goal's runs. A goal its agent ends accepts none. `work.artifacts.accepted_at` records when, and from then the
+lookup says `final`. Nothing waits for an acceptance, and no to-do is opened for a draft.
+
 ## Writes
 
-`PUT /desk/file` and `POST /desk/restore` pass the owner-device gate ([settings.md](settings.md)). A commit is by the
-login of the device that sent it, as both its name and its email; from an agent machine with no login it is by the
-core, `LINA <lina@localhost>`, as the commits of the agents' files are. The committer is always the core.
+`PUT /desk/file`, `POST /desk/restore`, `POST /desk/accept` and `POST /work/items/{id}/done` pass the owner-device
+gate ([settings.md](settings.md)). A commit is by the login of the device that sent it, as both its name and its
+email; from an agent machine with no login it is by the core, `LINA <lina@localhost>`, as the commits of the agents'
+files are. The committer is always the core.
 
 The core is the forge's one writer: its writes run one at a time, from the clone to the push, so a write never loses
 its push to another write of the same core. A write whose bytes the head holds already makes no commit and answers
