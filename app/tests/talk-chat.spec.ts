@@ -6,6 +6,8 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 // answers: a long reply with a code block and a table drawn as markdown and never as HTML, a reply that comes in while
 // the owner reads up, a refused send and a lost connection.
 test.use({ serviceWorkers: "block" });
+/** Noon UTC, the fixed clock of the test that reads 어제 and 오늘: those days hold whenever the run starts. */
+const NOON = Date.UTC(2026, 10, 10, 12);
 const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
 
 const LONG_REPLY = [
@@ -46,14 +48,14 @@ interface Core {
 }
 
 /** `ids`: the history and the send carry the core's message ids (lina#753), as a hub on the current core does. */
-async function serveCore(page: Page, ids = false): Promise<Core> {
+async function serveCore(page: Page, ids = false, at = Date.now()): Promise<Core> {
   const source = new SyntheticSource();
   const bodies = new Map<string, unknown>();
   for (const [name, id] of LIST_ROUTES) {
     const result = await source.read(name, id);
     if (result.kind === "data") bodies.set(routePath(name, id), result.data);
   }
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(at / 1000);
   const history = [
     { role: "user", content: "[LINA app]\n\n어디까지 왔어요?", timestamp: now - 86_400 },
     { role: "assistant", content: "변경 목록을 모으는 중이에요.", timestamp: now - 86_400 + 40 },
@@ -114,8 +116,8 @@ function phoneWidth(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) < 900;
 }
 
-async function openWindow(page: Page, ids = false): Promise<Core> {
-  const core = await serveCore(page, ids);
+async function openWindow(page: Page, ids = false, at?: number): Promise<Core> {
+  const core = await serveCore(page, ids, at);
   await page.goto("/app/#/talk/ag-1");
   await expect(page.getByTestId("freshness-line")).toHaveText("");
   await expect(page.getByTestId("talk-reply")).toHaveCount(3);
@@ -123,7 +125,8 @@ async function openWindow(page: Page, ids = false): Promise<Core> {
 }
 
 test("a long reply draws its markdown inside the bubble: the code block and the table scroll sideways inside it, never the page, and no HTML from it runs", async ({ page }, info) => {
-  await openWindow(page);
+  await page.clock.setFixedTime(NOON);
+  await openWindow(page, false, NOON);
   const talk = page.getByTestId("agent-talk");
   const reply = talk.getByTestId("talk-reply").last();
   await expect(reply.locator("p.md-heading strong")).toHaveText("오늘 정리");

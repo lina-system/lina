@@ -66,3 +66,37 @@ jobs:
           name: captures
           path: captures/
           if-no-files-found: error
+
+  glasses:
+    name: Glasses lens on the simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # The maker's simulator draws in WebKitGTK; the test reads its lens with OCR.
+      - name: Install WebKitGTK, Xvfb and tesseract
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
+
+      - name: Build the glasses client
+        run: npm run build:glasses
+
+      - name: Lens on the simulator
+        run: xvfb-run -a npm run test:glasses
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: glasses-lens
+          path: captures/glasses-lens.png
+          if-no-files-found: error
