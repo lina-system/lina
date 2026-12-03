@@ -1707,7 +1707,55 @@ describe("#13 audit, round 7", () => {
     // the line under it (lina-app#153, #242).
     expect(view.container.querySelector(".detail-head .detail-title")?.textContent).toBe("결제: 오류 문구 바꾸기");
     expect(view.getByTestId("card-goal").textContent).toContain("결제 화면 개편");
-    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨 · 이유 없음 · 응답이 없어 멈췄어요");
+    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨");
+  });
+});
+
+describe("a stopped run's result in a task's log (lina-app#406)", () => {
+  test("a stopped run with a reason reads its result under its state, with no 이유 없음", async () => {
+    const view = await open("#/cards/k-103", { wide: true });
+    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨");
+    expect(view.getByTestId("stop-reason").textContent).toBe("응답이 없어 멈췄어요");
+    expect(view.container.querySelector(".detail-head")?.textContent).not.toContain("이유 없음");
+  });
+
+  test("a stopped run with no cause and no result reads 이유 없음", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const task = source.scene.rows.find((row) => row.id === "k-103");
+    if (task?.kind !== "task") throw new Error("k-103 is a task");
+    task.detail = [];
+    task.line = "";
+    for (const run of task.task.runs) run.cause = "";
+    const view = await open("#/cards/k-103", { wide: true, source });
+    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨 · 이유 없음");
+    expect(view.queryByTestId("stop-reason")).toBeNull();
+  });
+
+  test("a stopped task's own page reads its result under its state", async () => {
+    const view = await open("#/items/k-103", { wide: true });
+    expect(view.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent).toBe("중단됨");
+    expect(view.getByTestId("stop-reason").textContent).toBe("응답이 없어 멈췄어요");
+  });
+
+  test("a stopped task's own page says its latest run's cause when nothing else says why", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const task = source.scene.rows.find((row) => row.id === "k-103");
+    if (task?.kind !== "task") throw new Error("k-103 is a task");
+    task.detail = [];
+    const view = await open("#/items/k-103", { wide: true, source });
+    expect(view.getByTestId("stop-reason").textContent).toBe("응답 없음");
+  });
+
+  test("a stopped task's own page with no cause and no result reads 이유 없음", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const task = source.scene.rows.find((row) => row.id === "k-103");
+    if (task?.kind !== "task") throw new Error("k-103 is a task");
+    task.detail = [];
+    task.line = "";
+    for (const run of task.task.runs) run.cause = "";
+    const view = await open("#/items/k-103", { wide: true, source });
+    expect(view.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent).toBe("중단됨 · 이유 없음");
+    expect(view.queryByTestId("stop-reason")).toBeNull();
   });
 });
 
