@@ -758,6 +758,7 @@ async fn an_approval_comes_back_in_the_history_with_its_decision() {
             "id": "call_probe",
             "role": "approval",
             "content": "Send the weekly report.",
+            "target": "probe",
             "question": {
                 "options": ["approve", "reject"],
                 "recommend": null,
