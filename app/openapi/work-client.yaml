@@ -1572,7 +1572,7 @@ components:
       type: object
       additionalProperties: false
       description: One run of a task.
-      required: [attempt, state, cause, machine, tool, at, pull_request, artifacts]
+      required: [attempt, state, no_machine, cause, machine, tool, at, pull_request, artifacts]
       properties:
         attempt:
           type: integer
@@ -1580,6 +1580,9 @@ components:
           type: string
           enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]
           description: The run row's state.
+        no_machine:
+          type: boolean
+          description: True when the run is queued, a machine would take it, and none joined can.
         cause:
           type: string
           description: Why it reached that state; empty when nothing says.

@@ -198,7 +198,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const delegate = options.delegatedTodos ? agentId(3) : undefined;
 
   // A task's run: its last state change `at`, on the machine it ran on.
-  const run = (attempt: number, state: Run["state"], at: number, machine: string, cause = "", tool = "글결", artifacts: string[] = []): Run => ({ attempt, state, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
+  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, cause = "", tool = "글결", artifacts: string[] = [], noMachine = false): Run => ({ attempt, state, no_machine: noMachine, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
 
   const goals: GoalItem[] = [
     goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요." }),
