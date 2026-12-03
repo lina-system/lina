@@ -1,7 +1,8 @@
 import { createContext, type ComponentChildren, type JSX } from "preact";
-import { useContext, useState } from "preact/hooks";
+import { useContext, useEffect, useState } from "preact/hooks";
 import { BOARD_BASE, type WorkState } from "../api/client";
 import type { AppLabel } from "../data/http-source";
+import type { ReportImage } from "../data/source";
 import type { Store } from "../data/store";
 import { restatesReason, type CardRow, type ItemLine, type Model, type Section } from "../model";
 import { linkClick } from "../router";
@@ -37,33 +38,63 @@ export function agentName(model: Model, id: string | null | undefined): string {
   return (id && model.names.get(id)) || "";
 }
 
-/** Agents whose picture failed to load in this page: their marks stay the letter circle and do not ask again. */
 const failedPictures = new Set<string>();
 let personPictureFailed = false;
 
-/**
- * An agent's mark: the coloured circle with its first letter, and its picture over it when the people list says it has
- * one (lina-app#191, lina#738). The letter is drawn first, so the circle holds its place while the picture loads and
- * stays when it fails (404, offline): no broken image, no jump.
- */
+const pictureLoads = new Map<string, Promise<ReportImage>>();
+
+function pictureOf(source: Store["source"], path: string): Promise<ReportImage> {
+  const pending = pictureLoads.get(path);
+  if (pending) return pending;
+  const next = source.picture(path);
+  pictureLoads.set(path, next);
+  return next;
+}
+
+function usePicture(path: string | null, fail: "agent" | "person", key: string): string | null {
+  const { store } = useApp();
+  const [url, setUrl] = useState<string | null>(null);
+  const [, bump] = useState(0);
+  useEffect(() => {
+    setUrl(null);
+    if (!path) return;
+    let live = true;
+    void pictureOf(store.source, path).then((image) => {
+      if (!live) return;
+      if (image.ok) {
+        setUrl(image.url);
+        return;
+      }
+      if (fail === "agent") failedPictures.add(key);
+      else personPictureFailed = true;
+      bump((count) => count + 1);
+    });
+    return () => {
+      live = false;
+    };
+  }, [path, store, fail, key]);
+  return path ? url : null;
+}
+
 export function AgentMark({ id }: { id: string | null | undefined }) {
   const { model } = useApp();
-  const [, failed] = useState(0);
+  const [, redraw] = useState(0);
   const agent = model.agents.find((candidate) => candidate.id === id);
+  const path = agent && agent.avatar && !failedPictures.has(agent.id) ? `${BOARD_BASE}/agents/${encodeURIComponent(agent.id)}/avatar` : null;
+  const url = usePicture(path, "agent", agent?.id ?? "");
   if (!agent) return <span class="mark mark-none" aria-hidden="true" />;
-  const picture = agent.avatar && !failedPictures.has(agent.id);
   return (
     <span class="mark" style={{ "--dot": `var(--agent-${agent.index % 6})` }} aria-hidden="true">
       {agent.letter}
-      {picture ? (
+      {url ? (
         <img
           class="mark-picture"
-          src={agentAvatarPath(agent.id)}
+          src={url}
           alt=""
           decoding="async"
           onError={() => {
             failedPictures.add(agent.id);
-            failed((count) => count + 1);
+            redraw((count) => count + 1);
           }}
         />
       ) : null}
@@ -73,44 +104,31 @@ export function AgentMark({ id }: { id: string | null | undefined }) {
 
 export function PersonFace() {
   const { store } = useApp();
-  const [, failed] = useState(0);
+  const [, redraw] = useState(0);
   const settings = store.get("settings");
-  const name = settings?.person_name;
-  if (!name) {
-    return (
-      <div class="person-face" data-testid="person">
-        <span class="mark mark-person" aria-hidden="true">
-          {Array.from(W.me)[0]}
-        </span>
-        <span class="one-line">{W.me}</span>
-      </div>
-    );
-  }
-  const picture = settings.person_picture === true && !personPictureFailed;
+  const name = settings?.person_name || W.me;
+  const path = settings?.person_picture === true && !personPictureFailed ? `${BOARD_BASE}/person/avatar` : null;
+  const url = usePicture(path, "person", "person");
   return (
     <div class="person-face" data-testid="person">
-      {picture ? (
-        <span class="mark mark-person" aria-hidden="true">
+      <span class="mark mark-person" aria-hidden="true">
+        {Array.from(name)[0]}
+        {url ? (
           <img
             class="mark-picture"
-            src={`${BOARD_BASE}/person/avatar`}
+            src={url}
             alt=""
             decoding="async"
             onError={() => {
               personPictureFailed = true;
-              failed((count) => count + 1);
+              redraw((count) => count + 1);
             }}
           />
-        </span>
-      ) : null}
+        ) : null}
+      </span>
       <span class="one-line">{name}</span>
     </div>
   );
-}
-
-/** The agent's picture, on the core's address like every other read. */
-function agentAvatarPath(id: string): string {
-  return `${BOARD_BASE}/agents/${encodeURIComponent(id)}/avatar`;
 }
 
 /** A running card's to-dos as a thin bar and their count (▮▮▮▯▯ 3/5); the number is the text, the bar its picture. */

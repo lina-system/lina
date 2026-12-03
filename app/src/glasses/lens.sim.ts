@@ -39,7 +39,7 @@ function read(png: Buffer): string {
   return ocr.stdout;
 }
 
-test("the lens shows the front agent's last message", { timeout: 90_000 }, async () => {
+test("the lens shows the agent's last message", { timeout: 90_000 }, async () => {
   const synthetic = new SyntheticSource();
   const agents = await synthetic.read("agents");
   if (agents.kind !== "data") throw new Error("the synthetic scene lists no agents");

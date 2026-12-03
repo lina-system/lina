@@ -21,34 +21,37 @@ function baseScene(): Scene {
   return generateScene(SYNTHETIC_SEED, { now: SCENE_NOW });
 }
 
-test("the app opens on the front agent the settings name, when that agent is in the list", async () => {
+test("the app opens on the agent the settings name, when that agent is in the list", async () => {
   const scene = baseScene();
-  const front = scene.agents.agents[1].id;
-  const view = mount({ ...scene.settings, frontAgent: front });
-  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${front}`));
+  const named = scene.agents.agents[1].id;
+  const view = mount({ ...scene.settings, linaAgent: named });
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${named}`));
   const person = view.getByTestId("person");
   expect(person.querySelector(".one-line")?.textContent).toBe(SYNTHETIC_OWNER.name);
-  expect(person.querySelector("img")?.getAttribute("src")).toBe(`${BOARD_BASE}/person/avatar`);
-  expect(person.querySelector(".mark")).toBeTruthy();
-  expect(person.querySelector(".mark")?.textContent).toBe("");
+  await waitFor(() => {
+    const src = person.querySelector("img")?.getAttribute("src") ?? "";
+    expect(src.startsWith("data:") || src.startsWith("blob:")).toBe(true);
+  });
+  expect(person.querySelector("img")?.getAttribute("src")).not.toContain(BOARD_BASE);
+  expect(person.querySelector(".mark")?.textContent).toBe(Array.from(SYNTHETIC_OWNER.name)[0]);
   view.unmount();
 });
 
-test("with no front agent, or one that is not in the list, the app opens on the first agent", async () => {
+test("with lina_agent unset, or an id that is not in the list, the app opens on the first agent", async () => {
   const scene = baseScene();
   const first = scene.agents.agents[0].id;
-  const { frontAgent: _named, ...unnamed } = scene.settings;
+  const { linaAgent: _named, ...unnamed } = scene.settings;
   const missing = mount(unnamed);
   await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
   missing.unmount();
 
   const absent = `${first}-absent`;
-  const unknown = mount({ ...scene.settings, frontAgent: absent });
+  const unknown = mount({ ...scene.settings, linaAgent: absent });
   await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
   unknown.unmount();
 });
 
-test("the footer shows the name alone when there is no picture, and the letter mark when there is no name", async () => {
+test("the footer shows the letter of the name when there is no picture, and 나 when there is no name", async () => {
   const scene = baseScene();
   const first = scene.agents.agents[0].id;
   const { personPicture: _picture, ...named } = scene.settings;
@@ -56,11 +59,11 @@ test("the footer shows the name alone when there is no picture, and the letter m
   await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
   const namedPerson = nameOnly.getByTestId("person");
   expect(namedPerson.querySelector(".one-line")?.textContent).toBe(SYNTHETIC_OWNER.name);
-  expect(namedPerson.querySelector(".mark")).toBeNull();
+  expect(namedPerson.querySelector(".mark")?.textContent).toBe(Array.from(SYNTHETIC_OWNER.name)[0]);
   expect(namedPerson.querySelector("img")).toBeNull();
   nameOnly.unmount();
 
-  const { personName: _name, ...unnamed } = scene.settings;
+  const { personName: _name, personPicture: _also, ...unnamed } = scene.settings;
   const noName = mount(unnamed);
   await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
   const plain = noName.getByTestId("person");

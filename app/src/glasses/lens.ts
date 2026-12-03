@@ -1,7 +1,8 @@
 import { CreateStartUpPageContainer, ListContainerProperty, ListItemContainerProperty, OsEventTypeList, RebuildPageContainer, TextContainerProperty, type EvenHubEvent, type StartUpPageCreateResult } from "@evenrealities/even_hub_sdk";
-import type { AgentList, AgentTalkHistory, Items } from "../api/client";
+import type { AgentList, AgentTalkHistory, Items, SettingsView } from "../api/client";
 import { backoffMs } from "../data/live";
 import type { ReadResult, Source } from "../data/source";
+import { firstChat } from "../model";
 import { W } from "../words";
 import { conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation } from "./conversation";
 
@@ -35,7 +36,7 @@ const TEXT_HEIGHT = 144;
 const ROWS = Math.floor(HEIGHT / ROW_HEIGHT);
 const QUESTION_ROWS = Math.floor(TEXT_HEIGHT / ROW_HEIGHT);
 
-export function pageOf(view: View): Page {
+export function pageOf(view: View, me: string): Page {
   const { conversation, status } = view;
   if (!conversation) return { text: status ?? W.loading, options: null };
   const head = status ? `${status}\n\n` : "";
@@ -43,7 +44,7 @@ export function pageOf(view: View): Page {
   const { lines, question } = conversation;
   if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: question.options.map(optionLabel) };
   if (!lines.length) return { text: head + W.noTurns, options: null };
-  return { text: head + windowText(lines, Math.min(view.end ?? Infinity, lines.length - 1), room(ROWS)), options: null };
+  return { text: head + windowText(lines, Math.min(view.end ?? Infinity, lines.length - 1), room(ROWS), me), options: null };
 }
 
 function containers(page: Page): Pick<CreateStartUpPageContainer, "containerTotalNum" | "textObject" | "listObject"> {
@@ -83,6 +84,7 @@ interface Kept {
   agents: AgentList | null;
   items: Items | null;
   history: AgentTalkHistory | null;
+  settings: SettingsView | null;
 }
 
 export interface LensHost {
@@ -90,15 +92,11 @@ export interface LensHost {
   readonly random: () => number;
 }
 
-/**
- * The front agent's conversation on the lens: the first agent the core lists, read with its history and the open
- * rows, read again when the change stream names its conversation or the work record. A swipe moves through the
- * conversation one message at a time; while a question waits, its options hold the touchpad and a press sends one.
- */
 export class Lens {
   private view: View = { conversation: null, status: null, end: null, options: true };
   /** The last answer each read had, kept as it arrives: the source keeps its ETag, so the next read of it may be a 304. */
-  private kept: Kept = { agents: null, items: null, history: null };
+  private kept: Kept = { agents: null, items: null, history: null, settings: null };
+  private me = W.me;
   /** The newest load: only it draws, so one that ends late never draws over a newer snapshot. */
   private loads = 0;
   /** An answer is on its way: presses on the options wait until it and its refresh are done. */
@@ -135,7 +133,7 @@ export class Lens {
 
   /** The page goes to the glasses once it differs from the one drawn last, after the draw before it. */
   private draw(): void {
-    const page = pageOf(this.view);
+    const page = pageOf(this.view, this.me);
     const key = JSON.stringify(page);
     if (key === this.drawn) return;
     this.drawn = key;
@@ -147,14 +145,15 @@ export class Lens {
   private async load(): Promise<void> {
     const run = ++this.loads;
     const newest = () => run === this.loads;
-    const agents = await this.read(this.source.read("agents"), "agents", newest);
+    const [agents, settings] = await Promise.all([this.read(this.source.read("agents"), "agents", newest), this.keptSettings(this.source.read("settings"))]);
     if (!agents || !newest()) return;
-    const front = agents.agents[0];
-    if (!front) {
+    this.me = settings?.person_name || W.me;
+    const id = firstChat({ agents: agents.agents }, settings?.lina_agent);
+    if (!id) {
       this.set({ conversation: null, status: W.lensNoAgent });
       return;
     }
-    const [items, history] = await Promise.all([this.read(this.source.read("items"), "items", newest), this.read(this.source.agentTalkHistory(front.id), "history", newest, W.historyFailed)]);
+    const [items, history] = await Promise.all([this.read(this.source.read("items"), "items", newest), this.read(this.source.agentTalkHistory(id), "history", newest, W.historyFailed)]);
     if (!items || !history || !newest()) return;
     const conversation = conversationOf(history, items.items);
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
@@ -174,6 +173,12 @@ export class Lens {
     if (result.kind === "unchanged" && this.kept[key]) return this.kept[key];
     if (newest()) this.set({ status: result.kind === "failed" && result.denied ? W.lensTokenRefused : failed });
     return null;
+  }
+
+  private async keptSettings(pending: Promise<ReadResult<SettingsView>>): Promise<SettingsView | null> {
+    const result = await pending;
+    if (result.kind === "data") this.kept.settings = result.data;
+    return this.kept.settings;
   }
 
   private connect(): void {

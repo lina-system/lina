@@ -324,8 +324,8 @@ export interface components {
         SettingsView: {
             at: number;
             errors: components["schemas"]["SourceError"][];
-            /** @description The id of the agent that takes matters nobody owns and that speaks by voice. One of the record's agents (`GET /agents`). Absent when none is set. `lina-core person set` is the only writer. */
-            front_agent?: string;
+            /** @description The id of the agent that is Lina, one of `GET /agents`. Absent when unset. Written only by `lina-core person set`. */
+            lina_agent?: string;
             /** @description The person's display name. Absent when none is set. `lina-core person set` writes it. */
             person_name?: string;
             /**
@@ -440,7 +440,7 @@ export interface components {
     };
     requestBodies: never;
     headers: {
-        /** @description "r<n>-<hash>": the revision and a hash of its settings. When a front agent, a person's name or a person's picture is set, the hash covers those too, so a read after `lina-core person set` or a new picture is not a 304 of the previous body. With none of them set, the hash is of the settings alone. A read by a caller that may not write (`writable` false) answers "r<n>-<hash>-ro", so its next read is not a 304 once it may write. */
+        /** @description "r<n>-<hash>": the revision and a hash of its settings. When `lina_agent`, a person's name or a person's picture is set, the hash covers those too, so a read after `lina-core person set` or a new picture is not a 304 of the previous body. With none of them set, the hash is of the settings alone. A read by a caller that may not write (`writable` false) answers "r<n>-<hash>-ro", so its next read is not a 304 once it may write. */
         ETag: string;
     };
     pathItems: never;

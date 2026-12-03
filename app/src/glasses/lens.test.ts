@@ -14,7 +14,11 @@ const data = <T,>(value: T): ReadResult<T> => ({ kind: "data", data: value, at: 
 function core(items: ReadResult<Items>[], histories: ReadResult<AgentTalkHistory>[]) {
   const streams: ChangeHandlers[] = [];
   const source = {
-    read: async (name: string) => (name === "agents" ? data(AGENTS) : (items.shift() ?? { kind: "unchanged", at: 0 })),
+    read: async (name: string) => {
+      if (name === "agents") return data(AGENTS);
+      if (name === "settings") return { kind: "unchanged", at: 0 };
+      return items.shift() ?? { kind: "unchanged", at: 0 };
+    },
     agentTalkHistory: async () => histories.shift() ?? failed,
     changes: (_since: string | null, handlers: ChangeHandlers) => {
       streams.push(handlers);
@@ -43,7 +47,10 @@ describe("a load that ends late", () => {
     const held: ((value: ReadResult<AgentTalkHistory>) => void)[] = [];
     const streams: ChangeHandlers[] = [];
     const source = {
-      read: async (name: string) => data(name === "agents" ? AGENTS : ITEMS),
+      read: async (name: string) => {
+        if (name === "settings") return { kind: "unchanged", at: 0 };
+        return data(name === "agents" ? AGENTS : ITEMS);
+      },
       agentTalkHistory: () => new Promise<ReadResult<AgentTalkHistory>>((resolve) => held.push(resolve)),
       changes: (_since: string | null, handlers: ChangeHandlers) => {
         streams.push(handlers);
@@ -100,7 +107,10 @@ describe("a press on an option", () => {
     const streams: ChangeHandlers[] = [];
     let open = "q1";
     const source = {
-      read: async (name: string) => data(name === "agents" ? AGENTS : { items: [question(open, open === "q1" ? "첫 질문" : "다음 질문")] }),
+      read: async (name: string) => {
+        if (name === "settings") return { kind: "unchanged", at: 0 };
+        return data(name === "agents" ? AGENTS : { items: [question(open, open === "q1" ? "첫 질문" : "다음 질문")] });
+      },
       agentTalkHistory: async () => data(asking(open)),
       answer: (id: string) => new Promise((settle) => answers.push({ id, settle })),
       changes: (_since: string | null, handlers: ChangeHandlers) => {
@@ -144,5 +154,51 @@ describe("a press on an option", () => {
     answers[0].settle({ ok: false, status: 409, detail: "not_open" });
     await settle();
     expect(drawn.at(-1)).toBe("다음 질문");
+  });
+});
+
+describe("the agent the settings name", () => {
+  const agents = { agents: [{ id: "ag-1", name: "리나", specialty: "" }, { id: "ag-2", name: "민아", specialty: "" }] };
+
+  function open(settings: { lina_agent?: string; person_name?: string }, role: "assistant" | "user" = "assistant") {
+    const asked: string[] = [];
+    const source = {
+      read: async (name: string) => {
+        if (name === "agents") return data(agents);
+        if (name === "settings") return data(settings);
+        return data(ITEMS);
+      },
+      agentTalkHistory: async (id: string) => {
+        asked.push(id);
+        const content = role === "user" ? "안녕" : id === "ag-2" ? "둘째 기록" : "첫째 기록";
+        return data({ agent: id, session_id: "s", messages: [{ id: "m1", role, content, timestamp: 1 }] });
+      },
+      changes: () => ({ close() {} }),
+    } as unknown as Source;
+    const view = glasses(source);
+    view.lens.start();
+    return { ...view, asked };
+  }
+
+  test("draws that agent's history when lina_agent is the second, and the first agent's when it is unset", async () => {
+    const second = open({ lina_agent: "ag-2" });
+    await settle();
+    expect(second.drawn.at(-1)).toBe("둘째 기록");
+    expect(second.asked).toEqual(["ag-2"]);
+
+    const first = open({});
+    await settle();
+    expect(first.drawn.at(-1)).toBe("첫째 기록");
+    expect(first.asked).toEqual(["ag-1"]);
+  });
+
+  test("a user's line is prefixed with the person's name, or 나 when the settings read has none", async () => {
+    const named = open({ person_name: "도윤" }, "user");
+    await settle();
+    expect(named.drawn.at(-1)).toBe("도윤: 안녕");
+
+    const plain = open({}, "user");
+    await settle();
+    expect(plain.drawn.at(-1)).toBe("나: 안녕");
   });
 });

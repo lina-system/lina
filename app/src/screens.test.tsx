@@ -1647,7 +1647,7 @@ describe("live updates", () => {
         await vi.advanceTimersByTimeAsync(2_000);
       });
       expect(view.queryByRole("link", { name: /복구 연습에 쓸 두 시간/ })).toBeNull();
-      expect(view.getByTestId("nav-todos").textContent).toContain(String(SCENE_COUNTS.waits - 1));
+      expect(view.getByTestId("nav-todos").textContent).toContain(String(SCENE_COUNTS.todos - 1));
       // Only the routes an answer touches were read, not every snapshot.
       expect([...new Set(read.mock.calls.map(([name, id]) => (id ? `${name}:${id}` : name)))].sort()).toEqual(["items", "items:final:50"]);
       read.mockRestore();
@@ -1664,7 +1664,7 @@ describe("live updates", () => {
         await vi.advanceTimersByTimeAsync(BACKOFF_MAX_MS);
       });
       expect(core.stream.at(-1)).toMatchObject({ first: "missed", missed: 1, open: true });
-      await waitFor(() => expect(view.getByTestId("nav-todos").textContent).toContain(String(SCENE_COUNTS.waits - 2)));
+      await waitFor(() => expect(view.getByTestId("nav-todos").textContent).toContain(String(SCENE_COUNTS.todos - 2)));
       expect(view.getByTestId("freshness-line").textContent).toBe("");
 
       expect(view.getByTestId("screen-inbox")).toBe(screen);

@@ -15,13 +15,6 @@ export function QuickAddButton({ open, onToggle }: { open: boolean; onToggle: ()
   );
 }
 
-/**
- * One line and an optional date, opened in place. Saving adds the item to the record (`POST /work/items`) for the agent
- * the text names as `@<name>`, else the first agent the core lists (quickAddKeeper); its row comes with the record's own
- * read after the core takes it, never drawn before. A refusal keeps the text and shows one line read from the core's
- * refusal until the text changes. Opened by 할 일 추가 (`onClose`), the field takes focus, which scrolls it clear of the
- * phone's keyboard (KoreanInput), and 취소 closes it; the to-do list's row is always open and empties once saved.
- */
 export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdded?: () => void }) {
   const { store } = useApp();
   const actions = useActions();
@@ -41,12 +34,12 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
 
   const save = async (event: Event) => {
     event.preventDefault();
-    // The item needs an agent to keep it: the one the text names, else the first the core lists.
     const { agent, text: words } = quickAddKeeper(text, store.get("agents")?.agents ?? []);
-    if (!words || busy || !agent) return;
+    if (!words || busy) return;
     setBusy(true);
     setError(null);
-    const result = await store.write((source) => source.addItem({ agent, text: words, due: due || null }));
+    const dueDate = due || null;
+    const result = await store.write((source) => source.addItem(agent ? { agent, text: words, due: dueDate } : { text: words, due: dueDate }));
     setBusy(false);
     // The add has no kind of its own in writeError; a comment's table reads its refusals (text, 429).
     if (!result.ok) return setError(writeError("comment", result));

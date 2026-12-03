@@ -1,9 +1,7 @@
 import type { AgentTalkHistory, Item } from "../api/client";
 import { optionOf } from "../model/card";
 import { ownText } from "../screens/talk";
-import { W } from "../words";
 
-/** One message of the front agent's conversation as the lens shows it: the person's own, or the agent's. */
 export interface Line {
   readonly mine: boolean;
   readonly text: string;
@@ -85,21 +83,21 @@ export function optionLabel(option: string): string {
   return cut(optionOf(option).label.replace(/\s+/g, " ").trim(), 1, OPTION_BYTES);
 }
 
-function lineText(line: Line): string {
-  return line.mine ? `${W.me}: ${line.text}` : line.text;
+function lineText(line: Line, me: string): string {
+  return line.mine ? `${me}: ${line.text}` : line.text;
 }
 
 /**
  * The lines that end at `end` and fit in `rows` rows, oldest first, a blank line between two: the newest whole lines
  * that fit, and the line at `end` cut to fit when it alone does not.
  */
-export function windowText(lines: readonly Line[], end: number, rows: number): string {
+export function windowText(lines: readonly Line[], end: number, rows: number, me: string): string {
   let shown: string[] = [];
   for (let at = end; at >= 0; at -= 1) {
-    const next = [lineText(lines[at]), ...shown];
+    const next = [lineText(lines[at], me), ...shown];
     const text = next.join("\n\n");
     if (rowsOf(text) > rows || bytes(text) > TEXT_BYTES) {
-      if (!shown.length) shown = [cut(lineText(lines[at]), rows)];
+      if (!shown.length) shown = [cut(lineText(lines[at], me), rows)];
       break;
     }
     shown = next;
