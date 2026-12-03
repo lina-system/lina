@@ -31,6 +31,8 @@ How an agent writes the text of a card in the app. These rules sit beside [the r
 - Report: conclusion (36), the answer and not the topic, as the title; action (28), what the person must do or that nothing is needed, on the status line with the agent's face. The whole row opens the report view, so there is no link slot.
 
 ## A question's parts, in order
+A decision the agent needs from the person is asked with the `clarify` tool, which opens the question card. The agent never asks it in a chat message and never lists its options there.
+
 1. Title: the goal's title, on the status line with the agent's face, or the agent's name when the question belongs to no goal. "k of n" stands beside it only when two or more questions wait for one goal; n may grow without remark.
 2. The question (36): the row's title, which may take two lines. A single sentence with a question mark, naming the thing as the person does and then offering the choice, without an opening phrase.
 3. Two or three options (10 each), in one grammatical form, excluding each other. No yes or no, "other" or "later". The app shows them as large tiles that the person taps, each with its picture when the options are pictures.
