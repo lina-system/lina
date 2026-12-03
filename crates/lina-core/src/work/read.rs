@@ -10,6 +10,33 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM work.goal_stand WHERE goal_id = $1";
 
+/// A queued run a machine would take, when none joined can. `r` is the run and `t` its task. The item read and the
+/// goal digest share this, so the card and the session name the same wait.
+macro_rules! no_machine {
+    () => {
+        "r.state = 'queued'
+            AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
+            AND NOT EXISTS (
+                SELECT 1 FROM work.machines able
+                WHERE able.removed_at IS NULL
+                  AND able.token_sha256 IS NOT NULL
+                  AND coalesce((able.facts->>'slots')::int, 0) > (
+                      SELECT count(*) FROM work.runs taken
+                      WHERE taken.machine_id = able.machine_id
+                        AND taken.state = 'running')
+                  AND CASE
+                        WHEN jsonb_typeof(able.tools) = 'object'
+                         AND able.tools <> '{}'::jsonb
+                        THEN r.tool IS NULL OR able.tools ? r.tool
+                        ELSE false
+                      END
+                  AND (r.pin IS NULL OR r.pin = able.machine_id
+                       OR r.state_at < now() - interval '5 minutes')
+            )"
+    };
+}
+pub(crate) use no_machine;
+
 /// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model. A
 /// goal counts its tasks done of those not dropped, so a proven task moves the goal's item and writes no message.
 /// `$hold` is the parameter that holds the seconds a machine is silent before its run reads as silent.
@@ -40,25 +67,9 @@ macro_rules! item_select {
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state,
-                                'no_machine', r.state = 'queued'
-                                    AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
-                                    AND NOT EXISTS (
-                                        SELECT 1 FROM work.machines able
-                                        WHERE able.removed_at IS NULL
-                                          AND able.token_sha256 IS NOT NULL
-                                          AND coalesce((able.facts->>'slots')::int, 0) > (
-                                              SELECT count(*) FROM work.runs taken
-                                              WHERE taken.machine_id = able.machine_id
-                                                AND taken.state = 'running')
-                                          AND CASE
-                                                WHEN jsonb_typeof(able.tools) = 'object'
-                                                 AND able.tools <> '{}'::jsonb
-                                                THEN r.tool IS NULL OR able.tools ? r.tool
-                                                ELSE false
-                                              END
-                                          AND (r.pin IS NULL OR r.pin = able.machine_id
-                                               OR r.state_at < now() - interval '5 minutes')
-                                    ),
+                                'no_machine', ",
+            no_machine!(),
+            ",
                                 'cause', r.cause, 'machine', m.name,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.machine_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
