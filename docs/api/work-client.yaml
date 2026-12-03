@@ -1,6 +1,6 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
 # task and a to-do on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
-# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /runs/{run}/cancel, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
+# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /work/items/{id}/reopen, POST /runs/{run}/cancel, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -13,8 +13,9 @@ info:
     The work view as data. A goal, a task and a to-do on the person are each one Item, and every view is a filter over
     the one list. Each item read needs the token in X-Hermes-Session-Token, answers an ETag, and answers 304 when it
     comes back as If-None-Match while nothing changed. Errors are `{error: {code, message}}`. Times are Unix epoch
-    seconds. The person adds an item with POST /work/items and answers a to-do with POST /work/items/{id}/answer, and
-    every change they make is one event on the events socket. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
+    seconds. The person adds an item with POST /work/items, answers a to-do with POST /work/items/{id}/answer, and
+    opens again a to-do they ended with POST /work/items/{id}/reopen. Every change they make is one event on the
+    events socket. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
 servers:
   - url: /api/lina
 paths:
@@ -271,6 +272,54 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: "`not_done`: the goal is not open, or a task is planned or a run has no verdict."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work/items/{id}/reopen:
+    post:
+      operationId: reopenItem
+      summary: The person opens again a to-do they ended.
+      description: >
+        A to-do the person ended (`answered_by` person) goes back to open: its answer and who ended it are cleared,
+        and the change is one `work` event. A to-do an answer ended (`answered_by` agent), or the core ended
+        (`answered_by` core), stays ended, and an open to-do stays open. It passes the owner-device gate and answers
+        the item.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: The to-do, open again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_item`: the id is not a uuid, or no to-do has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`not_reopenable`: the to-do is open, or an answer or the core ended it. Nothing is written."
           content:
             application/json:
               schema:
