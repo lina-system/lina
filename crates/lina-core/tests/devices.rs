@@ -265,7 +265,7 @@ async fn a_restart_is_refused_while_a_run_is_active_and_asking_again_is_the_same
             let end = End {
                 cause: "exit",
                 exit_code: Some(0),
-                memo: None,
+                result: None,
                 head: None,
             };
             work::run_end(transaction, run.run, run.claim, end).await

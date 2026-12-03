@@ -1225,7 +1225,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
             let end = End {
                 cause: "exit",
                 exit_code: Some(0),
-                memo: Some("done"),
+                result: Some("done"),
                 head: None,
             };
             assert!(work::run_end(transaction, claimed.run, claimed.claim, end).await?);

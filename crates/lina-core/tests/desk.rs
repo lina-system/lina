@@ -495,7 +495,7 @@ async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrot
         .shared(async |transaction| {
             transaction
                 .execute(
-                    "UPDATE work.runs SET state = 'accepted', judged_by = 'alpha' WHERE run_id = $1",
+                    "UPDATE work.runs SET state = 'accepted', verified_by = 'alpha' WHERE run_id = $1",
                     &[&run.0],
                 )
                 .await?;

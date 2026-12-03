@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::artifacts;
 use lina_core::forge::{self, Author, Change, Entry, Forge, ForgeError, Git, Hit, Version, Writes};
-use lina_core::judge;
+use lina_core::verify;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use magpie::Magpie;
@@ -194,14 +194,14 @@ async fn prove(
     let end = End {
         cause: "exit",
         exit_code: Some(0),
-        memo: Some(MEMO),
+        result: Some(MEMO),
         head: None,
     };
     let ended = shared(store, async |transaction| {
         work::run_end(transaction, run, claimed.claim, end).await
     });
     assert!(ended.await);
-    judge::judge(store, run).await.unwrap();
+    verify::one(store, run).await.unwrap();
     let state: String = shared(store, async |transaction| {
         Ok(transaction
             .query_one("SELECT state FROM work.runs WHERE run_id = $1", &[&run.0])

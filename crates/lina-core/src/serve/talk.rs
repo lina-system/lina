@@ -346,7 +346,7 @@ pub(super) fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
 
 /// Fires the due schedules every TICK, the first at once, and queues their turns. The lock is held from before the
 /// tick to the last push, as in [`enqueue`], so a queue's order is `seq` order.
-pub(super) async fn schedules(app: Arc<App>) {
+pub(super) async fn routines(app: Arc<App>) {
     let mut interval = tokio::time::interval(TICK);
     loop {
         interval.tick().await;

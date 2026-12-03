@@ -41,7 +41,7 @@ const TABLES: [&str; 12] = [
     "work.todos",
     "work.corrections",
     "work.retros",
-    "work.schedules",
+    "work.routines",
     "work.fires",
     "memory.events",
 ];
@@ -514,7 +514,7 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
         assert!(work::run_check(transaction, failing_run, rejected).await?);
         let new = NewRun {
             brief: continued,
-            started_by: StartedBy::Owner,
+            started_by: StartedBy::Agent,
             tool: None,
         };
         Ok(work::run_queue(transaction, failing_task, new)
@@ -856,7 +856,7 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
             assert!(work::run_check(transaction, run, Check::Rejected("once more")).await?);
             let new = NewRun {
                 brief: ONE_MORE,
-                started_by: StartedBy::Owner,
+                started_by: StartedBy::Agent,
                 tool: None,
             };
             Ok(work::run_queue(transaction, task, new).await?.unwrap())

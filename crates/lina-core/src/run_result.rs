@@ -9,7 +9,7 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Memo {
+pub struct RunResult {
     pub result: Outcome,
     pub title: String,
     /// What stands after the run, in a sentence.
@@ -21,15 +21,15 @@ pub struct Memo {
     pub body: String,
 }
 
-impl Memo {
+impl RunResult {
     /// None when the text has no header or its `result` is missing or neither `done` nor `blocked`: a memo the core
     /// cannot read judges nothing.
-    pub fn parse(text: &str) -> Option<Memo> {
+    pub fn parse(text: &str) -> Option<RunResult> {
         let (header, body) = match text.split_once("\n\n") {
             Some((header, body)) => (header, body),
             None => (text, ""),
         };
-        let mut memo = Memo {
+        let mut memo = RunResult {
             result: Outcome::Done,
             title: String::new(),
             stands: String::new(),
@@ -78,10 +78,10 @@ mod tests {
     fn a_full_memo_reads_every_key_and_the_body() {
         let text = "result: done\ntitle: Flights\nstands: Three options found.\nnext: Pick one.\n\
                     artifacts: flights.md, , prices.csv\nunknown: ignored\n\nThe cheapest leaves at 7.\n\nSee the file.\n";
-        let memo = Memo::parse(text).unwrap();
+        let memo = RunResult::parse(text).unwrap();
         assert_eq!(
             memo,
-            Memo {
+            RunResult {
                 result: Outcome::Done,
                 title: "Flights".into(),
                 stands: "Three options found.".into(),
@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn a_blocked_memo_has_its_keys_empty_when_absent() {
-        let memo = Memo::parse("result: blocked\n\nNo access to the site.").unwrap();
+        let memo = RunResult::parse("result: blocked\n\nNo access to the site.").unwrap();
         assert_eq!(memo.result, Outcome::Blocked);
         assert_eq!(memo.title, "");
         assert!(memo.artifacts.is_empty());
@@ -103,8 +103,8 @@ mod tests {
 
     #[test]
     fn a_memo_with_no_result_line_or_a_bad_one_does_not_parse() {
-        assert_eq!(Memo::parse("title: Flights\n\nbody"), None);
-        assert_eq!(Memo::parse("just words"), None);
-        assert_eq!(Memo::parse("result: maybe\n\nbody"), None);
+        assert_eq!(RunResult::parse("title: Flights\n\nbody"), None);
+        assert_eq!(RunResult::parse("just words"), None);
+        assert_eq!(RunResult::parse("result: maybe\n\nbody"), None);
     }
 }

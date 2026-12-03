@@ -7,7 +7,7 @@ use tokio_postgres::Row;
 
 use crate::events;
 use crate::goal::{self, Goal};
-use crate::judge;
+use crate::verify;
 use crate::model::{self, Model};
 use crate::point;
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -33,13 +33,13 @@ const LIVE: &str = "SELECT count(*) FROM work.runs r JOIN work.tasks t USING (ta
 /// Each planned task whose last run the core rejected for another cause than a lost machine, while the core's
 /// rejections since the last run the plan or the goal's agent started are within `$2` and the task's attempts below
 /// `$3`. As in [`READY`], no open to-do names it: the follow-up waits for the person's answer, which its brief carries.
-const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.memo
+const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result
     FROM work.tasks t
     JOIN LATERAL (SELECT * FROM work.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned'
-      AND r.state = 'rejected' AND r.judged_by = 'core' AND r.cause <> 'lost'
+      AND r.state = 'rejected' AND r.verified_by = 'core' AND r.cause <> 'lost'
       AND (SELECT count(*) FROM work.runs f
-           WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.judged_by = 'core' AND f.cause <> 'lost'
+           WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
              AND f.attempt >= (SELECT coalesce(max(o.attempt), 0) FROM work.runs o
                                WHERE o.task_id = t.task_id AND o.started_by <> 'rule')) <= $2
       AND (SELECT count(*) FROM work.runs a WHERE a.task_id = t.task_id AND a.cause <> 'lost') < $3
@@ -187,7 +187,7 @@ pub(crate) async fn live(transaction: &Transaction<'_>, goal: GoalId) -> Result<
 /// transaction of its agent. Returns the turns it admitted, for the caller to run in their conversations' queues, and
 /// the sentences to ask for after those transactions commit. An error in one goal is reported and the pass moves on.
 pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
-    judge::drive(store).await;
+    verify::drive(store).await;
     let goals = store
         .shared(async |transaction| {
             Ok(transaction

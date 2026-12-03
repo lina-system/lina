@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::artifacts::{self, KeepError};
-use crate::judge;
+use crate::verify;
 use crate::model::{Call, Message, Model, Request};
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Services};
@@ -79,7 +79,7 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     let end = End {
         cause: "exit",
         exit_code: Some(i32::from(memo.is_none())),
-        memo: memo.as_deref(),
+        result: memo.as_deref(),
         head: None,
     };
     let ended = services
@@ -88,7 +88,7 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
         .await;
     match ended {
         Ok(true) => {
-            if let Err(error) = judge::judge(&services.store, run).await {
+            if let Err(error) = verify::one(&services.store, run).await {
                 turn::report(&error);
             }
         }

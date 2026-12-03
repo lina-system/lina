@@ -374,7 +374,7 @@ pub async fn app_conversation(
 #[derive(Clone, Copy)]
 pub enum Opener {
     Owner,
-    Schedule,
+    Routine,
     Goal,
     Note,
 }
@@ -383,7 +383,7 @@ impl Opener {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Opener::Owner => "[LINA app]",
-            Opener::Schedule => "[LINA schedule]",
+            Opener::Routine => "[LINA routine]",
             Opener::Goal => "[LINA goal]",
             Opener::Note => "[LINA note]",
         }
@@ -391,7 +391,7 @@ impl Opener {
 
     pub(crate) fn speaker(self) -> &'static str {
         match self {
-            Opener::Schedule | Opener::Goal | Opener::Note => "gateway",
+            Opener::Routine | Opener::Goal | Opener::Note => "gateway",
             Opener::Owner => "owner",
         }
     }

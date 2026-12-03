@@ -2,7 +2,7 @@
 
 A goal has its own conversation, of kind `goal`, and a session in it that drives the goal's tasks through runs
 (lina#1080, build 3 design on lina#1306). The session plans and verifies; it never does the work itself. A task is done
-only by facts the core checked ([judge.md](judge.md)). No migration: every decision is read from rows of the work
+only by facts the core checked ([verify.md](verify.md)). No migration: every decision is read from rows of the work
 record ([work.md](work.md)) and of `memory.messages`. `crates/lina-core/src/goal.rs` joins the record to the turns,
 and `crates/lina-core/src/drive.rs` holds the rules. The rules call no model. The sentence of a to-do from rule 3 or
 rule 7 is one request after that to-do is committed.
@@ -64,7 +64,7 @@ of the turn, so a later request carries it unchanged and the cached prefix stays
 ## The driver
 
 `drive::pass` runs when `lina-core serve` starts, after each commit that appended an event, and at least every 10
-seconds. It first judges every `checking` run ([judge.md](judge.md)). Then it reads each goal that is `open` or
+seconds. It first judges every `checking` run ([verify.md](verify.md)). Then it reads each goal that is `open` or
 `stopped`, oldest first, and applies the rules in order in one transaction of the goal's agent. Every action is
 guarded by state, so a second pass over the same rows changes nothing. The rules call no model. The sentence of a
 to-do from rule 3 or 7 is one request after that to-do is committed, in the goal's agent's voice. That request runs
@@ -150,7 +150,7 @@ goal, never by id.
 
 A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused.
 
-The reading's detail for a run with no verdict is `judge: <task>`, a word of the view; the session answers such a wake
+The reading's detail for a run with no verdict is `verify: <task>`, a word of the view; the session answers such a wake
 with `verify`. A retry first takes the events lock, as the driver does, then counts the goal's runs queued or running
 with the driver's own count (`drive::live`). At `live` it changes nothing and is refused: the refusal says to retry
 the task when one of those runs has ended, and to reject now a run that waits for a verdict.
@@ -171,7 +171,7 @@ draws from the item read ([work.md](work.md)); the record changes, and the item 
 - The goal's one card, written by `goal_open` in the conversation the goal was opened from. No task gets a card.
 - The goal's counts: the item's `goal.tasks_verified` of `goal.tasks_planned`, its tasks `done` of its tasks not
   `dropped`, read from the rows, both null while no task is left that is not dropped. A task is done when the core
-  proved its run ([judge.md](judge.md)) or the session accepted it with `verify`. A proven run moves the counts and
+  proved its run ([verify.md](verify.md)) or the session accepted it with `verify`. A proven run moves the counts and
   `since` in its own commit.
 - The goal's line, the sentence the session wrote last through `plan`, `verify` or `goal_set`.
 - The finish report, which is the session's own turn. At the goal's end it writes the report in its own words, with

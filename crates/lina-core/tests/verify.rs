@@ -131,7 +131,7 @@ async fn end(store: &Store, claimed: &Claimed, memo: &str) {
     let end = End {
         cause: "exit",
         exit_code: Some(0),
-        memo: Some(memo),
+        result: Some(memo),
         head: None,
     };
     let ended = shared(store, async |transaction| {
