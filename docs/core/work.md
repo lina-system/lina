@@ -83,6 +83,12 @@ Who is told of the person's answer, by the kind of to-do:
 
 A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
 
+Two open to-dos are the same decision when one agent keeps both, neither has a `once_key`, and they have the same
+`what` and the same options, at least one (lina#1589). `todo_open` opens no such twin: called for a decision its agent
+already has open on the person, from its conversation or a goal's session, it answers with that to-do's id and writes
+nothing. An answer to one of two such to-dos that are already open ends the other with the same answer, and each one's
+opener is told as the table says for its own kind.
+
 Migration `0087_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
 the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
 with the line `<doer>: <title>`; a handed task is never ready. A running run with no machine, the plain subagent's,

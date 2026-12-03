@@ -43,6 +43,21 @@ const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
     WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
     ORDER BY created_at, todo_id";
 
+/// Two open to-dos are the same decision when one agent keeps both, outside any `once_key`, and they ask the same `what`
+/// with the same options.
+const TWIN: &str = "SELECT todo_id FROM work.todos
+    WHERE keeper = $1 AND what = $2 AND options = $3 AND cardinality(options) > 0 AND once_key IS NULL
+        AND state = 'open'
+    ORDER BY created_at, todo_id LIMIT 1";
+
+/// The other open to-dos that are the same decision as this one.
+const TWINS: &str =
+    "SELECT twin.todo_id FROM work.todos twin JOIN work.todos todo ON todo.todo_id = $1
+    WHERE twin.todo_id <> todo.todo_id AND twin.keeper = todo.keeper AND twin.what = todo.what
+        AND twin.options = todo.options AND cardinality(todo.options) > 0
+        AND twin.once_key IS NULL AND todo.once_key IS NULL AND twin.state = 'open'
+    ORDER BY twin.created_at, twin.todo_id";
+
 #[derive(Clone, Copy, Debug)]
 pub struct NewTodo<'a> {
     pub goal: Option<GoalId>,
@@ -168,6 +183,20 @@ pub async fn todo_open(
     Ok(Some(todo))
 }
 
+/// The open to-do of `keeper` that is the same decision as `what` with these options, if one is.
+pub async fn todo_twin(
+    transaction: &Transaction<'_>,
+    keeper: &AgentId,
+    what: &str,
+    options: &[String],
+) -> Result<Option<TodoId>, StoreError> {
+    lock(transaction).await?;
+    let row = transaction
+        .query_opt(TWIN, &[&keeper.as_str(), &what, &options])
+        .await?;
+    Ok(row.map(|row| TodoId(row.get(0))))
+}
+
 /// Writes the sentence of a to-do the core raised, without marking the goal changed. False when no to-do has the id.
 pub async fn todo_line(
     transaction: &Transaction<'_>,
@@ -251,7 +280,8 @@ pub async fn todo_revise(
     Ok(true)
 }
 
-/// Ends the open to-do with the person's answer, each to-do it ends as the person's. `Rest` also ends every other open
+/// Ends the open to-do with the person's answer, each to-do it ends as the person's, and every open to-do that is the
+/// same decision with the same answer. `Rest` also ends every other open
 /// to-do of the goal that has a recommendation, each with its own, so the answer to one to-do can release others.
 /// A judgement is neither answered by `Rest` nor ended with the rest.
 pub async fn todo_answer(
@@ -283,6 +313,11 @@ pub async fn todo_answer(
     };
     todo_close(transaction, todo, closing, EndedBy::Person).await?;
     let mut ended = vec![todo];
+    for twin in transaction.query(TWINS, &[&todo.0]).await? {
+        let twin = TodoId(twin.get(0));
+        todo_close(transaction, twin, closing, EndedBy::Person).await?;
+        ended.push(twin);
+    }
     if let (Answer::Rest, Some(goal)) = (answer, row.get::<_, Option<Uuid>>(3)) {
         for other in transaction.query(RECOMMENDED, &[&goal, &todo.0]).await? {
             let other_todo = TodoId(other.get(0));

@@ -1,7 +1,7 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
 //! on every event gets a 304 when nothing it shows changed; and its two writes, adding an item and answering a to-do,
-//! which for a question that became the person's to-do (crate::ask::todo) or a to-do an agent opened outside a goal
-//! also starts the turn that carries the answer.
+//! which for a question that became the person's to-do (crate::ask::todo) or a to-do an agent opened outside a goal,
+//! and for each to-do of that kind the answer also ends as the same decision, starts the turn that carries the answer.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
@@ -24,7 +24,7 @@ use super::{App, Refusal, query, talk};
 use crate::ask::todo::{APPROVE, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
-use crate::work::{self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, TodoId, Told};
+use crate::work::{self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, TodoId};
 
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
@@ -265,19 +265,14 @@ async fn answer(
     })?;
     let answer = body.answer();
     let todo = TodoId(id);
-    let told = app
+    let keeper = app
         .services
         .store
-        .shared(async |transaction| work::todo_told(transaction, todo).await)
+        .shared(async |transaction| work::todo_keeper(transaction, todo).await)
         .await
         .map_err(Refusal::store)?;
-    // A once_key that names no question is the core's own raise, which no agent waits on.
-    let told = told.and_then(|told| match told.once_key.as_deref().map(Key::parse) {
-        None => Some((told, None)),
-        Some(key) => key.map(|key| (told, Some(key))),
-    });
-    if let Some((told, key)) = told {
-        return answer_todo(&app, todo, answer, told, key).await;
+    if let Some(keeper) = keeper {
+        return answer_todo(&app, todo, answer, &keeper).await;
     }
     let answered = app
         .services
@@ -324,18 +319,17 @@ async fn done(
     Ok(Json(item).into_response())
 }
 
-/// Answers a question that became the person's to-do, in the conversation its key names, or a to-do the keeper opened,
-/// in the keeper's conversation. The answer and a new turn of the owner's that carries it are one commit, and the turn
-/// joins its conversation's queue as a talk turn does; with the keeper no longer served, the answer starts no turn. An
-/// approval given here lets the call it was asked for run once without asking again.
+/// Answers a to-do in its keeper's scope. Each to-do the answer ends that is a question that became the person's to-do,
+/// or a to-do the keeper opened outside a goal, gets a new turn of the owner's that carries its answer, in the
+/// conversation its key names or else in the keeper's conversation, in the same commit; the turn joins its
+/// conversation's queue as a talk turn does. With the keeper no longer served, the answer starts no turn. An approval
+/// given here lets the call it was asked for run once without asking again.
 async fn answer_todo(
     app: &Arc<App>,
     todo: TodoId,
     answer: Answer<'_>,
-    told: Told,
-    key: Option<Key>,
+    keeper: &AgentId,
 ) -> Result<Response, Refusal> {
-    let keeper = &told.keeper;
     let mut waiting = app.waiting.lock().await;
     let answered = app
         .services
@@ -346,44 +340,57 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
-            let said = match answer {
-                Answer::Option(said) | Answer::Text(said) => said,
-                // Rest ended the to-do, so it has a recommendation.
-                Answer::Rest => &told.recommend,
-            };
-            let words = format!("My answer to \"{}\": {said}", told.what);
-            let turn = match row {
-                Some(row) => Some(
+            let (mut turns, mut grant) = (Vec::new(), None);
+            for &ended in &todos {
+                let Some(told) = work::todo_told(transaction, ended).await? else {
+                    continue;
+                };
+                // A once_key that names no question is the core's own raise, which no agent waits on.
+                let key = match told.once_key.as_deref().map(Key::parse) {
+                    None => None,
+                    Some(None) => continue,
+                    Some(key) => key,
+                };
+                if let (true, Some(key), Answer::Option(APPROVE)) = (ended == todo, &key, answer)
+                    && key.kind == Kind::Approval
+                {
+                    grant = Some((
+                        key.conversation,
+                        key.content_version.clone(),
+                        told.what.clone(),
+                    ));
+                }
+                let Some(row) = &row else { continue };
+                let conversation = match &key {
+                    Some(key) => key.conversation,
+                    None => turn::app_conversation(transaction, keeper, row).await?,
+                };
+                let words = format!("My answer to \"{}\": {}", told.what, told.answer);
+                turns.push(
                     turn::queue(
                         transaction,
                         keeper,
-                        &row,
-                        match &key {
-                            Some(key) => key.conversation,
-                            None => turn::app_conversation(transaction, keeper, &row).await?,
-                        },
+                        row,
+                        conversation,
                         Uuid::new_v4(),
                         Opener::Owner,
                         &words,
                         &[],
                     )
                     .await?,
-                ),
-                None => None,
-            };
-            Ok(Ok((ended(transaction, todos).await?, turn)))
+                );
+            }
+            Ok(Ok((ended(transaction, todos).await?, turns, grant)))
         })
         .await
         .map_err(Refusal::store)?;
-    let (items, turn) = answered?;
-    if let (Some(key), Answer::Option(APPROVE)) = (key, answer)
-        && key.kind == Kind::Approval
-    {
+    let (items, turns, grant) = answered?;
+    if let Some((conversation, content_version, what)) = grant {
         app.services
             .questions
-            .grant(key.conversation, key.content_version, told.what);
+            .grant(conversation, content_version, what);
     }
-    if let Some(turn) = turn {
+    for turn in turns {
         // An answer has no client to read the turn's frames.
         let (frames, _) = mpsc::unbounded_channel();
         talk::push(app, &mut waiting, (turn, frames, app.stops.subscribe()));

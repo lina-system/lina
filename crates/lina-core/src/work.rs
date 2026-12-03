@@ -43,7 +43,7 @@ pub use push::{
 };
 pub use read::{
     Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
-    machines, person, stand, todo_told, todos_raised,
+    machines, person, stand, todo_keeper, todo_told, todos_raised,
 };
 pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
 pub use run::{
@@ -57,7 +57,7 @@ pub use settings::{
 };
 pub use todo::{
     Answer, Answered, EndedBy, NewTodo, Revision, todo_answer, todo_close, todo_line, todo_open,
-    todo_revise,
+    todo_revise, todo_twin,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
