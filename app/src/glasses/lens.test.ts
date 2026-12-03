@@ -89,3 +89,60 @@ describe("the lens recovers a failed read", () => {
     expect(drawn.at(-1)).toBe("배포 순서를 정했어요.");
   });
 });
+
+describe("a press on an option", () => {
+  const question = (id: string, title: string) => ({ id, kind: "todo", title, state: "waiting", on_person: true, todo: { options: ["화요일", "목요일"] } });
+  const asking = (id: string): AgentTalkHistory => ({ ...HISTORY, messages: [{ id: `card-${id}`, role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id } }] });
+
+  /** A core that holds each answer until the test settles it, and whose open question the test sets. */
+  function asked() {
+    const answers: { id: string; settle: (result: unknown) => void }[] = [];
+    const streams: ChangeHandlers[] = [];
+    let open = "q1";
+    const source = {
+      read: async (name: string) => data(name === "agents" ? AGENTS : { items: [question(open, open === "q1" ? "첫 질문" : "다음 질문")] }),
+      agentTalkHistory: async () => data(asking(open)),
+      answer: (id: string) => new Promise((settle) => answers.push({ id, settle })),
+      changes: (_since: string | null, handlers: ChangeHandlers) => {
+        streams.push(handlers);
+        return { close: () => {} };
+      },
+    } as unknown as Source;
+    let touch: (event: unknown) => void = () => {};
+    const drawn: string[] = [];
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), 0),
+      rebuildPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), true),
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    const lens = new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 });
+    const press = () => touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: 0 } });
+    return { lens, drawn, answers, streams, press, next: () => (open = "q2") };
+  }
+
+  test("sends one answer while the first is still on its way", async () => {
+    const { lens, answers, press } = asked();
+    lens.start();
+    await settle();
+    press();
+    press();
+    await settle();
+    expect(answers.map((answer) => answer.id)).toEqual(["q1"]);
+  });
+
+  test("a late refusal of a question no longer open draws nothing over the next one", async () => {
+    const { lens, drawn, answers, streams, press, next } = asked();
+    lens.start();
+    await settle();
+    press();
+    await settle();
+    // Another device answered first: the stream says so, and the next question is drawn.
+    next();
+    streams[0].message(batch("c1"));
+    await settle();
+    expect(drawn.at(-1)).toBe("다음 질문");
+    answers[0].settle({ ok: false, status: 409, detail: "not_open" });
+    await settle();
+    expect(drawn.at(-1)).toBe("다음 질문");
+  });
+});
