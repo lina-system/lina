@@ -101,7 +101,8 @@ the clone's own top folder, from git, as it does `out/`.
 by the files' apparent lengths. `join` takes no `--disk`. `run` measures before each poll that has room for a run, and
 `fetch` before it writes a file, with that file's size counted in. Each measure first drops every entry of `files/`, a
 partial file included, that was last used more than 30 days ago; each link sets the file's modified time, which is its
-last use. While the total is over the limit, it then drops fetched files, least recently used first, and after them task
+last use. While the total is over the limit, it then drops fetched files and the partial files of a fetch that was cut off,
+least recently used first, and after them task
 folders, the one whose `log.txt` was written longest ago first, a folder with no `log.txt` before all. A later run of a
 dropped task starts from a new clone. Never dropped are the folder of a running task and the files it links under
 `work/large/`. A task is running while a runner holds its `log.txt` locked, from the start of the run until its files
