@@ -44,8 +44,11 @@ pub struct Every {
 pub struct Proof {
     version: String,
     at: Instant,
-    /// None when the tool passed.
+    /// None when the tool passed or is gone.
     failed: Option<Failure>,
+    /// The tool is not on the machine: its binary went, or what it starts is not found. It takes no run and the poll
+    /// names it in neither list, as a tool that was never found.
+    gone: bool,
 }
 
 /// What a check tells the main loop.
@@ -86,7 +89,7 @@ impl Kept {
             && self
                 .proof
                 .as_ref()
-                .is_some_and(|proof| proof.failed.is_none())
+                .is_some_and(|proof| proof.failed.is_none() && !proof.gone)
     }
 
     pub fn failing(&self) -> Option<Failing> {
@@ -158,9 +161,10 @@ impl Job {
     /// hour when it failed.
     fn due(&self, version: &str) -> bool {
         self.proof.as_ref().is_none_or(|proof| {
-            let age = match proof.failed {
-                None => self.every.update,
-                Some(_) => self.every.retry,
+            let age = if proof.failed.is_none() && !proof.gone {
+                self.every.update
+            } else {
+                self.every.retry
             };
             proof.version != version || proof.at.elapsed() >= age
         })
@@ -175,19 +179,22 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
     let proof = match version(&job.binary).await {
         // The same failure as the last check is nothing new.
         Err(failure)
-            if job
-                .proof
-                .as_ref()
-                .is_some_and(|proof| proof.failed.as_ref() == Some(&failure)) =>
+            if job.proof.as_ref().is_some_and(|proof| {
+                proof.failed == failure && proof.gone == failure.is_none()
+            }) =>
         {
             None
         }
         Err(failure) => {
-            eprintln!("lina-runner: {name} failed: {failure:?}");
+            match &failure {
+                None => eprintln!("lina-runner: {name} is not on this machine"),
+                Some(failure) => eprintln!("lina-runner: {name} failed: {failure:?}"),
+            }
             Some(Proof {
                 version: String::new(),
                 at: Instant::now(),
-                failed: Some(failure),
+                gone: failure.is_none(),
+                failed: failure,
             })
         }
         Ok(version) if !job.due(&version) => None,
@@ -204,6 +211,7 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
                 version,
                 at: Instant::now(),
                 failed,
+                gone: false,
             })
         }
     };
@@ -267,14 +275,22 @@ async fn update(name: &str, binary: &Path) {
     }
 }
 
-async fn version(binary: &Path) -> Result<String, Failure> {
-    let output = run(binary, VERSION, VERSION_LIMIT).await?;
+/// The tool's version. Err(None) when the tool is not on the machine: its binary is gone, or `--version` ends with 127,
+/// the shell's code for a command it cannot find, which a shim left on the PATH gives once what it starts is removed.
+async fn version(binary: &Path) -> Result<String, Option<Failure>> {
+    if !binary.exists() {
+        return Err(None);
+    }
+    let output = run(binary, VERSION, VERSION_LIMIT).await.map_err(Some)?;
+    if output.status.code() == Some(127) {
+        return Err(None);
+    }
     if !output.status.success() {
-        return Err(Failure {
+        return Err(Some(Failure {
             kind: FailureKind::Version,
             exit_code: output.status.code(),
             tail: tail(combined(&output).trim()).to_owned(),
-        });
+        }));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
