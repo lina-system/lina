@@ -10,6 +10,7 @@ mod fetch;
 mod folder;
 mod large;
 mod limit;
+mod permissions;
 mod protocol;
 mod skills;
 mod tools;
@@ -187,6 +188,7 @@ impl Runner {
     /// One poll: stops what the core no longer gives this machine, starts the run it gives, and returns the pause
     /// before the next.
     async fn poll(&mut self) -> Duration {
+        self.facts.permissions = permissions::read().await;
         let mut room = self
             .facts
             .slots
