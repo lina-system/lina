@@ -50,10 +50,11 @@ async function openBell(source: SyntheticSource, host: PushHost, hash = "#/inbox
 }
 
 describe("알림 받기", () => {
-  test("push off in the core: one line, no switch", async () => {
+  test("push off in the core: the 알림 받기 label, no line and no switch", async () => {
     const { row } = await openBell(new SyntheticSource({ pushOff: true }), browser().host);
     expect(row().dataset.state).toBe("off");
-    expect(within(row()).getByTestId("push-line").textContent).toBe("푸시 설정 안 됨");
+    expect(within(row()).queryByTestId("push-line")).toBeNull();
+    expect(within(row()).getByText("알림 받기")).toBeTruthy();
     expect(within(row()).queryByRole("switch")).toBeNull();
   });
 

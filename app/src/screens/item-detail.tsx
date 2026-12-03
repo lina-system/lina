@@ -59,15 +59,17 @@ export function StoryBoxes({ id }: { id: string }) {
           <span class="sub">{[agentName(model, check.agent), check.todo.material].filter(Boolean).join(SEP)}</span>
         </Box>
       ) : null}
-      <Box title={W.record} testid="item-history">
-        <ul class="history-rows" aria-label={W.record}>
-          {history.map((line, index) => (
-            <li key={index} class="history-row one-line" data-testid="history-row" data-kind={line.kind}>
-              {[line.at === null ? null : clockAt(line.at, now), line.text, line.worker ? glossaryToolName(line.worker) : null, line.machine].filter(Boolean).join(SEP)}
-            </li>
-          ))}
-        </ul>
-      </Box>
+      {history.length ? (
+        <Box title={W.record} testid="item-history">
+          <ul class="history-rows" aria-label={W.record}>
+            {history.map((line, index) => (
+              <li key={index} class="history-row one-line" data-testid="history-row" data-kind={line.kind}>
+                {[line.at === null ? null : clockAt(line.at, now), line.text, line.worker ? glossaryToolName(line.worker) : null, line.machine].filter(Boolean).join(SEP)}
+              </li>
+            ))}
+          </ul>
+        </Box>
+      ) : null}
     </>
   );
 }

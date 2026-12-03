@@ -336,10 +336,7 @@ button:disabled {
   font-size: var(--text-body);
 }
 
-/*
- * An agent row's counts in words at the right of its name line, never a bare number by its last message, which has the
- * line under it at the row's whole width (lina-app#207, #219). The name gives way first.
- */
+/* An agent row's name, and a dot on the same baseline when that agent waits. */
 .talk-name-line {
   display: flex;
   align-items: baseline;
@@ -351,35 +348,16 @@ button:disabled {
   flex: 0 1 auto;
 }
 
-.talk-counts {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
+.talk-wait {
   flex: none;
-  margin-left: auto;
-  font-size: var(--text-small);
-  white-space: nowrap;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
-.talk-running {
-  color: var(--label-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.talk-stopped {
-  color: var(--red-text);
-  font-weight: 600;
-}
-
-.split .nav-row.is-current .talk-running {
-  color: var(--on-accent);
-}
-
-.split .nav-row.is-current .talk-stopped {
-  color: #ffffff;
-  background: var(--red-fill);
-  border-radius: 8px;
-  padding: 0 5px;
+.split .nav-row.is-current .talk-wait {
+  background: var(--on-accent);
 }
 
 .split .nav-row.is-current a {
@@ -3422,7 +3400,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   padding-bottom: 5px;
 }
 
-/* A zero basis: the preview's one line must not widen the row past the sidebar and push its counts out. */
+/* A zero basis: the preview's one line must not widen the row past the sidebar. */
 .nav-lines {
   flex: 1 1 0;
   width: 0;

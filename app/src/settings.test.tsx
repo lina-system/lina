@@ -41,26 +41,27 @@ afterEach(() => {
 });
 
 describe("the settings screen", () => {
-  test("the groups come in order: warnings, 기본값, 실행기, 배정 규칙, 기기, 모델, 기록; runners read 실행기 n and the revision is not drawn", async () => {
+  test("the groups come in order: warnings, 기본값, 실행기, 배정 규칙, 기기, 모델, 기록; a runner reads its model and the revision is not drawn", async () => {
     const { view } = await open("#/settings");
     const screen = view.getByTestId("screen-settings");
     const order = [...screen.children].map((child) => child.getAttribute("data-testid")).filter(Boolean);
     expect(order).toEqual(["settings-warnings", "settings-defaults", "settings-runners", "settings-rules", "settings-devices", "settings-models", "settings-history"]);
     const warnings = view.getAllByTestId("settings-warning").map((line) => line.textContent);
-    expect(warnings).toEqual(["실행기 2 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "실행기 3 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
+    expect(warnings).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row")[1].textContent).toBe("대체 모델model-b");
     const runners = within(view.getByTestId("settings-runners")).getAllByTestId("row").map((row) => row.querySelector(".lines")?.textContent);
-    expect(runners).toEqual(["실행기 1model-a · 높음", "실행기 2model-c · 보통", "실행기 3model-d"]);
+    expect(runners).toEqual(["model-a높음", "model-c보통", "model-d"]);
     const rules = [...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule], [data-testid=rule-other]")].map((row) => row.textContent);
-    expect(rules).toEqual(["문서 → 실행기 2", "급함 · S → 실행기 3", "그 외 → 실행기 1"]);
+    expect(rules).toEqual(["문서 → model-c", "급함 · S → model-d", "그 외 → model-a"]);
     expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["모래톱입찰 2 · 지정 2", "솔방울입찰 1 · 지정 1"]);
     expect(within(view.getByTestId("devices-files")).getByTestId("row").textContent).toBe("징검돌지정 1");
     expect(view.getByTestId("settings-models").textContent).toContain("켜진 모델 3개");
-    expect(view.getByTestId("settings-models").textContent).toContain(W.modelsFoot);
+    expect(view.getByTestId("settings-models").textContent).not.toContain("앱에서는 모델을 켜고 끌 수 없음");
+    expect(view.container.querySelector(".settings-foot")).toBeNull();
     const history = view.getAllByTestId("history-row").map((row) => row.querySelector(".title")?.textContent ?? "");
     expect(history).toHaveLength(3);
     expect(history[0]).toMatch(/^\d\d-\d\d \d\d:\d\d · 바깥 편집 · 모래톱 입찰 2 외 1개$/);
-    expect(history[1]).toMatch(/ · 앱 · 실행기 2 모델 model-c$/);
+    expect(history[1]).toMatch(/ · 앱 · model-c 모델 model-c$/);
     expect(history[2]).toMatch(/ · CLI · 모래톱 추가 외 9개$/);
     expect(view.getByTestId("screen-settings").dataset.revision).toBe("r3");
     expect(view.queryByTestId("read-only")).toBeNull();
@@ -173,16 +174,16 @@ describe("the settings screen", () => {
     const synthetic = source();
     synthetic.scene.settings.revisions[3].worker!.runners!.dsh.on = false;
     const { view } = await open("#/settings/default-runner", { source: synthetic });
-    expect(view.getAllByRole("radio").map((choice) => choice.textContent)).toEqual(["실행기 1", "실행기 2"]);
+    expect(view.getAllByRole("radio").map((choice) => choice.textContent)).toEqual(["model-a", "model-c"]);
     const patch = vi.spyOn(synthetic, "patchSettings");
-    fireEvent.click(view.getByRole("radio", { name: "실행기 2" }));
-    await waitFor(() => expect(view.getByRole("radio", { name: "실행기 2" }).getAttribute("aria-checked")).toBe("true"));
+    fireEvent.click(view.getByRole("radio", { name: "model-c" }));
+    await waitFor(() => expect(view.getByRole("radio", { name: "model-c" }).getAttribute("aria-checked")).toBe("true"));
     expect(patch).toHaveBeenCalledWith({ worker: { default_runner: "codex" } }, expect.any(String));
   });
 
-  test("a runner's page is titled 실행기 n and shows no command line: the runner's program is an internal name", async () => {
+  test("a runner's page is titled by its model and shows no command line: the runner's program is an internal name", async () => {
     const { view } = await open("#/settings/runner/codex");
-    expect(view.getByTestId("setting-page").querySelector("h1")?.textContent).toBe("실행기 2");
+    expect(view.getByTestId("setting-page").querySelector("h1")?.textContent).toBe("model-c");
     expect(view.queryByTestId("argv")).toBeNull();
     expect(view.getByTestId("setting-page").textContent).not.toMatch(/codex|exec/);
   });
@@ -212,8 +213,8 @@ describe("the settings screen", () => {
       return result;
     });
     fireEvent.click(view.getByTestId("rules-edit"));
-    fireEvent.click(view.getByRole("button", { name: "문서 → 실행기 2 아래로" }));
-    fireEvent.click(view.getByRole("button", { name: "급함 · S → 실행기 3 삭제" }));
+    fireEvent.click(view.getByRole("button", { name: "문서 → model-c 아래로" }));
+    fireEvent.click(view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
     await waitFor(() => expect(view.getByTestId("toast").textContent).toBe(W.settingsStale));
     await waitFor(() => expect(view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
     expect(patch).toHaveBeenCalledOnce();
@@ -223,17 +224,17 @@ describe("the settings screen", () => {
     const now = synthetic.scene.settings.revisions[5];
     expect(now.devices?.workers?.["솔방울"].cap).toBe(2);
     expect(now.worker?.routing?.map((rule) => rule.name)).toEqual(["quick", "docs"]);
-    expect([...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule] .title")].map((row) => row.textContent)).toEqual(["급함 · S → 실행기 3", "문서 → 실행기 2"]);
+    expect([...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule] .title")].map((row) => row.textContent)).toEqual(["급함 · S → model-d", "문서 → model-c"]);
     expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울입찰 2 · 지정 2");
   });
 
   test("a refused write (422) puts the control back and shows the core's detail under its row", async () => {
     const { view, synthetic } = await open("#/settings");
-    fireEvent.click(switchOf(view, "실행기 1 켜기"));
-    expect(switchOf(view, "실행기 1 켜기").getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(switchOf(view, "model-a 켜기"));
+    expect(switchOf(view, "model-a 켜기").getAttribute("aria-checked")).toBe("false");
     await waitFor(() => expect(view.getByTestId("write-error").textContent).toBe("worker.default_runner: runner 'omo' is off"));
-    expect(switchOf(view, "실행기 1 켜기").getAttribute("aria-checked")).toBe("true");
-    expect(view.getByTestId("write-error").closest("li")?.contains(switchOf(view, "실행기 1 켜기"))).toBe(true);
+    expect(switchOf(view, "model-a 켜기").getAttribute("aria-checked")).toBe("true");
+    expect(view.getByTestId("write-error").closest("li")?.contains(switchOf(view, "model-a 켜기"))).toBe(true);
     expect(synthetic.settingsWrites).toEqual([{ kind: "patch", ifMatch: "r3", status: 422 }]);
     expect(synthetic.scene.settings.revisions).toHaveLength(4);
     expect(view.getByTestId("screen-settings").dataset.revision).toBe("r3");
@@ -244,13 +245,13 @@ describe("the settings screen", () => {
     let answer: (result: WriteResult<SettingsWritten>) => void = () => {};
     const patch = vi.spyOn(synthetic, "patchSettings").mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     fireEvent.click(view.getByTestId("rules-edit"));
-    fireEvent.click(view.getByRole("button", { name: "문서 → 실행기 2 삭제" }));
-    await waitFor(() => expect(view.queryByRole("button", { name: "문서 → 실행기 2 삭제" })).toBeNull());
-    fireEvent.click(view.getByRole("button", { name: "급함 · S → 실행기 3 삭제" }));
+    fireEvent.click(view.getByRole("button", { name: "문서 → model-c 삭제" }));
+    await waitFor(() => expect(view.queryByRole("button", { name: "문서 → model-c 삭제" })).toBeNull());
+    fireEvent.click(view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
     expect(patch).toHaveBeenCalledExactlyOnceWith({ worker: { routing: [expect.objectContaining({ name: "quick" })] } }, "r3");
     answer({ ok: false, status: 429, detail: null });
     const rules = () => [...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule] .title")].map((row) => row.textContent);
-    await waitFor(() => expect(rules()).toEqual(["문서 → 실행기 2", "급함 · S → 실행기 3"]));
+    await waitFor(() => expect(rules()).toEqual(["문서 → model-c", "급함 · S → model-d"]));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(patch).toHaveBeenCalledOnce();
     expect(synthetic.settingsWrites).toEqual([]);
@@ -263,13 +264,13 @@ describe("the settings screen", () => {
   test("rules: 편집 deletes and reorders, 규칙 추가 adds one last; each saves the whole list", async () => {
     const { view, synthetic } = await open("#/settings");
     const patch = vi.spyOn(synthetic, "patchSettings");
-    expect(view.queryByRole("button", { name: "문서 → 실행기 2 삭제" })).toBeNull();
+    expect(view.queryByRole("button", { name: "문서 → model-c 삭제" })).toBeNull();
     fireEvent.click(view.getByTestId("rules-edit"));
-    expect(view.getByRole("button", { name: "문서 → 실행기 2 위로" })).toHaveProperty("disabled", true);
-    fireEvent.click(view.getByRole("button", { name: "문서 → 실행기 2 아래로" }));
+    expect(view.getByRole("button", { name: "문서 → model-c 위로" })).toHaveProperty("disabled", true);
+    fireEvent.click(view.getByRole("button", { name: "문서 → model-c 아래로" }));
     await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(5));
     expect(patch).toHaveBeenLastCalledWith({ worker: { routing: [expect.objectContaining({ name: "quick" }), expect.objectContaining({ name: "docs" })] } }, expect.any(String));
-    fireEvent.click(view.getByRole("button", { name: "급함 · S → 실행기 3 삭제" }));
+    fireEvent.click(view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
     await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(6));
     expect(synthetic.scene.settings.revisions[5].worker?.routing).toEqual([{ name: "docs", when: { labels_any: ["문서"] }, runner: "codex" }]);
     expect(view.getByTestId("rule-add").querySelector("a")?.getAttribute("href")).toBe("#/settings/rule-new");
@@ -280,7 +281,7 @@ describe("the settings screen", () => {
     expect(add).toHaveProperty("disabled", true);
     fireEvent.input(page.view.getByRole("textbox", { name: W.ruleLabel }), { target: { value: "검토" } });
     fireEvent.click(page.view.getByRole("button", { name: "M" }));
-    fireEvent.click(page.view.getByRole("radio", { name: "실행기 3" }));
+    fireEvent.click(page.view.getByRole("radio", { name: "model-d" }));
     fireEvent.click(page.view.getByTestId("rule-save"));
     await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(7));
     expect(synthetic.scene.settings.revisions[6].worker?.routing?.at(-1)).toEqual({ name: "rule-2", when: { labels_any: ["검토"], size: ["M"] }, runner: "dsh" });
@@ -298,7 +299,7 @@ describe("the settings screen", () => {
         await waitFor(() => expect(view.container.querySelector(page === "#/settings" ? "[data-testid=screen-settings]" : "[data-testid=setting-page]")).not.toBeNull());
       }
       expect([edit().textContent, edit().getAttribute("aria-pressed")]).toEqual([W.editDone, "true"]);
-      expect(view.getByRole("button", { name: "문서 → 실행기 2 삭제" })).toBeTruthy();
+      expect(view.getByRole("button", { name: "문서 → model-c 삭제" })).toBeTruthy();
       window.location.hash = "#/running";
       await waitFor(() => expect(view.queryByTestId("screen-settings")).toBeNull());
       window.location.hash = "#/settings";
@@ -333,9 +334,10 @@ describe("the settings screen", () => {
     expect(view.getAllByTestId("history-row")).toHaveLength(4);
   });
 
-  test("on a device that may only read: every control is off, one grey line says so, and nothing is sent", async () => {
+  test("on a device that may only read: every control is off, and nothing is sent", async () => {
     const { view, synthetic } = await open("#/settings", { source: source("readonly") });
-    expect(view.getByTestId("read-only").textContent).toBe(W.settingsReadOnly);
+    expect(view.queryByTestId("read-only")).toBeNull();
+    expect(view.getByTestId("screen-settings").textContent).not.toContain(W.settingsReadOnly);
     const controls = [...view.getByTestId("screen-settings").querySelectorAll("button")];
     expect(controls.length).toBeGreaterThan(0);
     expect(controls.every((control) => control.disabled)).toBe(true);
@@ -343,7 +345,7 @@ describe("the settings screen", () => {
     expect(view.queryByTestId("rollback")).toBeNull();
     const defaults = within(view.getByTestId("settings-defaults")).getAllByTestId("row");
     expect(defaults.map((row) => row.querySelector("a, .disclosure"))).toEqual([null, null]);
-    expect(defaults.map((row) => row.textContent)).toEqual(["기본 실행기실행기 1", "대체 모델model-b"]);
+    expect(defaults.map((row) => row.textContent)).toEqual(["기본 실행기model-a", "대체 모델model-b"]);
     expect(view.getByTestId("history-all").querySelector("a")).not.toBeNull();
     expect(within(view.getByTestId("settings-runners")).getAllByTestId("row")[0].querySelector("a")).not.toBeNull();
     fireEvent.click(switchOf(view, "모래톱 켜기"));
@@ -352,7 +354,8 @@ describe("the settings screen", () => {
     expect(synthetic.settingsWrites).toEqual([]);
     for (const page of ["#/settings/device/모래톱", "#/settings/runner/codex", "#/settings/runner/codex/model", "#/settings/rule-new"]) {
       const pushed = await open(page, { source: again(synthetic) });
-      expect(pushed.view.getByTestId("read-only").textContent).toBe(W.settingsReadOnly);
+      expect(pushed.view.queryByTestId("read-only")).toBeNull();
+      expect(pushed.view.getByTestId("setting-page").textContent).not.toContain(W.settingsReadOnly);
       expect(pushed.view.getByTestId("setting-page").querySelector(".rows a")).toBeNull();
       const controls = [...pushed.view.getByTestId("setting-page").querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")];
       expect(controls.length).toBeGreaterThan(0);
@@ -381,9 +384,9 @@ describe("the settings screen", () => {
   test("settings never written: the groups show the defaults and there is nothing to roll back", async () => {
     const { view } = await open("#/settings", { source: source("empty") });
     expect(view.getByTestId("screen-settings").dataset.revision).toBe("r0");
-    expect(view.getByTestId("settings-defaults").textContent).toContain("기본 실행기실행기 1");
-    expect(within(view.getByTestId("settings-runners")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["실행기 1기본값"]);
-    expect(view.getByTestId("rule-other").textContent).toBe("그 외 → 실행기 1");
+    expect(view.getByTestId("settings-defaults").textContent).toContain("기본 실행기기본값");
+    expect(within(view.getByTestId("settings-runners")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["기본값"]);
+    expect(view.getByTestId("rule-other").textContent).toBe("그 외 → 기본값");
     expect(view.queryAllByTestId("history-row")).toHaveLength(0);
     expect(view.getByTestId("rollback")).toHaveProperty("disabled", true);
   });
@@ -392,7 +395,7 @@ describe("the settings screen", () => {
     const synthetic = source("empty");
     const { view } = await open("#/settings", { source: synthetic });
     const patch = vi.spyOn(synthetic, "patchSettings");
-    fireEvent.click(switchOf(view, "실행기 1 켜기"));
+    fireEvent.click(switchOf(view, "기본값 켜기"));
     await waitFor(() => expect(view.getByTestId("write-error")).toBeTruthy());
     expect(patch).toHaveBeenCalledWith({ worker: { runners: { omo: { type: "omo", on: false } } } }, expect.any(String));
   });
@@ -405,8 +408,8 @@ describe("the settings screen", () => {
     await waitFor(() => expect(view.getByTestId("models-stale").textContent).toBe(line));
     expect(view.getByTestId("screen-settings").children[0]?.getAttribute("data-testid")).toBe("models-stale");
     expect(view.getAllByTestId("settings-warning").map((each) => each.textContent)).toEqual([
-      `실행기 2 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다 · ${clock(at)} 기준`,
-      `실행기 3 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다 · ${clock(at)} 기준`,
+      `model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다 · ${clock(at)} 기준`,
+      `model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다 · ${clock(at)} 기준`,
     ]);
     view.unmount();
     for (const page of ["#/settings/runner/codex/model", "#/settings/fallback", "#/settings/models"]) {
@@ -445,7 +448,7 @@ describe("the settings screen", () => {
     const { view, synthetic } = await open("#/settings");
     const elsewhere = new SyntheticSource({ scene: synthetic.scene });
     expect(elsewhere.settingsPatchedElsewhere({ worker: { runners: { dsh: { model: "anthropic/model-a" } } } })).toEqual({ ok: true, rev: "r4" });
-    await waitFor(() => expect(view.getAllByTestId("settings-warning").map((line) => line.textContent)).toEqual(["실행기 2 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다"]));
+    await waitFor(() => expect(view.getAllByTestId("settings-warning").map((line) => line.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다"]));
     elsewhere.modelChangedElsewhere("model-c", { state: "ok", left: 55, resetAt: null });
     await waitFor(() => expect(view.queryByTestId("settings-warnings")).toBeNull());
     expect(view.getByTestId("screen-settings").dataset.revision).toBe("r4");
@@ -468,15 +471,14 @@ describe("the settings screen", () => {
 describe("what a history line says changed", () => {
   const line = (changes: SettingsAuditLine["changes"]): SettingsAuditLine => ({ rev: "r9", base: "r8", at: 0, by: { kind: "cli", principal: "", device: "" }, changes });
 
-  // The runners as the scene lists them: omo (built in, first), codex, dsh.
+  // Runners still in the table, with no model, read 기본값. A runner the table no longer holds reads 실행기.
   const settings: Settings = { worker: { runners: { codex: { type: "command" }, dsh: { type: "command" } } } };
 
-  test("it names the thing: a device or runner added or removed whole, a field with its new value; a runner reads 실행기 n", () => {
+  test("it names the thing: a device or runner added or removed whole, a field with its new value; a runner reads its model", () => {
     expect(changesLine(line([{ path: "devices.workers.build-a", from: null, to: { role: "work", cap: 2 } }]), {}, [])).toBe("build-a 추가");
-    // A runner removed is no longer in the table, so it has no number to read.
     expect(changesLine(line([{ path: "worker.runners.dsh", from: { type: "command" }, to: null }]), {}, [])).toBe("실행기 삭제");
     expect(changesLine(line([{ path: "devices.workers.모래톱.cap", from: 1, to: 2 }]), {}, [])).toBe("모래톱 입찰 2");
-    expect(changesLine(line([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), settings, [])).toBe("실행기 2 접근 권한 전체");
+    expect(changesLine(line([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), settings, [])).toBe("기본값 접근 권한 전체");
   });
 
   test("a whole section splits into the things in it, never a bare section word", () => {
@@ -493,6 +495,6 @@ describe("what a history line says changed", () => {
     expect(changesLine(line([{ path, from: [docs], to: [docs, quick] }]), {}, [])).toBe("quick · S 규칙 추가");
     expect(changesLine(line([{ path, from: [docs, quick], to: [docs] }]), {}, [])).toBe("quick · S 규칙 삭제");
     expect(changesLine(line([{ path, from: [docs, quick], to: [quick, docs] }]), {}, [])).toBe("배정 규칙 순서");
-    expect(changesLine(line([{ path, from: [docs], to: [{ ...docs, runner: "dsh" }] }]), settings, [])).toBe("docs → 실행기 3");
+    expect(changesLine(line([{ path, from: [docs], to: [{ ...docs, runner: "dsh" }] }]), settings, [])).toBe("docs → 기본값");
   });
 });
