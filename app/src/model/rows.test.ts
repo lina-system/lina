@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { ItemDetail, ItemList, WorkGoal } from "../api/client";
 import type { RecordView } from "./items";
 import { KIND_TITLE, STATE_WORD, W } from "../words";
-import { agentView, buildModel, cardCount, cardTitle, doneFor, foldTitle, goalCards, goalState, type CardRow, type CardSummary, type Section } from "./index";
+import { agentView, buildModel, cardCount, doneFor, storedTitle, goalCards, goalState, type CardRow, type CardSummary, type Section } from "./index";
 
 /**
  * A scene in the shape of the hub's real `/work/cards` rows (lina-app#148): every row carries `goalTitle`, `ask`,
@@ -134,28 +134,26 @@ test("no two rows of a group read the same: line 1 is the goal's title, line 2 t
   for (const group of [agent?.running, agent?.planned]) expect(duplicates(group?.rows ?? [])).toBe(0);
 
   const card = (id: string) => model.done.find((each) => each.id === id);
-  // The goal's title stays the row's title; the card's own name, its reference cut, is the second line.
-  expect(card("d2")).toMatchObject({ name: MEMORY, sub: "가짜 이행 2단계: 허브 노드 전환" });
-  // An own name that would show raw text is never drawn, nor the kind word, nor a bare time (lina-app#152).
-  expect(card("d3")?.sub ?? null).toBeNull();
+  // The goal's title stays the row's title; the card's own name, as stored (lina-app#394), is the second line.
+  expect(card("d2")).toMatchObject({ name: MEMORY, sub: "가짜 이행 2단계: 허브 노드 전환 (lina#235)" });
+  // An own name with Latin words is the second line too (lina-app#394), never the kind word (lina-app#152).
+  expect(card("d3")?.sub).toBe("fake worker run 받기 정리");
   expect(model.done.some((each) => each.sub?.includes(KIND_TITLE.code))).toBe(false);
   // A row whose goal title does not repeat still names its own card under it (lina-app#152).
   expect(card("d6")).toMatchObject({ name: "가상 혼자인 목표", sub: "가짜 혼자 끝난 정리" });
   // The planned group's two rows of one goal read apart by their first line: each its own name, the goal's under it (lina-app#242).
   expect(model.home.planned.rows.find((each) => each.id === "p1")).toMatchObject({ name: "가짜 푸시 구독 저장", sub: PUSH });
-  // The stopped rows of one goal name their own cards too, whatever their asks (lina-app#152); an own name keeps its tool
-  // names, only its references cut (lina-app#156, #225).
+  // The stopped rows of one goal name their own cards too, whatever their asks (lina-app#152), each as stored (lina-app#394).
   expect(model.home.stopped.rows.filter((each) => each.sub === ORDER).map((each) => each.name)).toEqual(["가짜 관문: 주문 여러 건 묶기", "가짜 관문: 장 밖 주문 채우기", "가짜 매매 관문(fake-gate·fake-board)을 허브로"]);
 });
 
-// lina-app#168: the hub's finished cards whose titles differ only by a hash the screen cuts.
-// A finished title is drawn as written less a ref-only bracket (lina-app#231), so the hash sits in one.
-const deploy = (id: string, hash: string, endedAt: number) => row(id, `가짜 코어와 앱 빌드를 올리기 (${hash})`, "done", { endedAt });
+// lina-app#168: the hub's finished cards that share one title.
 const DEPLOY = "가짜 코어와 앱 빌드를 올리기";
+const deploy = (id: string, endedAt: number) => row(id, DEPLOY, "done", { endedAt });
 
 test("finished cards whose visible lines are equal collapse to one line with their count and the newest time; the head counts the cards (lina-app#168, #186, #225)", () => {
-  const older = ["1a2b3c4d", "5e6f7a8b", "9c0d1e2f", "3a4b5c6d", "7e8f9a0b"].map((hash, index) => deploy(`h${index + 1}`, hash, NOW - 2 * DAY - index * 600));
-  const recent = [deploy("r1", "aa11bb22", NOW - 1800), deploy("r2", "cc33dd44", NOW - 600), row("r3", "가짜 다른 정리", "done", { endedAt: NOW - 900 })];
+  const older = [1, 2, 3, 4, 5].map((n) => deploy(`h${n}`, NOW - 2 * DAY - (n - 1) * 600));
+  const recent = [deploy("r1", NOW - 1800), deploy("r2", NOW - 600), row("r3", "가짜 다른 정리", "done", { endedAt: NOW - 900 })];
   const model = realModel([...older, ...recent]);
   // 완료: the seven deploys, recent and older, are one line ×7 named as each of them reads, opening the newest.
   expect(model.home.finished.rows.map((each) => [each.id, each.repeat ?? 1])).toEqual([
@@ -174,41 +172,9 @@ test("finished cards whose visible lines are equal collapse to one line with the
   expect(model.done).toHaveLength(8);
 });
 
-// lina-app#214: the hub's finished cards in no goal whose own titles the row rule refuses only for their English words
-// or references. A finished one is never read by its Hangul words: the cut leaves a hole (lina-app#231), so each is
-// counted in the one grey line; the same title in any other state still reads by its Hangul words.
-test("a finished card the title rule refuses for its Latin words or refs is counted in one line; in any other state it reads by its Hangul words (lina-app#214, #225, #231)", () => {
-  const named = "가짜 회차 점검 정리";
-  const finished = [
-    row("f1", "가짜 회차 점검 fake worker run 정리", "done", { endedAt: NOW - 600 }),
-    row("f2", "가짜 회차 점검 (fake runner label) 정리", "done", { endedAt: NOW - 1200 }),
-    row("f7", "가짜 회차 점검·fake-gate run label check 정리", "done", { endedAt: NOW - 1500 }),
-    row("f8", "fake gate run → 가짜 회차 점검 정리", "done", { endedAt: NOW - 1700 }),
-    row("f3", "lina#12 fake gate pass check를 다시 돌리기", "done", { endedAt: NOW - 1800 }),
-    row("f4", "fake board gate check 손봄", "done", { endedAt: NOW - 2 * DAY }),
-    row("f5", "fake cleanup pass", "done", { endedAt: NOW - 2 * DAY - 600 }),
-    row("f6", "t93 #4 a1b2c3d4e5", "done", { endedAt: NOW - 2 * DAY - 1200 }),
-  ];
-  // The same title in every other state: a run of three Latin words hides it, and it reads by its Hangul words (lina-app#225).
-  const others = [row("s1", "가짜 회차 점검 fake worker run 정리", "stopped", { lastHeartbeatAt: NOW - 100 }), row("a1", "가짜 회차 점검 fake worker run 정리", "in_progress"), row("p1", "가짜 회차 점검 fake worker run 정리", "planned")];
-  const model = realModel([...finished, ...others]);
-
-  for (const card of finished) expect(model.cards.get(card.id)?.title ?? null, card.id).toBeNull();
-  // The cards nothing names are one line that says how many (lina-app#225), opening the newest.
-  expect(doneFor(model).map((each) => [each.id, each.title, each.repeat ?? 1])).toEqual([["f1", null, 8]]);
-  expect(model.home.finished.count).toBe(finished.length);
-  expect(model.counts.done).toBe(cardCount(model.home.finished.rows));
-
-  for (const id of ["s1", "a1", "p1"]) expect(model.cards.get(id)?.name, id).toBe(named);
-  expect(model.home.stopped.rows.map((each) => each.id)).toEqual(["s1"]);
-  expect([...model.home.active.rows, ...model.home.planned.rows].map((each) => each.id)).toEqual(["a1", "p1"]);
-});
-
 // lina-app#222, #225: the round 18 titles, words made up: a goal title, a checked title, an own title and an ask with a
-// Latin word, a product name or a round label in it. Every card's title keeps an abbreviation (workTitle), a finished
-// one's as written, never cut (lina-app#231), and one with a run of three Latin words gives way to the next name the
-// row has, else its kind of work.
-test("a card's title keeps an abbreviation in every state, a finished one's as written (lina-app#222, #225, #231)", () => {
+// Latin word, a product name or a round label in it. Every title is drawn as stored (lina-app#394).
+test("a card's title keeps an abbreviation and Latin words in every state, as stored (lina-app#222, #394)", () => {
   const plain = (title: string) => ({ title, now: null, result: null });
   const model = realModel([
     row("g1", "가짜 배경 견적 회신", "in_progress", { goalTitle: "가짜 MV 네 곡 납품" }),
@@ -219,10 +185,10 @@ test("a card's title keeps an abbreviation in every state, a finished one's as w
   expect(model.home.active.rows.find((each) => each.id === "g1")).toMatchObject({ title: "가짜 MV 네 곡 납품", sub: "가짜 배경 견적 회신" });
   expect(model.cards.get("c1")?.title).toBe("가짜 허브 앱 반영 (QA 18회차 앞)");
   expect(model.cards.get("f1")?.title).toBe("가짜 PR 검사 정리 마치기");
-  // Three Latin words in a row do not name it. The ask is the line the core stored, so it does (lina-app#338).
-  expect(model.cards.get("k1")).toMatchObject({ title: "가짜 PR 검사 대기", name: "가짜 PR 검사 대기" });
+  // Its own title names it, never its ask, though it holds Latin words (lina-app#394).
+  expect(model.cards.get("k1")).toMatchObject({ title: "fake gate S2 정리", name: "fake gate S2 정리" });
   // A record goal's title is the one the core stored, its Latin word included (lina-app#338).
-  expect(foldTitle("가짜 MV 네 곡 납품")).toBe("가짜 MV 네 곡 납품");
+  expect(storedTitle("가짜 MV 네 곡 납품")).toBe("가짜 MV 네 곡 납품");
   for (const card of model.cards.values()) expect(card.name, card.id).not.toBe(W.untitled);
 });
 
@@ -242,16 +208,15 @@ test("running, stopped and planned cards never collapse, whatever their titles (
 // lina-app#170 item 2: the hub links a waiting goal's stopped cards by nothing but their `goalTitle`, the goal's title; no
 // run takes on its to-dos and its detail links no card.
 
-test("every stopped card is a row: a reference and a hash are cut from its title, and the head counts the rows (lina-app#148)", () => {
+test("every stopped card is a row named by its title as stored, and the head counts the rows (lina-app#148, #394)", () => {
   const model = realModel();
   const stoppedCards = cards.filter((each) => each.state === "stopped");
   expect(model.home.stopped.rows).toHaveLength(stoppedCards.length);
   expect(model.home.stopped.stopped).toBe(model.home.stopped.rows.length);
   expect(model.counts.stopped).toBe(stoppedCards.length);
-  // The title keeps its words once the reference and the hash are cut, and a bracket keeps its own words (lina-app#156).
-  expect(model.cards.get("s4")?.name).toBe("가상 빌드에 새 판 고정: 빌드 기기가 돌아오면");
-  // Nothing is left, no goal and no ask: its kind of work, never 제목 없음 (lina-app#225) or whose stopped card it is.
-  expect(model.cards.get("s5")?.name).toBe(KIND_TITLE.code);
+  // References and hashes stay in the title, even one that is nothing else (lina-app#394).
+  expect(model.cards.get("s4")?.name).toBe("가상 빌드에 새 판(dev ed0972f8ce) 고정: 빌드 기기가 돌아오면 (lina#456·#454 뒷일)");
+  expect(model.cards.get("s5")?.name).toBe("(lina#9) a1b2c3d4e5");
 });
 
 test("planned cards are their own 예정 group on the work tab, under 진행 중 (lina-app#148)", () => {
@@ -273,39 +238,6 @@ test("a goal with a stopped card reads 중단됨, the same fold the work tab sho
   // The goal's own card list names each card apart too.
   const listed = goalCards(model, { ...detail, workCards: ["d1", "d2", "d3"] } as unknown as ItemDetail, { goals });
   expect(duplicates(listed.cards.rows)).toBe(0);
-});
-
-// lina-app#152: the hub's titles carry card and goal ids (`t93`, `G106`, `t_586c9120`, `OT-12`, `lina#49`), and a card's
-// worker run may carry the card's own id with a state of its own.
-const IDS = "G78 가상 이름표 목표";
-const idCards: RealRow[] = [
-  row("i1", "t93 가짜 목록 정리", "done", { goalTitle: IDS, endedAt: NOW - 2 * DAY }),
-  row("i2", "G106 가짜 화면 고치기", "done", { goalTitle: IDS, endedAt: NOW - 2 * DAY - 60 }),
-  row("i3", "가짜 키 배포 t_586c9120", "stopped", { agent: "ag-b", lastHeartbeatAt: NOW - 50 }),
-  row("i4", "OT-12 가짜 보고서 (lina#49)", "planned"),
-  row("i5", "CLI 배포 순서 정하기", "stopped", { goalTitle: "가상 배포 목표", lastHeartbeatAt: NOW - 60 }),
-  row("i6", "가짜 묶음 lina#49 정리", "done", { endedAt: NOW - 3 * DAY }),
-];
-
-test("no row or detail title shows a card or goal id (lina-app#152, #156, #225)", () => {
-  const model = realModel(idCards);
-  const ids = /(?<![0-9A-Za-z])(?:t\d+|[GT]\d+|OT-\d+|t_[0-9a-f]+)(?![0-9A-Za-z])|#\d+/;
-  const rows = [...model.home.stopped.rows, ...model.home.planned.rows, ...model.done];
-  expect(rows).toHaveLength(idCards.length);
-  for (const each of rows) for (const text of [each.name, each.sub ?? "", each.title ?? "", each.own ?? ""]) expect(text, each.id).not.toMatch(ids);
-  const card = (id: string) => rows.find((each) => each.id === id);
-  // A finished card's goal title and own title with an id outside a bracket are not cut (lina-app#231): no name.
-  expect(model.cards.get("i1")?.title).toBeNull();
-  expect(model.cards.get("i2")?.title).toBeNull();
-  expect(card("i3")?.name).toBe("가짜 키 배포");
-  expect(card("i4")?.name).toBe("가짜 보고서");
-  // A stopped card's own title keeps a short abbreviation (lina-app#156, #225): it is the second line.
-  expect(card("i5")).toMatchObject({ name: "가상 배포 목표", sub: "CLI 배포 순서 정하기" });
-  expect(model.cards.get("i6")?.title).toBeNull();
-  // The detail head reads the same title the row draws (cardTitle), a short abbreviation included (lina-app#338).
-  expect(cardTitle(null, "t93 가짜 목록 정리")).toBe("가짜 목록 정리");
-  expect(cardTitle(null, "CLI 배포 순서 정하기", true)).toBe("CLI 배포 순서 정하기");
-  expect(cardTitle(null, "fake deploy order")).toBeNull();
 });
 
 // The same title in two groups of the work tab (a goal's title over a stopped or planned card and over its finished

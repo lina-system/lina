@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Answer } from "../api/client";
 import type { ItemDetail, WorkState } from "../api/client";
 import { KoreanInput } from "../korean-input";
-import { cardNow, chatHolding, doneFor, foldTitle, goalCards, goalState, itemContext, itemLine, itemWords, ownTitle, todoState, waitsOnOwner, type CardRow, type CardSummary, type ItemLine, type Model, type StopReasonText } from "../model";
+import { cardNow, chatHolding, doneFor, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, ownTitle, todoState, waitsOnOwner, type CardRow, type CardSummary, type ItemLine, type Model, type StopReasonText } from "../model";
 import { foldReason, wholeText } from "../model/fold";
 import { plainText } from "../model/plain";
 import { stopReason } from "../model/stop-reason";
@@ -421,8 +421,8 @@ function TodoKeeper({ detail }: { detail: ItemDetail }) {
 function TodoBody({ detail }: { detail: ItemDetail }) {
   const { model } = useApp();
   const parent = !WORK_ONLY && detail.parent ? model.items.get(detail.parent) : null;
-  const parentTitle = parent?.kind === "goal" ? foldTitle(parent.title) : null;
-  const ownName = foldTitle(detail.title) ?? detail.title;
+  const parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
+  const ownName = storedTitle(detail.title) ?? detail.title;
   const title = parent && parentTitle ? (
     <><Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>{ownName && `${CRUMB}${ownName}`}</>
   ) : itemHead(model, detail);

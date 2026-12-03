@@ -19,7 +19,7 @@ import { WORK_ONLY } from "../mode";
 import { href } from "../router";
 import { clockAt } from "../time";
 import { checksView, type ChecksView } from "./checks";
-import { foldReason, holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutLatin, withoutRefs } from "./fold";
+import { holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./fold";
 import { cardKind, type CardKind } from "./kind";
 import { dueGroups, todoList, type RecordView, type TodoList } from "./items";
 import { ocxView, type OcxView } from "./usage";
@@ -255,8 +255,6 @@ export interface Home {
   readonly finished: Section<CardRow>;
 }
 
-const HANGUL = /\p{Script=Hangul}/u;
-
 /** How long a finished card counts as recent on the home. */
 export const RECENT_SECONDS = 86_400;
 
@@ -321,39 +319,23 @@ function maxOf(values: (number | null | undefined)[]): number | null {
   return present.length ? Math.max(...present) : null;
 }
 
-/**
- * The title a work card may draw: its checked title, or its own title when there is none or the one rule refuses the
- * checked one (sentenceMayShow, lina-app#222), with its card and goal ids, issue references and hashes cut, but only
- * while what is left passes that rule (cleanTitle). Null means nothing may be drawn, so the goal's title or the kind of
- * work stands in. A stopped card has no exception to the rule (lina-app#152); the last argument is kept for the callers
- * that pass it.
- */
-export function cardTitle(checked: string | null, own: string | null, _stopped = false): string | null {
-  if (checked !== null && sentenceMayShow(checked)) return checked;
-  return own === null ? null : cleanTitle(own);
+/** A title as the core stored it (lina-app#338, #394): its spaces read as one, null only when it has none. */
+export function storedTitle(title: string | null | undefined): string | null {
+  return title?.replace(/\s+/g, " ").trim() || null;
+}
+
+/** The title a work card draws: its checked title, else its own, each as stored (storedTitle). */
+export function cardTitle(checked: string | null, own: string | null): string | null {
+  return storedTitle(checked) ?? storedTitle(own);
 }
 
 /**
- * A title with its ids, references and hashes cut (withoutRefs), when what is left passes the one rule every drawn
- * sentence passes (sentenceMayShow, lina-app#156, #222). A Latin word stays: it is the title the core stored
- * (lina-app#338). One with no Hangul is not, unless a worker run's page asks for a name in Latin alone that holds no raw
- * text (`latin`); no row does.
+ * An agent's ask with its ids, references and hashes cut (withoutRefs), when what is left passes the one rule every
+ * drawn sentence passes (sentenceMayShow, lina-app#156, #222), a Latin word kept (lina-app#338).
  */
-function cleanTitle(title: string, latin = false): string | null {
+function cleanTitle(title: string): string | null {
   const cut = withoutRefs(title);
-  return cut && (sentenceMayShow(cut, true) || (latin && mayDraw(cut, true))) ? cut : null;
-}
-
-/**
- * A title the row rule refuses, read by its Hangul words (lina-app#214): its refs and Latin words cut (withoutLatin),
- * read when at least four Hangul letters are left and what is left passes the one rule (sentenceMayShow, lina-app#222).
- * A record goal's or to-do's title reads so (foldTitle), so 제목 없음 holds only what nothing names. A finished card's
- * row never does (workTitle as written, lina-app#231); stopped, running and planned rows and an agent's ask keep the row
- * rule.
- */
-function finishedTitle(title: string | null): string | null {
-  const cut = title ? withoutLatin(withoutRefs(title)) : "";
-  return (cut.match(/\p{Script=Hangul}/gu) ?? []).length >= 4 && sentenceMayShow(cut) ? cut : null;
+  return cut && sentenceMayShow(cut, true) ? cut : null;
 }
 
 /** A bracket and the space before it: removed from a title only when what it holds is refs alone (holdsRefsOnly). */
@@ -377,49 +359,21 @@ export function wholeTitle(title: string | null | undefined): string | null {
   return whole && withoutRefs(whole) === whole && sentenceMayShow(whole, true) ? whole : null;
 }
 
-/** Three Latin words or more in a row: an English phrase, not a product or tool name in a Korean title. */
-const LATIN_RUN = /(?<![\w.\-/])[A-Za-z][\w.\-/]*(?:[\s,:·]+[A-Za-z][\w.\-/]*){2,}/;
-
-/**
- * The title a stopped, planned or running card's row draws (lina-app#156, #225, #338): the core's title with only what is
- * internal cut (issue and pull request references, hashes, ids, code names and the bracket that held only them,
- * withoutRefs). A Latin word, a product name and a slash the old sentence rule called a path stay, so a task title is
- * never dropped for its goal's (lina-app#338). Null only when no Hangul is left, or a run of three Latin words or more
- * is. Not the sentence rule: a title is no sentence. A finished card's row reads the same rule `whole` (lina-app#231):
- * as written (asWritten), never cut, and still refuses a path, a command, a hash or an address, so a title with anything
- * internal outside a ref-only bracket is null and counted in 완료's grey line, never drawn with a hole.
- */
-export function workTitle(title: string | null | undefined, whole = false): string | null {
-  const text = title ? (whole ? asWritten(title) : withoutRefs(title)) : "";
-  if (!text || (whole && withoutRefs(text) !== text) || !HANGUL.test(text) || LATIN_RUN.test(text)) return null;
-  return !whole || mayDraw(text, true) ? text : null;
-}
-
-/** A work card's own name on its row and its detail head alike: its checked title, else its own (workTitle, whole when finished). */
-export function ownTitle(card: { readonly state: WorkState; readonly title: string; readonly plain: { readonly title: string | null } }): string | null {
-  const whole = card.state === "done";
-  return workTitle(card.plain.title, whole) ?? workTitle(card.title, whole);
-}
-
-/**
- * A record goal's or to-do's title as a row draws it (cleanTitle), else by its Hangul words (finishedTitle, lina-app#222),
- * for the panes that draw a title or a line of their own (the goals, a decision's context).
- */
-export function foldTitle(title: string | null | undefined): string | null {
-  return title ? (cleanTitle(title) ?? finishedTitle(title)) : null;
+/** A work card's own name on its row and its detail head alike: its checked title, else its own (cardTitle). */
+export function ownTitle(card: { readonly title: string; readonly plain: { readonly title: string | null } }): string | null {
+  return cardTitle(card.plain.title, card.title);
 }
 
 /**
  * A goal's or to-do's name as its 결정 필요 row and its detail head read it, in every state (lina-app#157, #170): its
- * goal's title, then its own, each by the row title rule (foldTitle), so a name with a Latin word in it reads as on its
- * 내 할 일 row. Empty when neither may be drawn.
+ * goal's title, then its own, each as stored (storedTitle), as on its 내 할 일 row. Empty when neither may be drawn.
  */
 export function itemContext(items: ReadonlyMap<string, ItemSummary>, item: Pick<ItemSummary, "title" | "parent">): string {
   const parent = item.parent ? items.get(item.parent) : undefined;
-  return [parent?.kind === "goal" ? parent.title : null, item.title].map(foldTitle).filter(Boolean).join(CRUMB);
+  return [parent?.kind === "goal" ? parent.title : null, item.title].map(storedTitle).filter(Boolean).join(CRUMB);
 }
 
-/** A stopped card's ask as a row says it: the title rule, and no word the screens never use (lina-app#156). */
+/** A stopped card's ask as a row says it: its refs cut (cleanTitle), and no word the screens never use (lina-app#156). */
 function askLine(text: string | null | undefined): string | null {
   const cut = text ? cleanTitle(text) : null;
   return cut && !BANNED_WORDS.some((word) => cut.includes(word)) ? cut : null;
@@ -430,20 +384,6 @@ function withoutRepeat(ask: string, words: string): string | null {
   const last = words.split(SEP).at(-1)?.trim();
   const left = last && ask.replace(/[.。!]+$/, "").endsWith(last) ? ask.replace(/[.。!]+$/, "").slice(0, -last.length).replace(/[\s·,:;-]+$/, "") : ask;
   return left || null;
-}
-
-function mayDraw(title: string, latin = false): boolean {
-  const reason = foldReason(title);
-  return reason === null || (latin && reason === "latin");
-}
-
-/**
- * A line from an agent the row draws under its title (a stopped card's ask, a card question's context): the core's line
- * as stored (lina-app#338), so a Latin word is not a reason to drop it, and no word the screens never use
- * (lina-app#148). A path, a command, a hash or an address still draws nothing (foldReason). Null draws no line.
- */
-export function plainLine(text: string | null | undefined): string | null {
-  return text && mayDraw(text, true) && sentenceMayShow(text, true) && !BANNED_WORDS.some((word) => text.includes(word)) ? text : null;
 }
 
 /** How many letters of a stop reason a row says after its words, so its state line stays two lines at 390 (lina-app#171). */
@@ -553,7 +493,7 @@ function workCardRow(card: WorkCardSummary, detail: WorkCardDetail | undefined, 
   const base = receivedAt - card.elapsedSeconds;
   // A card with no checked title is named by its own title when that may be drawn; its kind is read from that same
   // text, so a card showing its own title is not guessed as code when it is a documents card.
-  // Every card reads its titles by the row title rule, a finished one as written (ownTitle, lina-app#231).
+  // Every card reads its titles as stored (ownTitle, lina-app#394).
   const title = ownTitle(card);
   const work = cardKind(title ?? "");
   return {
@@ -694,22 +634,19 @@ export function buildModel(input: ModelInput, now: number): Model {
   const isEnded = (card: { id: string; state: WorkState }) => card.state === "stopped" && cardGoal.get(card.id)?.state === "done";
   const everyCard: { row: CardRow; listed: boolean }[] = [
     ...(cards?.cards ?? []).map((card) => {
-      // Its goal's title (the one the core puts on the row first), then its own names (workCardRow); a finished
-      // card's each as written (lina-app#231).
-      const goalName = (title: string | null | undefined) => workTitle(title, card.state === "done");
-      const goal = goalName((card as CardSummary).goalTitle) ?? goalName(cardGoal.get(card.id)?.title);
+      // Its goal's title (the one the core puts on the row first), then its own names (workCardRow), each as stored.
+      const goal = storedTitle((card as CardSummary).goalTitle) ?? storedTitle(cardGoal.get(card.id)?.title);
       const detail = input.cardDetails[card.id];
       const blockReason = workInbox?.blocked.find((entry) => entry.cardId === card.id)?.blockReason;
       const asked = (workInbox?.questions ?? []).some((question) => question.cardId === card.id);
       const own = workCardRow(card, detail, receivedAt);
       const doing = cardNow(card, asked);
       const row = { ...contextRow({ ...own, now: doing?.text ?? null }, goal, null, false, { ...card, asked }), goalTitle: (card as CardSummary).goalTitle ?? cardGoal.get(card.id)?.title ?? null };
-      // Every card is a row (lina-app#225). One nothing else names is named by its ask (a stopped card's, lina-app#156),
-      // then, unless it is finished, by the Hangul words of its own title (lina-app#214); the ask is said after the stop's
-      // words, unless it already names the row. With none, it reads its kind of work, and a finished one, which no cut
-      // ever names (lina-app#231), is counted in 완료's one line of the cards nothing names (collapsed), never 제목 없음.
+      // Every card is a row (lina-app#225). One with no title is named by its ask (a stopped card's, lina-app#156), said
+      // after the stop's words unless it already names the row. With neither, it reads its kind of work, and a finished
+      // one is counted in 완료's one line of the cards nothing names (collapsed), never 제목 없음.
       const ask = card.state === "stopped" ? askLine((card as CardSummary).ask) : null;
-      const title = row.title ?? ask ?? (card.state === "done" ? null : finishedTitle(card.title));
+      const title = row.title ?? ask;
       // An ask that ends in the status word before it says that word once (lina-app#160).
       const said = ask !== null && ask !== title ? withoutRepeat(ask, row.stop?.words ?? "") : null;
       // The whole reason the inbox keeps (lina-app#171): the core cuts its ask at a length, so a cut ask reads from it.
@@ -769,15 +706,15 @@ export function buildModel(input: ModelInput, now: number): Model {
 
   // Inbox: decisions (oldest first), finished runs waiting on the owner, then the owner's own to-dos.
   const goalTitleOfCard = (cardId: string) => goalList?.goals.find((goal) => goal.workCards.some((card) => card.id === cardId))?.title;
-  // A card's question names its goal, then the card by its own name (checked title, or its own title when that may be
-  // drawn), not by the goal-first row title; the same words twice show once.
+  // A card's question names its goal, then the card by its own name (checked title, else its own), each as stored, not
+  // by the goal-first row title; the same words twice show once.
   const ownCardName = (cardId: string) => {
     const card = cards?.cards.find((each) => each.id === cardId);
     return (card ? cardTitle(card.plain.title, card.title) : null) ?? cardMap.get(cardId)?.name;
   };
   const questionContext = (cardId: string) =>
     [goalTitleOfCard(cardId), ownCardName(cardId)]
-      .map(plainLine)
+      .map(storedTitle)
       .filter((part, index, all) => part && all.indexOf(part) === index)
       .join(CRUMB);
   const hidden = input.pending?.hidden ?? new Set<string>();

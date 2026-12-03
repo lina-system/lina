@@ -94,7 +94,7 @@ const CUT_LAST = /[\uE000\uE001]\s*$/;
  * (`#12·#13과 파일이`), or a bracket that was an aside on a token cut from between a separator (or the start) and it, so it
  * would open the clause (`손보기: <ref>(지난 판) 이후`, lina-app#228). A cut at either end of a list, a clause after a spaced pair mark that opens on a cut name
  * (`갱신 + <name> 릴레이 교체`), a ref cut from beside a word it names (`커밋 <hash> 반영`) and a bracket the cut took whole
- * leave none. The rule the title cuts follow (withoutRefs, withoutLatin): a title with one is drawn by none of them. No
+ * leave none. The rule the title cut follows (withoutRefs): a title with one is drawn by none of them. No
  * history line or comment is cut at all (unitMayShow, lina-app#226, #241).
  */
 function cutLeavesHole(marked: string): boolean {
@@ -183,17 +183,6 @@ export function withoutRefs(text: string): string {
  * A Latin word with what it holds but Hangul (`gate-check`, `notes/a.md`, `9AB`), the particle glued after it and a
  * `·` glued before it.
  */
-const LATIN_WORD = String.raw`·?(?<![A-Za-z0-9_])[\w.\-/]*[A-Za-z][\w.\-/]*${PARTICLE}`;
-
-/**
- * The text with its Latin words cut, each with the particle glued to it, and the debris left tidied (tidyFoldedText,
- * and an arrow left at either end): the looser reading of a finished card's own title the row rule refuses (lina-app#214).
- * Empty when the cut left a hole (cutLeavesHole, lina-app#218).
- */
-export function withoutLatin(text: string): string {
-  return afterCut(text.replace(new RegExp(LATIN_WORD, "gu"), cutMark)).replace(/^→\s*|\s*→$/g, "");
-}
-
 /** A Korean particle standing as its own word: a ref written apart from its particle (`t_e6e0f90a 가`) leaves it alone. */
 const LONE_PARTICLE = String.raw`(?:으로|에서|까지|부터|이라|라고|가|은|는|을|를|라|로|와|과|도|의|만|에)(?=[\s.,!?。]|$)`;
 /** A start inside another sentence: a closing quote or bracket, a separator, a range's tail (`~26초`), an arrow, or a particle alone (never `만 원`). */
@@ -243,8 +232,8 @@ function closes(text: string): boolean {
 }
 
 /**
- * The checks a sentence passes to be drawn (lina-app#197, #222): every title (index.ts: cleanTitle, finishedTitle,
- * plainLine), and every text the one gate reads (unitMayShow, lina-app#241). It fails a sentence that (a) starts
+ * The checks a sentence passes to be drawn (lina-app#197, #222): an ask (index.ts: cleanTitle), and
+ * every text the one gate reads (unitMayShow, lina-app#241). It fails a sentence that (a) starts
  * inside another one (a separator, a closing quote, a particle alone, a bare number with its unit, a list's number),
  * (b) ends open (`:`, `|`, a separator, a particle alone, a bracket or quote left open or closed alone), (c) has a hole
  * (an empty bracket, punctuation alone or doubled, a particle apart from its noun, a modifier with no noun), (d) holds a
