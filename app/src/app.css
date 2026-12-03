@@ -5010,3 +5010,46 @@ button.item-card-title:focus-visible::after {
   min-height: 0;
   overflow-y: auto;
 }
+
+/* The Desk's tree (lina-app#78): each level steps in by one icon and its gap. */
+.desk-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--row);
+  padding: 6px var(--inset) 6px calc(var(--inset) + var(--depth) * 28px);
+  text-align: left;
+  transition: background-color var(--motion);
+}
+
+.desk-row:hover {
+  background: var(--fill);
+}
+
+.desk-row .icon {
+  flex: none;
+  color: var(--label-2);
+}
+
+.desk-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.desk-facts {
+  margin: 0;
+  padding: 0 var(--inset) 8px calc(var(--inset) + (var(--depth) + 1) * 28px);
+  font-size: var(--text-small);
+  color: var(--label-2);
+}
+
+.stack .desk-row {
+  padding-left: calc(12px + var(--depth) * 28px);
+  padding-right: 12px;
+}
+
+.stack .desk-facts {
+  padding-left: calc(12px + (var(--depth) + 1) * 28px);
+  padding-right: 12px;
+}

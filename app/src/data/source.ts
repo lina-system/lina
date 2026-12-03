@@ -86,7 +86,11 @@ export interface Source {
    * an address the page may draw until `release`, never the core's own address in an img tag.
    */
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
+  /** A Desk file's size in bytes, a large file's from its pointer (lina-app#78), or the status it was refused with (0: no answer). */
+  deskFile(repo: string, path: string): Promise<DeskFile>;
 }
+
+export type DeskFile = { readonly ok: true; readonly size: number } | { readonly ok: false; readonly status: number };
 
 /** A report image loaded for drawing: an object or data address, released when nothing draws it any more. */
 export type ReportImage = { readonly ok: true; readonly url: string; release(): void } | { readonly ok: false; readonly status: number };

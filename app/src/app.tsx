@@ -10,6 +10,7 @@ import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, li
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, StatusScreen, TodayScreen } from "./screens/lists";
+import { DeskScreen } from "./screens/desk";
 import { PinnedBar } from "./screens/pinned-bar";
 import { AgentTalk, TalkHead, TalkNameLine, TalkPreview } from "./screens/talk";
 import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
@@ -118,6 +119,8 @@ function wantsFor(route: Route, store: Store): Want {
       return [["item", route.id], ["reports", route.id]];
     case "report":
       return [["report", reportKey(route.id, route.version)]];
+    case "desk":
+      return [["desk"]];
     case "status":
       // Its machines, OCX's state and checks are drawn on its first screen, so they come with the lists.
       return SLOW_ROUTES.filter(([name]) => name !== "settingsModels");
@@ -157,11 +160,7 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
     case "todos":
       return <TodoListScreen />;
     case "desk":
-      return (
-        <p class="empty" data-testid="placeholder">
-          {W.soon}
-        </p>
-      );
+      return <DeskScreen />;
     case "talk":
       if (route.goal) return <GoalScreen id={route.goal} />;
       return (

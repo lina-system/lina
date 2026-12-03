@@ -1,10 +1,10 @@
-import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
-import { nowSeconds, type AgentTalkResult, type ReportImage, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
+import { nowSeconds, type AgentTalkResult, type DeskFile, type ReportImage, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 
 /**
  * The rows an `items` read answers with: the open rows, for `final:<limit>` the newest `limit` closed ones, for
@@ -47,8 +47,38 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     }
     case "reports":
       return { reports: Object.values(scene.reports).filter((report) => report.summary.item_id === id).map(summaryOf) };
+    case "desk":
+      return DESK;
   }
 }
+
+/** The synthetic Desk (lina-app#78): an area with a folder in a folder and a large file, a second area, and the inbox. */
+const DESK: DeskTree = {
+  areas: [
+    { area: "home", repos: [{ repo: "home", entries: [{ path: "list.md", kind: "file" }] }] },
+    {
+      area: "studio",
+      repos: [
+        {
+          repo: "studio",
+          entries: [
+            { path: "media", kind: "folder" },
+            { path: "media/session.wav", kind: "file" },
+            { path: "notes", kind: "folder" },
+            { path: "notes/mix", kind: "folder" },
+            { path: "notes/mix/take-1.txt", kind: "file" },
+            { path: "notes/plan.md", kind: "file" },
+            { path: "readme.md", kind: "file" },
+          ],
+        },
+      ],
+    },
+  ],
+  inbox: { repo: "inbox", entries: [{ path: "quote.pdf", kind: "file" }] },
+};
+
+/** The sizes the synthetic Desk's files open with; session.wav is a large file's pointer. */
+const DESK_SIZES: Readonly<Record<string, number>> = { "studio/media/session.wav": 734003200, "inbox/quote.pdf": 48213 };
 
 /** `&reports=demo` (lina-app#50, #83, #114): the synthetic reports (src/fixtures/reports.ts), the long one on k-101; the first agent's window holds the lines that sent them. */
 export function reportsScene(scene: Scene): Scene {
@@ -501,6 +531,10 @@ export class SyntheticSource implements Source {
     if (report && id === REPORT_IDS.slow && position === 0) await new Promise((resolve) => setTimeout(resolve, SLOW_IMAGE_MS));
     const url = report ? reportImageData(position, report.imageRevision ?? 0) : null;
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
+  }
+
+  async deskFile(repo: string, path: string): Promise<DeskFile> {
+    return { ok: true, size: DESK_SIZES[`${repo}/${path}`] ?? 1024 };
   }
 
   async picture(path: string): Promise<ReportImage> {

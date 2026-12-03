@@ -336,8 +336,8 @@ export const W = {
   tabWork: "작업",
   me: "나",
   desk: "데스크",
-  /** The one line of a screen that is not built yet (the Desk). */
-  soon: "준비 중",
+  deskInbox: "인박스",
+  deskAreas: "영역",
   today: "오늘",
   todayDecide: (n: number) => `결정 필요 ${n}`,
   todayRunning: (n: number) => `진행 중 ${n}`,

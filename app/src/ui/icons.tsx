@@ -116,3 +116,16 @@ export const ReportIcon = () => (
     <path d="M14 3.5v4h4M9.5 12h5.5M9.5 15h5.5M9.5 18h3.5" />
   </Icon>
 );
+
+export const FolderIcon = () => (
+  <Icon>
+    <path d="M3.5 6.5v12h17v-10h-9l-2-2.5h-6z" />
+  </Icon>
+);
+
+export const FileIcon = () => (
+  <Icon>
+    <path d="M6.5 3.5h7.5l4 4v13h-11.5z" />
+    <path d="M14 3.5v4h4" />
+  </Icon>
+);
