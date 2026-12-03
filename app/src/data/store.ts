@@ -38,7 +38,7 @@ export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
 
 /** Store routes a work-only install must never read: machines, status, settings and reports. */
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "modelsState", "checks", "settings", "settingsHistory", "settingsModels", "report", "reports"]);
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "modelsState", "checks", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk"]);
 
 /**
  * Machines, OCX's models and links, the hub's own checks and the settings' OCX model list change slowly: read on the same

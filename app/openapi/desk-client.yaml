@@ -1,0 +1,584 @@
+# The Desk over the client API (lina#1422, lina#1505): the workbench the person and the agents share, held as the
+# forge's repositories, one for each area, the repository `inbox`, and the repository `brain` when the forge has it.
+# `lina-core serve` (crates/lina-core) serves every path here behind the token check of /api/lina; PUT /desk/file,
+# POST /desk/restore and POST /desk/accept also pass its owner-device gate.
+# crates/lina-core/tests/contract.rs and crates/lina-core/tests/desk.rs validate what it serves against this file.
+# Artifact and ArtifactLookup here are the core's shapes; those of work-client.yaml stay the relay's.
+openapi: 3.0.3
+info:
+  title: LINA Desk API
+  version: 0.1.0
+  description: >
+    The Desk's files, as the forge holds them. A Desk repository is `inbox`, `brain` when the forge has that repository,
+    or an area some goal names; a file is `(repo, path)`, `path` relative to the repository's root and `/` separated. A
+    write is one commit on the head of the
+    repository's default branch, and a restore is a new commit on top, never a rewrite. Every operation needs the token
+    in X-Hermes-Session-Token. Errors are `{error: {code, message}}` (Error). Times are Unix epoch seconds.
+servers:
+  - url: /api/lina
+paths:
+  /desk/tree:
+    get:
+      operationId: getDeskTree
+      summary: Every folder and file of every Desk repository.
+      responses:
+        "200":
+          description: The tree.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeskTree"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          $ref: "#/components/responses/ForgeError"
+  /desk/file:
+    get:
+      operationId: getDeskFile
+      summary: A file's bytes, at the head or at a commit.
+      parameters:
+        - $ref: "#/components/parameters/Repo"
+        - $ref: "#/components/parameters/Path"
+        - name: commit
+          in: query
+          required: false
+          description: The commit to read the file at; the head of the default branch when absent.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The file. `Content-Type` is the file's type by its extension, else application/octet-stream.
+          content:
+            "*/*":
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: "`invalid_path`: no `path`, or not a file's path. `invalid_commit`: a `commit` that is not 40 or 64 lowercase hex digits."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/UnknownRepoOrFile"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          $ref: "#/components/responses/ForgeError"
+    put:
+      operationId: putDeskFile
+      summary: Write a file as one commit on the head; a new version when the file is there.
+      description: >
+        The commit is by the person on the owner's device that sent it, with the message `Save <path>`. When the head
+        holds these bytes already, no commit is made and the answer is the head.
+      parameters:
+        - $ref: "#/components/parameters/Repo"
+        - $ref: "#/components/parameters/Path"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          $ref: "#/components/responses/Committed"
+        "400":
+          description: "`invalid_path`: no `path`, or not a file's path."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotOwnerDevice"
+        "404":
+          $ref: "#/components/responses/UnknownRepo"
+        "413":
+          description: The body is over 64 MiB; nothing written.
+        "422":
+          description: >
+            `pointer_as_file`: the body is exactly a pointer's three lines (`lina-large-file 1`, `sha256 <hex>`,
+            `size <bytes>`), which only the core writes; nothing written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          $ref: "#/components/responses/ForgeError"
+  /desk/history:
+    get:
+      operationId: getDeskHistory
+      summary: The versions of a file, newest first.
+      parameters:
+        - $ref: "#/components/parameters/Repo"
+        - $ref: "#/components/parameters/Path"
+      responses:
+        "200":
+          description: The versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeskHistory"
+        "400":
+          description: "`invalid_path`: no `path`, or not a file's path."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/UnknownRepoOrFile"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          $ref: "#/components/responses/ForgeError"
+  /desk/diff:
+    get:
+      operationId: getDeskDiff
+      summary: How a file changed from one version to another.
+      parameters:
+        - $ref: "#/components/parameters/Repo"
+        - $ref: "#/components/parameters/Path"
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The diff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeskDiff"
+        "400":
+          description: "`invalid_path`: no `path`, or not a file's path. `invalid_commit`: no `from` or `to`, or one that is not 40 or 64 lowercase hex digits."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/UnknownRepoOrFile"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          $ref: "#/components/responses/ForgeError"
+  /desk/accept:
+    post:
+      operationId: acceptDeskFile
+      summary: The person accepts a run's file, which makes it final.
+      description: >
+        Every run's file the lookup of `(repo, path)` names becomes `final`, and the core records when; a file accepted
+        before keeps its time. It writes only the store, so it answers with no forge, and it answers the lookup. A
+        path no run wrote changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeskAccept"
+      responses:
+        "200":
+          description: The lookup after the acceptance.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtifactLookup"
+        "400":
+          description: "`invalid_body`: the body is not a DeskAccept. `invalid_path`: not a file's path."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotOwnerDevice"
+        "404":
+          $ref: "#/components/responses/UnknownRepo"
+        "500":
+          $ref: "#/components/responses/StoreError"
+  /desk/lookup:
+    get:
+      operationId: getDeskLookup
+      summary: The runs, tasks and goals that wrote a file.
+      description: >
+        Reads only the store, so it answers with no forge. A file no run wrote has every list empty.
+      parameters:
+        - $ref: "#/components/parameters/Repo"
+        - $ref: "#/components/parameters/Path"
+      responses:
+        "200":
+          description: The lookup.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtifactLookup"
+        "400":
+          description: "`invalid_path`: no `path`, or not a file's path."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/UnknownRepo"
+        "500":
+          $ref: "#/components/responses/StoreError"
+  /desk/restore:
+    post:
+      operationId: restoreDeskFile
+      summary: Make an earlier version of a file the head's, as one new commit on top.
+      description: >
+        The commit is by the person on the owner's device that sent it, with the message
+        `Restore <path> to <first 12 digits of commit>`. The earlier commits stay the branch's history.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeskRestore"
+      responses:
+        "200":
+          $ref: "#/components/responses/Committed"
+        "400":
+          description: "`invalid_body`: the body is not a DeskRestore. `invalid_path`: not a file's path. `invalid_commit`: not 40 or 64 lowercase hex digits."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotOwnerDevice"
+        "404":
+          $ref: "#/components/responses/UnknownRepoOrFile"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          $ref: "#/components/responses/ForgeError"
+  /desk/search:
+    get:
+      operationId: searchDesk
+      summary: The files whose name, and the lines of text files that, hold `q`.
+      description: >
+        Matching ignores case and takes `q` literally. The inbox first, then `brain` when the forge has it, then the areas
+        in name order; in a repository the name hits, then the text hits. At most 200 hits.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: The hits.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeskSearch"
+        "400":
+          description: "`invalid_query`: no `q`, or an empty one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          $ref: "#/components/responses/ForgeError"
+components:
+  parameters:
+    Path:
+      name: path
+      in: query
+      required: true
+      description: The file's path relative to the repository's root, `/` separated.
+      schema:
+        type: string
+    Repo:
+      name: repo
+      in: query
+      required: true
+      description: A Desk repository, `inbox`, `brain` when the forge has that repository, or an area.
+      schema:
+        type: string
+  responses:
+    Committed:
+      description: The commit that holds the bytes.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/DeskCommit"
+    ForgeError:
+      description: "`forge_error`: the core runs with no forge, or the forge cannot be reached."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotOwnerDevice:
+      description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    StoreError:
+      description: "`store_error`: the store cannot be read."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: "`unauthorized`: no token, or a wrong one."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UnknownRepoOrFile:
+      description: "`unknown_repo`: no `repo`, or not a Desk repository. `unknown_file`: the repository has no such file or version."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UnknownRepo:
+      description: "`unknown_repo`: no `repo`, or not a Desk repository."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Artifact:
+      type: object
+      additionalProperties: false
+      description: One file a run wrote, as its artifact row names it.
+      required: [run, task, goal, repo, path, commit, kind]
+      properties:
+        run:
+          type: string
+          format: uuid
+        task:
+          type: string
+          format: uuid
+        goal:
+          type: string
+          format: uuid
+        repo:
+          type: string
+        path:
+          type: string
+        commit:
+          type: string
+          nullable: true
+          description: Null while the file is only staged.
+        kind:
+          type: string
+          enum: [draft, final]
+          description: >
+            `draft` until the person accepts the file, whatever the run's state: on the Desk (POST /desk/accept) or by
+            marking its goal done (POST /work/items/{id}/done of work-client.yaml). Then `final`.
+    ArtifactLookup:
+      type: object
+      additionalProperties: false
+      description: The runs, tasks and goals that touched the file, each id once, in the order of `artifacts`.
+      required: [repo, path, artifacts, runs, tasks, goals]
+      properties:
+        repo:
+          type: string
+        path:
+          type: string
+        artifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artifact"
+        runs:
+          type: array
+          items:
+            type: string
+            format: uuid
+        tasks:
+          type: array
+          items:
+            type: string
+            format: uuid
+        goals:
+          type: array
+          items:
+            type: string
+            format: uuid
+    DeskAccept:
+      type: object
+      additionalProperties: false
+      required: [repo, path]
+      properties:
+        repo:
+          type: string
+        path:
+          type: string
+    DeskArea:
+      type: object
+      additionalProperties: false
+      description: An area and its repositories; today one, named as the area.
+      required: [area, repos]
+      properties:
+        area:
+          type: string
+        repos:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeskRepo"
+    DeskCommit:
+      type: object
+      additionalProperties: false
+      required: [commit]
+      properties:
+        commit:
+          type: string
+    DeskDiff:
+      type: object
+      additionalProperties: false
+      required: [diff]
+      properties:
+        diff:
+          type: string
+          description: git's unified diff of the file from `from` to `to`.
+    DeskEntry:
+      type: object
+      additionalProperties: false
+      required: [path, kind]
+      properties:
+        path:
+          type: string
+        kind:
+          type: string
+          enum: [folder, file]
+    DeskHistory:
+      type: object
+      additionalProperties: false
+      required: [versions]
+      properties:
+        versions:
+          type: array
+          description: Newest first.
+          items:
+            $ref: "#/components/schemas/DeskVersion"
+    DeskHit:
+      type: object
+      additionalProperties: false
+      description: >
+        A file whose name holds `q` has `line` and `text` null; a line of a text file that holds `q` has its 1-based
+        line number and the line.
+      required: [repo, path, line, text]
+      properties:
+        repo:
+          type: string
+        path:
+          type: string
+        line:
+          type: integer
+          nullable: true
+        text:
+          type: string
+          nullable: true
+    DeskRepo:
+      type: object
+      additionalProperties: false
+      required: [repo, entries]
+      properties:
+        repo:
+          type: string
+        entries:
+          type: array
+          description: Every folder and file at the head of the default branch, in path order; none in an empty repository.
+          items:
+            $ref: "#/components/schemas/DeskEntry"
+    DeskRestore:
+      type: object
+      additionalProperties: false
+      required: [repo, path, commit]
+      properties:
+        repo:
+          type: string
+        path:
+          type: string
+        commit:
+          type: string
+    DeskSearch:
+      type: object
+      additionalProperties: false
+      required: [hits]
+      properties:
+        hits:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/DeskHit"
+    DeskTree:
+      type: object
+      additionalProperties: false
+      required: [areas, inbox]
+      properties:
+        areas:
+          type: array
+          description: In name order.
+          items:
+            $ref: "#/components/schemas/DeskArea"
+        inbox:
+          $ref: "#/components/schemas/DeskRepo"
+        brain:
+          description: The `brain` repository when the forge has one. Absent when it does not.
+          $ref: "#/components/schemas/DeskRepo"
+    DeskVersion:
+      type: object
+      additionalProperties: false
+      required: [commit, at, author, message]
+      properties:
+        commit:
+          type: string
+        at:
+          type: integer
+        author:
+          type: object
+          additionalProperties: false
+          required: [kind, name]
+          properties:
+            kind:
+              type: string
+              enum: [person, agent]
+              description: "`agent` for a commit the core authored as itself, `person` for any other author."
+            name:
+              type: string
+        message:
+          type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string

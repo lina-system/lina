@@ -1,6 +1,7 @@
-import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
-import { nowSeconds, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
+import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, deskFilePath, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
+import { nowSeconds, type DeskFile, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
+import { fileSize } from "../model/desk";
 import { headerToken, readToken } from "./token";
 
 /** Each frame's JSON `data` with its `event` name; a frame whose data is not JSON ends the turn as failed. */
@@ -188,6 +189,18 @@ export class HttpSource implements Source {
 
   picture(path: string, signal?: AbortSignal): Promise<ReportImage> {
     return this.loadImage(path, signal);
+  }
+
+  async deskFile(repo: string, path: string): Promise<DeskFile> {
+    const headers = this.withToken({});
+    if (!headers) return { ok: false, status: 401 };
+    try {
+      const response = await this.fetchImpl(deskFilePath(repo, path), { headers, credentials: "same-origin" });
+      if (!response.ok) return { ok: false, status: response.status };
+      return { ok: true, size: fileSize(new Uint8Array(await response.arrayBuffer())) };
+    } catch {
+      return { ok: false, status: 0 };
+    }
   }
 
   pushKey(): Promise<ReadResult<PushKey>> {
