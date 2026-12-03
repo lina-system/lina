@@ -111,17 +111,19 @@ that is not code is a task with tool `subagent` ([judge.md](judge.md#the-plain-s
 - The same commit adds the task, opens the linked goal and writes its card in the first agent's app conversation. The
   linked goal's title is the task's title. Its direction is the task's brief, then `Done when: <done_when>`. The call
   returns the task's number, title and linked goal.
-- The handed task never gets a run. While it is planned, the first goal reads `waiting` with the line
-  `<doer>: <title>`, and the digest says `handed to <doer>`.
+- The handed task never gets a run. While it is planned and the linked goal is open, the first goal reads `waiting`
+  with the line `<doer>: <title>`, and the digest says `handed to <doer>`.
 - When the linked goal is done, the same commit makes the task done with the linked goal's line. The first goal's agent
   then has the move, so rule 6 wakes it, and its digest shows that line after `handed to <doer>`.
 - Dropping the handed task stops the linked goal with the drop's reason, in the same commit.
+- A linked goal that stops, by its session or at a limit, leaves the handed task planned and no longer pending. The
+  stop changes the first goal in the same commit, so rule 6 wakes its agent, and the digest says
+  `handed to <doer>, whose goal stopped: <why>`. The session can drop the task or ask the person with `todo_open`.
 
 The core writes no words about the handoff. The first goal's session says it in its own reply. Each agent's turns stay
 in its own conversations, so only the first agent answers the person in its chat.
 
-Only the drop reaches the linked goal. Stopping the first goal leaves the linked goal running. A linked goal that stops
-leaves the handed task planned, and the first goal keeps waiting.
+Only the drop reaches the linked goal. Stopping the first goal leaves the linked goal running.
 
 ## What reads stuck
 

@@ -17,6 +17,10 @@ const STOP: &str =
         wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 
+/// The goal that waits for a linked goal: the one whose planned task it carries.
+const FIRST: &str = "SELECT t.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
+    WHERE g.goal_id = $1 AND t.state = 'planned'";
+
 const LIVE_RUNS: &str = "SELECT r.run_id FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
 
@@ -86,7 +90,8 @@ pub(crate) async fn goal_link(
     Ok(())
 }
 
-/// Stops an open goal with the reason and cancels its queued and running runs.
+/// Stops an open goal with the reason and cancels its queued and running runs. The stop of a linked goal changes the
+/// first goal, whose agent then has the move.
 pub async fn goal_stop(
     transaction: &Transaction<'_>,
     goal: GoalId,
@@ -99,6 +104,9 @@ pub async fn goal_stop(
     event(transaction, Kind::Goal, goal.0).await?;
     for row in transaction.query(LIVE_RUNS, &[&goal.0]).await? {
         run::cancel(transaction, RunId(row.get(0))).await?;
+    }
+    for row in transaction.query(FIRST, &[&goal.0]).await? {
+        touch(transaction, GoalId(row.get(0))).await?;
     }
     Ok(true)
 }

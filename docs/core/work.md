@@ -27,13 +27,13 @@ event has its schedule's id. A change to a goal or to one of its tasks, runs or 
 
 Three views read the record; `lina_app` can select from each:
 
-- `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent
-  has the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
-  `checking`, no to-do of the goal is open, no handed task is planned and no task is ready to start. The reading is
-  `done` or `stopped` when the goal is in that state; `stuck` when the agent has the move and the goal was woken 3 times or
-  more with no change; `running` when the agent has the move; `waiting` otherwise. The detail of `running` and
-  `stuck` is what the agent has to do (`plan`, `judge: <task>` or `decide what is next`); of `waiting`, one line for
-  each pending thing; of `stopped`, the reason.
+- `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent has
+  the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
+  `checking`, no to-do of the goal is open, no planned handed task has an open linked goal and no task is ready to
+  start. The reading is `done` or `stopped` when the goal is in that state; `stuck` when the agent has the move and the
+  goal was woken 3 times or more with no change; `running` when the agent has the move; `waiting` otherwise. The detail
+  of `running` and `stuck` is what the agent has to do (`plan`, `judge: <task>` or `decide what is next`); of `waiting`,
+  one line for each pending thing; of `stopped`, the reason.
 - `work.person_todos` lists every open to-do, by keeper, then by the time it was opened.
 - `work.goal_retro` gives each goal its retro lines, the person's corrections and each redo (a rejected run or a
   dropped task).
@@ -71,10 +71,10 @@ that has one. Each appends one `todo` event for each to-do it ends.
   ([questions.md](questions.md#when-nobody-answers)).
 
 Migration `0081_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
-the conversation kind `part`, which nothing wrote, and reads a planned handed task as pending, with the line
-`<doer>: <title>`, never as ready. A running run with no machine, the plain subagent's, reads `running: <title>`.
-`goal_done` takes the goal's line, and for a linked goal marks its task `done` with that line. `plan_change` stops the
-linked goal of a task it drops.
+the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
+with the line `<doer>: <title>`; a handed task is never ready. A running run with no machine, the plain subagent's,
+reads `running: <title>`. `goal_done` takes the goal's line, and for a linked goal marks its task `done` with that line.
+`plan_change` stops the linked goal of a task it drops, and `goal_stop` of a linked goal changes the first goal.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds two functions and changes one. `goal_decide` appends lines to
 the `decided` list of an open goal. `goal_resume` also sets `wakes` to 0, so a resumed goal has a fresh budget of
