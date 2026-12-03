@@ -246,7 +246,11 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let given = &won["run"];
     assert_eq!(text(&given["task"]), task.0.to_string());
     assert_eq!(given["tool"], "claude");
-    assert_eq!(given["brief"], "ship it");
+    assert!(
+        text(&given["brief"]).starts_with("ship it\n\nRules of this run:\n"),
+        "{}",
+        given["brief"]
+    );
     assert_eq!(
         (given["repo"].clone(), given["base"].clone()),
         (Value::Null, Value::Null)
@@ -495,9 +499,10 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
         .collect();
     entries.sort();
     assert_eq!(entries, ["brief.md", "log.txt", "work"]);
-    assert_eq!(
-        fs::read_to_string(task_folder.join("brief.md")).unwrap(),
-        based
+    let given = fs::read_to_string(task_folder.join("brief.md")).unwrap();
+    assert!(
+        given.starts_with(&format!("{based}\n\nRules of this run:\n")),
+        "{given}"
     );
 
     let (cause, exit_code, memo, head) = reaches(&store, failing_run, "checking").await;
@@ -673,7 +678,7 @@ async fn a_slow_end_report_holds_back_no_poll_and_an_ended_tool_leaves_nothing_r
 
 /// Writes two files, one in a folder, and a RESULT.md that names both.
 const WITH_FILES: &str = "mkdir out; echo notes > notes.md; echo '1,2' > out/data.csv
-printf 'result: done\\nstands: It is written.\\nartifacts: notes.md, out/data.csv\\n\\nSee the files.\\n' > RESULT.md
+printf 'result: done\\nstands: It is written.\\nnext: Read the notes.\\nartifacts: notes.md, out/data.csv\\n\\nSee the files.\\n' > RESULT.md
 ";
 
 #[tokio::test]
@@ -708,11 +713,11 @@ async fn a_runner_uploads_the_files_its_memo_names_before_the_end_report() {
 const RESUMED_FILE: &str = "\
 if test -f notes.md; then
   printf 'fresh\\n' > notes.md
-  printf 'result: done\\nstands: The file is current.\\nartifacts: notes.md\\n\\nFresh.\\n' > RESULT.md
+  printf 'result: done\\nstands: The file is current.\\nnext: Read the notes.\\nartifacts: notes.md\\n\\nFresh.\\n' > RESULT.md
   exit 0
 fi
 printf 'stale\\n' > notes.md
-printf 'result: done\\nstands: Stopped at the limit.\\nartifacts: notes.md\\n\\nStale.\\n' > RESULT.md
+printf 'result: done\\nstands: Stopped at the limit.\\nnext: Read the notes.\\nartifacts: notes.md\\n\\nStale.\\n' > RESULT.md
 echo 'usage limit reached. Your limit resets at 2020-01-01T00:00:00Z'
 exit 1
 ";
@@ -720,11 +725,11 @@ exit 1
 const RESUMED_FILE_GONE: &str = "\
 if test -f notes.md; then
   rm -f notes.md
-  printf 'result: done\\nstands: The file is gone.\\nartifacts: notes.md\\n\\nGone.\\n' > RESULT.md
+  printf 'result: done\\nstands: The file is gone.\\nnext: Read the notes.\\nartifacts: notes.md\\n\\nGone.\\n' > RESULT.md
   exit 0
 fi
 printf 'stale\\n' > notes.md
-printf 'result: done\\nstands: Stopped at the limit.\\nartifacts: notes.md\\n\\nStale.\\n' > RESULT.md
+printf 'result: done\\nstands: Stopped at the limit.\\nnext: Read the notes.\\nartifacts: notes.md\\n\\nStale.\\n' > RESULT.md
 echo 'usage limit reached. Your limit resets at 2020-01-01T00:00:00Z'
 exit 1
 ";
@@ -771,7 +776,9 @@ async fn a_run_resumed_after_a_usage_limit_is_not_proved_by_a_file_from_before_i
         (
             "exit: notes.md was not uploaded",
             Some(0),
-            Some("result: done\nstands: The file is gone.\nartifacts: notes.md\n\nGone.\n")
+            Some(
+                "result: done\nstands: The file is gone.\nnext: Read the notes.\nartifacts: notes.md\n\nGone.\n"
+            )
         )
     );
 }
@@ -783,7 +790,9 @@ async fn a_run_resumed_after_a_usage_limit_is_judged_on_the_files_it_uploads() {
     assert_eq!((ended.0.as_str(), ended.1), ("exit", Some(0)));
     assert_eq!(
         ended.2.as_deref(),
-        Some("result: done\nstands: The file is current.\nartifacts: notes.md\n\nFresh.\n")
+        Some(
+            "result: done\nstands: The file is current.\nnext: Read the notes.\nartifacts: notes.md\n\nFresh.\n"
+        )
     );
     let stored = shared(&store, async |transaction| {
         work::artifact(transaction, run_id, "notes.md").await

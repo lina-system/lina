@@ -10,8 +10,9 @@ also judges its run at once, so its task does not wait for the tick.
 ## The memo
 
 A run leaves `RESULT.md` (`crate::memo`): header lines of `key: value` up to the first blank line, then free text.
-`result` is required and is `done` or `blocked`; `title`, `stands`, `next` and `artifacts` (a comma list of file
-names) are optional.
+`result` (`done` or `blocked`), `stands` and `next` are required; `title` and `artifacts` (a comma list of file names)
+are optional. A `RESULT.md` without one of the three does not parse: a result that does not say where the work stands
+and what is next gives the goal session nothing to plan from.
 
 ## The check
 

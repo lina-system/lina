@@ -36,8 +36,7 @@ const NEWER: [(&str, &[u8]); 2] = [
     ("out/data.csv", b"a,b\n3,4\n"),
 ];
 
-const MEMO: &str =
-    "result: done\nstands: It is written.\nartifacts: notes.md, out/data.csv\n\nSee the files.";
+const MEMO: &str = "result: done\nstands: It is written.\nnext: Read the files.\nartifacts: notes.md, out/data.csv\n\nSee the files.";
 
 /// A folder of this test, made empty.
 fn folder(name: &str) -> PathBuf {

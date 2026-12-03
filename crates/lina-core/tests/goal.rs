@@ -27,10 +27,9 @@ use support::Database;
 use uuid::Uuid;
 
 /// A result that names the file its run made; the run is proven only once that file is uploaded.
-const NOTES: &str =
-    "result: done\nstands: Five vendors are listed.\nartifacts: notes.md\n\nSee the file.";
+const NOTES: &str = "result: done\nstands: Five vendors are listed.\nnext: Pick one.\nartifacts: notes.md\n\nSee the file.";
 
-const BLOCKED: &str = "result: blocked\nstands: The vendors' site was down.\n\nNothing was read.";
+const BLOCKED: &str = "result: blocked\nstands: The vendors' site was down.\nnext: Try again later.\n\nNothing was read.";
 
 /// The cause the core gives a run whose result names a file it never uploaded.
 const NOT_UPLOADED: &str = "exit: notes.md was not uploaded";
