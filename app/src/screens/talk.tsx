@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AgentTalkEvent, AgentTalkHistory, Approval, ItemDetail, TalkEvent } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, ItemDetail, TalkEvent } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
@@ -445,7 +445,7 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * and marked briefly once it is drawn (lina-app#295). The pending approvals' cards close the window (lina-app#334).
  * `inPage`: the messages are part of a detail that opens at its top, so earlier turns arriving leave the page where it is.
  */
-function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onError = () => {}, inPage = false }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void }; onAnswer?: (text: string) => void; approvals?: readonly Approval[]; onError?: (line: string | null) => void; inPage?: boolean }) {
+function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDecide = () => {}, inPage = false }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void }; onAnswer?: (text: string) => void; approvals?: readonly Approval[]; onDecide?: (approval: Approval, decision: ApprovalDecision["decision"]) => void; inPage?: boolean }) {
   const { model, now } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -568,7 +568,7 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onEr
         ])}
         {approvals.map((approval) => (
           <li key={approval.request_id} class="talk-card">
-            <ApprovalCard approval={approval} onError={onError} />
+            <ApprovalCard approval={approval} onDecide={(decision) => onDecide(approval, decision)} />
           </li>
         ))}
       </ol>
@@ -1490,6 +1490,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   const [text, setText] = useState("");
   const [afterThis, setAfterThis] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState<readonly string[]>([]);
   const [, redraw] = useState(0);
   /** The stream's count of changes to this conversation that the newest read began at (lina-app#205). */
   const talkChanges = store.talkWindowChanges(agent);
@@ -1859,6 +1860,33 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     box.window?.redraw();
   };
 
+  /** A tap on 거절 or 승인 folds the approval's card where it stands at once, and sends the decision (lina-app#409). */
+  const decide = async (approval: Approval, decision: ApprovalDecision["decision"]) => {
+    const id = approval.request_id;
+    setError(null);
+    setDeciding((now) => [...now, id]);
+    const asking = box.turns.find((turn) => turn.approval === id);
+    const open = [...(lines ?? [])].reverse().find((line) => line.asked?.approval && line.asked.state === "open" && line.id !== undefined);
+    let placed: TalkAnswer | undefined;
+    if (asking) {
+      asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
+      placed = { before: asking.bubbles.length, asked: { approval: true, question: approvalWords(approval), options: [], recommend: null, state: "answered", answer: decision } };
+      asking.answers = [...(asking.answers ?? []), placed];
+      asking.approval = undefined;
+    } else if (open?.id !== undefined) box.picked.set(open.id, decision);
+    box.window?.redraw();
+    const result = await store.resolveApproval(approval, decision);
+    if (result.ok) return;
+    setDeciding((now) => now.filter((each) => each !== id));
+    if (asking && placed) {
+      asking.answers = (asking.answers ?? []).filter((answer) => answer !== placed);
+      asking.approval = id;
+      if (asking.state === "streaming" && !asking.bubbles.some((bubble) => bubble.open)) asking.bubbles = [...asking.bubbles, OPEN_BUBBLE];
+    } else if (open?.id !== undefined) box.picked.delete(open.id);
+    setError(result.detail ?? (result.status === 0 ? W.offline : W.saveFailed));
+    box.window?.redraw();
+  };
+
   // An answer sent to an open question of the history folds it until a read holds the answer.
   const kept = (lines ?? []).map((line) => {
     const answer = line.asked?.state === "open" && line.id !== undefined ? box.picked.get(line.id) : undefined;
@@ -1868,7 +1896,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   // the pending approval's card at the end.
   const shown = withTurns(kept, box.applied, box.turns).lines.filter((line) => (line.asked ? !(line.asked.approval && line.asked.state === "open") : line.mine || line.text || line.state === "streaming" || line.ref));
   const askingTurn = box.turns.find((turn) => turn.question);
-  const approvals = store.approvals(agent);
+  const approvals = store.approvals(agent).filter((approval) => !deciding.includes(approval.request_id));
   const ask = askingTurn?.question ? { anchor: questionAnchor(askingTurn), question: askingTurn.question, onChoose: (choice: string) => void choose(askingTurn, choice) } : undefined;
 
   if (missing) {
@@ -1896,7 +1924,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
           </p>
         ) : null}
         {shown.length || (lines !== null && approvals.length) ? (
-          <Thread lines={shown} agent={agent} mark={card} ask={ask} onAnswer={(choice) => void send(choice)} approvals={approvals} onError={setError} />
+          <Thread lines={shown} agent={agent} mark={card} ask={ask} onAnswer={(choice) => void send(choice)} approvals={approvals} onDecide={(approval, decision) => void decide(approval, decision)} />
         ) : historyError ? (
           <p class="empty" data-testid="no-turns">
             {W.historyFailed}
