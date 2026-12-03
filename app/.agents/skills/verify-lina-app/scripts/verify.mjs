@@ -3757,6 +3757,19 @@ const drivers = {
       check(reason === "중단됨 · 응답 없음", "the stopped card's state reads " + reason);
       return lists.join(" → ") + "; " + decisions + "; first " + first;
     });
+    await step("a queued run no machine can take reads 기기 없음, and one a machine can take reads 대기열 (lina-app#355)", async () => {
+      const state = async (id) => (await home().locator(`a[href="#/cards/${id}"] [data-testid=state]`).innerText()).trim();
+      const before = { none: await state("k-109"), queued: await state("k-110") };
+      check(before.none === "기기 없음" && before.queued === "대기열", "the rows read " + JSON.stringify(before));
+      await page.reload();
+      await home().waitFor();
+      const after = { none: await state("k-109"), queued: await state("k-110") };
+      check(JSON.stringify(after) === JSON.stringify(before), "after reload " + JSON.stringify(after));
+      await openApp(page, "#/cards/k-109");
+      const head = (await page.locator("article.detail [data-testid=state]").innerText()).trim();
+      check(head === "기기 없음", "the card reads " + head);
+      return "k-109 " + before.none + ", k-110 " + before.queued + "; card " + head;
+    });
     await step("every count equals its list", async () => {
       const found = [];
       for (const id of ["review", "active", "stopped", "finished"]) {

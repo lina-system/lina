@@ -260,6 +260,9 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     taskRow({ id: "k-106", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 복구 연습 준비하기", state: "not_started", since: now - 5 * MIN, n: 2, after: [1], doneWhen: "복구 연습 날짜가 정해짐", runs: [] }),
     taskRow({ id: "T10", goal: "G4", owner: agentId(0), doer: agentId(0), title: "가이드 초안 쓰기", state: "done", since: now - DAY, line: "새 가이드를 문서 사이트에 올리고 첫 화면에 연결함", n: 1, doneWhen: "초안이 검토를 통과함", runs: [run(1, "accepted", now - DAY - 20 * MIN, machines[1])] }),
     taskRow({ id: "T11", goal: "G5", owner: agentId(1), doer: agentId(1), title: "색인 구조 비교", state: "stuck", since: now - 5 * HOUR, detail: ["두 색인 구조의 속도를 비교하지 못했어요"], n: 1, doneWhen: "두 색인 구조의 속도를 비교함", runs: [run(1, "rejected", now - 5 * HOUR, machines[0], "실패")] }),
+    // The core reads both running. One queued run no joined machine can take, one a machine can (lina-app#355).
+    taskRow({ id: "k-109", owner: agentId(0), doer: agentId(0), title: "월별 합계 만들기", state: "running", since: now - 30 * MIN, n: 1, doneWhen: "월마다 합계가 있음", runs: [run(1, "queued", now - 30 * MIN, null, "", "글결", [], true)] }),
+    taskRow({ id: "k-110", owner: agentId(0), doer: agentId(0), title: "지난달 합계 맞추기", state: "running", since: now - 20 * MIN, n: 1, doneWhen: "지난달 합계가 원본과 같음", runs: [run(1, "queued", now - 20 * MIN, null)] }),
   ];
 
   // The owner's questions (a wait with a goal) and own to-dos (a wait with none). Another agent's wait under G5: an agent's goals count only its own.
@@ -438,7 +441,7 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
 export const SCENE_COUNTS = {
   agents: 3,
   goals: 5,
-  tasks: 8,
+  tasks: 10,
   // Waits on the person: four questions (under a goal) and two to-dos of their own (none).
   todos: 6,
   questions: 4,
