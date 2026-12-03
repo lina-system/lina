@@ -1,7 +1,8 @@
 //! open: the text behind a search hit's reference, in pages of at most [`PAGE_CHARS`] characters. A position counts
 //! characters of the text, and a message never changes, so the pages join to the whole text. A summary's text is
-//! rendered by the store from what is under it, so a page is one `substr` of it too. The agent's rights read the row,
-//! so another agent's private row is not readable.
+//! rendered by the store from what is under it, and a brain page's from its compiled truth and its lines, so a page is
+//! one `substr` of it too. The agent's rights read the row, so another agent's private row is not readable, and a
+//! line lists only the sources the agent may open.
 
 use serde_json::{Value, json};
 
@@ -13,13 +14,14 @@ use crate::turn::stored;
 const PAGE_CHARS: i32 = 25_000;
 
 const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-        coalesce(grade, 'external'), substr(coalesce(content, ''), $2 + 1, $3), length(coalesce(content, ''))
+        coalesce(grade, 'external'), substr(coalesce(content, ''), $2 + 1, $3) AS text,
+        length(coalesce(content, '')) AS length
     FROM memory.messages WHERE uid = $1 AND forgotten_at IS NULL";
 
 /// A leaf's text is the messages under it, each behind its ref and role, with the calls it made; a node's is the
 /// summaries one depth down inside its range, each behind its ref. Oldest first, a blank line between.
 const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), s.grade,
-        substr(body.text, $2 + 1, $3), length(body.text)
+        substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
     FROM memory.summaries AS s, LATERAL (SELECT coalesce(CASE WHEN s.depth = 0 THEN
             (SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
                     || coalesce((SELECT string_agg(E'\\ncall ' || (c.call -> 'function' ->> 'name') || ' '
@@ -37,17 +39,40 @@ const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YY
         END, '') AS text) AS body
     WHERE s.summary_id = $1";
 
+/// A line with its page's ref and the refs of its sources.
+const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
+        length(l.text) AS length,
+        ARRAY(SELECT 'msg:' || m.uid FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id)
+              WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id)
+    FROM brain.lines AS l WHERE l.line_id = $1";
+
+/// A page's text is its compiled truth, then each of its lines behind its ref, date and grade, oldest first.
+const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
+    FROM brain.pages AS p, LATERAL (SELECT concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
+            (SELECT string_agg('[line:' || l.line_id || '] ' || l.at || ' ' || l.grade || ' ' || l.text, E'\\n'
+                               ORDER BY l.at, l.line_id)
+             FROM brain.lines AS l WHERE l.page_slug = p.slug)) AS text) AS body
+    WHERE p.slug = $1";
+
 /// What a ref names.
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Message(&'a str),
     Summary(i64),
+    Line(i64),
+    Page(&'a str),
 }
 
 impl<'a> Target<'a> {
     fn parse(reference: &'a str) -> Option<Self> {
         if let Some(uid) = reference.strip_prefix("msg:") {
             return Some(Self::Message(uid));
+        }
+        if let Some(slug) = reference.strip_prefix("page:") {
+            return Some(Self::Page(slug));
+        }
+        if let Some(id) = reference.strip_prefix("line:") {
+            return id.parse().ok().map(Self::Line);
         }
         reference
             .strip_prefix("sum:")?
@@ -67,15 +92,17 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 fn entry(agent: AgentId, store: Store) -> Entry {
     Entry {
         description: format!(
-            "Open the whole text behind the ref of a search hit (msg:... or sum:...), at most {PAGE_CHARS} characters \
-             per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the \
-             summaries under it, each behind its own ref. When 'next' is a number, call again with at=next for the \
+            "Open the whole text behind the ref of a search hit (msg:..., sum:..., line:... or page:...), at most \
+             {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it \
+             stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: \
+             it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its \
+             text, then its lines, each behind its own ref. When 'next' is a number, call again with at=next for the \
              rest."
         ),
         parameters: json!({
             "type": "object",
             "properties": {
-                "ref": {"type": "string", "description": "The ref of a search hit: msg:... or sum:..."},
+                "ref": {"type": "string", "description": "The ref of a search hit: msg:..., sum:..., line:... or page:..."},
                 "at": {"type": "integer", "minimum": 0, "description": "The character position to start at (default 0); pass the 'next' of the page before."}
             },
             "required": ["ref"]
@@ -97,7 +124,7 @@ fn entry(agent: AgentId, store: Store) -> Entry {
 async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
     let reference = args["ref"].as_str().unwrap_or_default().trim();
     let Some(target) = Target::parse(reference) else {
-        return json!({"error": format!("{reference:?} is not a reference open knows; pass the ref of a search hit (msg:... or sum:...).")});
+        return json!({"error": format!("{reference:?} is not a reference open knows; pass the ref of a search hit (msg:..., sum:..., line:... or page:...).")});
     };
     let Ok(at) = i32::try_from(args["at"].as_i64().unwrap_or(0)) else {
         return json!({"error": "at must be a character position, 0 or more."});
@@ -118,6 +145,16 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
                         .query_opt(SUMMARY, &[&id, &at, &PAGE_CHARS])
                         .await?
                 }
+                Target::Line(id) => {
+                    transaction
+                        .query_opt(LINE, &[&id, &at, &PAGE_CHARS])
+                        .await?
+                }
+                Target::Page(slug) => {
+                    transaction
+                        .query_opt(PAGE, &[&slug, &at, &PAGE_CHARS])
+                        .await?
+                }
             })
         })
         .await;
@@ -126,9 +163,9 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
         Ok(None) => return json!({"error": format!("{reference} is not readable.")}),
         Err(error) => return json!({"error": stored(error)}),
     };
-    let text: String = row.get(3);
+    let text: String = row.get("text");
     let end = at + text.chars().count() as i32;
-    let next = (end < row.get::<_, i32>(4)).then_some(end);
+    let next = (end < row.get::<_, i32>("length")).then_some(end);
     match target {
         Target::Message(_) => json!({
             "ref": reference,
@@ -145,6 +182,23 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
             "depth": row.get::<_, i32>(0),
             "date": row.get::<_, String>(1),
             "grade": row.get::<_, String>(2),
+            "text": text,
+            "next": next,
+        }),
+        Target::Line(_) => json!({
+            "ref": reference,
+            "kind": "line",
+            "date": row.get::<_, String>(0),
+            "grade": row.get::<_, String>(1),
+            "page": row.get::<_, Option<String>>(2),
+            "text": text,
+            "next": next,
+            "sources": row.get::<_, Vec<String>>(5),
+        }),
+        Target::Page(_) => json!({
+            "ref": reference,
+            "kind": "page",
+            "title": row.get::<_, String>(0),
             "text": text,
             "next": next,
         }),

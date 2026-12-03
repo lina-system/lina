@@ -173,8 +173,9 @@ def run_phase(conn, name: str, settings: Settings, complete: Complete, agent_id:
 
 
 def orphans(conn) -> list[str]:
+    # A rows-only page has no file to link from, and it can be private: the report is the running agent's.
     return [row[0] for row in conn.execute(
-        "SELECT p.slug FROM brain.pages AS p WHERE NOT EXISTS (SELECT 1 FROM brain.edges AS e "
+        "SELECT p.slug FROM brain.pages AS p WHERE p.path IS NOT NULL AND NOT EXISTS (SELECT 1 FROM brain.edges AS e "
         "WHERE e.from_slug = p.slug OR e.to_slug = p.slug) ORDER BY p.slug")]
 
 
@@ -202,10 +203,10 @@ def _check_report_dir(conn, settings: Settings) -> Path:
 
 def _counters(conn, agent_id: str, cycle_id: int) -> dict:
     lonely = set(orphans(conn))
-    pages = conn.execute("SELECT count(*) FROM brain.pages").fetchone()[0]
+    pages = conn.execute("SELECT count(*) FROM brain.pages WHERE path IS NOT NULL").fetchone()[0]
     new = [row[0] for row in conn.execute(
         "INSERT INTO brain.dream_pages_seen (agent_id, slug, first_cycle_id) SELECT %s, slug, %s FROM brain.pages "
-        "ON CONFLICT DO NOTHING RETURNING slug", (agent_id, cycle_id))]
+        "WHERE path IS NOT NULL ON CONFLICT DO NOTHING RETURNING slug", (agent_id, cycle_id))]
     return {"pages": pages, "orphans": len(lonely), "new_pages": len(new),
             "new_pages_linked": sum(slug not in lonely for slug in new)}
 
