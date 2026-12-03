@@ -3,6 +3,8 @@ mod machine_invite;
 mod migrate;
 mod person;
 mod routine_set;
+mod storage_backup;
+mod storage_check;
 
 use std::error::Error as _;
 use std::path::PathBuf;
@@ -37,6 +39,9 @@ const USAGE: &str = "usage: lina-core migrate
                        [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
                        [--safe-mode on|off] [--tailscale <command>] [--ticket-life <seconds>]
                        [--tool-limit <seconds>] [--web-seed on|off]
+       lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
+       lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
+                               [--large-files-region <name>] [--snapshot <name>]
        lina-core voice check <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
@@ -68,6 +73,10 @@ enum Error {
         "migration {0} is numbered below {1}, the highest this store has applied; renumber it above every migration on dev"
     )]
     MigrationBelow(&'static str, String),
+    #[error("{0}")]
+    Storage(String),
+    #[error("the check found rows or pointers with nothing behind them")]
+    CheckFound,
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
@@ -347,6 +356,8 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
+        ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
+        ["storage", "check", flags @ ..] => storage_check::run(flags).await,
         ["voice", "check", set, output] => voice_check(set, output).await,
         _ => Err(Error::Usage),
     }
