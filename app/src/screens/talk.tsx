@@ -1135,12 +1135,38 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
     return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : words, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
   });
   const carded = new Set(lines.flatMap((line, index) => (!history.messages[index].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
-  return lines.map((line, index) => {
+  const kept = lines.map((line, index) => {
     if (!history.messages[index].answers || !line.ref || !carded.has(line.ref.id)) return line;
     const { ref: _shown, ...answer } = line;
     return answer;
   });
+  return withRunningReply(kept, history);
 }
+
+/**
+ * A running turn's reply so far (lina-app#368). `messages` hides it until the turn is stored. It is drawn under the
+ * message that opened the turn. A page that is streaming that turn draws its stream instead (`withTurns`).
+ */
+function withRunningReply(lines: ThreadLine[], history: AgentTalkHistory): ThreadLine[] {
+  const seen = new Set(lines.flatMap((line) => (line.id === undefined ? [] : [line.id])));
+  const pending = (history.reply ?? []).filter((item) => item.content !== "" && !seen.has(item.id));
+  if (!pending.length) return lines;
+  const extra = pending.map((item): ThreadLine => ({ key: `r-${item.id}`, mine: false, text: item.content, at: null, state: "streaming", id: item.id }));
+  let at = lines.length;
+  for (let index = history.messages.length - 1; index >= 0; index -= 1) {
+    const message = history.messages[index];
+    if (message.role === "user" && message.state === "running") {
+      // A card the turn already stored stays above the text still streaming (lina-app#352).
+      at = index + 1;
+      while (at < lines.length && !lines[at].mine) at += 1;
+      break;
+    }
+  }
+  return [...lines.slice(0, at), ...extra, ...lines.slice(at)];
+}
+
+/** How often a window that is not streaming the turn reads its reply again (lina-app#368). */
+const RUNNING_READ_MS = 300;
 
 /** One turn sent from an agent's window. It lives outside the window, so leaving the window neither cancels nor drops it (lina-app#127). */
 export interface Sent {
@@ -1491,7 +1517,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     const number = ++box.started;
     const gen = opened.current;
     readAt.current = store.talkWindowChanges(agent);
-    void store.source.agentTalkHistory(agent).then((result) => {
+    return store.source.agentTalkHistory(agent).then((result) => {
       if (gen !== opened.current || token < readApplied.current) return;
       if (result.kind !== "data") {
         // Only the first read has something to say: a later one that fails leaves the history as it was.
@@ -1559,6 +1585,26 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   useEffect(() => {
     if (readAt.current !== talkChanges) read(false);
   }, [agent, store, talkChanges]);
+
+  // The page that opened the turn already has its stream. A reload does not: the reply so far is in the history, and
+  // the words after it arrive as that reply grows. The next read waits until this one settles (lina-app#162).
+  const pageStreams = box.turns.some((turn) => turn.state === "streaming" || turn.state === "sending");
+  useEffect(() => {
+    if (!flight.streaming || pageStreams) return;
+    let live = true;
+    let timer = 0;
+    const again = () => {
+      if (!live) return;
+      void read(false).finally(() => {
+        if (live) timer = window.setTimeout(again, RUNNING_READ_MS);
+      });
+    };
+    timer = window.setTimeout(again, RUNNING_READ_MS);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [agent, store, flight.streaming, pageStreams]);
 
   /** Sends the field, or `typed`: a tile of an open question of the history, which the core takes as its answer. */
   const send = async (typed?: string) => {
