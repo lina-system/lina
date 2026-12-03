@@ -707,7 +707,8 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
                 _ => Kind::App,
             };
             let role: String = row.get(7);
-            // A goal turn stands alone and is offered no skill tool, so a note on skills would name tools it lacks.
+            // A goal turn stands alone. It reads the index with skills_list and names skills on a task; a note would
+            // tell it to load them with skill_view, which it is not offered.
             if kind == Kind::App {
                 skills::note(transaction, &services.home, turn, &role).await?;
             }

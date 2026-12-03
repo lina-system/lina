@@ -110,6 +110,19 @@ pub fn resolve(home: &Path, agent: &AgentId, role: &str) -> BTreeMap<String, Fou
     resolved
 }
 
+/// The first of `names` that is not one skill `role` may start. An empty list names nothing. A name two folders of
+/// one tier share is not one skill, so it is missing too: listing it would only lead to a refusal.
+pub fn missing(home: &Path, agent: &AgentId, role: &str, names: &[&str]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let index = resolve(home, agent, role);
+    names
+        .iter()
+        .find(|name| !matches!(index.get(**name), Some(Found::One(_))))
+        .map(|name| (*name).to_owned())
+}
+
 /// Whether `role` may start the skill whose SKILL.md is `text`, by the same reading [`resolve`] uses. No frontmatter,
 /// or frontmatter with no `roles`, is every role. `disable-model-invocation: true` is none.
 pub fn role_may_start(text: &str, role: &str) -> bool {
