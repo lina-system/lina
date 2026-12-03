@@ -111,8 +111,8 @@ ends the brief with the rules of the task's kind (`crate::guidance`): every kind
 rule and the stop-for-approval rule, code gets the commit rule and other the artifacts rule. The stored brief does not
 hold them, and the plain subagent reads its own in its system prompt. `plan` refuses a skill name that
 [`skills_list`](tools/skills_list.md) does not return, so that name never becomes a task and no run is made. It also
-refuses skills on a subagent task, which does not load them. A run lost with its machine is queued again by the lease rule
-([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
+refuses skills on a subagent task, which does not load them. A silent machine's run is held, and a run that is taken or
+cancelled is followed by the next attempt there ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
 A task `plan` adds may carry `needs`, what the machine that runs it must have: `os` (`linux` or `macos`), `memory`, the
 least in MiB, `permissions` (`screen_recording`, `accessibility`), `steady` and `fast_link`

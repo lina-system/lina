@@ -43,9 +43,25 @@ track. It refuses a run whose skill collides with a folder that is left or that 
 outside the task's folder.
 
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
-Every 10 seconds the core rejects each `running` run whose lease ran out with cause `lost` and queues its task's next
-attempt for any machine, in one commit. The first time is one lease after the core started: the leases ran on while
-the core was down, so a runner gets a whole lease to poll again.
+A `running` run whose lease ran out is silent. Its row does not change, and its claim holds: the machine's next poll
+renews the lease, and its uploads and end report are accepted.
+
+For the hold after the lease ran out, no other machine may take the run. The hold is the larger of
+`lina-core serve --hold <seconds>`, 1800 by default, and the time the run had been running when its lease ran out, and
+never more than 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it. In
+one commit the silent run is rejected with cause `lost` and the task's next attempt runs under the poll's new claim.
+The first machine's poll then lists the claim under `stop`, and its upload or end report is answered
+`409 stale_claim`. No run is taken before one lease after the core started: the leases ran on while the core was down,
+so a runner gets a whole lease to poll again.
+
+Past `--hold`, the item read gives the run `silent_since`, the time of its machine's last poll. The person may then
+cancel it with `POST /runs/{run}/cancel`: it becomes `cancelled` with cause `lost`, and the next attempt is queued.
+
+A run with no machine, the plain subagent's, is not held. Every 10 seconds, first one lease after the core started,
+the core rejects such a run whose lease ran out with cause `lost` and queues its task's next attempt, in one commit.
+
+A runner that cannot reach the core lets the tool finish and keeps the result in the task's folder. It retries each
+upload, then the end report, until the core answers.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
 `state.json` in the folder (`core`, `token`, `room`, `steady` and `fast_link`), polls at a third of the lease, and drives each run with a
