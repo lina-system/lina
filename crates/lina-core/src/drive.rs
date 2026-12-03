@@ -441,9 +441,10 @@ async fn ask(
 }
 
 /// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened. The agent is asked to
-/// write in the language of the goal's title. The sentence then goes through [`crate::voice::checks::keeps`], the
-/// same reading as a reply's language check. An empty reply, a failed request, or another language leaves the line
-/// empty. The caller does not ask again: the to-do's key is already held.
+/// write in the language of the goal's title. The reply is kept only when it is one line and one sentence and
+/// [`crate::voice::checks::keeps`] says it is in the title's language, the same reading as a reply's language check.
+/// Anything else, or a failed request, leaves the line empty. The caller does not ask again: the to-do's key is
+/// already held.
 pub(crate) async fn phrase(services: &turn::Services, say: Say) {
     let loaded = services
         .store
@@ -502,7 +503,9 @@ pub(crate) async fn phrase(services: &turn::Services, say: Say) {
         }
     };
     let sentence = text.trim();
-    if sentence.is_empty() || !crate::voice::checks::keeps(&say.title, sentence) {
+    if !crate::voice::checks::sole_sentence(sentence)
+        || !crate::voice::checks::keeps(&say.title, sentence)
+    {
         return;
     }
     if let Err(error) = services

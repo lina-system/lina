@@ -1,7 +1,8 @@
 //! A stuck goal and a goal stopped at its limits each open one to-do of data. The goal's agent writes the sentence in
 //! one request, and that sentence goes through the same language check as a reply. A Korean sentence that names a
-//! Latin term is kept. A Spanish sentence for an English title is not. A failed request leaves the line empty. One
-//! sentence that never returns does not hold another goal's pass, and the to-do is already open while it is out.
+//! Latin term is kept. A Spanish sentence for an English title is not. A reply of more than one line is not kept. A
+//! failed request leaves the line empty. One sentence that never returns does not hold another goal's pass, and the
+//! to-do is already open while it is out.
 
 mod server;
 mod support;
@@ -30,6 +31,8 @@ const NO_PROGRESS: &str = "The search for chair vendors made no progress.";
 const RECORDED: &str = "API 개선 완료";
 const SPANISH: &str = "Buscar proveedores de sillas";
 const CLOSED: &str = "closed early";
+const TWO_LINES: &str = "The search made no progress.\nYou should change the plan.";
+const SPLIT: &str = "split the reply";
 const RUNS_LINE: &str = "Listing the mills used every run.";
 const ERROR: &str = "provider closed the stream";
 
@@ -66,7 +69,7 @@ struct Got {
     card: String,
 }
 
-fn cases() -> [Case; 5] {
+fn cases() -> [Case; 6] {
     [
         Case {
             title: "Find chair vendors",
@@ -100,6 +103,19 @@ fn cases() -> [Case; 5] {
             key: "spanish",
             what: "stuck",
             why: CLOSED,
+            recommend: "change",
+            options: &["change", "stop"],
+            line: "",
+            prefix: "stuck",
+            goal_state: "open",
+            state_why: "",
+            wake_tries: Some(3),
+        },
+        Case {
+            title: "Pack the chairs",
+            key: "split",
+            what: "stuck",
+            why: SPLIT,
             recommend: "change",
             options: &["change", "stop"],
             line: "",
@@ -145,6 +161,7 @@ fn replies() -> Vec<(&'static str, Reply)> {
         ),
         ("recorded", Reply::Stream(vec![RECORDED.to_owned()], None)),
         ("spanish", Reply::Stream(vec![SPANISH.to_owned()], None)),
+        ("split", Reply::Stream(vec![TWO_LINES.to_owned()], None)),
         (
             "wakes",
             Reply::Status(500, r#"{"error":{"message":"magpie broke"}}"#.to_owned()),
@@ -162,6 +179,8 @@ fn ask_key(request: &Request) -> &'static str {
         "recorded"
     } else if text.contains(&format!("cause: {CLOSED}")) {
         "spanish"
+    } else if text.contains(&format!("cause: {SPLIT}")) {
+        "split"
     } else if text.contains("cause: wakes") {
         "wakes"
     } else if text.contains("cause: runs") {
@@ -303,6 +322,9 @@ async fn prepare(store: &Store) -> Vec<(GoalId, Case)> {
         }
         if case.key == "spanish" {
             fail_turn(store, conversation, CLOSED).await;
+        }
+        if case.key == "split" {
+            fail_turn(store, conversation, SPLIT).await;
         }
         if case.key == "runs" {
             cancel_runs(store, tasks[0]).await;

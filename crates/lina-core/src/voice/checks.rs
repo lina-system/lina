@@ -263,6 +263,17 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         .filter(|said| !said.is_empty())
 }
 
+/// Whether `text` is one line and one sentence. A line end ends a sentence, and so does `.`, `?`, `!` or `…`.
+pub(crate) fn sole_sentence(text: &str) -> bool {
+    let text = text.trim();
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    if lines.next().is_none() || lines.next().is_some() {
+        return false;
+    }
+    let mut found = sentences(text);
+    found.next().is_some() && found.next().is_none()
+}
+
 /// A regex, compiled when the set is parsed, so a bad one is a parse error.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
@@ -327,5 +338,19 @@ mod tests {
     #[test]
     fn japanese_does_not_match_russian() {
         assert!(!keeps("探す", "Искать"));
+    }
+
+    #[test]
+    fn a_reply_is_one_line_and_one_sentence() {
+        assert!(sole_sentence(
+            "The search for chair vendors made no progress."
+        ));
+        assert!(sole_sentence("API 개선 완료"));
+        assert!(!sole_sentence(
+            "The search made no progress.\nYou should change the plan."
+        ));
+        assert!(!sole_sentence(
+            "The search made no progress. You should change the plan."
+        ));
     }
 }
