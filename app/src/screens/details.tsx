@@ -39,7 +39,7 @@ function Loading() {
  * A detail head. `line` is its second line when the head reads the two lines of the row that was pressed
  * (lina-app#157); it is no `.sub`, so the state line stays the head's first grey line.
  */
-function Header({ title, line, children }: { title: ComponentChildren; line?: string | null; children?: ComponentChildren }) {
+export function Header({ title, line, children }: { title: ComponentChildren; line?: string | null; children?: ComponentChildren }) {
   return (
     <header class="detail-head">
       <FrameClose />

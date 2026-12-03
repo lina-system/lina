@@ -77,8 +77,35 @@ const DESK: DeskTree = {
   inbox: { repo: "inbox", entries: [{ path: "quote.pdf", kind: "file" }] },
 };
 
-/** The sizes the synthetic Desk's files open with; session.wav is a large file's pointer. */
-const DESK_SIZES: Readonly<Record<string, number>> = { "studio/media/session.wav": 734003200, "inbox/quote.pdf": 48213 };
+/** A one-page PDF with one line of ASCII text, its cross-reference offsets counted from the bytes before each object. */
+function syntheticPdf(line: string): string {
+  const stream = `BT /F1 20 Tf 72 760 Td (${line}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = objects.map((body, index) => {
+    const at = pdf.length;
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+    return at;
+  });
+  const xref = pdf.length;
+  const entries = offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("");
+  return `${pdf}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${entries}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+}
+
+/** The synthetic Desk's files, by repository and path; session.wav is a large file the core gives no address for. */
+const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>> = {
+  "home/list.md": ["text/markdown", "- 우유\n- 전구\n"],
+  "studio/notes/plan.md": ["text/markdown", "# 녹음 계획\n\n- 드럼 먼저\n- 보컬은 마지막\n\n| 곡 | 테이크 |\n| --- | ---: |\n| 첫 곡 | 3 |\n| 둘째 곡 | 5 |\n"],
+  "studio/notes/mix/take-1.txt": ["text/plain", "take 1\nvocal -3 dB\ndrums +1 dB\n"],
+  "studio/readme.md": ["text/markdown", "녹음 파일과 메모.\n"],
+  "inbox/quote.pdf": ["application/pdf", syntheticPdf("Studio quote: 2 days, mix included")],
+};
 
 /** `&reports=demo` (lina-app#50, #83, #114): the synthetic reports (src/fixtures/reports.ts), the long one on k-101; the first agent's window holds the lines that sent them. */
 export function reportsScene(scene: Scene): Scene {
@@ -534,7 +561,12 @@ export class SyntheticSource implements Source {
   }
 
   async deskFile(repo: string, path: string): Promise<DeskFile> {
-    return { ok: true, size: DESK_SIZES[`${repo}/${path}`] ?? 1024 };
+    const key = `${repo}/${path}`;
+    if (key === "studio/media/session.wav") return { ok: true, kind: "large", size: 734003200, url: null };
+    const found = DESK_TEXTS[key];
+    if (!found) return { ok: false, status: 404 };
+    const blob = new Blob([found[1]], { type: found[0] });
+    return { ok: true, kind: "bytes", size: blob.size, blob };
   }
 
   async picture(path: string): Promise<ReportImage> {

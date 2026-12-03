@@ -19,11 +19,11 @@ export function deskNodes(repo: DeskRepo): DeskNode[] {
 /** The three lines the core writes in place of a large file (lina#1578); any other bytes are the file itself. */
 const POINTER = /^lina-large-file 1\nsha256 [0-9a-f]{64}\nsize (\d+)\n$/;
 
-/** A Desk file's size: a pointer's `size`, else its own bytes. */
-export function fileSize(bytes: Uint8Array): number {
-  if (bytes.length > 128) return bytes.length;
+/** The size a pointer names, or null when the bytes are not a pointer. */
+export function pointerSize(bytes: Uint8Array): number | null {
+  if (bytes.length > 128) return null;
   const pointer = POINTER.exec(new TextDecoder().decode(bytes));
-  return pointer ? Number(pointer[1]) : bytes.length;
+  return pointer ? Number(pointer[1]) : null;
 }
 
 /** A size in the largest unit that keeps it at 1 or more: 734003200 is 700 MB. */
@@ -42,4 +42,21 @@ export function sizeLabel(bytes: number): string {
 export function kindLabel(name: string): string | null {
   const dot = name.lastIndexOf(".");
   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : null;
+}
+
+/** How a Desk file opens in place (lina-app#79). */
+export type Preview = "text" | "markdown" | "image" | "pdf";
+
+const EXTENSIONS: Readonly<Record<Preview, string>> = {
+  text: "txt log csv tsv json yaml yml toml xml ini conf sh py js ts tsx rs go sql html css",
+  markdown: "md markdown",
+  image: "png jpg jpeg gif webp svg avif bmp",
+  pdf: "pdf",
+};
+
+const PREVIEWS: ReadonlyMap<string, Preview> = new Map(Object.entries(EXTENSIONS).flatMap(([preview, list]) => list.split(" ").map((extension) => [extension, preview as Preview])));
+
+/** A file's preview, by its extension; null shows its name, size and kind only. */
+export function previewOf(name: string): Preview | null {
+  return PREVIEWS.get(kindLabel(name)?.toLowerCase() ?? "") ?? null;
 }

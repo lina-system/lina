@@ -30,7 +30,9 @@ export type Route =
   /** A list the settings push (`#/settings/runner/codex/model`): `page` is the path after `settings/`. */
   | { readonly name: "setting"; readonly page: string }
   /** A report in the viewer (`#/reports/<id>`), or one earlier version of it (`?v=<n>`, lina-app#50). */
-  | { readonly name: "report"; readonly id: string; readonly version?: number };
+  | { readonly name: "report"; readonly id: string; readonly version?: number }
+  /** One Desk file, shown in place (`#/desk/<repo>/<path>`, lina-app#79). */
+  | { readonly name: "file"; readonly repo: string; readonly path: string };
 
 const LISTS: readonly ListName[] = ["inbox", "running", "due", "done", "goals", "status", "settings", "today", "talks", "todos", "desk"];
 const PATHS: Record<string, Route["name"]> = { agents: "agent", goals: "goal", items: "item", cards: "card", talk: "talk" };
@@ -40,7 +42,7 @@ const SEGMENT: Record<string, string> = { agent: "agents", goal: "goals", item: 
  * Talk, status, agent-ops and worker-card routes: a work-only build has no screens for them, so their addresses
  * open the work home. Default builds never pass this set.
  */
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "group", "report", "desk"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "group", "report", "desk", "file"]);
 
 /** Whether a route is gone from a work-only install (talk, status, running cards, worker runs). */
 export function isHiddenInWork(name: Route["name"]): boolean {
@@ -90,6 +92,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
     route = goal ? { name: "talk", id: parts[1], goal } : card ? { name: "talk", id: parts[1], card } : { name: "talk", id: parts[1] };
   } else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
+  else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
   else if (parts.length === 2 && parts[0] === "reports") {
     const version = new URLSearchParams(query).get("v");
     route = version && /^[1-9]\d*$/.test(version) ? { name: "report", id: parts[1], version: Number(version) } : { name: "report", id: parts[1] };
@@ -105,6 +108,7 @@ export function href(route: Route): string {
   if (route.name === "setting") return `#/settings/${route.page.split("/").map(encodeURIComponent).join("/")}`;
   if (route.name === "talk" && route.goal) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ goal: route.goal })}`;
   if (route.name === "talk" && route.card) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ card: route.card })}`;
+  if (route.name === "file") return `#/desk/${[route.repo, ...route.path.split("/")].map(encodeURIComponent).join("/")}`;
   if (route.name === "report") return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
   if (route.name === "group") {
     const scope = String(new URLSearchParams(route.agent ? { agent: route.agent } : route.goal ? { goal: route.goal } : {}));
@@ -127,10 +131,10 @@ export function isList(route: Route): boolean {
 
 /**
  * A goal, a to-do or a work card: each opens in the one detail frame, never as a screen of its own (lina-app#142).
- * So does a goal chosen in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143).
+ * So does a goal chosen in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143), and a Desk file (lina-app#79).
  */
 export function isFrame(route: Route): boolean {
-  return route.name === "goal" || route.name === "item" || route.name === "card" || route.name === "group" || route.name === "report" || (route.name === "talk" && Boolean(route.goal));
+  return route.name === "goal" || route.name === "item" || route.name === "card" || route.name === "group" || route.name === "report" || route.name === "file" || (route.name === "talk" && Boolean(route.goal));
 }
 
 /**
@@ -169,6 +173,8 @@ export function defaultListFor(route: Route): Route {
       return { name: "todos" };
     case "setting":
       return { name: "settings" };
+    case "file":
+      return { name: "desk" };
     case "talk":
       return { name: "talks" };
     default:
