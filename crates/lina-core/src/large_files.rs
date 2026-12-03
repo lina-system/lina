@@ -227,6 +227,14 @@ impl LargeFiles {
         }
     }
 
+    /// The bucket's name, as the operator made it.
+    pub fn name(&self, bucket: Bucket) -> String {
+        match bucket {
+            Bucket::Files => self.address.bucket.clone(),
+            Bucket::Brain => format!("{}-brain", self.address.bucket),
+        }
+    }
+
     /// A signed GET of the object. Signs without asking the store.
     pub fn download(&self, bucket: Bucket, sha256: &Sha256) -> Download {
         let now = now();
