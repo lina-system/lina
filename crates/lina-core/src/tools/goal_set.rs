@@ -1,0 +1,155 @@
+//! goal_set: the goal session stops, resumes or ends its goal. The record ends a goal only when every task is done or
+//! dropped and every run has a verdict; the end writes no message: the goal's item reads done with the session's line,
+//! and the finish report is the session's own, written before.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{Entry, Needs, Sharing, Tools};
+use crate::goal::{self, Goal};
+use crate::store::{StoreError, Transaction};
+use crate::turn;
+use crate::work;
+
+/// Every result is the goal's state or a refusal that lists what is left.
+const BUDGET: usize = 4_000;
+
+/// What keeps the goal from done: each planned task and each run with no verdict, in plan order.
+const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
+    FROM work.tasks WHERE goal_id = $1 AND state = 'planned'
+    UNION ALL
+    SELECT t.n, r.attempt, 'run ' || r.attempt || ' of task ' || t.n || ' (' || t.title || ') is ' || r.state
+        || ' and has no verdict'
+    FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE t.goal_id = $1 AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
+    ORDER BY 1, 2";
+
+#[derive(Deserialize)]
+struct Arguments {
+    state: State,
+    why: Option<String>,
+    line: Option<String>,
+    #[serde(default)]
+    worked: Vec<String>,
+    #[serde(default)]
+    failed: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Stopped,
+    Open,
+    Done,
+}
+
+pub fn register(tools: &mut Tools, needs: &Needs) {
+    let (store, agent, conversation) = (
+        needs.services.store.clone(),
+        needs.agent.clone(),
+        needs.conversation,
+    );
+    tools.register(
+        "goal_set",
+        Entry {
+            description: "Stop, resume or end the goal. stopped holds it with the reason and cancels its runs on the \
+                way, open resumes a stopped goal, done ends it when every task is done or dropped and every run has a \
+                verdict. Before done, write your finish report to the person yourself; done takes your one line on \
+                what now stands, and what worked and what failed in how the goal went."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
+                    "why": {"type": "string", "description": "For stopped: why the goal stops"},
+                    "line": {"type": "string", "description": "For done: one sentence for the person on what now stands"},
+                    "worked": {"type": "array", "items": {"type": "string"}, "description": "For done: what worked in how the goal went, one line each"},
+                    "failed": {"type": "array", "items": {"type": "string"}, "description": "For done: what failed or cost a redo, one line each"}
+                },
+                "required": ["state"]
+            }),
+            preview: Box::new(|args| args["state"].as_str().unwrap_or_default().to_owned()),
+            sharing: Box::new(|_| Sharing {
+                paths: Vec::new(),
+                writes: true,
+            }),
+            budget: Some(BUDGET),
+            ask: Box::new(|_| None),
+            body: Box::new(move |args, _, _, _| {
+                let (store, agent) = (store.clone(), agent.clone());
+                Box::pin(async move {
+                    let arguments = match serde_json::from_value::<Arguments>(args) {
+                        Ok(arguments) => arguments,
+                        Err(error) => return json!({"error": format!("goal_set arguments: {error}")}),
+                    };
+                    let blank = |text: &Option<String>| text.as_deref().is_none_or(|text| text.trim().is_empty());
+                    match arguments.state {
+                        State::Stopped if blank(&arguments.why) => {
+                            return json!({"error": "stopping the goal needs a why"});
+                        }
+                        State::Done if blank(&arguments.line) => {
+                            return json!({"error": "ending the goal needs a line: one sentence for the person on what now stands"});
+                        }
+                        _ => {}
+                    }
+                    store
+                        .scoped(&agent, async |transaction| {
+                            set(transaction, conversation, &arguments).await
+                        })
+                        .await
+                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                })
+            }),
+        },
+    );
+}
+
+async fn set(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+    arguments: &Arguments,
+) -> Result<Value, StoreError> {
+    let Some(goal) = goal::of_conversation(transaction, conversation).await? else {
+        return Ok(json!({"error": "this conversation holds no goal"}));
+    };
+    let (changed, state) = match arguments.state {
+        State::Stopped => {
+            let why = arguments.why.as_deref().unwrap_or_default().trim();
+            (work::goal_stop(transaction, goal.id, why).await?, "stopped")
+        }
+        State::Open => (work::goal_resume(transaction, goal.id).await?, "open"),
+        State::Done => return done(transaction, &goal, arguments).await,
+    };
+    if !changed {
+        return Ok(json!({"error": format!("the goal is {}", goal.state)}));
+    }
+    Ok(json!({"goal": state}))
+}
+
+/// Ends the goal with its retro and the session's line on it; a refusal names what is left.
+async fn done(
+    transaction: &Transaction<'_>,
+    goal: &Goal,
+    arguments: &Arguments,
+) -> Result<Value, StoreError> {
+    if !work::goal_done(transaction, goal.id, &arguments.worked, &arguments.failed).await? {
+        if goal.state != "open" {
+            return Ok(json!({"error": format!("the goal is {}", goal.state)}));
+        }
+        let left: Vec<String> = transaction
+            .query(LEFT, &[&goal.id.0])
+            .await?
+            .iter()
+            .map(|row| row.get(2))
+            .collect();
+        return Ok(json!({"error": format!(
+            "The goal is not done yet: {}. Verify each run that waits for a verdict, and finish or drop each planned \
+             task first.",
+            left.join("; ")
+        )}));
+    }
+    let line = goal::one_line(arguments.line.as_deref().unwrap_or_default());
+    work::line_set(transaction, goal.id.0, &line).await?;
+    Ok(json!({"goal": "done"}))
+}

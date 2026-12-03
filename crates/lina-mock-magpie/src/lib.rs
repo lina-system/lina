@@ -1,7 +1,7 @@
-//! A mock magpie on a local port: it plays one reply per request, the next scripted one or what a
-//! function answers to it, and records every request for the test to read. Each connection
-//! carries one request, so a client that restarts or goes away mid-request does not disturb the
-//! next one.
+//! A mock magpie on a local port: it plays one reply per request, the next scripted one, the first
+//! unused one of the request's key, or what a function answers to it, and records every request
+//! for the test to read. Each connection carries one request, so a client that restarts or goes
+//! away mid-request does not disturb the next one.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -40,6 +40,8 @@ pub enum Reply {
     /// Each chunk streamed as content, then each call as in `Calls`, its arguments sent as this
     /// text, which need not be JSON.
     Said(Vec<String>, Vec<(String, String, String)>),
+    /// Nothing until the test sends on (or drops) the gate's sender, then the calls as `Calls`.
+    GatedCalls(Vec<(String, String, Value)>, Receiver<()>),
 }
 
 #[derive(Clone, Debug)]
@@ -60,14 +62,7 @@ pub struct Magpie {
 impl Magpie {
     pub fn start(replies: Vec<Reply>) -> Self {
         let mut replies = VecDeque::from(replies);
-        Self::answering(move |_| {
-            replies.pop_front().unwrap_or_else(|| {
-                Reply::Status(
-                    500,
-                    r#"{"error":{"message":"no scripted reply left"}}"#.into(),
-                )
-            })
-        })
+        Self::answering(move |_| replies.pop_front().unwrap_or_else(none_left))
     }
 
     /// A mock whose reply to each request is what `answer` says to it.
@@ -101,6 +96,45 @@ impl Magpie {
         }
     }
 
+    /// A mock for clients that ask at once: each request is answered on its own thread with the first unused reply of
+    /// its key, so a reply that waits holds back only its own request.
+    pub fn keyed(key: fn(&Request) -> &'static str, replies: Vec<(&'static str, Reply)>) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let written = Arc::new(AtomicUsize::new(0));
+        let replies = Arc::new(Mutex::new(replies));
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let (recorded, count) = (Arc::clone(&requests), Arc::clone(&written));
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let (recorded, count) = (Arc::clone(&recorded), Arc::clone(&count));
+                let (replies, held) = (Arc::clone(&replies), Arc::clone(&held));
+                std::thread::spawn(move || {
+                    let Ok((socket, request)) = socket.and_then(read_request) else {
+                        return;
+                    };
+                    let reply = {
+                        // Recorded under the replies' lock, so the requests are in the order their replies were taken.
+                        let mut replies = replies.lock().unwrap();
+                        let first = replies.iter().position(|(of, _)| *of == key(&request));
+                        recorded.lock().unwrap().push(request);
+                        first.map(|at| replies.remove(at).1)
+                    };
+                    if let Ok(open) = write_reply(socket, reply.unwrap_or_else(none_left)) {
+                        held.lock().unwrap().extend(open);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        Self {
+            address,
+            requests,
+            written,
+        }
+    }
+
     pub fn base_url(&self) -> String {
         format!("http://{}/v1", self.address)
     }
@@ -113,6 +147,13 @@ impl Magpie {
     pub fn written(&self) -> usize {
         self.written.load(Ordering::SeqCst)
     }
+}
+
+fn none_left() -> Reply {
+    Reply::Status(
+        500,
+        r#"{"error":{"message":"no scripted reply left"}}"#.into(),
+    )
 }
 
 fn read_request(socket: TcpStream) -> io::Result<(TcpStream, Request)> {
@@ -191,6 +232,11 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
                 socket.flush()?;
             }
             return Ok(None);
+        }
+        Reply::GatedCalls(calls, gate) => {
+            // A dropped sender opens the gate too.
+            let _ = gate.recv();
+            return write_reply(socket, Reply::Calls(calls));
         }
         Reply::Slow(chunks, pause) => {
             // No length, so the body ends when the socket is dropped after `[DONE]`.
