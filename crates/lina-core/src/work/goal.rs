@@ -34,10 +34,6 @@ const RESUME: &str =
         wake_tries = 0, wakes = 0
     WHERE goal_id = $1 AND state = 'stopped'";
 
-const DECIDE: &str =
-    "UPDATE work.goals SET decided = decided || $2, changed_at = now(), wake_tries = 0
-    WHERE goal_id = $1 AND state = 'open'";
-
 const DONE: &str = "UPDATE work.goals g SET state = 'done', line = coalesce($2, g.line), state_at = now(),
         changed_at = now(), wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
@@ -142,20 +138,6 @@ pub async fn goal_area(
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     if transaction.execute(AREA, &[&goal.0, &area]).await? == 0 {
-        return Ok(false);
-    }
-    event(transaction, Kind::Goal, goal.0).await?;
-    Ok(true)
-}
-
-/// Appends the decided lines of the goal's agent to an open goal.
-pub async fn goal_decide(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-    lines: &[String],
-) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if transaction.execute(DECIDE, &[&goal.0, &lines]).await? == 0 {
         return Ok(false);
     }
     event(transaction, Kind::Goal, goal.0).await?;

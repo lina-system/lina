@@ -5,6 +5,7 @@
 //! or None, never an error. Each row it inserts or moves appends one event with source `work` in the same transaction.
 
 mod artifact;
+mod decision;
 mod goal;
 mod line;
 mod machine;
@@ -25,10 +26,10 @@ use crate::store::{StoreError, Transaction};
 pub use artifact::{
     Artifact, Commit, Touch, areas, artifact, artifact_accept, artifact_add, artifact_lookup,
 };
+pub use decision::{Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
-    Marked, goal_area, goal_decide, goal_done, goal_done_by_person, goal_open, goal_resume,
-    goal_stop, goal_wake,
+    Marked, goal_area, goal_done, goal_done_by_person, goal_open, goal_resume, goal_stop, goal_wake,
 };
 pub use line::line_set;
 pub use machine::{
