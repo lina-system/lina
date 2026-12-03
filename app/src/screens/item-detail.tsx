@@ -95,7 +95,7 @@ export function StoryBoxes({ id }: { id: string }) {
           <ul class="history-rows" aria-label={W.record}>
             {history.map((line, index) => (
               <li key={index} class="history-row one-line" data-testid="history-row" data-kind={line.kind}>
-                {[line.at === null ? null : clockAt(line.at, now), line.text, line.worker ? glossaryToolName(line.worker) : null, line.machine].filter(Boolean).join(SEP)}
+                {[line.at === null ? null : clockAt(line.at, now), line.text, line.worker ? glossaryToolName(line.worker) : null, line.machine].filter(Boolean).join(SEP).replace(/(?<!\.)\.$/, "")}
               </li>
             ))}
           </ul>
