@@ -273,7 +273,7 @@ pub async fn machine_tools(
     let keys: Vec<String> = passing.iter().map(|tool| tool_key(machine, tool)).collect();
     for row in transaction.query(OPEN_TOOL_TODOS, &[&keys]).await? {
         let answer = "the tool passed its proof run";
-        todo_close(transaction, TodoId(row.get(0)), answer, EndedBy::Core).await?;
+        todo_close(transaction, TodoId(row.get(0)), answer, EndedBy::Core, None).await?;
     }
     Ok(())
 }
