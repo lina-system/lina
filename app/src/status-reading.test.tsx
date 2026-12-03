@@ -73,3 +73,20 @@ test("a goal waiting on the person reads 결정 필요, never 대기", async () 
   expect(view.container.querySelector("article.detail")!.textContent!.replace(/대기열|다른 일 대기/g, "")).not.toContain("대기");
   view.unmount();
 });
+
+// lina-app#395: the state word is said once for one item, on its status line, in its card and in its detail.
+test("a goal waiting on the person says 결정 필요 once in its detail and once in its card", async () => {
+  const count = (text: string | null) => (text?.match(/결정 필요|승인 필요/g) ?? []).length;
+  const goal = await open("#/goals/G3");
+  const detail = await waitFor(() => goal.container.querySelector("article.detail")!);
+  await waitFor(() => expect(detail.querySelector("[data-testid=state]")?.textContent).toMatch(/^결정 필요/));
+  expect(count(detail.textContent)).toBe(1);
+  goal.unmount();
+
+  const card = await open("#/cards/G3-ask");
+  const page = await waitFor(() => card.container.querySelector("article.detail")!);
+  await waitFor(() => expect(page.querySelector("[data-testid=decision]")).not.toBeNull());
+  expect(page.querySelector("[data-testid=state]")?.textContent).toBe("결정 필요");
+  expect(count(page.textContent)).toBe(1);
+  card.unmount();
+});
