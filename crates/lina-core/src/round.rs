@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::ask::todo::Todo;
-use crate::ask::{Question, Questions, Verdict};
+use crate::ask::{ApprovalAsk, Question, Questions, Verdict};
 use crate::frames::{Frame, ToolCall};
 use crate::hooks::{At, Hooks};
 use crate::model::{Call, with_images};
@@ -414,7 +414,17 @@ impl Round {
                     summary,
                     code,
                 } => questions
-                    .approval(turn, &call.name, arguments, target, summary, *code, frames)
+                    .approval(
+                        turn,
+                        &call.name,
+                        arguments,
+                        ApprovalAsk {
+                            target,
+                            summary,
+                            code: *code,
+                        },
+                        frames,
+                    )
                     .await
                     .map(|verdict| *answer = refused(verdict)),
                 Question::Clarify {

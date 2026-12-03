@@ -39,6 +39,12 @@ pub enum Question {
     },
 }
 
+pub(crate) struct ApprovalAsk<'a> {
+    pub target: &'a str,
+    pub summary: &'a str,
+    pub code: Option<&'static str>,
+}
+
 /// What the app is shown of a pending approval: the data of its approval.request frame and its item in the list.
 #[derive(Clone, Serialize)]
 pub struct Approval {
@@ -139,13 +145,11 @@ impl Questions {
         turn: &Turn,
         name: &str,
         arguments: &Value,
-        target: &str,
-        summary: &str,
-        code: Option<&'static str>,
+        ask: ApprovalAsk<'_>,
         frames: &UnboundedSender<Frame>,
     ) -> Option<Verdict> {
         let content_version = todo::content_version(name, arguments);
-        let action_summary = redact::file_content(summary, true);
+        let action_summary = redact::file_content(ask.summary, true);
         // Not used up here: the round may still skip the call.
         if self
             .granted()
@@ -157,9 +161,9 @@ impl Questions {
         let shown = Approval {
             agent: turn.agent.as_str().to_owned(),
             request_id: Uuid::new_v4().simple().to_string(),
-            target: redact::file_content(target, true),
+            target: redact::file_content(ask.target, true),
             action_summary,
-            code,
+            code: ask.code,
             content_version,
             expires_at: self.expiry(),
             state: "pending",
