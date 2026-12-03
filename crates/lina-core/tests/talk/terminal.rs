@@ -14,8 +14,8 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, data, events, frames, gone, owner, post, read, read_within, results, send,
-    states, stop, turns, workdir,
+    alpha, client, data, events, frames, gone, history, owner, post, read, read_within, results,
+    send, states, stop, turns, workdir,
 };
 
 /// A fresh, empty folder of this test under the target's temporary directory.
@@ -143,6 +143,15 @@ async fn decided(name: &str, decision: &str) -> (bool, String, Value) {
     read(&mut stream, &mut body, None).await;
     let events = events(&frames(&body)).join(" ");
     assert!(events.ends_with("run.completed done"), "{events}");
+    let past = history(&core, "alpha").await;
+    let entry = past["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "approval")
+        .unwrap();
+    assert_eq!(entry["target"], approval["target"]);
+    assert_eq!(entry["code"], approval["code"]);
     (
         in_scratch(&home, "doomed").is_some_and(|folder| folder.is_dir()),
         in_scratch(&home, "log")

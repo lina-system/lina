@@ -1,6 +1,6 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
 # task and a to-do on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
-# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
+# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /runs/{run}/cancel, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -271,6 +271,49 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: "`not_done`: the goal is not open, or a task is planned or a run has no verdict."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /runs/{run}/cancel:
+    post:
+      operationId: cancelSilentRun
+      summary: The person cancels a run whose machine is silent.
+      description: >
+        A silent run is one the item read gives a `silent_since`: running on a machine that has been silent for longer
+        than `lina-core serve --hold`. It becomes `cancelled` with cause `lost`, which counts as no attempt of the task,
+        and the task's next attempt is queued for any machine in the same commit. The first machine is answered from
+        then on like one whose run was taken (runner.yaml). It passes the owner-device gate.
+      parameters:
+        - name: run
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Cancelled, and the next attempt queued.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`not_silent`: the run is not silent, or no run has this id; nothing written."
           content:
             application/json:
               schema:
@@ -1648,8 +1691,12 @@ components:
       type: object
       additionalProperties: false
       description: One run of a task.
-      required: [attempt, state, no_machine, cause, machine, tool, at, pull_request, artifacts]
+      required: [run, attempt, state, no_machine, silent_since, cause, machine, tool, at, pull_request, artifacts]
       properties:
+        run:
+          type: string
+          format: uuid
+          description: The run's id, as POST /runs/{run}/cancel and GET /runs/{run}/artifacts/{name} name it.
         attempt:
           type: integer
         state:
@@ -1659,6 +1706,12 @@ components:
         no_machine:
           type: boolean
           description: True when the run is queued, a machine would take it, and none joined can.
+        silent_since:
+          type: integer
+          nullable: true
+          description: >
+            The last poll of its machine, when the run is running and that machine has been silent for longer than
+            lina-core serve --hold; else null.
         cause:
           type: string
           description: Why it reached that state; empty when nothing says.
