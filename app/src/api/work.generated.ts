@@ -47,11 +47,31 @@ export interface paths {
         };
         /**
          * The bytes of one file a run uploaded; the one read path of a run's files.
-         * @description `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in `artifacts`; the task's item lists those names under the run's `artifacts`.
+         * @description `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in `artifacts`; the task's item lists those names under the run's `artifacts`. A large file, one the run sent to the large-file store, is answered with a signed address of its bytes instead, signed from the row's sha256 before and after the commit, so this read never needs the forge for it.
          */
         get: operations["getRunArtifact"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The person cancels a run whose machine is silent.
+         * @description A silent run is one the item read gives a `silent_since`: running on a machine that has been silent for longer than `lina-core serve --hold`. It becomes `cancelled` with cause `lost`, which counts as no attempt of the task, and the task's next attempt is queued for any machine in the same commit. The first machine is answered from then on like one whose run was taken (runner.yaml). It passes the owner-device gate.
+         */
+        post: operations["cancelSilentRun"];
         delete?: never;
         options?: never;
         head?: never;
@@ -110,9 +130,29 @@ export interface paths {
         put?: never;
         /**
          * The person answers an open to-do.
-         * @description The body holds exactly one of `option`, `text` and `rest`. An option ends the to-do with that option, which the to-do must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest` ends this to-do and every other open to-do of the same goal that has a recommendation, each with its own recommendation; a to-do without one stays open. The core writes `answered_by` as `person`. It answers the items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a question became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn in the conversation that asked, which carries the answer; the response is the same.
+         * @description The body holds exactly one of `option`, `text` and `rest`. An option ends the to-do with that option, which the to-do must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest` ends this to-do and every other open to-do of the same goal that has a recommendation, each with its own recommendation; a to-do without one stays open. A judgement takes the person's own answer: `rest` on one is refused, and `rest` on another to-do of its goal leaves it open. The core writes `answered_by` as `person`. It answers the items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a question became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn in the conversation that asked, which carries the answer; the response is the same.
          */
         post: operations["answerItem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/work/items/{id}/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The person marks a goal done.
+         * @description Ends an open goal as `done` with no retro, refused while a task is planned or a run has no verdict, as the agent's `goal_set` is. It accepts every file of the goal's runs, which the Desk's lookup then calls `final` (desk-client.yaml); a goal the agent ends accepts none. It passes the owner-device gate, answers the goal's item, and the change is one `work` event.
+         */
+        post: operations["markGoalDone"];
         delete?: never;
         options?: never;
         head?: never;
@@ -255,7 +295,7 @@ export interface components {
              * @description The goal's conversation; null for a to-do with no goal.
              */
             conversation_id: string | null;
-            /** @description What it waits for, or why it stopped, in the core's plain lines. */
+            /** @description Empty while the goal is stuck, so the core's lines for the agent are not words the card can show. Otherwise what it waits for, or why it stopped, in the core's plain lines. */
             detail: string[];
             /** @description The agent a task was handed to, or null. */
             doer: string | null;
@@ -265,14 +305,47 @@ export interface components {
              */
             due: string | null;
             goal: {
-                /** @description What is already decided for it. */
+                /** @description The sentences of `decisions`, kept until the app reads `decisions`. */
                 decided: string[];
+                /** @description What is already decided for it, in the order it was decided. */
+                decisions: {
+                    /**
+                     * @description Who made it.
+                     * @enum {string}
+                     */
+                    origin: "person" | "agent" | "default";
+                    /** @description What was decided, in one sentence. */
+                    sentence: string;
+                    /**
+                     * @description 1 an agent's own to make, 2 worth noting and easy to undo, 3 the person's ground; null when it has none.
+                     * @enum {integer|null}
+                     */
+                    tier: 1 | 2 | 3 | null;
+                }[];
                 /** @description Where the goal is headed, as the person set it. */
                 direction: string;
                 /** @description How many of its tasks are not dropped, or null when none remain that are not dropped. */
                 tasks_planned: number | null;
                 /** @description How many of its tasks the core marked done, or null when none remain that are not dropped. */
                 tasks_verified: number | null;
+                /** @description What the goal waits for. Empty when it waits for nothing, including while it is stuck. */
+                waits: {
+                    /** @description Who a to-do waits for. person, unless the to-do names someone else. */
+                    awaited?: string;
+                    /** @description The agent a handed task was given to. */
+                    doer?: string;
+                    /**
+                     * @description running is a run, on a machine or with none. queued and checks are a run in that state. to_start is a task ready to start. handed is a task another agent holds. todo is an open to-do.
+                     * @enum {string}
+                     */
+                    kind: "running" | "queued" | "checks" | "to_start" | "handed" | "todo";
+                    /** @description The machine a running run is on, when it has one. */
+                    machine?: string;
+                    /** @description The task it names, when the wait is a task. */
+                    task?: string;
+                    /** @description The to-do it names, when the wait is a to-do. */
+                    todo?: string;
+                }[];
             };
             /**
              * Format: uuid
@@ -347,6 +420,16 @@ export interface components {
         Item: components["schemas"]["GoalItem"] | components["schemas"]["TaskItem"] | components["schemas"]["TodoItem"];
         Items: {
             items: components["schemas"]["Item"][];
+        };
+        /** @description A file over 8 MiB, held by the large-file store under its sha256 (lina#1588). The address is a signed GET of its bytes; past `expires_at`, read this path again for a new one. */
+        LargeFile: {
+            /** @description When the address stops working, one hour after it was signed. */
+            expires_at: number;
+            /** @description The file's sha256, 64 lowercase hex digits. */
+            sha256: string;
+            /** @description The file's bytes. */
+            size: number;
+            url: string;
         };
         NewItem: {
             /** @description The agent that keeps the item. Omit it and `lina_agent` keeps the to-do. */
@@ -456,6 +539,13 @@ export interface components {
             no_machine: boolean;
             /** @description Its pull request, or null. */
             pull_request: string | null;
+            /**
+             * Format: uuid
+             * @description The run's id, as POST /runs/{run}/cancel and GET /runs/{run}/artifacts/{name} name it.
+             */
+            run: string;
+            /** @description The last poll of its machine, when the run is running and that machine has been silent for longer than lina-core serve --hold; else null. */
+            silent_since: number | null;
             /**
              * @description The run row's state.
              * @enum {string}
@@ -603,8 +693,10 @@ export interface components {
                  * @enum {string|null}
                  */
                 answered_by: "person" | "agent" | "core" | null;
-                /** @description person, or the outside party the person tracks. */
+                /** @description person, the only one a to-do waits for. */
                 awaited: string;
+                /** @description True for a judgement, a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing is. `rest` never ends one. */
+                judgement: boolean;
                 /** @description What the agent prepared for the decision. */
                 material: string;
                 /** @description The real answers the agent offers; empty for a plain to-do. */
@@ -852,13 +944,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The file. */
+            /** @description The file's bytes, or for a large file the address to fetch them from. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/octet-stream": string;
+                    "application/vnd.lina.large-file+json": components["schemas"]["LargeFile"];
                 };
             };
             /** @description `unauthorized`: no token, or a wrong one. */
@@ -890,6 +983,71 @@ export interface operations {
             };
             /** @description `forge_error`: the file is committed to the forge, and the forge cannot be read. */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `large_files_off`: the file is a large file, and the core has no large-file store. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    cancelSilentRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled, and the next attempt queued. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_silent`: the run is not silent, or no run has this id; nothing written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1110,7 +1268,7 @@ export interface operations {
                     "application/json": components["schemas"]["Items"];
                 };
             };
-            /** @description `invalid_answer`: the body is not one of the three. `not_an_option`: the to-do offers no such option. `no_recommendation`: `rest` on a to-do with no recommendation. */
+            /** @description `invalid_answer`: the body is not one of the three. `not_an_option`: the to-do offers no such option. `no_recommendation`: `rest` on a to-do with no recommendation. `judgement`: `rest` on a judgement. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1138,6 +1296,73 @@ export interface operations {
                 };
             };
             /** @description `not_open`: the item is a goal, a task or a to-do that has ended. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    markGoalDone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The goal's item. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_item`: the id is not a uuid, or no goal has it. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_done`: the goal is not open, or a task is planned or a run has no verdict. */
             409: {
                 headers: {
                     [name: string]: unknown;

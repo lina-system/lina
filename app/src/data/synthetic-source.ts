@@ -618,7 +618,7 @@ export class SyntheticSource implements Source {
       task_id: null,
       conversation_id: null,
       due: body.due ?? null,
-      todo: { options: [], recommend: "", reason: "", material: "", awaited: "person", answer: null, answered_by: null },
+      todo: { options: [], recommend: "", reason: "", material: "", awaited: "person", answer: null, answered_by: null, judgement: false },
     };
     this.scene.rows.push(row);
     this.changed(work("created", id));

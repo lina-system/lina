@@ -93,7 +93,7 @@ export function cardOf(item: Item, context: CardContext): Card {
     if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows) };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
     const part = verified !== null && planned ? Math.min(1, verified / planned) : 0;
-    const status = item.state === "stuck" ? [W.stuck, item.line || item.detail[0]].filter(Boolean).join(SEP) : item.line;
+    const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.line;
     return { ...card, mark: { kind: "ring", part }, status };
   }
   if (!item.todo.options.length) {
