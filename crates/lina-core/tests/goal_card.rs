@@ -53,7 +53,7 @@ async fn a_stuck_goal_with_no_line_shows_none_of_the_core_s_lines() {
     open_todo(&store, &agent, asked, "Which day suits you?").await;
     assert_eq!(
         waits(&store, asked).await,
-        json!([{"kind": "todo", "todo": "Which day suits you?", "awaited": "person"}])
+        json!([{"kind": "todo", "todo": "Which day suits you?"}])
     );
 }
 
@@ -160,7 +160,6 @@ async fn open_todo(store: &Store, agent: &AgentId, goal: GoalId, what: &str) {
         why: "",
         recommend: "",
         material: "",
-        awaited: None,
         once_key: None,
         options: &[],
         due: None,

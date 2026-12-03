@@ -97,7 +97,6 @@ async fn the_migration_ends_an_open_tool_todo_as_the_cores_with_no_answer() {
                 why: "why",
                 recommend: "recommend",
                 material: "",
-                awaited: None,
                 once_key: Some("tool:box:claude"),
                 options: &[],
                 due: None,

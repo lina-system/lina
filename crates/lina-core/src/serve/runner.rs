@@ -370,6 +370,15 @@ fn stage_failed(error: &std::io::Error) -> Refusal {
     )
 }
 
+/// A server error, so the runner sends the file again.
+fn staging_full() -> Refusal {
+    Refusal::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "staging_full",
+        "the core's staging is full until the forge takes its files; send the file again later",
+    )
+}
+
 /// A run's file under its claim. A claim that is missing or malformed holds nothing.
 async fn upload(
     State(app): State<Arc<App>>,
@@ -416,6 +425,7 @@ async fn upload(
     .map_err(|error| match error {
         KeepError::Io(error) => stage_failed(&error),
         KeepError::Pointer => pointer_as_file(),
+        KeepError::StagingFull => staging_full(),
         KeepError::Store(error) => Refusal::store(error),
     })?;
     if !added {
