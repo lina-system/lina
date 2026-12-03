@@ -144,7 +144,11 @@ async fn put(upload: &Upload, path: &Path, size: u64) -> Result<(), LargeError> 
     for (name, value) in &upload.headers {
         request = request.header(name, value);
     }
-    let response = request.send().await.map_err(LargeError::Unreachable)?;
+    // The cause without the address, which carries a signature and would go into the task's log.
+    let response = request
+        .send()
+        .await
+        .map_err(|error| LargeError::Unreachable(error.without_url()))?;
     match response.status() {
         status if status.is_success() => Ok(()),
         status => Err(LargeError::Status(status)),
