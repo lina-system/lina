@@ -535,6 +535,21 @@ def test_main_reads_the_run_e2e_label(monkeypatch, capsys):
     assert all(f"{lane}=true" in out for lane in SLOW_LANES)
 
 
+def test_a_compiler_bump_alone_runs_rust_macos_and_the_full_suite(monkeypatch, capsys):
+    """rust-toolchain.toml is the only place a compiler bump touches (#1552)."""
+    monkeypatch.setattr(_mod, "pull_request_labels", list)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("rust-toolchain.toml\n"))
+    monkeypatch.setenv("EVENT_NAME", "pull_request")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+
+    assert main() == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "rust=true" in out
+    assert "macos=true" in out
+    head_diff = out[out.index("head_diff<<HEAD_DIFF_END") + 1:out.index("HEAD_DIFF_END")]
+    assert head_diff == []  # an empty head_diff makes every shard run the full suite
+
+
 def test_pull_request_labels_prefers_the_live_labels_over_the_replayed_event(tmp_path, monkeypatch):
     """A rerun replays the push's payload; a label added since must still count."""
     event = tmp_path / "event.json"
