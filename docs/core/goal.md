@@ -67,16 +67,20 @@ of the turn, so a later request carries it unchanged and the cached prefix stays
 seconds. It first judges every `checking` run ([judge.md](judge.md)). Then it reads each goal that is `open` or
 `stopped`, oldest first, and applies the rules in order in one transaction of the goal's agent. Every action is
 guarded by state, so a second pass over the same rows changes nothing. The rules call no model. The sentence of a
-to-do from rule 3 or 7 is one request after that to-do is committed, in the goal's agent's voice, and it is kept only
-when it is one line in the language of the goal's title. A failed request or a failed check leaves the line empty and
-the to-do open; the next pass does not ask again. An error in one goal's transaction is reported and the pass goes on
-with the next goal.
+to-do from rule 3 or 7 is one request after that to-do is committed, in the goal's agent's voice. That request runs
+on its own task, outside the pass's lock and off the tick, so one slow reply does not hold the next pass. The to-do
+is already open, with an empty line, while the request runs. The sentence goes through the same language check as a
+reply ([voice.md](voice.md)). The check sets aside codes, names and quotations. Hangul is Korean, Cyrillic is
+Russian, kana is Japanese, and Latin is English unless the words are Spanish. A Korean sentence that names something
+in Latin, such as `API 개선 완료`, passes. A Spanish sentence does not pass for an English title. A failed request,
+an empty reply, or a reply in another language leaves the line empty, and the next pass does not ask again. An error
+in one goal's transaction is reported and the pass goes on with the next goal.
 
 | Rule | When | Action |
 | --- | --- | --- |
 | 1. Agent | the core does not serve the goal's agent | skip the goal |
 | 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or a turn that carried them failed and the conversation's last `tries` turns did not all fail or end interrupted, or the goal is stopped and a to-do of it was answered since its session last read the record | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
-| 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal (the reason is the cause `runs` or `wakes`) and open one to-do (`limit:<goal>`) carrying state `stopped`, that cause, and the options `continue` and `stop` with `continue` recommended. The card has no text. The goal's agent then writes the sentence in one request; a failed request or a failed language check leaves it empty |
+| 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal (the reason is the cause `runs` or `wakes`) and open one to-do (`limit:<goal>`) carrying state `stopped`, that cause, and the options `continue` and `stop` with `continue` recommended. The card has no text. The goal's agent then writes the sentence in one request; a failed request, an empty reply, or a reply in another language leaves it empty |
 | 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
 | 5. Start | a task is ready: planned, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
 | 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail |

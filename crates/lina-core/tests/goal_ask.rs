@@ -1,6 +1,7 @@
 //! A stuck goal and a goal stopped at its limits each open one to-do of data. The goal's agent writes the sentence in
-//! one request. A failed request leaves the line empty. A reply is kept when it is not empty, whatever letters the
-//! title has. One sentence that never returns does not hold another goal's pass.
+//! one request, and that sentence goes through the same language check as a reply. A Korean sentence that names a
+//! Latin term is kept. A Spanish sentence for an English title is not. A failed request leaves the line empty. One
+//! sentence that never returns does not hold another goal's pass, and the to-do is already open while it is out.
 
 mod server;
 mod support;
@@ -26,7 +27,9 @@ const BANNED: [&str; 6] = [
 ];
 
 const NO_PROGRESS: &str = "The search for chair vendors made no progress.";
-const RECORDED: &str = "목표가 세 번 그대로였다.";
+const RECORDED: &str = "API 개선 완료";
+const SPANISH: &str = "Buscar proveedores de sillas";
+const CLOSED: &str = "closed early";
 const RUNS_LINE: &str = "Listing the mills used every run.";
 const ERROR: &str = "provider closed the stream";
 
@@ -63,7 +66,7 @@ struct Got {
     card: String,
 }
 
-fn cases() -> [Case; 4] {
+fn cases() -> [Case; 5] {
     [
         Case {
             title: "Find chair vendors",
@@ -79,7 +82,7 @@ fn cases() -> [Case; 4] {
             wake_tries: Some(3),
         },
         Case {
-            // Latin letters outnumber the Hangul, which a script count would call English.
+            // Latin letters outnumber the Hangul in the title. The sentence names the same term and is still Korean.
             title: "API 개선",
             key: "recorded",
             what: "stuck",
@@ -87,6 +90,19 @@ fn cases() -> [Case; 4] {
             recommend: "change",
             options: &["change", "stop"],
             line: RECORDED,
+            prefix: "stuck",
+            goal_state: "open",
+            state_why: "",
+            wake_tries: Some(3),
+        },
+        Case {
+            title: "Order more chairs",
+            key: "spanish",
+            what: "stuck",
+            why: CLOSED,
+            recommend: "change",
+            options: &["change", "stop"],
+            line: "",
             prefix: "stuck",
             goal_state: "open",
             state_why: "",
@@ -128,6 +144,7 @@ fn replies() -> Vec<(&'static str, Reply)> {
             Reply::Stream(vec![NO_PROGRESS.to_owned()], None),
         ),
         ("recorded", Reply::Stream(vec![RECORDED.to_owned()], None)),
+        ("spanish", Reply::Stream(vec![SPANISH.to_owned()], None)),
         (
             "wakes",
             Reply::Status(500, r#"{"error":{"message":"magpie broke"}}"#.to_owned()),
@@ -143,6 +160,8 @@ fn ask_key(request: &Request) -> &'static str {
         "no_progress"
     } else if text.contains(&format!("cause: {ERROR}")) {
         "recorded"
+    } else if text.contains(&format!("cause: {CLOSED}")) {
+        "spanish"
     } else if text.contains("cause: wakes") {
         "wakes"
     } else if text.contains("cause: runs") {
@@ -235,7 +254,7 @@ async fn set_counts(store: &Store, goal: GoalId, wake_tries: i32, wakes: i32) {
         .unwrap();
 }
 
-async fn fail_turn(store: &Store, conversation: Uuid) {
+async fn fail_turn(store: &Store, conversation: Uuid, error: &str) {
     store
         .scoped(&AgentId::new("alpha"), async |transaction| {
             transaction
@@ -243,7 +262,7 @@ async fn fail_turn(store: &Store, conversation: Uuid) {
                     "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model,
                                                 reasoning_effort, error, ended_at)
                      VALUES (gen_random_uuid(), 'alpha', $1, 'failed', 'test-model', 'medium', $2, now())",
-                    &[&conversation, &ERROR],
+                    &[&conversation, &error],
                 )
                 .await?;
             Ok(())
@@ -280,7 +299,10 @@ async fn prepare(store: &Store) -> Vec<(GoalId, Case)> {
         };
         let (goal, conversation, tasks) = open_goal(store, case.title, tasks).await;
         if case.key == "recorded" {
-            fail_turn(store, conversation).await;
+            fail_turn(store, conversation, ERROR).await;
+        }
+        if case.key == "spanish" {
+            fail_turn(store, conversation, CLOSED).await;
         }
         if case.key == "runs" {
             cancel_runs(store, tasks[0]).await;
@@ -431,7 +453,7 @@ async fn check(store: &Store, magpie: &Magpie, goals: &[(GoalId, Case)]) -> Resu
         .filter(|request| ask_key(request) == "other")
         .count();
     if others != 0 {
-        return Err(format!("a request was not one of the four asks: {others}"));
+        return Err(format!("a request was not one of the asks: {others}"));
     }
     let mut waiting = Vec::new();
     let mut banned = Vec::new();
@@ -527,6 +549,12 @@ async fn a_stalled_sentence_does_not_delay_another_goals_pass() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let open = got(&store, stuck)
+        .await
+        .expect("the to-do is already open while its sentence is still out");
+    assert!(open.open);
+    assert_eq!(open.line, "");
+    assert_eq!(open.what, "stuck");
     let (other, _, _) = open_goal(&store, "Count the chairs", vec![one_task("Count chairs")]).await;
     let opened = Instant::now();
     while runs_of(&store, other).await == 0 {
