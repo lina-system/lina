@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
-import { readVersion } from "./scripts/version.ts";
+import { readCommit, readVersion } from "./scripts/version.ts";
 
 // The glasses client (lina-app#297): its own entry, packaged for the maker's phone app and served from there, not by the
 // core. The core's origin is a build-time value kept outside the repository, LINA_GLASSES_CORE; without it the build
@@ -30,6 +30,7 @@ export default defineConfig({
   build: { outDir: OUT, emptyOutDir: true, target: "es2022" },
   define: {
     __APP_VERSION__: JSON.stringify(readVersion()),
+    __APP_COMMIT__: JSON.stringify(readCommit()),
     __LINA_WORK_ONLY__: "false",
     __LINA_GLASSES_CORE__: JSON.stringify(CORE),
   },

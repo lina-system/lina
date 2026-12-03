@@ -4,7 +4,7 @@ import path from "node:path";
 import preact from "@preact/preset-vite";
 import { defineConfig, type Connect, type Plugin } from "vite";
 import { stampManifest } from "./scripts/stamp-manifest.ts";
-import { readVersion } from "./scripts/version.ts";
+import { readCommit, readVersion } from "./scripts/version.ts";
 
 const version = readVersion();
 
@@ -87,6 +87,7 @@ export default defineConfig({
   preview: { proxy: PROXY },
   define: {
     __APP_VERSION__: JSON.stringify(version),
+    __APP_COMMIT__: JSON.stringify(readCommit()),
     __LINA_WORK_ONLY__: JSON.stringify(WORK_ONLY),
   },
 });

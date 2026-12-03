@@ -1,5 +1,5 @@
 import { WORK_ONLY } from "../mode";
-import { APP_VERSION } from "../version";
+import { APP_BUILD } from "../version";
 import { HttpSource } from "./http-source";
 import type { Source } from "./source";
 
@@ -27,7 +27,7 @@ export interface StoredCopy {
   clear(): void;
 }
 
-/** The shape of the kept copy; a copy of another shape, or written by another app version, is dropped unread. */
+/** The shape of the kept copy; a copy of another shape, or written by another build, is dropped unread (lina-app#420). */
 export const STORED_FORMAT = 1;
 /** The kept copy's largest size in characters; a store that would write more keeps nothing (web storage holds about 5 M). */
 export const STORED_MAX_CHARS = 2_000_000;
@@ -71,7 +71,7 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
   const workOnly = options.workOnly ?? WORK_ONLY;
   const mode = storedMode(workOnly);
   const key = storedKey(options.origin ?? window.location.origin, workOnly);
-  const app = options.app ?? APP_VERSION;
+  const app = options.app ?? APP_BUILD;
   const remove = () => {
     try {
       storage().removeItem(key);
