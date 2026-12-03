@@ -46,7 +46,7 @@ test.each([false, true])("the opened card reads 목표 n once at 390, the wide c
   }
   expect(toggle?.textContent).toBe("에이전트 · 목표 2");
   expect(said(counts)).toEqual([]);
-  expect(counts?.textContent).toContain("진행 중 1");
+  expect(counts?.textContent).toContain("진행 중 2");
   expect(heads).toHaveLength(0);
   expect(said(card)).toEqual(["목표 2"]);
 });

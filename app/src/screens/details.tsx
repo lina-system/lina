@@ -18,7 +18,7 @@ import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progr
 import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, W, todoWord } from "../words";
 import { FoldLine, SendButton } from "./comments";
 import { FinishedLine } from "./lists";
-import { Talk } from "./talk";
+import { ItemHistory, Talk } from "./talk";
 import { StoryBoxes } from "./item-detail";
 import { CardReports } from "../report/viewer";
 
@@ -300,6 +300,12 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
           <ItemState line={line} time={itemTime(line, now)} />
         )}
       </div>
+      {/* The one sentence the agent wrote for the goal's state (lina-app#337). */}
+      {detail.kind === "goal" && detail.why ? (
+        <span class="sub" data-testid="goal-line">
+          {detail.why}
+        </span>
+      ) : null}
       {why ? (
         <span class="sub" data-testid="goal-why">
           {why}
@@ -324,7 +330,7 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
 function GoalBody({ detail }: { detail: ItemDetail }) {
   const { model, wide } = useApp();
   const { cards } = goalCards(model, detail, undefined);
-  const words = [detail.why, ...detail.basis.map((basis) => basis.text)].filter((text, index, all): text is string => Boolean(text) && all.indexOf(text) === index);
+  const words = detail.basis.map((basis) => basis.text).filter((text, index, all) => Boolean(text) && all.indexOf(text) === index);
   const decisionRow = useDecisionRow(detail.id);
   return (
     <article class="detail" data-testid="screen-goal">
@@ -352,7 +358,7 @@ function GoalBody({ detail }: { detail: ItemDetail }) {
           </ul>
         </Box>
       ) : null}
-      {WORK_ONLY || talkWindowOpen(wide) ? null : <Talk key={detail.id} detail={detail} />}
+      {WORK_ONLY ? null : talkWindowOpen(wide) ? <ItemHistory key={detail.id} detail={detail} /> : <Talk key={detail.id} detail={detail} />}
     </article>
   );
 }

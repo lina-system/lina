@@ -59,8 +59,8 @@ One word per state on every screen (lina-app#179); `src/words.ts` holds them (`S
 | --- | --- | --- |
 | planned | `예정` | none: it has not started |
 | in_progress | `진행 중` | since it started |
-| waiting | `대기`, or its wait's one word: `결정 대기`, `피드백 대기`, `다른 일 대기` | since its state moved |
-| waiting on an open decision | `결정 대기` (the record's own wait word when it gives one) | since the question was asked |
+| waiting | `대기`, or its wait's one word: `결정 필요` (what the person has to do), `다른 일 대기` | since its state moved |
+| waiting on an open decision | `결정 필요` (the record's own wait word when it gives one) | since the question was asked |
 | stopped | `중단됨` (with its wait's word after it) | since it stopped |
 | done | `완료` | since it ended |
 | answered decision | `답함` | since the answer |

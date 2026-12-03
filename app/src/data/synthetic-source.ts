@@ -55,6 +55,15 @@ export function reportsScene(scene: Scene): Scene {
   return { ...scene, reports: syntheticReports(scene.now, scene.agents.agents.map((agent) => agent.id), { item: "k-101" }) };
 }
 
+/** The goal G1's own conversation, which its item talk reads back (lina-app#337). */
+function goalMessages(at: number): AgentTalkHistory["messages"] {
+  return [
+    { id: "goal-G1-ask", role: "user", content: "이번 릴리스 노트는 어디까지 정리됐어요?", timestamp: at },
+    { id: "goal-G1-reply", role: "assistant", content: "변경 목록은 모았고, 항목별 설명을 쓰고 있어요.", timestamp: at + 60 },
+    { id: "goal-G1-more", role: "user", content: "깨지는 변경은 맨 위에 올려 주세요.", timestamp: at + 120 },
+  ];
+}
+
 /** `&cards=demo` (lina-app#293): one report beside the card rows, so a report card can stand in the first agent's window. */
 function cardsScene(scene: Scene): Scene {
   const reports = syntheticReports(scene.now, scene.agents.agents.map((agent) => agent.id), { item: "k-101" });
@@ -635,6 +644,13 @@ export class SyntheticSource implements Source {
     const lane = openTalkLane(this.scene, agent);
     const frames = syntheticTalkFrames(row, agent, message, nowSeconds());
     return { ok: true, events: this.ownTurn(agent, frames, lane, signal) };
+  }
+
+  /** G1 has earlier turns; every other item, and one the scene does not know, has none. */
+  async itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>> {
+    const row = this.scene.rows.find((each) => each.id === id);
+    const messages = row?.id === "G1" ? goalMessages(row.since) : [];
+    return { kind: "data", data: { agent: row?.agent ?? "", session_id: messages.length ? `goal-${id}` : null, messages }, at: nowSeconds() };
   }
 
   /** A turn in the owner's window on an agent: the same refusals as the core, then the frames on timers. */
