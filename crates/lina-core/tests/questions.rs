@@ -438,6 +438,7 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
     let core = lina_core::serve::Core {
         cors: None,
         forge: None,
+        goal_driver: true,
         home,
         hooks,
         lease: Duration::from_secs(90),
