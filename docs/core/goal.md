@@ -23,7 +23,7 @@ A request of a goal turn is the system prompt and the rows of that turn only, so
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the goal's decisions in order, each once with
 who made it and the tier of a choice that has one; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
-one that waits for a verdict with its whole result); the open to-dos with their ids; the runs and wakes used; the last
+one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the open to-dos with their ids; the runs and wakes used; the last
 eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.

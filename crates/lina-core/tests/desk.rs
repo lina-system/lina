@@ -382,6 +382,19 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
         );
         assert_eq!(show(&forge, "album", &[&format!("{put}:{draft}")]), bytes);
     }
+    // Only the core writes a large-file pointer.
+    let pointer = format!(
+        "lina-large-file 1\nsha256 {}\nsize 9000000\n",
+        "ab".repeat(32)
+    );
+    let refused = write(&core, Method::PUT, &save, pointer.into()).await;
+    assert_eq!(
+        (
+            refused.status(),
+            refused.json::<Value>().await.unwrap()["error"]["code"].clone()
+        ),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("pointer_as_file"))
+    );
 
     // A read is the file's bytes at the head or at a given commit, with its type.
     let at = |commit: Option<&str>, path: &str| {

@@ -13,7 +13,8 @@ names and the time it was seen.
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
 `os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, and the marks `steady` and `fast_link`. When they
 differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices
-read follows. The devices read's `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
+read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that object, null
+before the first poll. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 A task may say what it needs from a machine ([goal.md](goal.md)). The claim and the `no_machine` rule match the task's
 joined needs against these facts with `work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays
@@ -26,6 +27,13 @@ queued.
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
   before that time and with cause `usage limit`, and it is not verified ([goal.md](goal.md#a-usage-limit)).
+- `POST /runs/{run}/large-artifacts/{name}` records a file over 8 MiB of a `running` run under its claim, with the
+  file's sha256 and size. It answers `202` with a signed PUT of the large-file store when the store does not hold the
+  object, and `204` once it does and the row is written ([verify.md](verify.md#files)).
+- `GET /large-files/{sha256}` answers a signed GET of that object in the store's first bucket, for one hour. It needs
+  no claim, since a download changes no run.
+
+On a core with no large-file store both answer `503 large_files_off`.
 
 The core's skills folder is `<LINA home>/skills`, at any depth, one folder per skill, named after it and holding
 `SKILL.md`; the skills it calls are the list `metadata.hermes.related_skills` of that file's frontmatter. The claim's
@@ -73,6 +81,14 @@ when one is given, else the time "reset", "try again" or "retry" in or after a n
 else one hour from now. With `limit_until` set, the runner uploads no file. The same run is verified
 later only on the files it uploads then. A later run of a task in a folder the machine already has
 first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
+
+The runner chooses how to send each file of the result by its size. A file of 8 MiB or less goes by
+`PUT /runs/{run}/artifacts/{name}`, as before. For a larger one it hashes the file as it reads it and asks the large
+path. On `202` it sends `PUT <url>` with exactly the answer's headers and the file as a streamed body with its
+`Content-Length`, with no time limit on the whole request, then asks again, and a `202` then is a failed upload. On
+`503 large_files_off` to the first ask the core has no store, and the file goes by the old path. While the core
+cannot be reached or answers another server error, the runner waits and starts the file again, as for any upload.
+Any other answer, and a PUT the store does not take, is a failed upload, logged and not sent again.
 
 `lina-runner join <url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]` is the one command on a new
 machine. It trades the code for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by

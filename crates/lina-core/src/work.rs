@@ -18,13 +18,16 @@ mod settings;
 mod settings_check;
 mod todo;
 
+pub(crate) use read::no_machine;
+
 use uuid::Uuid;
 
 use crate::events;
 use crate::store::{StoreError, Transaction};
 
 pub use artifact::{
-    Artifact, Commit, Touch, areas, artifact, artifact_accept, artifact_add, artifact_lookup,
+    Artifact, Commit, Touch, areas, artifact, artifact_accept, artifact_add, artifact_claim_holds,
+    artifact_lookup,
 };
 pub use decision::{Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;

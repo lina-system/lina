@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use crate::large_files::Pointer;
 use crate::store::{Store, StoreError};
 use crate::work::{self, Claim, RunId};
 
@@ -19,6 +20,9 @@ pub enum KeepError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// Only the core writes a pointer, for an object it checked the large-file store holds.
+    #[error("the file is a large-file pointer, which only the core writes")]
+    Pointer,
 }
 
 /// Whether a run's own name for a file stays inside the run: not empty, not absolute, no `.` or `..` component, no NUL.
@@ -57,7 +61,8 @@ async fn stage(path: PathBuf, bytes: Vec<u8>) -> io::Result<()> {
 }
 
 /// Keeps a file of a running run under `claim`: the bytes first, then its row under the claim. False when the claim does
-/// not hold the run; the bytes are then staged but no row names them. The name must be one [`valid`] accepts.
+/// not hold the run; the bytes are then staged but no row names them. A file of pointer shape is not kept. The name must
+/// be one [`valid`] accepts.
 pub async fn keep(
     store: &Store,
     home: &Path,
@@ -66,12 +71,15 @@ pub async fn keep(
     name: &str,
     bytes: Vec<u8>,
 ) -> Result<bool, KeepError> {
+    if Pointer::parse(&bytes).is_some() {
+        return Err(KeepError::Pointer);
+    }
     let sha256 = sha256(&bytes);
     let size = i64::try_from(bytes.len()).expect("a file is smaller than i64");
     stage(blob(home, run, &sha256), bytes).await?;
     Ok(store
         .shared(async |transaction| {
-            work::artifact_add(transaction, run, Some(claim), name, &sha256, size).await
+            work::artifact_add(transaction, run, Some(claim), name, &sha256, size, false).await
         })
         .await?)
 }
