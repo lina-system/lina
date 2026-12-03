@@ -4,12 +4,12 @@
 mod support;
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, TaskId, TaskKind};
+use lina_core::work::{self, GoalId, NewTask, NewTodo, TaskId, TaskKind};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-const CORE: &[&str] = &[
-    "plan",
-    "decide what is next",
+const EXACT: &[&str] = &["plan", "decide what is next"];
+const PREFIX: &[&str] = &[
     "verify: ",
     "to start: ",
     "run on ",
@@ -29,6 +29,7 @@ async fn a_stuck_goal_with_no_line_shows_none_of_the_core_s_lines() {
     stick(&store, unplanned).await;
     assert_eq!(stand(&store, unplanned).await, vec!["plan".to_owned()]);
     shows_no_core_line(&store, unplanned).await;
+    assert_eq!(waits(&store, unplanned).await, json!([]));
 
     let goal = open_goal(&store, &agent, "Find chair vendors").await;
     let [task] = plan(&store, goal, "Collect vendors").await;
@@ -39,10 +40,25 @@ async fn a_stuck_goal_with_no_line_shows_none_of_the_core_s_lines() {
         vec!["decide what is next".to_owned()]
     );
     shows_no_core_line(&store, goal).await;
+    assert_eq!(waits(&store, goal).await, json!([]));
+
+    let ready = open_goal(&store, &agent, "Book the trip").await;
+    plan(&store, ready, "Book the train").await;
+    assert_eq!(
+        waits(&store, ready).await,
+        json!([{"kind": "to_start", "task": "Book the train"}])
+    );
+
+    let asked = open_goal(&store, &agent, "Pick a day").await;
+    open_todo(&store, &agent, asked, "Which day suits you?").await;
+    assert_eq!(
+        waits(&store, asked).await,
+        json!([{"kind": "todo", "todo": "Which day suits you?", "awaited": "person"}])
+    );
 }
 
 fn core_line(line: &str) -> bool {
-    CORE.iter().any(|words| line == *words || line.starts_with(words))
+    EXACT.contains(&line) || PREFIX.iter().any(|words| line.starts_with(words))
 }
 
 async fn shows_no_core_line(store: &Store, goal: GoalId) {
@@ -131,6 +147,42 @@ async fn shown(store: &Store, goal: GoalId) -> (String, String, Vec<String>) {
                 )
                 .await?;
             Ok((row.get(0), row.get(1), row.get(2)))
+        })
+        .await
+        .unwrap()
+}
+
+async fn open_todo(store: &Store, agent: &AgentId, goal: GoalId, what: &str) {
+    let new = NewTodo {
+        goal: Some(goal),
+        task: None,
+        what,
+        why: "",
+        recommend: "",
+        material: "",
+        awaited: None,
+        once_key: None,
+        options: &[],
+        due: None,
+        judgement: false,
+    };
+    store
+        .shared(async |transaction| work::todo_open(transaction, agent, new).await)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn waits(store: &Store, goal: GoalId) -> Value {
+    store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT waits FROM work.items WHERE item_id = $1",
+                    &[&goal.0],
+                )
+                .await?
+                .get(0))
         })
         .await
         .unwrap()

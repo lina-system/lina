@@ -1426,7 +1426,9 @@ components:
           description: Read from the rows at the time of the read, never stored.
         detail:
           type: array
-          description: What it waits for, or why it stopped, in the core's plain lines.
+          description: >
+            Empty while the goal is stuck, so the core's lines for the agent are not words the card can show.
+            Otherwise what it waits for, or why it stopped, in the core's plain lines.
           items:
             type: string
         since:
@@ -1468,7 +1470,7 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided, decisions, tasks_verified, tasks_planned]
+          required: [direction, decided, decisions, tasks_verified, tasks_planned, waits]
           properties:
             direction:
               type: string
@@ -1508,6 +1510,35 @@ components:
               type: integer
               nullable: true
               description: How many of its tasks are not dropped, or null when none remain that are not dropped.
+            waits:
+              type: array
+              description: What the goal waits for. Empty when it waits for nothing, including while it is stuck.
+              items:
+                type: object
+                additionalProperties: false
+                required: [kind]
+                properties:
+                  kind:
+                    type: string
+                    enum: [running, queued, checks, to_start, handed, todo]
+                    description: >
+                      running is a run, on a machine or with none. queued and checks are a run in that state.
+                      to_start is a task ready to start. handed is a task another agent holds. todo is an open to-do.
+                  task:
+                    type: string
+                    description: The task it names, when the wait is a task.
+                  todo:
+                    type: string
+                    description: The to-do it names, when the wait is a to-do.
+                  machine:
+                    type: string
+                    description: The machine a running run is on, when it has one.
+                  doer:
+                    type: string
+                    description: The agent a handed task was given to.
+                  awaited:
+                    type: string
+                    description: Who a to-do waits for. person, unless the to-do names someone else.
     TaskItem:
       type: object
       additionalProperties: false
