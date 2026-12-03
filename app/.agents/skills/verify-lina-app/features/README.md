@@ -71,7 +71,7 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 
 - [할 일 detail](./item-detail.md) covers an opened item: why it is, then its history.
 - [대화 tab](./talk-tab.md) covers the three tabs at the top and talking with one agent in its own app window, its card beside it.
-- [대화](./talk.md) covers talking with the agent that owns a goal, from its page.
+- [대화](./talk.md) covers a goal's one way to the agent's chat; it has no talk box.
 - [Item card](./item-card.md) covers an item's card in the chat: its row, marks, ring, checkbox pause, question tiles, rest control, typed answer, folded line and file strip.
 - [보고서](./reports.md) covers a report's card in the chat, the inspector and the phone sheet, reading layout, images, blocks, updates and versions.
 - [설정](./settings.md) covers the work settings: runners, models, routing rules, machine caps, their history and the one-step rollback.

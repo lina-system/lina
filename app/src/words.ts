@@ -159,7 +159,6 @@ export const W = {
   writeFailed: "보내지 못함",
 
   answerField: "답 달기",
-  recommended: "추천",
   waitingOn: (titles: string) => `진행 대기: ${titles}`,
   answered: "답함",
   undo: "되돌리기",
@@ -210,7 +209,6 @@ export const W = {
   toLatest: (unseen: number) => (unseen ? `맨 아래로 ${unseen}` : "맨 아래로"),
   /** The date between days in 대화 that are neither 오늘 nor 어제, with its year when it is not this year. */
   talkDate: (month: number, date: number, year: number | null) => (year ? `${year}년 ${month}월 ${date}일` : `${month}월 ${date}일`),
-  carried: (agent: string) => (agent ? `${agent} 대화에 남음` : "대화에 남음"),
   talkBusy: "에이전트가 바쁨",
   talkDown: "에이전트 연결 안 됨",
   talkNoAgent: "맡은 에이전트 없음",
