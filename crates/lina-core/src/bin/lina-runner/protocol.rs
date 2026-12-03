@@ -133,9 +133,9 @@ pub async fn join(core: &str, code: &str, room: u32) -> Result<Joined, CallError
 
 /// The core this machine joined, and its machine token.
 pub struct Core {
-    client: reqwest::Client,
-    base: String,
-    token: String,
+    pub(crate) client: reqwest::Client,
+    pub(crate) base: String,
+    pub(crate) token: String,
 }
 
 impl Core {
