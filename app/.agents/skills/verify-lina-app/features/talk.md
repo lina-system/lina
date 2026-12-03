@@ -16,6 +16,10 @@ A goal's detail has no talk box. Its head names the keeper and gives one way to 
 - A goal's decision box and answer choices stay; the owner answers them from 수신함 (inbox.md). The recommended choice is first and filled, with no word on it.
 - Sending, steering, stopping, refusals and the typing dots are the agent's chat (talk-tab.md).
 
+## Sub-features
+
+- `talk-way` the keeper and the one way from a goal's detail to the agent's chat
+
 ## How to get to it (user POV)
 
 - Open a goal at `/app/#/goals/<id>` or `/app/#/items/<id>` and choose `<agent>와 대화 ›`.
@@ -29,6 +33,10 @@ Preconditions:
 
 - **Open it.** On `#/items/G2`, run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive talk`. The goal shows `<agent> 챙김` and `<agent>와 대화 ›`; no `talk`, no `item-talk-history`, no text field, no `대화` box.
 - **Way.** Choose `<agent>와 대화 ›`: the agent's chat opens.
+
+## Gotchas
+
+- A goal's open decision has its own `답 달기` and `보내기`; that is not a talk field.
 
 ## Not goals
 

@@ -1559,23 +1559,24 @@ const drivers = {
       check(read.G3 === "결정 필요", "the goal waiting on the person reads " + read.G3);
       return JSON.stringify(read);
     });
-    await step("a goal shows its own line and its conversation, the same after a reload (lina-app#337)", async () => {
+    await step("a goal shows its own line and one way to its agent's chat, no talk box, the same after a reload (lina-app#337, #430)", async () => {
       await openApp(page, "#/items/G1");
       const goal = page.getByTestId("screen-goal");
-      await goal.getByTestId("goal-line").waitFor();
-      const said = async () => {
-        await goal.getByTestId("talk-mine").first().waitFor();
-        return (await goal.locator("[data-testid=talk-mine], [data-testid=talk-reply]").allInnerTexts()).map((text) => text.trim());
+      const read = async () => {
+        await goal.getByTestId("goal-line").waitFor();
+        await goal.getByTestId("item-chat").waitFor();
+        const line = (await goal.getByTestId("goal-line").innerText()).trim();
+        const talk = await goal.locator("[data-testid=talk], [data-testid=talk-mine], [data-testid=talk-reply], textarea").count();
+        return { line, way: (await goal.getByTestId("item-chat").innerText()).trim(), talk };
       };
-      const line = (await goal.getByTestId("goal-line").innerText()).trim();
-      const before = await said();
-      check(line.length > 0, "the goal line is empty");
-      check(before.length >= 3, "the conversation reads " + JSON.stringify(before));
+      const before = await read();
+      check(before.line.length > 0, "the goal line is empty");
+      check(before.way.endsWith("대화 ›"), "the way to the chat reads " + before.way);
+      check(before.talk === 0, "the goal's detail draws " + before.talk + " talk nodes");
       await page.reload();
-      await goal.getByTestId("goal-line").waitFor();
-      const after = await said();
+      const after = await read();
       check(JSON.stringify(after) === JSON.stringify(before), "after a reload it reads " + JSON.stringify(after));
-      return line + " | " + before.join(" | ");
+      return before.line + " | " + before.way;
     });
     await step("an unverified run reads 검증 중 on the item and on the card, never 완료", async () => {
       await openApp(page, "#/items/k-104");
