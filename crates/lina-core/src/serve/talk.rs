@@ -382,10 +382,16 @@ pub(super) async fn goals(app: Arc<App>) {
         }
         passed = last;
         let mut waiting = app.waiting.lock().await;
-        for turn in drive::pass(store).await {
+        let (turns, says) = drive::pass(store).await;
+        for turn in turns {
             // A wake has no client to read its frames.
             let (frames, _) = mpsc::unbounded_channel();
             push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
+        }
+        // The sentence is one request after the to-do commits. Holding the lock across it would stall admission.
+        drop(waiting);
+        for say in says {
+            drive::phrase(&app.services, say).await;
         }
     }
 }
