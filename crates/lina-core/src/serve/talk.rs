@@ -1,5 +1,5 @@
 //! The app's talk routes, an agent's and an item's, and the stop path: the handlers, the turns that wait in each
-//! conversation, and the loops that admit turns with no client: the schedules' fires and the goals' wakes.
+//! conversation, and the loops that admit turns with no client: the routines' fires and the goals' wakes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
@@ -39,7 +39,7 @@ const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// The stops a turn may fall behind while it waits; one owner sends them by hand.
 pub(super) const STOPS: usize = 16;
-/// How often the due schedules fire, and the longest the goals' rules wait for a pass.
+/// How often the due routines fire, and the longest the goals' rules wait for a pass.
 const TICK: Duration = Duration::from_secs(10);
 /// The goals' rules look at the store at most this often, as the events socket sends its batches.
 const GAP: Duration = Duration::from_millis(300);
@@ -344,9 +344,9 @@ pub(super) fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
     }
 }
 
-/// Fires the due schedules every TICK, the first at once, and queues their turns. The lock is held from before the
+/// Fires the due routines every TICK, the first at once, and queues their turns. The lock is held from before the
 /// tick to the last push, as in [`enqueue`], so a queue's order is `seq` order.
-pub(super) async fn schedules(app: Arc<App>) {
+pub(super) async fn routines(app: Arc<App>) {
     let mut interval = tokio::time::interval(TICK);
     loop {
         interval.tick().await;
@@ -361,7 +361,7 @@ pub(super) async fn schedules(app: Arc<App>) {
 
 /// Runs the goals' rules (crate::drive) at once, after every commit that appended an event since the last pass, and at
 /// least every TICK, and queues the turns they admit. Every commit wakes it, its own reads' too, so it passes only when
-/// the last event moved. The lock is held from before the pass to the last push, as in [`schedules`].
+/// the last event moved. The lock is held from before the pass to the last push, as in [`routines`].
 pub(super) async fn goals(app: Arc<App>) {
     let store = &app.services.store;
     let mut commits = store.subscribe();

@@ -21,7 +21,7 @@ pub const KEY: &str = "synthetic-magpie-key";
 pub const GOAL_DRIVER_ON: &[&str] = &["--goal-driver", "on"];
 
 /// A tailnet address whois names the owner's `phone`, which [`owner_args`] lists. A test sends it as
-/// `X-Forwarded-For`: its direct peer is loopback, so the gate judges that entry.
+/// `X-Forwarded-For`: its direct peer is loopback, so the gate checks that entry.
 #[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
 pub const OWNER_ADDRESS: &str = "100.64.0.1";
 /// A tailnet address whois names the owner's login on a device `stranger`, which [`owner_args`] does not list.
