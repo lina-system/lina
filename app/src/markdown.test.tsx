@@ -41,6 +41,16 @@ test("a fenced code block keeps its lines in a monospace block of its own", () =
   expect([...root.querySelectorAll(":scope > p")].map((p) => p.textContent)).toEqual(["앞", "뒤"]);
 });
 
+test("a finished message whose closing fence has text on the same line closes the block and draws that text after it", () => {
+  const root = draw("앞\n```ts\nconst a = 1;\n``` 같은 줄\n\n뒤");
+  const pre = root.querySelector("pre");
+  expect([...root.children].map((element) => element.tagName.toLowerCase())).toEqual(["p", "pre", "p", "p"]);
+  expect(pre?.className).toBe("md-code");
+  expect(pre?.querySelector("code")?.textContent).toBe("const a = 1;");
+  expect([...root.querySelectorAll(":scope > p")].map((p) => p.textContent)).toEqual(["앞", "같은 줄", "뒤"]);
+  expect(root.textContent).not.toContain("```");
+});
+
 test("bullet and numbered lists are lists; a numbered list keeps its first number", () => {
   const root = draw("- 하나\n* 둘\n+ **셋**\n\n3. 셋째\n4) 넷째");
   expect([...root.querySelectorAll("ul > li")].map((li) => li.textContent)).toEqual(["하나", "둘", "셋"]);
