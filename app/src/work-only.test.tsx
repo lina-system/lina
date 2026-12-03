@@ -74,7 +74,7 @@ describe("work-only mode", () => {
     const { view } = await open("", source);
     expect(view.getByTestId("screen-running")).toBeTruthy();
     // Startup and the synthetic stream's first synchronization each read the same lists.
-    expect(spy.reads).toEqual(["items", "items:final:50", "agents", "items", "items:final:50", "agents"]);
+    expect(spy.reads).toEqual(["items", "items:final:50", "agents", "approvals", "items", "items:final:50", "agents", "approvals"]);
     expect(spy.talks).toEqual([]);
     expect(window.location.hash).toBe("");
   });
@@ -98,7 +98,7 @@ describe("work-only mode", () => {
     const spy = asked(source);
     const store = new Store(source, { afterPaint: async () => {} });
     await store.refresh();
-    expect(spy.reads).toEqual(["items", "items:final:50", "agents"]);
+    expect(spy.reads).toEqual(["items", "items:final:50", "agents", "approvals"]);
     expect(spy.reads.some((name) => name === "devices")).toBe(false);
     expect(spy.talks).toEqual([]);
     store.want([["report", "rep_1"], ["reports", "k-101"], ["item", "T2"]]);

@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AgentTalkEvent, AgentTalkHistory, ItemDetail, TalkEvent } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Approval, ItemDetail, TalkEvent } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
@@ -9,7 +9,7 @@ import { ReportCard, reportLinkClick } from "../report/viewer";
 import { agentView, foldTitle, itemWords, todoItemLine } from "../model";
 import { href, linkClick } from "../router";
 import { clock } from "../time";
-import { ItemCard } from "../ui/card";
+import { ApprovalCard, ItemCard } from "../ui/card";
 import { AgentMark, agentName, Box, Disclosure, ErrorLine, Link, ListSection, useApp } from "../ui/parts";
 import { SEP, STATE_WORD, W } from "../words";
 import { GoalLine, goalProgress } from "./lists";
@@ -363,13 +363,13 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * markdown drawn; a date between days. A new message keeps the window at the bottom, and the owner's own always goes
  * there; read up, the window stays put and 맨 아래로 counts what came in (lina-app#187). `after` draws one line under
  * the group that holds the message it names. `mark` names the item whose card the window opens at, brought into view
- * and marked briefly once it is drawn (lina-app#295).
+ * and marked briefly once it is drawn (lina-app#295). The pending approvals' cards close the window (lina-app#334).
  */
-function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void } }) {
+function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () => {} }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void }; approvals?: readonly Approval[]; onError?: (line: string | null) => void }) {
   const { model, now } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
-  const seen = useRef<{ count: number; lastMine: string | null; question: string | null }>({ count: 0, lastMine: null, question: null });
+  const seen = useRef<{ count: number; lastMine: string | null; question: string | null; approvals: readonly string[] }>({ count: 0, lastMine: null, question: null, approvals: [] });
   const [away, setAway] = useState(false);
   const [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || agent || "";
@@ -402,14 +402,17 @@ function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine
   let lastMine: string | null = null;
   for (const line of lines) if (line.mine && line.state !== "kept") lastMine = line.key;
   const questionKey = ask?.question.requestId ?? null;
+  const approvalIds = approvals.map((approval) => approval.request_id);
+  const approvalKey = approvalIds.join(" ");
   useLayoutEffect(() => {
     const before = seen.current;
     const questionArrived = questionKey !== null && questionKey !== before.question;
-    seen.current = { count: lines.length, lastMine, question: questionKey };
-    if (!lines.length) return;
+    const approvalsArrived = approvalIds.filter((id) => !before.approvals.includes(id)).length;
+    seen.current = { count: lines.length, lastMine, question: questionKey, approvals: approvalIds };
+    if (!lines.length && !approvalIds.length) return;
     if (atEnd.current || before.count === 0 || (lastMine !== null && lastMine !== before.lastMine)) toEnd();
-    else if (lines.length > before.count || questionArrived) setUnseen((count) => count + lines.length - before.count + (questionArrived ? 1 : 0));
-  }, [lines.length, last?.key, last?.text, lastMine, questionKey]);
+    else if (lines.length > before.count || questionArrived || approvalsArrived) setUnseen((count) => count + Math.max(0, lines.length - before.count) + (questionArrived ? 1 : 0) + approvalsArrived);
+  }, [lines.length, last?.key, last?.text, lastMine, questionKey, approvalKey]);
 
   // After the move to the end above: the card the window opens at, once, when its message is drawn.
   const marked = useRef<string | null>(null);
@@ -424,7 +427,7 @@ function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine
     card.classList.remove("is-marked");
     void card.offsetWidth;
     card.classList.add("is-marked");
-  }, [mark, lines.length]);
+  }, [mark, lines.length, approvalKey]);
 
   return (
     <>
@@ -485,6 +488,11 @@ function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine
             </div>
           </li>
         ) : null}
+        {approvals.map((approval) => (
+          <li key={approval.request_id} class="talk-card">
+            <ApprovalCard approval={approval} onError={onError} />
+          </li>
+        ))}
       </ol>
       {away ? (
         <div class="talk-jump-bar">
@@ -924,6 +932,10 @@ export interface Sent {
    */
   replyTaken?: boolean;
   question?: LiveQuestion | null;
+  /** The approval this turn's stream asked for and still waits on (lina-app#334). */
+  approval?: string;
+  /** Sent while an approval was pending and taken as its answer: the core keeps no message for it. */
+  answered?: boolean;
   answers?: readonly TalkAnswer[];
   absorbed?: boolean;
 }
@@ -1057,7 +1069,7 @@ function unsure(kept: readonly ThreadLine[], read: number, turn: Sent): boolean 
  */
 function placeOf(kept: readonly ThreadLine[], turn: Sent, held: readonly number[] | undefined): number | null {
   if (held) return turn.id !== null ? held[0] : null;
-  if (turn.state !== "failed" || turn.base === null) return null;
+  if ((turn.state !== "failed" && !turn.answered) || turn.base === null) return null;
   const anchor = turn.after === null ? (turn.base === 0 ? 0 : null) : kept.findIndex((line) => line.id === turn.after) + 1 || null;
   // The turn sent just before, where the history holds it: this one is after its reply, not before it.
   const prior = turn.prior === null ? -1 : kept.findIndex((line) => line.id === turn.prior);
@@ -1256,14 +1268,17 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     const box = boxNow;
     const sentAt = Date.now() / 1000;
     const turn: Sent = { key: `t${++sentKeys}`, message, bubbles: [], state: "sending", id: null, after: box.last, prior: box.turns.at(-1)?.id ?? null, base: box.known, from: null, at: sentAt, replyAt: sentAt, told: false, question: null, absorbed: false };
-    const asking = box.turns.find((other) => other.question);
+    const approvals = store.approvals(agent);
+    const asking = box.turns.find((other) => other.question || approvals.some((approval) => approval.request_id === other.approval));
     const pendingQuestion = asking?.question ?? null;
+    const pendingApproval = asking?.approval;
     let placed: TalkAnswer | null = null;
-    if (asking && pendingQuestion) {
+    if (asking) {
       asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
       placed = { before: asking.bubbles.length, text: message };
       asking.answers = [...(asking.answers ?? []), placed];
       asking.question = null;
+      asking.approval = undefined;
       turn.absorbed = true;
     }
     box.turns.push(turn);
@@ -1273,9 +1288,10 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     const result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
     if (!result.ok) {
       box.turns.splice(box.turns.indexOf(turn), 1);
-      if (asking && pendingQuestion && placed) {
+      if (asking && placed) {
         asking.answers = (asking.answers ?? []).filter((answer) => answer !== placed);
         asking.question = pendingQuestion;
+        asking.approval = pendingApproval;
         if (asking.state === "streaming" && !asking.bubbles.some((bubble) => bubble.open)) asking.bubbles = [...asking.bubbles, OPEN_BUBBLE];
       }
       // A refused turn is not the last message: the row goes back to what it showed before the send.
@@ -1311,6 +1327,10 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
               turn.absorbed = false;
               if (asking && placed) asking.answers = (asking.answers ?? []).filter((answer) => answer !== placed);
             }
+            if (approvals.length) {
+              turn.answered = delivery === "answered" && !turn.absorbed;
+              void store.invalidate([["approvals"]]);
+            }
             // An answer to the open question (lina-app#293) has no reply of its own: the question's card folds instead.
             if (delivery === "steered" || delivery === "answered") {
               turn.state = "done";
@@ -1345,6 +1365,15 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
             turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
             box.window?.redraw();
             break;
+          case "approval.request": {
+            // The generated stream type gives this frame the gateway's envelope alone; its data is an Approval too.
+            const approval = event.data as unknown as Approval;
+            turn.approval = approval.request_id;
+            store.approvalAsked(approval);
+            turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
+            box.window?.redraw();
+            break;
+          }
           case "message.started":
           case "assistant.delta":
           case "assistant.completed": {
@@ -1405,6 +1434,11 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
       console.warn("agent talk stream ended early", reason);
     }
     turn.question = null;
+    // A turn that ended may have withdrawn what it asked.
+    if (turn.approval !== undefined) {
+      turn.approval = undefined;
+      void store.invalidate([["approvals"]]);
+    }
     if (cancelled) {
       turn.state = "stopped";
       turn.bubbles = turn.bubbles.map((bubble) => ({ ...bubble, open: false }));
@@ -1460,6 +1494,7 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
   // A reply that broke off before its first word leaves no bubble; a card has no words and stays.
   const shown = withTurns(lines ?? [], box.applied, box.turns).lines.filter((line) => line.mine || line.text || line.state === "streaming" || line.ref);
   const askingTurn = box.turns.find((turn) => turn.question);
+  const approvals = store.approvals(agent);
   const ask = askingTurn?.question ? { anchor: questionAnchor(askingTurn), question: askingTurn.question, onChoose: (choice: string) => void choose(askingTurn, choice) } : undefined;
 
   if (missing) {
@@ -1486,8 +1521,8 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
             {W.loading}
           </p>
         ) : null}
-        {shown.length ? (
-          <Thread lines={shown} agent={agent} mark={card} ask={ask} />
+        {shown.length || (lines !== null && approvals.length) ? (
+          <Thread lines={shown} agent={agent} mark={card} ask={ask} approvals={approvals} onError={setError} />
         ) : lines === null ? null : (
           <p class="empty" data-testid="no-turns">
             {historyError ? W.historyFailed : W.noTurns}

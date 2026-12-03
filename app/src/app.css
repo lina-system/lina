@@ -3921,6 +3921,20 @@ button.item-card-title:focus-visible::after {
   -webkit-line-clamp: 2;
 }
 
+/* An approval's command is read whole before it is decided: it wraps and is never cut. */
+.item-card.is-question.is-approval .item-card-title,
+.item-card-command {
+  display: block;
+  overflow: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.item-card-command {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+}
+
 .item-card.is-struck .item-card-title {
   color: var(--label-2);
   text-decoration: line-through;

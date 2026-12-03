@@ -33,10 +33,10 @@ test("the first refresh asks for the lists, and the slow routes only after the f
   const store = new Store(source, { afterPaint: () => painted });
   const refresh = store.refresh();
   await vi.waitFor(() => expect(store.version).toBe(1));
-  expect(names).toEqual(["items", "items:final:50", "agents", "settings"]);
+  expect(names).toEqual(["items", "items:final:50", "agents", "settings", "approvals"]);
   paint();
   await refresh;
-  expect(names.slice(4)).toEqual(slowNames);
+  expect(names.slice(5)).toEqual(slowNames);
 });
 
 test("a slow route the open screen draws is read with the lists, not after the paint", async () => {
