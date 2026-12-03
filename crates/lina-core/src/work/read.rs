@@ -37,7 +37,27 @@ macro_rules! item_select {
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
-                                'attempt', r.attempt, 'state', r.state, 'cause', r.cause, 'machine', m.name,
+                                'attempt', r.attempt, 'state', r.state,
+                                'no_machine', r.state = 'queued'
+                                    AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
+                                    AND NOT EXISTS (
+                                        SELECT 1 FROM work.machines able
+                                        WHERE able.removed_at IS NULL
+                                          AND able.token_sha256 IS NOT NULL
+                                          AND able.room > (
+                                              SELECT count(*) FROM work.runs taken
+                                              WHERE taken.machine_id = able.machine_id
+                                                AND taken.state = 'running')
+                                          AND CASE
+                                                WHEN jsonb_typeof(able.tools) = 'object'
+                                                 AND able.tools <> '{}'::jsonb
+                                                THEN r.tool IS NULL OR able.tools ? r.tool
+                                                ELSE false
+                                              END
+                                          AND (r.pin IS NULL OR r.pin = able.machine_id
+                                               OR r.state_at < now() - interval '5 minutes')
+                                    ),
+                                'cause', r.cause, 'machine', m.name,
                                 'tool', r.tool, 'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'pull_request', r.pull_request,
                                 'artifacts', ARRAY(SELECT a.name FROM work.artifacts a

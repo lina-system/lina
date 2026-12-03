@@ -6,6 +6,8 @@
 mod desk;
 #[path = "contract/local.rs"]
 mod local;
+#[path = "contract/no_machine.rs"]
+mod no_machine;
 use lina_mock_magpie as magpie;
 #[path = "contract/magpie.rs"]
 mod magpie_reads;
