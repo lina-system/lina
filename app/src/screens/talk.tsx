@@ -1139,9 +1139,10 @@ export function TalkHead({ agent }: { agent: string }) {
 /**
  * The owner's own window on one agent (lina#482): the earlier turns read from the core, then this page's turns, the
  * reply streaming in under the agent's mark. It is the agent's app conversation, not its messenger chat. Its head is
- * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295).
+ * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295). `field` is false when a goal
+ * sheet already holds the one composer, so the window under it draws no second 메시지 (lina-app#153).
  */
-export function AgentTalk({ agent, card, children }: { agent: string; card?: string; children?: ComponentChildren }) {
+export function AgentTalk({ agent, card, children, field = true }: { agent: string; card?: string; children?: ComponentChildren; field?: boolean }) {
   const { model, store, wide } = useApp();
   /** The core's history as last read; null until the first read lands. This page's own turns are drawn after it (`withTurns`). */
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
@@ -1513,22 +1514,24 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
           </p>
         ) : null}
       </div>
-      <TalkField
-        className="agent-talk-form"
-        text={text}
-        onText={setText}
-        onEnter={() => void send()}
-        posting={posting}
-        streaming={streaming}
-        open={posting || streaming || box.turns.some((turn) => turn.state === "queued")}
-        afterThis={afterThis}
-        onAfterThis={() => setAfterThis((on) => !on)}
-        onSend={() => void send()}
-        onStop={stop}
-      >
-        {/* Inside the field's bar: on a phone the bar is sticky and would cover a line drawn after it (lina-app#158). */}
-        <ErrorLine line={error ?? undefined} />
-      </TalkField>
+      {field ? (
+        <TalkField
+          className="agent-talk-form"
+          text={text}
+          onText={setText}
+          onEnter={() => void send()}
+          posting={posting}
+          streaming={streaming}
+          open={posting || streaming || box.turns.some((turn) => turn.state === "queued")}
+          afterThis={afterThis}
+          onAfterThis={() => setAfterThis((on) => !on)}
+          onSend={() => void send()}
+          onStop={stop}
+        >
+          {/* Inside the field's bar: on a phone the bar is sticky and would cover a line drawn after it (lina-app#158). */}
+          <ErrorLine line={error ?? undefined} />
+        </TalkField>
+      ) : null}
     </section>
   );
 }

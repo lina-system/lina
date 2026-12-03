@@ -125,7 +125,7 @@ function wantsFor(route: Route, store: Store): Want {
   }
 }
 
-function Screen({ route }: { route: Route }) {
+function Screen({ route, field = true }: { route: Route; field?: boolean }) {
   if (WORK_ONLY) {
     switch (route.name) {
       case "talks":
@@ -159,7 +159,7 @@ function Screen({ route }: { route: Route }) {
     case "talk":
       if (route.goal) return <GoalScreen id={route.goal} />;
       return (
-        <AgentTalk key={route.id} agent={route.id}>
+        <AgentTalk key={route.id} agent={route.id} field={field}>
           {/* Pinned under the bar while the conversation scrolls, so the strip is never out of reach (lina-app#206). */}
           <div class="talk-strip">
             <PinnedBar agent={route.id} />
@@ -778,7 +778,8 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
             {titleOf(screen, model, store)}
           </h1>
         ) : null}
-        {panel ? <TodoPanelBody panel={panel} /> : <Screen route={screen} />}
+        {/* A goal opened in 대화 keeps this window under the sheet, and the sheet's 메시지 is the only one (lina-app#153). */}
+        {panel ? <TodoPanelBody panel={panel} /> : <Screen route={screen} field={!(sheet?.name === "talk" && screen.name === "talk")} />}
       </main>
       <footer class="bottombar">
         <span />

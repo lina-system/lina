@@ -85,6 +85,7 @@ test("item 7: on a phone the goal sheet in 대화 keeps its one talk box, and th
     return screen as HTMLElement;
   });
   expect(within(goal).getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
+  expect(view.getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
   expect(view.getByTestId("agent-talk")).toBeTruthy();
   expect(view.queryByTestId("agent-card")).toBeNull();
 });
