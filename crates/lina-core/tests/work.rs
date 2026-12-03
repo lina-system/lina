@@ -1057,6 +1057,7 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
         arch: "x86_64".to_owned(),
         cpus: 32,
         memory: 128_000,
+        permissions: work::Permissions::default(),
         slots: 1,
         steady: true,
         fast_link: true,
