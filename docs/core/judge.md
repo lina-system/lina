@@ -60,26 +60,25 @@ row's repository and commit once it has them (`502 forge_error` when the forge c
 copy before. Without `--forge` the files stay staged. A task of code is unchanged: its result is a branch and a pull
 request.
 
-`work::goal_area` gives an open goal with no area an area (lina#1408) and sets `work.goals.leaving_inbox_since`. While
-it is set, the same pass moves the goal's folder as the `inbox` repository holds it, files the owner edited or added on
-the Desk included. The move holds the forge's lock, the one every Desk save and restore takes, from its first look at
-either repository to its last write, so no save lands between them:
+`work::goal_area` gives an open goal with no area an area (lina#1408). From then on, each pass that finds the goal's
+folder in the `inbox` repository moves its files to the area's repository. The move decides by the files' bytes,
+never by time or order. It holds the forge's lock, the one every Desk save and restore takes, and:
 
-1. One commit in the area's repository adds the folder's files at `<goal id>/<path>`; its message names the inbox
-   commit they came from. When the area's repository holds a path with other bytes, the area's version stays,
-   unless it is an earlier copy of this move and the inbox changed the path after the commit that copy names. The
-   order comes from the commit graph, never from commit times.
-2. The goal's rows whose name and bytes went there get the area's repository and commit. A row whose bytes did not
-   move, such as a version the owner edited since, keeps its inbox commit, which still holds them.
-3. One commit in the inbox repository takes `<goal id>/` out of the tree; its message names the area's commit. Every
-   earlier version stays readable at its earlier commit.
-4. The next pass finds no folder in the inbox and clears `leaving_inbox_since`. Once the goal has an area, a Desk
-   save or restore of a path in its inbox folder goes to the area's repository, under the same lock, so nothing puts
-   the folder back after the move.
+1. Reads the files of the goal's folder at the inbox's head, files the owner edited or added on the Desk included.
+2. Commits each one to `<goal id>/<path>` in the area's repository where the area has no file at that path, in one
+   commit whose message names the inbox commit they came from. Where the area holds other bytes, the area's file
+   stays and so does the inbox's; the pass reports the paths it left.
+3. Points the goal's rows whose name and bytes now stand in the area at the area's commit. Any other row keeps its
+   inbox commit, which still holds its bytes.
+4. Takes out of the inbox, in one commit that names the area's commit, each file whose bytes at the inbox's head
+   equal the bytes now in the area. Every earlier version stays readable at its earlier commit.
 
-A move that stops between steps leaves each row naming a commit that holds its file, and the next pass finishes it
-with no second commit. A push the forge refuses, such as one with a token that cannot write to the area's repository,
-is reported and leaves the files and rows where they were. No history is carried across repositories.
+Steps 2 and 4 decide in the clone that pushes, and the push is not forced, so a save that lands between steps, through
+the Desk or from outside the core, is neither overwritten nor removed: it stands in the inbox, and the next pass moves
+it by the same rules. A move that stops between steps leaves each row naming a commit that holds its file, and the next
+pass finishes it with no second commit. A push the forge refuses, such as one with a token that cannot write to the
+area's repository, is reported and leaves the files and rows where they were. No history is carried across
+repositories.
 
 ## The plain subagent
 

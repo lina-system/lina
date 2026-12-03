@@ -95,8 +95,10 @@ pub struct Hit {
 pub enum Change<'a> {
     /// Writes each `(path, bytes)`.
     Write(&'a [(String, Vec<u8>)]),
-    /// Takes the folder at this path out of the tree.
-    Remove(&'a str),
+    /// Writes each `(path, bytes)` where the head has no file at the path; a file there stays as it is.
+    Add(&'a [(String, Vec<u8>)]),
+    /// Takes out each path whose file at the head holds these bytes; any other file stays.
+    Remove(&'a [(String, Vec<u8>)]),
 }
 
 /// While it is held, no other write of this core reaches the forge, in any repository.
@@ -360,20 +362,23 @@ impl Forge for Git {
                     Some(head) => git(&dir, &["read-tree", head], None, &index).await?,
                     None => git(&dir, &["read-tree", "--empty"], None, &index).await?,
                 };
-                let files = match change {
-                    Change::Write(files) => files,
-                    Change::Remove(folder) => {
-                        let args = [
-                            "rm",
-                            "-q",
-                            "-r",
-                            "--cached",
-                            "--ignore-unmatch",
-                            "--",
-                            folder,
-                        ];
-                        git(&dir, &args, None, &index).await?;
-                        &[]
+                // Decided in the clone that pushes: the push is not forced, so the head it judged is the head it moves.
+                let (files, add) = match change {
+                    Change::Write(files) => (files, false),
+                    Change::Add(files) => (files, true),
+                    Change::Remove(files) => {
+                        for (path, bytes) in files {
+                            let Some(head) = &head else { break };
+                            let oid =
+                                line(&dir, &["hash-object", "--stdin"], Some(bytes), &[]).await?;
+                            let at = format!("{head}:{path}");
+                            let verify = ["rev-parse", "--quiet", "--verify", &at];
+                            if line(&dir, &verify, None, &[]).await.ok() == Some(oid) {
+                                git(&dir, &["rm", "-q", "--cached", "--", path], None, &index)
+                                    .await?;
+                            }
+                        }
+                        (&[][..], false)
                     }
                 };
                 for (path, bytes) in files {
@@ -384,6 +389,9 @@ impl Forge for Git {
                         Some(head) => line(&dir, &["ls-tree", head, "--", path], None, &[]).await?,
                         None => String::new(),
                     };
+                    if add && !listed.is_empty() {
+                        continue;
+                    }
                     let mode = if listed.starts_with("100755 ") {
                         "100755"
                     } else {
@@ -612,17 +620,14 @@ const UNCOMMITTED: &str = "SELECT r.run_id, g.goal_id, g.area, t.title,
 const COMMITTED: &str =
     "UPDATE work.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
 
-/// The goals given an area whose folder has not left the inbox repository yet.
-const MOVING: &str =
-    "SELECT goal_id, area FROM work.goals WHERE leaving_inbox_since IS NOT NULL ORDER BY goal_id";
+/// The goals among `$1` that have an area: those whose folder in the inbox repository moves to their area's.
+const MOVING: &str = "SELECT goal_id, area FROM work.goals WHERE goal_id = ANY($1) AND area IS NOT NULL ORDER BY goal_id";
 
 /// The goal's rows in the inbox `$2` with these names and hashes now name `$4` of `$3`.
 const MOVED: &str = "UPDATE work.artifacts a SET repo = $3, commit = $4
     FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.repo = $2
       AND (a.name, a.sha256) IN (SELECT * FROM unnest($5::text[], $6::bytea[]))";
-
-const LEFT: &str = "UPDATE work.goals SET leaving_inbox_since = NULL WHERE goal_id = $1";
 
 /// One run whose files wait for their commit, with the name and sha256 of each.
 struct Uncommitted {
@@ -679,10 +684,22 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
             );
         }
     }
+    // Every pass looks at the inbox, so a file saved to a goal's folder there at any time moves on the next pass.
+    let folders: Vec<Uuid> = match forge.tree(INBOX).await {
+        Ok(entries) => entries
+            .into_iter()
+            .filter(|entry| matches!(entry.kind, EntryKind::Folder))
+            .filter_map(|entry| Uuid::parse_str(&entry.path).ok())
+            .collect(),
+        Err(error) => return eprintln!("lina-core: reading the inbox: {error}"),
+    };
+    if folders.is_empty() {
+        return;
+    }
     let goals = store
         .shared(async |transaction| {
             Ok(transaction
-                .query(MOVING, &[])
+                .query(MOVING, &[&folders])
                 .await?
                 .iter()
                 .map(|row| (row.get::<_, Uuid>(0), row.get::<_, String>(1)))
@@ -694,74 +711,71 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
         Err(error) => return turn::report(&error),
     };
     for (goal, area) in &goals {
-        if let Err(error) = move_files(store, forge, *goal, area).await {
-            eprintln!("lina-core: goal {goal}: the move to {area}: {error}");
+        match move_files(store, forge, *goal, area).await {
+            Ok(left) if !left.is_empty() => eprintln!(
+                "lina-core: goal {goal}: left in the inbox, as {area} holds other bytes there: {}",
+                left.join(", ")
+            ),
+            Ok(_) => {}
+            Err(error) => eprintln!("lina-core: goal {goal}: the move to {area}: {error}"),
         }
     }
 }
 
-/// Moves the goal's folder as the inbox repository holds it, the Desk's edits and added files with it, holding the
-/// forge's lock from the first look to the last write, so no Desk save lands in either repository between them. Each
-/// step is safe to run again: one commit adds the folder's files under the goal's folder of the area's repository and
-/// names the inbox commit they came from, the rows whose bytes went there name that commit, and one commit takes the
-/// folder out of the inbox's tree and names the area's commit. Once the goal has an area, a Desk write to its inbox
-/// folder goes to the area (crate::serve::desk), so a pass that finds no folder in the inbox ends the move. When the
-/// area holds a path with other bytes, the area's version stays unless [`inbox_newer`]. A row whose bytes did not move
-/// keeps its inbox commit, which still holds them.
+/// Moves the files of the goal's inbox folder to the area's repository by their bytes, never by time or order, and
+/// returns the paths it leaves in the inbox. Under the forge's lock:
+///
+/// 1. It reads the files of the goal's folder at the inbox's head.
+/// 2. One commit in the area's repository adds each file where the area has no file at its path, and names the inbox
+///    commit it came from. Where the area holds other bytes, the area's file stays, and so does the inbox's.
+/// 3. The goal's rows whose name and bytes now stand in the area name the area's commit.
+/// 4. One commit takes out of the inbox each file whose bytes at the inbox's head, judged again in that commit's own
+///    clone, equal the bytes now in the area, and names the area's commit. Any other file stays.
+///
+/// Steps 2 and 4 decide in the clone that pushes, so a save that lands between steps, from the Desk or from outside
+/// the core, is neither overwritten nor removed. Each step is safe to run again.
 async fn move_files(
     store: &Store,
     forge: &impl Forge,
     goal: Uuid,
     area: &str,
-) -> Result<(), CommitError> {
+) -> Result<Vec<String>, CommitError> {
     let writes = forge.lock().await;
     let folder = goal.to_string();
     let prefix = format!("{folder}/");
-    let under = |entries: Vec<Entry>| -> Vec<String> {
-        entries
-            .into_iter()
-            .filter(|entry| {
-                matches!(entry.kind, EntryKind::File) && entry.path.starts_with(&prefix)
-            })
-            .map(|entry| entry.path)
-            .collect()
-    };
-    let paths = under(forge.tree(INBOX).await?);
-    if paths.is_empty() {
-        store
-            .shared(async |transaction| {
-                transaction.execute(LEFT, &[&goal]).await?;
-                Ok(())
-            })
-            .await?;
-        return Ok(());
-    }
-    let order: Vec<String> = forge
-        .history(INBOX, &folder)
+    let paths: Vec<String> = forge
+        .tree(INBOX)
         .await?
         .into_iter()
-        .map(|version| version.commit)
+        .filter(|entry| matches!(entry.kind, EntryKind::File) && entry.path.starts_with(&prefix))
+        .map(|entry| entry.path)
         .collect();
-    let source = order[0].clone();
-    let held = under(forge.tree(area).await?);
-    let (mut files, mut names, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let source = forge.history(INBOX, &folder).await?.swap_remove(0).commit;
+    let mut files = Vec::new();
     for path in paths {
         let bytes = forge.read(INBOX, Some(&source), &path).await?;
-        if held.contains(&path)
-            && forge.read(area, None, &path).await? != bytes
-            && !inbox_newer(forge, area, &folder, &order, &path).await?
-        {
-            continue;
-        }
-        names.push(path[prefix.len()..].to_owned());
-        hashes.push(artifacts::sha256(&bytes).to_vec());
         files.push((path, bytes));
     }
     let core = Author::core();
     let message = format!("Move {folder} from {INBOX} {source}");
     let moved = forge
-        .commit_held(&writes, area, Change::Write(&files), &core, &message)
+        .commit_held(&writes, area, Change::Add(&files), &core, &message)
         .await?;
+    let (mut same, mut left) = (Vec::new(), Vec::new());
+    for (path, bytes) in files {
+        match forge.read(area, Some(&moved), &path).await {
+            Ok(there) if there == bytes => same.push((path, bytes)),
+            Ok(_) | Err(ForgeError::Missing) => left.push(path),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let (names, hashes): (Vec<&str>, Vec<Vec<u8>>) = same
+        .iter()
+        .map(|(path, bytes)| (&path[prefix.len()..], artifacts::sha256(bytes).to_vec()))
+        .unzip();
     store
         .shared(async |transaction| {
             transaction
@@ -772,31 +786,9 @@ async fn move_files(
         .await?;
     let message = format!("Move {folder} to {area} {moved}");
     forge
-        .commit_held(&writes, INBOX, Change::Remove(&folder), &core, &message)
+        .commit_held(&writes, INBOX, Change::Remove(&same), &core, &message)
         .await?;
-    Ok(())
-}
-
-/// Whether the inbox's version of `path` came after the area's, by the commit graph and never by time: the area's newest
-/// change of the path is a move's copy of the inbox commit it names, and the inbox changed the path after that commit.
-/// `order` is the goal folder's history in the inbox, newest first; the inbox's default branch is one line of commits,
-/// so it orders any two of them. Any other area version came after the goal got its area, or cannot be ordered: it
-/// stays.
-async fn inbox_newer(
-    forge: &impl Forge,
-    area: &str,
-    folder: &str,
-    order: &[String],
-    path: &str,
-) -> Result<bool, ForgeError> {
-    let copied = format!("Move {folder} from {INBOX} ");
-    let newest = forge.history(area, path).await?.swap_remove(0);
-    let Some(source) = newest.message.strip_prefix(&copied) else {
-        return Ok(false);
-    };
-    let changed = forge.history(INBOX, path).await?.swap_remove(0).commit;
-    let at = |commit: &str| order.iter().position(|known| known == commit);
-    Ok(matches!((at(&changed), at(source)), (Some(changed), Some(source)) if changed < source))
+    Ok(left)
 }
 
 #[derive(Debug, thiserror::Error)]

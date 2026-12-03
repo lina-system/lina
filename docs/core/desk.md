@@ -32,8 +32,7 @@ core, `LINA <lina@localhost>`, as the commits of the agents' files are. The comm
 
 The core is the forge's one writer: its writes run one at a time, from the clone to the push, so a write never loses
 its push to another write of the same core. A write whose bytes the head holds already makes no commit and answers
-the head. Both writes answer the repository they wrote and the commit: a write to a goal's folder in `inbox` goes to
-the goal's area once the goal has one, because the goal's files moved there ([judge.md](judge.md#files)). Each read clones into a folder of its own under `LINA_HOME/forge` and removes it, so reads never share a
+the head. Each read clones into a folder of its own under `LINA_HOME/forge` and removes it, so reads never share a
 folder. The tree, history and diff clone without the files' contents when the forge allows it.
 
 ## The inbox for the agents

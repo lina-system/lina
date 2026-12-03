@@ -16,7 +16,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lina_core::artifacts;
@@ -27,7 +26,6 @@ use lina_core::work::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, Star
 use magpie::Magpie;
 use server::{Core, TOKEN};
 use support::Database;
-use tokio::sync::Notify;
 use uuid::Uuid;
 
 const FILES: [(&str, &[u8]); 2] = [("notes.md", b"the notes"), ("out/data.csv", b"a,b\n1,2\n")];
@@ -666,57 +664,59 @@ async fn a_move_takes_the_folder_as_the_inbox_holds_it_and_keeps_each_runs_versi
     readable(&store, &forge, goal, run).await;
 }
 
-#[tokio::test]
-async fn a_goal_whose_newest_files_went_straight_to_the_area_still_leaves_the_inbox() {
-    let database = support::database("forge_move_newer");
-    let root = folder("move-newer");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album"]);
-    let (store, goal, run) = proven(&database, &home, None).await;
-    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
-    let machine: Uuid = shared(&store, async |transaction| {
-        Ok(transaction
-            .query_one(
-                "SELECT machine_id FROM work.machines WHERE name = 'box'",
-                &[],
-            )
-            .await?
-            .get(0))
-    })
-    .await;
-
-    // A later run writes every name again; the pass commits it straight to the area's repository.
-    prove(&store, &home, goal, MachineId(machine), &NEWER).await;
-    forge::drive(&store, &home, &forge).await;
-
-    let album = commits(&forge_folder, "album");
-    assert_eq!(
-        album.len(),
-        1,
-        "the older files do not replace the newer ones"
+/// Commits `files` to a repository of the forge as a writer outside the core would, past its lock.
+fn push(forge: &Path, repo: &str, files: &[(String, Vec<u8>)]) {
+    let work = forge.join("pushes").join(Uuid::new_v4().to_string());
+    let bare = forge.join(format!("{repo}.git"));
+    git(
+        forge,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
     );
-    for (name, bytes) in NEWER {
-        let path = forge::path(goal.0, name);
-        assert_eq!(
-            shown(&forge_folder, "album", &format!("HEAD:{path}")),
-            bytes
-        );
+    for (path, bytes) in files {
+        let file = work.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
     }
-    assert!(inbox_folder(&forge_folder, goal).is_empty());
-    assert_eq!(commits(&forge_folder, "inbox").len(), 2);
-    for (_, repo, commit) in placed(&store, run).await {
-        assert_eq!((repo.as_str(), commit.as_str()), ("inbox", inbox.as_str()));
-    }
-    readable(&store, &forge, goal, run).await;
+    git(&work, &["add", "-A"]);
+    let owner = [
+        "-c",
+        "user.name=owner",
+        "-c",
+        "user.email=owner@example.com",
+    ];
+    git(&work, &[&owner[..], &["commit", "-qm", "Save"]].concat());
+    git(&work, &["push", "-q", "origin", "HEAD"]);
 }
 
-/// The forge of a move during which the owner saves through the Desk: `read` is told once the move has read the area's
-/// folder, and the move goes on only after the saves had the time to land.
+/// The bytes of the goal's file at the head of a repository of the forge; None when it holds no such file.
+fn at_head(forge: &Path, repo: &str, goal: GoalId, name: &str) -> Option<Vec<u8>> {
+    let output = Command::new("git")
+        .current_dir(forge.join(format!("{repo}.git")))
+        .args(["show", &format!("HEAD:{}", forge::path(goal.0, name))])
+        .output()
+        .unwrap();
+    output.status.success().then_some(output.stdout)
+}
+
+/// A file of the goal's folder: its path and bytes.
+fn file(goal: GoalId, name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
+    (forge::path(goal.0, name), bytes.to_vec())
+}
+
+/// The repository to save to and the files.
+type Saves = (&'static str, Vec<(String, Vec<u8>)>);
+
+/// The forge of a move during which someone saves: once, right before the move's commit to `repo`, `saves` are pushed
+/// to `repo`.
 struct Watched {
-    git: Arc<Git>,
-    read: Arc<Notify>,
+    git: Git,
+    forge: PathBuf,
+    before: std::sync::Mutex<Option<Saves>>,
 }
 
 impl Forge for Watched {
@@ -732,6 +732,17 @@ impl Forge for Watched {
         author: &Author,
         message: &str,
     ) -> Result<String, ForgeError> {
+        let due = {
+            let mut before = self.before.lock().unwrap();
+            if before.as_ref().is_some_and(|(at, _)| *at == repo) {
+                before.take()
+            } else {
+                None
+            }
+        };
+        if let Some((at, saves)) = due {
+            push(&self.forge, at, &saves);
+        }
         self.git
             .commit_held(writes, repo, change, author, message)
             .await
@@ -747,12 +758,7 @@ impl Forge for Watched {
     }
 
     async fn tree(&self, repo: &str) -> Result<Vec<Entry>, ForgeError> {
-        let tree = self.git.tree(repo).await;
-        if repo == "album" {
-            self.read.notify_one();
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-        tree
+        self.git.tree(repo).await
     }
 
     async fn history(&self, repo: &str, path: &str) -> Result<Vec<Version>, ForgeError> {
@@ -774,120 +780,206 @@ impl Forge for Watched {
     }
 }
 
-#[tokio::test]
-async fn a_desk_save_made_during_the_move_survives() {
-    let database = support::database("forge_move_race");
-    let root = folder("move-race");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let git = Arc::new(repositories(&forge_folder, &["inbox", "album"]));
-    let (store, goal, run) = proven(&database, &home, None).await;
-    in_inbox(&store, &home, &git, &forge_folder, goal, run).await;
-
-    // A file the move is about to copy, saved in the area; and one it copies and a new one, saved in the inbox.
-    let saves = [
-        ("album", "notes.md", "the owner's notes"),
-        ("inbox", "out/data.csv", "the owner's data"),
-        ("inbox", "late.txt", "late"),
-    ];
-    let read = Arc::new(Notify::new());
-    let desk = tokio::spawn({
-        let (git, read) = (Arc::clone(&git), Arc::clone(&read));
-        async move {
-            read.notified().await;
-            let owner = Author {
-                name: "owner".to_owned(),
-                email: "owner@example.com".to_owned(),
-            };
-            for (repo, name, text) in saves {
-                let file = [(forge::path(goal.0, name), text.as_bytes().to_vec())];
-                let save = git.commit(repo, Change::Write(&file), &owner, "Save");
-                save.await.unwrap();
-            }
-        }
-    });
-    let watched = Watched {
-        git: Arc::clone(&git),
-        read,
-    };
-    forge::drive(&store, &home, &watched).await;
-    desk.await.unwrap();
-    forge::drive(&store, &home, &*git).await;
-
-    for (_, name, text) in saves {
-        let at = format!("HEAD:{}", forge::path(goal.0, name));
-        let bytes = shown(&forge_folder, "album", &at);
-        assert_eq!(String::from_utf8_lossy(&bytes), text, "{name}");
-    }
-    assert!(inbox_folder(&forge_folder, goal).is_empty());
-    readable(&store, &git, goal, run).await;
-}
-
-#[tokio::test]
-async fn a_save_in_the_area_made_in_the_same_second_as_the_inbox_file_survives_the_move() {
-    let database = support::database("forge_move_second");
-    let root = folder("move-second");
+/// A goal whose run's files are in the inbox and that was just given the area `album`; the inbox's commit.
+async fn given(
+    name: &str,
+) -> (
+    Database,
+    PathBuf,
+    PathBuf,
+    Git,
+    Store,
+    GoalId,
+    RunId,
+    String,
+) {
+    let database = support::database(&format!("forge_{name}"));
+    let root = folder(name);
     let home = root.join("home");
     let forge_folder = root.join("forge");
     fs::create_dir_all(&forge_folder).unwrap();
     let forge = repositories(&forge_folder, &["inbox", "album"]);
     let (store, goal, run) = proven(&database, &home, None).await;
     let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
+    (database, home, forge_folder, forge, store, goal, run, inbox)
+}
 
-    // The owner saves notes.md in the area, in the very second the inbox's notes.md was committed.
-    let at = lines(&git(
-        &forge_folder.join("inbox.git"),
-        &["log", "-1", "--format=%at"],
-    ))[0]
-        .clone();
-    let date = format!("@{at} +0000");
-    let work = root.join("save");
-    git(
-        &root,
-        &[
-            "clone",
-            "-q",
-            forge_folder.join("album.git").to_str().unwrap(),
-            work.to_str().unwrap(),
-        ],
+/// After the move the area holds the owner's notes.md and the run's data, the inbox keeps the run's notes.md, and each
+/// row names a commit that holds its file.
+async fn both_kept(
+    forge_folder: &Path,
+    forge: &Git,
+    store: &Store,
+    goal: GoalId,
+    run: RunId,
+    inbox: &str,
+) {
+    let owner = Some(b"the owner's notes".to_vec());
+    assert_eq!(at_head(forge_folder, "album", goal, "notes.md"), owner);
+    assert_eq!(
+        at_head(forge_folder, "album", goal, "out/data.csv"),
+        Some(FILES[1].1.to_vec())
     );
-    fs::create_dir_all(work.join(goal.0.to_string())).unwrap();
-    fs::write(
-        work.join(forge::path(goal.0, "notes.md")),
-        "the owner's notes",
-    )
-    .unwrap();
-    git(&work, &["add", "-A"]);
-    let saved = Command::new("git")
-        .current_dir(&work)
-        .args([
-            "-c",
-            "user.name=owner",
-            "-c",
-            "user.email=owner@example.com",
-            "commit",
-            "-qm",
-            "Save",
-        ])
-        .env("GIT_AUTHOR_DATE", &date)
-        .env("GIT_COMMITTER_DATE", &date)
-        .status()
-        .unwrap();
-    assert!(saved.success());
-    git(&work, &["push", "-q", "origin", "HEAD"]);
-    forge::drive(&store, &home, &forge).await;
-
-    let notes = format!("HEAD:{}", forge::path(goal.0, "notes.md"));
-    assert_eq!(shown(&forge_folder, "album", &notes), b"the owner's notes");
-    let data = format!("HEAD:{}", forge::path(goal.0, "out/data.csv"));
-    assert_eq!(shown(&forge_folder, "album", &data), FILES[1].1);
-    assert!(inbox_folder(&forge_folder, goal).is_empty());
-    // The run's notes.md did not move: its row keeps the inbox commit, which holds its bytes.
-    let placed = placed(&store, run).await;
+    assert_eq!(
+        at_head(forge_folder, "inbox", goal, "notes.md"),
+        Some(FILES[0].1.to_vec())
+    );
+    assert_eq!(at_head(forge_folder, "inbox", goal, "out/data.csv"), None);
+    let placed = placed(store, run).await;
     assert_eq!(
         (placed[0].1.as_str(), placed[0].2.as_str()),
-        ("inbox", inbox.as_str())
+        ("inbox", inbox)
     );
+    assert_eq!(placed[1].1, "album");
+    readable(store, forge, goal, run).await;
+}
+
+#[tokio::test]
+async fn a_file_the_area_holds_with_other_bytes_stays_in_both_repositories() {
+    let (_database, home, forge_folder, forge, store, goal, run, inbox) = given("move-other").await;
+    let owner = Author {
+        name: "owner".to_owned(),
+        email: "owner@example.com".to_owned(),
+    };
+    let saved = [file(goal, "notes.md", b"the owner's notes")];
+    let save = forge.commit("album", Change::Write(&saved), &owner, "Save");
+    save.await.unwrap();
+
+    forge::drive(&store, &home, &forge).await;
+    both_kept(&forge_folder, &forge, &store, goal, run, &inbox).await;
+    let (album, kept) = (
+        commits(&forge_folder, "album"),
+        commits(&forge_folder, "inbox"),
+    );
+    forge::drive(&store, &home, &forge).await;
+    assert_eq!(
+        commits(&forge_folder, "album"),
+        album,
+        "a second pass changes nothing"
+    );
+    assert_eq!(commits(&forge_folder, "inbox"), kept);
+}
+
+#[tokio::test]
+async fn a_save_in_the_area_between_the_moves_look_and_its_commit_stays() {
+    let (_database, home, forge_folder, git, store, goal, run, inbox) =
+        given("move-area-save").await;
+    let forge = Watched {
+        git,
+        forge: forge_folder.clone(),
+        before: std::sync::Mutex::new(Some((
+            "album",
+            vec![file(goal, "notes.md", b"the owner's notes")],
+        ))),
+    };
+    forge::drive(&store, &home, &forge).await;
+    assert!(forge.before.lock().unwrap().is_none(), "the save ran");
+    both_kept(&forge_folder, &forge.git, &store, goal, run, &inbox).await;
+}
+
+#[tokio::test]
+async fn a_save_in_the_inbox_between_the_copy_and_the_removal_stays_and_moves_on_the_next_pass() {
+    let (_database, home, forge_folder, git, store, goal, run, _) = given("move-inbox-save").await;
+    let forge = Watched {
+        git,
+        forge: forge_folder.clone(),
+        before: std::sync::Mutex::new(Some((
+            "inbox",
+            vec![
+                file(goal, "notes.md", b"the owner's edit"),
+                file(goal, "late.txt", b"late"),
+            ],
+        ))),
+    };
+    forge::drive(&store, &home, &forge).await;
+    assert!(forge.before.lock().unwrap().is_none(), "the save ran");
+    let edit = Some(b"the owner's edit".to_vec());
+    assert_eq!(at_head(&forge_folder, "inbox", goal, "notes.md"), edit);
+    assert_eq!(
+        at_head(&forge_folder, "inbox", goal, "late.txt"),
+        Some(b"late".to_vec())
+    );
+    assert_eq!(at_head(&forge_folder, "inbox", goal, "out/data.csv"), None);
+
+    // The next pass adds late.txt to the area and takes it out of the inbox; the edit differs from the area's notes.md,
+    // so both stay.
+    forge::drive(&store, &home, &forge.git).await;
+    assert_eq!(
+        at_head(&forge_folder, "album", goal, "late.txt"),
+        Some(b"late".to_vec())
+    );
+    assert_eq!(at_head(&forge_folder, "inbox", goal, "late.txt"), None);
+    assert_eq!(at_head(&forge_folder, "inbox", goal, "notes.md"), edit);
+    assert_eq!(
+        at_head(&forge_folder, "album", goal, "notes.md"),
+        Some(FILES[0].1.to_vec())
+    );
+    readable(&store, &forge.git, goal, run).await;
+}
+
+#[tokio::test]
+async fn a_save_to_the_goals_inbox_folder_after_the_move_moves_on_the_next_pass() {
+    let (_database, home, forge_folder, forge, store, goal, run, _) = given("move-after").await;
+    // The move, then a pass that finds the goal's inbox folder empty.
+    forge::drive(&store, &home, &forge).await;
+    assert!(inbox_folder(&forge_folder, goal).is_empty());
+    forge::drive(&store, &home, &forge).await;
+
+    let owner = Author {
+        name: "owner".to_owned(),
+        email: "owner@example.com".to_owned(),
+    };
+    let late = [file(goal, "late.txt", b"late")];
+    let save = forge.commit(forge::INBOX, Change::Write(&late), &owner, "Save");
+    save.await.unwrap();
+    forge::drive(&store, &home, &forge).await;
+    assert_eq!(
+        at_head(&forge_folder, "album", goal, "late.txt"),
+        Some(b"late".to_vec())
+    );
+    assert!(inbox_folder(&forge_folder, goal).is_empty());
+    readable(&store, &forge, goal, run).await;
+}
+
+#[tokio::test]
+async fn a_goal_whose_newer_files_went_straight_to_the_area_keeps_both_versions() {
+    let (_database, home, forge_folder, forge, store, goal, run, inbox) = given("move-newer").await;
+    let machine: Uuid = shared(&store, async |transaction| {
+        Ok(transaction
+            .query_one(
+                "SELECT machine_id FROM work.machines WHERE name = 'box'",
+                &[],
+            )
+            .await?
+            .get(0))
+    })
+    .await;
+
+    // A later run writes every name again; the pass commits it straight to the area's repository.
+    prove(&store, &home, goal, MachineId(machine), &NEWER).await;
+    forge::drive(&store, &home, &forge).await;
+
+    assert_eq!(
+        commits(&forge_folder, "album").len(),
+        1,
+        "the older files replace nothing"
+    );
+    for ((name, newer), (_, older)) in NEWER.iter().zip(FILES) {
+        assert_eq!(
+            at_head(&forge_folder, "album", goal, name),
+            Some(newer.to_vec())
+        );
+        assert_eq!(
+            at_head(&forge_folder, "inbox", goal, name),
+            Some(older.to_vec())
+        );
+    }
+    assert_eq!(
+        commits(&forge_folder, "inbox"),
+        std::slice::from_ref(&inbox)
+    );
+    for (_, repo, commit) in placed(&store, run).await {
+        assert_eq!((repo.as_str(), commit.as_str()), ("inbox", inbox.as_str()));
+    }
     readable(&store, &forge, goal, run).await;
 }
