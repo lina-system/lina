@@ -1,6 +1,7 @@
 //! The goal session (lina#1080, build 3 design on lina#1306) through the real `lina-core serve`, a mock magpie keyed by
 //! session and a scripted runner on the runner protocol: a line in the conversation becomes a goal with one card and
-//! tasks; a run the core rejects is followed up once by a rule, and after that the session asks the person; a usage
+//! tasks; a run the core rejects is followed up once by a rule, and that follow-up keeps a brief the session revised;
+//! after that the session asks the person; a usage
 //! limit leaves its run waiting for the reset, and a retry waits for room under the live limit; a goal is done only
 //! when every run has a verdict, and the core writes no message for it; and the person's words reach a goal's session
 //! once, at its next wake or its next step, again after a wake that failed (three in a row at most) or at the next turn
@@ -741,12 +742,13 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         (both[1].state.as_str(), both[1].started_by.as_str()),
         ("queued", "rule")
     );
-    assert!(
-        both[1]
-            .brief
-            .contains(&format!("The last run was rejected: {NOT_UPLOADED}")),
-        "{}",
-        both[1].brief
+    assert_eq!(
+        both[1].brief,
+        format!(
+            "{}\n\nThe last run was rejected: {NOT_UPLOADED}\n\nIts result:\n{NOTES}",
+            both[0].brief
+        ),
+        "a task whose brief was never revised is followed up from that brief"
     );
     let followed = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     assert!(followed.since > claimed.since);
@@ -832,6 +834,64 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     );
     // The model was asked for the one scripted wake only.
     assert_eq!(magpie.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn a_follow_up_keeps_the_brief_the_session_revised() {
+    let (database, store) = store("goal_follow_brief").await;
+    let token = machine(&store).await;
+    let (_, _, task) = one_task(&store).await;
+    let revised = "Read shares/vendors-2024.csv and upload notes.md.";
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "goal",
+                call(
+                    "verify",
+                    json!({
+                        "task": 1,
+                        "verdict": "retry",
+                        "note": "The first list was the wrong year.",
+                        "brief": revised
+                    }),
+                ),
+            ),
+            ("goal", text("The task runs on the 2024 list.")),
+        ],
+    );
+    let core = Core::start(&database, &magpie);
+    let runner = Runner::new(&core, &token);
+
+    // The first run is blocked, so the core leaves it and the session sends it back with a new brief.
+    let first = runner.take().await;
+    runner.exit(&first, BLOCKED).await;
+    until("the task was not retried", async || {
+        runs(&store, task).await.len() == 2
+    })
+    .await;
+    let retried = runs(&store, task).await;
+    assert_eq!(retried[1].started_by, "owner");
+    assert!(retried[1].brief.contains(revised), "{}", retried[1].brief);
+
+    // The core rejects that run. The follow-up keeps the revised brief and this rejection, not the task's first brief.
+    let second = runner.take().await;
+    assert_eq!(second.run, retried[1].id);
+    runner.exit(&second, NOTES).await;
+    until("the rejected run was not followed up", async || {
+        runs(&store, task).await.len() == 3
+    })
+    .await;
+    let followed = runs(&store, task).await;
+    assert_eq!(
+        (followed[2].state.as_str(), followed[2].started_by.as_str()),
+        ("queued", "rule")
+    );
+    assert_eq!(
+        followed[2].brief,
+        format!("{revised}\n\nThe last run was rejected: {NOT_UPLOADED}\n\nIts result:\n{NOTES}")
+    );
+    assert_eq!(asked(&magpie, "goal").len(), 2);
 }
 
 #[tokio::test]
