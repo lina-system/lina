@@ -165,10 +165,11 @@ fn replies(greeting: &str) -> Vec<Reply> {
     script
 }
 
-/// `lina-core voice check <set> <output>` with these variables set.
-fn voice_check(set: &Path, output: &Path, vars: &[(&str, &str)]) -> Output {
+/// `lina-core voice check <flags> <set> <output>` with these variables set.
+fn voice_check(flags: &[&str], set: &Path, output: &Path, vars: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_lina-core"))
         .args(["voice", "check"])
+        .args(flags)
         .arg(set)
         .arg(output)
         .envs(vars.iter().copied())
@@ -178,9 +179,15 @@ fn voice_check(set: &Path, output: &Path, vars: &[(&str, &str)]) -> Output {
 
 /// Runs the check of `set` into `output` against this database and mock.
 fn run(db: &Database, magpie: &Magpie, set: &Path, output: &Path) -> Output {
+    run_with(&[], db, magpie, set, output)
+}
+
+/// [`run`] with these flags before the folders.
+fn run_with(flags: &[&str], db: &Database, magpie: &Magpie, set: &Path, output: &Path) -> Output {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voice-home-{}", process::id()));
     fs::create_dir_all(&home).unwrap();
     voice_check(
+        flags,
         set,
         output,
         &[
@@ -909,6 +916,109 @@ fn the_output_folder_holds_scores_and_no_text_of_the_set_or_the_answers() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+/// The scores without what the comparing model's random order decides: each `choice`, `total.chosen`, and `complete`,
+/// whose mock reply names "a", and which answer is "a" is random. The fixed checks, rubric positions and `asked` are kept.
+fn without_choices(mut scores: Value) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields.remove("choice");
+                fields.remove("chosen");
+                fields.remove("complete");
+                fields.values_mut().for_each(strip);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    strip(&mut scores);
+    scores
+}
+
+#[test]
+fn the_transcripts_switch_writes_each_turns_messages_beside_the_scores_and_changes_nothing_else() {
+    let folder = scratch("transcripts");
+    copy_fixture(&folder.join("set"));
+    let set = folder.join("set");
+    let read = |output: &Path, name: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(output.join(name)).unwrap()).unwrap()
+    };
+    let names = |output: &Path| -> BTreeSet<String> {
+        fs::read_dir(output)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+
+    let plain_db = support::database("voice_transcripts_off");
+    let plain_magpie = Magpie::start(replies(GREETING));
+    let plain = folder.join("plain");
+    check(&plain_db, &plain_magpie, &set, &plain, "pell");
+    assert_eq!(names(&plain), BTreeSet::from(["pell.json".to_owned()]));
+
+    let db = support::database("voice_transcripts_on");
+    let magpie = Magpie::start(replies(GREETING));
+    let with = folder.join("with");
+    let ran = run_with(&["--transcripts"], &db, &magpie, &set, &with);
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert_eq!(
+        names(&with),
+        BTreeSet::from(["pell.json".to_owned(), "pell.turns.json".to_owned()])
+    );
+    // The switch adds a file and leaves the scores as they are, apart from the random `choice` of each comparison.
+    assert_eq!(
+        without_choices(read(&plain, "pell.json")),
+        without_choices(read(&with, "pell.json"))
+    );
+
+    let turns = read(&with, "pell.turns.json");
+    let turn = |situation: Value, kind: &str, index: Option<usize>| -> Value {
+        let found: Vec<_> = turns
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|turn| {
+                turn["situation"] == situation
+                    && turn["kind"] == kind
+                    && turn.get("turn").and_then(Value::as_u64).map(|n| n as usize) == index
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{kind} {situation}: {turns}");
+        found[0].clone()
+    };
+    // Four situations fresh, one taste, two scripted turns and four after.
+    assert_eq!(turns.as_array().unwrap().len(), 11);
+    assert_eq!(
+        turn(json!("greeting"), "fresh", None)["messages"],
+        json!([GREETING])
+    );
+    assert_eq!(
+        turn(json!("logbook"), "taste", None)["messages"],
+        json!([LOGBOOK_TASTE])
+    );
+    assert_eq!(
+        turn(Value::Null, "long", Some(1))["messages"],
+        json!([LONG[0]])
+    );
+    assert_eq!(
+        turn(Value::Null, "long", Some(2))["messages"],
+        json!([LONG[1]])
+    );
+    assert_eq!(
+        turn(json!("greeting"), "after", None)["messages"],
+        json!([GREETING_AFTER])
+    );
+    let decision = turn(json!("decision"), "fresh", None);
+    assert_eq!(decision["asked"], true);
+    assert_eq!(decision["messages"], json!([DECISION_SHOWN]));
+    assert_eq!(turn(json!("greeting"), "fresh", None)["asked"], false);
+    fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn a_set_folder_or_an_output_folder_inside_a_repository_is_refused() {
     let root = scratch("guard");
@@ -937,7 +1047,7 @@ fn a_set_folder_or_an_output_folder_inside_a_repository_is_refused() {
     let canonical = repository.canonicalize().unwrap();
 
     let scores = root.join("scores");
-    let refused = voice_check(&inside, &scores, &vars);
+    let refused = voice_check(&[], &inside, &scores, &vars);
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
@@ -955,7 +1065,7 @@ fn a_set_folder_or_an_output_folder_inside_a_repository_is_refused() {
         repository.join("scores"),
         root.join("missing/../repository/scores"),
     ] {
-        let refused = voice_check(&outside, &scores, &vars);
+        let refused = voice_check(&[], &outside, &scores, &vars);
         assert!(!refused.status.success());
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
