@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::{Entry, Needs, Sharing, Tools};
 use crate::goal;
 use crate::skills;
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, NewTask, TaskKind};
 
@@ -75,7 +75,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage \
                 when you are woken with nothing pending. A task starts by itself once every task in its `after` is \
                 done. Name a task's skills from skills_list; a name that is not in that index is refused, and no run \
-                is made. Give at least one of add, drop, decided or line."
+                is made. A subagent task names no skills. Give at least one of add, drop, decided or line."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -92,7 +92,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                                 "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                                 "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
-                                "skills": {"type": "array", "items": {"type": "string"}, "description": "Skill names from skills_list for the worker. A name that is not in that index is refused, and no run is made"},
+                                "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from skills_list. A subagent task names none. A name that is not in that index is refused, and no run is made"},
                                 "tool": {"type": "string", "description": "The coding tool that must run it, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
                                 "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"}
                             },
@@ -140,7 +140,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     if let Some(refusal) = refused(&arguments) {
                         return json!({"error": refusal});
                     }
-                    if let Some(name) = unindexed(&home, &agent, &role, &add) {
+                    if let Some(refusal) = subagent_skills(&add) {
+                        return json!({"error": refusal});
+                    }
+                    if let Some(name) = unindexed(&home, &role, &add) {
                         return json!({"error": format!("the skill {name} is not in the index")});
                     }
                     store
@@ -224,14 +227,26 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
         .collect()
 }
 
-/// The first skill name the workers' index does not hold. The index is the goal agent's role, the same list
-/// `skills_list` returns, so a name the session was not shown never becomes a task and no run is made.
-fn unindexed(home: &Path, agent: &AgentId, role: &str, add: &[NewTask]) -> Option<String> {
+/// The first skill name the worker is not given. The list is the one `skills_list` shows a goal turn, so a name the
+/// session was not shown never becomes a task and no run is made.
+fn unindexed(home: &Path, role: &str, add: &[NewTask]) -> Option<String> {
     let names: Vec<&str> = add
         .iter()
         .flat_map(|task| task.skills.iter().map(String::as_str))
         .collect();
-    skills::missing(home, agent, role, &names)
+    skills::missing(home, role, &names)
+}
+
+/// A subagent reads the brief and no skill files. Naming skills on one would make a run that never loads them.
+fn subagent_skills(add: &[NewTask]) -> Option<String> {
+    add.iter().find_map(|task| {
+        (task.tool.as_deref() == Some("subagent") && !task.skills.is_empty()).then(|| {
+            format!(
+                "the task '{}' is a subagent and does not load skills",
+                task.title
+            )
+        })
+    })
 }
 
 /// Why the arguments change nothing the table takes, if they do not.

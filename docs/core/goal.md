@@ -96,8 +96,8 @@ session is queued or running, since that turn's digest was written when it was a
 
 A run's brief is the task's brief, or a retry's, then the person's answers on the task, then the skills the task
 names, then for a follow-up the rejection's cause and the run's result. `plan` refuses a skill name that
-[`skills_list`](tools/skills_list.md) does not return for the goal's agent, so that name never becomes a task and no
-run is made. A run lost with its machine is queued again by the lease rule
+[`skills_list`](tools/skills_list.md) does not return, so that name never becomes a task and no run is made. It also
+refuses skills on a subagent task, which does not load them. A run lost with its machine is queued again by the lease rule
 ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
 ## What reads stuck
@@ -135,8 +135,8 @@ goal, never by id.
 | `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; writes no message |
 | `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows and the shared rows ([tools/search.md](tools/search.md)) |
 | `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |
-| `skills_list` | nothing | the skills a worker of this agent's role may start, each as a name and one line ([tools/skills_list.md](tools/skills_list.md)) |
-| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `after`), `drop` (`task`, `why`), `decided`, `line` | changes the plan, the decided lines and the goal's line, and returns the tasks it added; a skill name that is not in the index is refused and no task of that call is added; writes no message |
+| `skills_list` | nothing | the library skills a worker of this agent's role is given, each as its folder name and one line ([tools/skills_list.md](tools/skills_list.md)) |
+| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `after`), `drop` (`task`, `why`), `decided`, `line` | changes the plan, the decided lines and the goal's line, and returns the tasks it added; a skill name that is not in the index, or any skill on a subagent task, is refused and no task of that call is added; writes no message |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | stops, resumes or ends the goal |

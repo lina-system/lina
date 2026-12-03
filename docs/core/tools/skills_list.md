@@ -22,5 +22,7 @@ one user row (`native` `{"skills": true}`) that lists, as `- name: description` 
 to 60 characters, every skill the agent's role may start that no earlier such row of the conversation listed; the first
 turn lists them all, and a skill added mid-conversation is told once, on the next turn. Every later request carries the
 row as stored, and the history leaves it out. A goal turn stands alone and is offered `skills_list` so it can name
-skills on a task, not `skill_view`, so it gets no such row ([goal.md](../goal.md)). A goal turn's list is the same
-index with each description collapsed to one line.
+skills on a task, not `skill_view`, so it gets no such row ([goal.md](../goal.md)). A goal turn's list is not that
+index. It is the library `LINA_HOME/skills` only, each skill named by its folder, the name the claim looks up, with
+the description collapsed to one line. A profile skill is not in it, and a frontmatter `name` that differs from the
+folder is not the name it shows. A subagent task cannot name skills, because that worker does not load them.
