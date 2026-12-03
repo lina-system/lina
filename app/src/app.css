@@ -5119,3 +5119,54 @@ button.item-card-title:focus-visible::after {
   padding-left: calc(12px + var(--depth) * 28px);
   padding-right: 12px;
 }
+
+/* Audio, video and office files shown in place (lina-app#392). */
+.desk-audio {
+  display: grid;
+  gap: 8px;
+}
+
+.desk-wave {
+  width: 100%;
+  height: 64px;
+  color: var(--label-3);
+  cursor: pointer;
+}
+
+.desk-audio audio,
+.desk-video {
+  display: block;
+  width: 100%;
+}
+
+.desk-video {
+  max-height: 70vh;
+  background: #000;
+}
+
+/* A file's own styles may restyle its shadow host, even as fixed; containment keeps that inside this box. */
+.desk-office {
+  overflow-x: auto;
+  contain: content;
+}
+
+.desk-sheet table {
+  border-collapse: collapse;
+  font-size: var(--text-small);
+}
+
+.desk-sheet td {
+  padding: 4px 8px;
+  border: var(--line) solid var(--separator);
+  white-space: nowrap;
+}
+
+.desk-sheet > h3 {
+  margin: 16px 0 8px;
+  font-size: var(--text-small);
+  color: var(--label-2);
+}
+
+.desk-sheet > h3:first-child {
+  margin-top: 0;
+}
