@@ -1615,9 +1615,6 @@ components:
                   doer:
                     type: string
                     description: The agent a handed task was given to.
-                  awaited:
-                    type: string
-                    description: Who a to-do waits for. person, unless the to-do names someone else.
     TaskItem:
       type: object
       additionalProperties: false
@@ -1764,7 +1761,7 @@ components:
         todo:
           type: object
           additionalProperties: false
-          required: [options, recommend, reason, material, awaited, answer, answered_by, judgement]
+          required: [options, recommend, reason, material, answer, answered_by, judgement]
           properties:
             options:
               type: array
@@ -1780,9 +1777,6 @@ components:
             material:
               type: string
               description: What the agent prepared for the decision.
-            awaited:
-              type: string
-              description: person, the only one a to-do waits for.
             answer:
               type: string
               nullable: true

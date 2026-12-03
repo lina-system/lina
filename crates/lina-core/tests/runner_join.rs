@@ -213,6 +213,8 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     );
     assert!(facts["cpus"].as_u64() > Some(0), "{facts}");
     assert!(facts["memory"].as_u64() > Some(0), "{facts}");
+    assert_eq!(facts["gpu_slots"], 1, "{facts}");
+    assert!(facts["gpus"].is_array(), "{facts}");
     if cfg!(not(target_os = "macos")) {
         assert_eq!(facts["permissions"], json!([]), "{facts}");
     } else {

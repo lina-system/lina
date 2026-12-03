@@ -244,6 +244,14 @@ impl LargeFiles {
         }
     }
 
+    /// The bucket's name, as the operator made it.
+    pub fn name(&self, bucket: Bucket) -> String {
+        match bucket {
+            Bucket::Files => self.address.bucket.clone(),
+            Bucket::Brain => format!("{}-brain", self.address.bucket),
+        }
+    }
+
     /// The address signed for whoever is handed it; the core's own calls go to the first.
     fn reached(&self, to: For) -> &Address {
         match to {

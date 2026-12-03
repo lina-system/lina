@@ -1,9 +1,10 @@
 //! A run's large files go to the large-file store (lina#1588, build issue 1 of docs/design/storage-by-address.md),
 //! through the real `lina-core serve` and the real `lina-runner` against a fake store: a file over 8 MiB goes from the
 //! work machine to the store, the forge holds its pointer and the read path hands out a signed address; the core's
-//! refusals; a core with no store keeps the old way; a runner is never handed an address of the brain's bucket; and the
-//! core's list and delete of a bucket. The Desk's large files (lina#1591, build issue 2) go the same way, signed for the
-//! app's address, and an opt-in test asks a real store for its CORS answer.
+//! refusals; a core with no store keeps the old way; a runner is never handed an address of the brain's bucket; the
+//! core's list and delete of a bucket; and the daily removal pass (lina#1592, build issue 3), which removes what nothing
+//! names after 7 days and nothing on a day it could not read every repository. The Desk's large files (lina#1591, build
+//! issue 2) go the same way, signed for the app's address, and an opt-in test asks a real store for its CORS answer.
 
 #[expect(
     dead_code,
@@ -869,6 +870,252 @@ async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
     assert_eq!(listed.len(), 4);
     assert!(listed.iter().all(|object| object.key != gone));
     assert_eq!(listed, held());
+}
+
+const DAY: i64 = 24 * 3600;
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .cast_signed()
+}
+
+impl Fake {
+    /// An object of these bytes, under their sha256, put `days` ago; its key.
+    fn put_ago(&self, bucket: &str, bytes: &[u8], days: i64) -> String {
+        let key = hex(&Sha256::digest(bytes));
+        let at = DateTime::from_timestamp(unix_now() - days * DAY, 0).unwrap();
+        let mut objects = self.objects.lock().unwrap();
+        objects.insert((bucket.to_owned(), key.clone()), (bytes.to_vec(), at));
+        key
+    }
+}
+
+/// A run's large file `bytes` in a row with no commit; then the run is `state`, reached `days` ago.
+async fn large_row(store: &Store, run: RunId, bytes: &[u8], state: &str, days: i64) {
+    let sha256 = Sha256::digest(bytes).to_vec();
+    shared(store, async |transaction| {
+        transaction
+            .execute(
+                "INSERT INTO work.artifacts (run_id, name, sha256, bytes, large) VALUES ($1, 'film.mp4', $2, $3, true)",
+                &[&run.0, &sha256, &(bytes.len() as i64)],
+            )
+            .await?;
+        if state != "queued" {
+            let sql = format!(
+                "UPDATE work.runs SET state = $2, state_at = now() - interval '{days} days' WHERE run_id = $1"
+            );
+            transaction.execute(&sql, &[&run.0, &state]).await?;
+        }
+        Ok(())
+    })
+    .await;
+}
+
+/// A file staged for the run, as the PUT stages one.
+fn staged(home: &Path, run: RunId) -> std::path::PathBuf {
+    let path = lina_core::artifacts::blob(home, run, &Sha256::digest(b"notes"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"notes").unwrap();
+    path
+}
+
+/// A file at `path`, and its folders up to `top`, last written `days` ago.
+fn written_ago(top: &Path, path: &Path, days: i64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, b"output").unwrap();
+    let at = SystemTime::now() - Duration::from_secs((days * DAY).cast_unsigned());
+    let mut place = Some(path);
+    while let Some(here) = place.filter(|here| here.starts_with(top)) {
+        fs::File::open(here).unwrap().set_modified(at).unwrap();
+        place = here.parent();
+    }
+}
+
+/// A bare forge `<name>.git` under `forge`; with `pointer`, a commit that holds it and a later one that removes it.
+fn repo(forge: &Path, name: &str, pointer: Option<&[u8]>) {
+    git(
+        forge,
+        &["init", "--quiet", "--bare", &format!("{name}.git")],
+    );
+    let Some(pointer) = pointer else {
+        return;
+    };
+    let work = forge.join(format!("{name}-work"));
+    git(
+        forge,
+        &[
+            "clone",
+            "--quiet",
+            &format!("{name}.git"),
+            &work.display().to_string(),
+        ],
+    );
+    let id = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    fs::write(work.join("film.mp4"), pointer).unwrap();
+    git(&work, &["add", "film.mp4"]);
+    git(
+        &work,
+        &[&id[..], &["commit", "--quiet", "-m", "film"]].concat(),
+    );
+    git(&work, &["rm", "--quiet", "film.mp4"]);
+    git(
+        &work,
+        &[&id[..], &["commit", "--quiet", "-m", "gone"]].concat(),
+    );
+    git(&work, &["push", "--quiet", "origin", "HEAD"]);
+}
+
+fn pointer(bytes: &[u8]) -> Vec<u8> {
+    format!(
+        "lina-large-file 1\nsha256 {}\nsize {}\n",
+        hex(&Sha256::digest(bytes)),
+        bytes.len()
+    )
+    .into_bytes()
+}
+
+fn client(fake: &Fake) -> LargeFiles {
+    let address = Address::parse(&fake.address()).unwrap();
+    LargeFiles::new(
+        address,
+        None,
+        "us-east-1",
+        KEY_ID.to_owned(),
+        SECRET.to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn the_removal_pass_removes_what_nothing_has_named_for_7_days() {
+    let (_database, store, _magpie) = store("removal_named").await;
+    let scratch = Scratch::new("removal-named");
+    let home = scratch.0.join("home");
+    let forge = scratch.0.join("forge");
+    fs::create_dir_all(&forge).unwrap();
+    repo(&forge, "inbox", Some(&pointer(b"committed")));
+    let forge =
+        lina_core::forge::Git::new(&format!("file://{}/{{repo}}.git", forge.display()), &home);
+    let fake = Fake::start().await;
+
+    let committed = fake.put_ago("files", b"committed", 30);
+    let (_, _, live) = queued_task(&store, "film").await;
+    let live_key = fake.put_ago("files", b"live", 30);
+    large_row(&store, live, b"live", "queued", 0).await;
+    let (_, _, lately) = queued_task(&store, "film").await;
+    let lately_key = fake.put_ago("files", b"lately", 30);
+    large_row(&store, lately, b"lately", "cancelled", 1).await;
+    let (_, _, long_ago) = queued_task(&store, "film").await;
+    fake.put_ago("files", b"long ago", 30);
+    large_row(&store, long_ago, b"long ago", "cancelled", 8).await;
+    fake.put_ago("files", b"never recorded", 8);
+    let fresh = fake.put_ago("files", b"just uploaded", 0);
+    // The forge has no brain repository, so nothing of the brain's bucket is removed.
+    let brain = fake.put_ago("files-brain", b"a page", 30);
+    let staged_live = staged(&home, live);
+    let staged_lately = staged(&home, lately);
+    let staged_long_ago = staged(&home, long_ago);
+    let old_output = home.join("tool-results/old.txt");
+    written_ago(&home, &old_output, 31);
+    let new_output = home.join("tool-results/new.txt");
+    written_ago(&home, &new_output, 29);
+    let old_conversation = home.join("scratch/old");
+    written_ago(&home, &old_conversation.join("deep/a.txt"), 31);
+    let new_conversation = home.join("scratch/new");
+    written_ago(&home, &new_conversation.join("a.txt"), 31);
+    written_ago(&home, &new_conversation.join("b.txt"), 1);
+
+    let large_files = client(&fake);
+    lina_core::removal::pass(&store, &home, Some(&forge), Some(&large_files), unix_now()).await;
+
+    let mut kept = vec![committed, live_key, lately_key, fresh];
+    kept.sort();
+    assert_eq!(fake.keys("files"), kept);
+    assert_eq!(fake.keys("files-brain"), vec![brain]);
+    assert!(staged_live.exists() && staged_lately.exists());
+    assert!(!staged_long_ago.parent().unwrap().exists());
+    assert!(!old_output.exists() && new_output.exists());
+    assert!(!old_conversation.exists() && new_conversation.exists());
+}
+
+#[tokio::test]
+async fn the_removal_pass_removes_nothing_on_a_day_a_repository_cannot_be_read() {
+    let (_database, store, _magpie) = store("removal_closed").await;
+    let scratch = Scratch::new("removal-closed");
+    let home = scratch.0.join("home");
+    let forge_dir = scratch.0.join("forge");
+    fs::create_dir_all(&forge_dir).unwrap();
+    repo(&forge_dir, "inbox", None);
+    let forge = lina_core::forge::Git::new(
+        &format!("file://{}/{{repo}}.git", forge_dir.display()),
+        &home,
+    );
+    let fake = Fake::start().await;
+    let (goal, _, run) = queued_task(&store, "film").await;
+    large_row(&store, run, b"long ago", "cancelled", 8).await;
+    // The goal's area names a repository the forge does not have.
+    shared(&store, async |transaction| {
+        transaction
+            .execute(
+                "UPDATE work.goals SET area = 'film' WHERE goal_id = $1",
+                &[&goal.0],
+            )
+            .await?;
+        Ok(())
+    })
+    .await;
+    let old = fake.put_ago("files", b"long ago", 30);
+    let path = staged(&home, run);
+    let large_files = client(&fake);
+
+    lina_core::removal::pass(&store, &home, Some(&forge), Some(&large_files), unix_now()).await;
+    assert_eq!(fake.keys("files"), vec![old]);
+    assert!(path.exists());
+
+    // The next day the area's repository is there, and the pass removes them.
+    repo(&forge_dir, "film", None);
+    lina_core::removal::pass(&store, &home, Some(&forge), Some(&large_files), unix_now()).await;
+    assert!(fake.keys("files").is_empty());
+    assert!(!path.exists());
+}
+
+/// More pointers than a pipe holds: the read writes their ids to git while it reads their bytes back.
+#[tokio::test]
+async fn the_forge_reads_a_history_of_many_pointers() {
+    const MANY: usize = 20_000;
+    let scratch = Scratch::new("removal-many");
+    let forge_dir = scratch.0.join("forge");
+    fs::create_dir_all(&forge_dir).unwrap();
+    repo(&forge_dir, "inbox", None);
+    let mut stream = Vec::new();
+    for at in 1..=MANY {
+        let bytes = pointer(at.to_string().as_bytes());
+        stream.extend(format!("blob\nmark :{at}\ndata {}\n", bytes.len()).into_bytes());
+        stream.extend(bytes);
+        stream.push(b'\n');
+    }
+    stream.extend(b"commit refs/heads/main\ncommitter t <t@example.com> 0 +0000\ndata 5\nfiles\n");
+    for at in 1..=MANY {
+        stream.extend(format!("M 100644 :{at} {at}.mp4\n").into_bytes());
+    }
+    let mut import = std::process::Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(forge_dir.join("inbox.git"))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut import.stdin.take().unwrap(), &stream).unwrap();
+    assert!(import.wait().unwrap().success());
+    let home = scratch.0.join("home");
+    let forge = lina_core::forge::Git::new(
+        &format!("file://{}/{{repo}}.git", forge_dir.display()),
+        &home,
+    );
+
+    let read = tokio::time::timeout(Duration::from_secs(60), forge.pointers("inbox")).await;
+    assert_eq!(read.expect("the read finished").unwrap().len(), MANY);
 }
 
 /// Whether a real store lets the app's page upload and download across origins, which no fake can say. Run it with

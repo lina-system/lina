@@ -470,7 +470,6 @@ async fn ask(
         why: asked.cause,
         recommend: asked.recommend,
         material: "",
-        awaited: None,
         once_key: Some(asked.key),
         options: asked.options,
         due: None,
