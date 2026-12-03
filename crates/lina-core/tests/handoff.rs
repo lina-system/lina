@@ -471,3 +471,71 @@ async fn a_linked_goal_that_stops_gives_the_first_goal_the_move_with_its_why() {
         "{digest}"
     );
 }
+
+#[tokio::test]
+async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
+    let (database, store) = store("handoff_stopped").await;
+    let (gate, held) = mpsc::channel();
+    // The session of the part beta hands back is held for the whole test.
+    let (_part, part_held) = mpsc::channel();
+    // beta's own task takes no machine here, so its run stays queued; beta hands a part on, to alpha.
+    let own = json!({
+        "title": "Call the vendors",
+        "done_when": "RESULT.md has their prices",
+        "kind": "other",
+        "brief": "Ask each vendor for a price.",
+    });
+    let mut both = handing("alpha");
+    both["add"].as_array_mut().unwrap().insert(0, own);
+    let mut replies = Vec::from(opening());
+    replies.extend([
+        ("alpha", call("plan", handing("beta"))),
+        ("alpha", text("I handed the vendor look-up to beta.")),
+        ("beta", Reply::GatedCalls(vec![calling("plan", both)], held)),
+        ("beta", text("Both are planned.")),
+        ("alpha", Reply::GatedCalls(Vec::new(), part_held)),
+    ]);
+    let magpie = Magpie::keyed(session, replies);
+    let core = Core::start(&database, &magpie);
+    talk(&core, "Buy chairs, and have beta look up five vendors.").await;
+
+    until("alpha's plan turn did not end", async || {
+        asked(&magpie, "alpha").len() == 2 && settled(&store, "alpha").await
+    })
+    .await;
+    let goal: Uuid = one(
+        &store,
+        "alpha",
+        "SELECT goal_id FROM work.goals WHERE agent = 'alpha' AND task_id IS NULL",
+    )
+    .await;
+    gate.send(()).unwrap();
+    until("beta's own task was not queued", async || {
+        let sql = "SELECT state FROM work.runs";
+        asked(&magpie, "beta").len() == 2
+            && settled(&store, "beta").await
+            && column::<String>(&store, "beta", sql).await == ["queued"]
+    })
+    .await;
+
+    let why = "The person cancelled the order.";
+    let stopped = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            work::goal_stop(transaction, GoalId(goal), why).await
+        })
+        .await
+        .unwrap();
+    assert!(stopped);
+    let goals: Vec<String> = column(
+        &store,
+        "alpha",
+        "SELECT concat_ws(' | ', agent, state, state_why) FROM work.goals ORDER BY created_at",
+    )
+    .await;
+    assert_eq!(
+        goals,
+        ["alpha", "beta", "alpha"].map(|agent| format!("{agent} | stopped | {why}"))
+    );
+    let runs: Vec<String> = column(&store, "beta", "SELECT state FROM work.runs").await;
+    assert_eq!(runs, ["cancelled"]);
+}

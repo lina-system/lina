@@ -74,7 +74,8 @@ Migration `0081_work_linked_goal.sql` adds `work.goals.task_id` for a linked goa
 the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
 with the line `<doer>: <title>`; a handed task is never ready. A running run with no machine, the plain subagent's,
 reads `running: <title>`. `goal_done` takes the goal's line, and for a linked goal marks its task `done` with that line.
-`plan_change` stops the linked goal of a task it drops, and `goal_stop` of a linked goal changes the first goal.
+`plan_change` stops the linked goal of a task it drops, and `goal_stop` of a linked goal changes the first goal. `goal_stop` also stops the
+linked goals of the planned handed tasks of the goal it stops.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds two functions and changes one. `goal_decide` appends lines to
 the `decided` list of an open goal. `goal_resume` also sets `wakes` to 0, so a resumed goal has a fresh budget of

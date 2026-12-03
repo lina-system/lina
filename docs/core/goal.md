@@ -123,7 +123,8 @@ that is not code is a task with tool `subagent` ([judge.md](judge.md#the-plain-s
 The core writes no words about the handoff. The first goal's session says it in its own reply. Each agent's turns stay
 in its own conversations, so only the first agent answers the person in its chat.
 
-Only the drop reaches the linked goal. Stopping the first goal leaves the linked goal running.
+Stopping the first goal stops the open linked goal of each planned handed task with the same reason, and theirs in
+turn, in the same commit. Resuming the first goal resumes none of them: the linked goal's session or the person does.
 
 ## What reads stuck
 
