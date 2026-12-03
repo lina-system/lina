@@ -74,6 +74,8 @@ pub struct Facts {
     pub cpus: u32,
     /// In MiB.
     pub memory: u64,
+    /// Absent on a poll means none. A runner still sends the list before every poll.
+    #[serde(default)]
     pub permissions: Permissions,
     /// The runs the machine drives at once.
     pub slots: u32,
