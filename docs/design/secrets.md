@@ -408,7 +408,7 @@ One new table, `work.secret_uses`. A row is written for each item an agent used 
 | `field` | the field's label, for `use`, `add` and `change` |
 | `vault` | the install's vault |
 | `run_id` | the run, for a use at a claim |
-| `call_id` | the tool call, and through it the turn, for everything else |
+| `call_id` | the tool call, and through it the turn, for everything else, with its `conversation_id`, since a call id is unique within its conversation only |
 | `shared_with` | the addresses of a `share` |
 
 Titles, labels and ids only. No value, no hash of a value and no length of a value. A hash of a short value can be
@@ -418,6 +418,9 @@ A `use` writes its row before the value is handed over, so no value is handed wi
 after the backend answered, so the row says what happened. A refused call writes none. Its error is in the tool's
 result or the run's cause. No screen reads the table in the first cut. On its business plan the backend keeps its own
 report of each fetch by each service account, outside LINA.
+
+Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
+Nothing calls the writer yet.
 
 ## Failure
 
