@@ -117,7 +117,6 @@ export const W = {
 
   why: "왜",
   follows: "이어서",
-  raised: "등록",
   ownerWords: "내 말",
   todos: "할 일",
   cards: "작업",
@@ -209,7 +208,7 @@ export const W = {
   connecting: "연결 중",
   stale: "갱신 지연",
   offline: "연결 끊김",
-  readFailed: (source: string) => `읽기 실패: ${source}`,
+  readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),
   loading: "불러오는 중",
   notFound: "찾을 수 없음",
   empty: "없음",
@@ -293,10 +292,8 @@ export const W = {
   talkFailed: "답을 받지 못함",
   talkUnknownAgent: "없는 에이전트",
   talkRefusedKey: "에이전트가 연결을 거절함",
-  noTurns: "아직 나눈 대화 없음",
   historyFailed: "지난 대화를 읽지 못함",
   agentCard: "에이전트",
-  cardGoals: (n: number) => `에이전트 · 목표 ${n}`,
 
   tabWork: "작업",
   me: "나",
@@ -326,7 +323,6 @@ export const W = {
   quickAdd: "할 일 추가",
   quickAddField: "할 일",
   save: "저장",
-  todoAdded: "할 일 추가함",
   /** lina-app#154: the to-do field's own limit, a refusal that names the core's number, any other refusal, the window's state. */
   quickAddLeft: (n: number) => `${n}자 남음`,
   errTextMax: (n: number) => `글은 ${n}자까지`,
@@ -379,7 +375,6 @@ export const W = {
   yesterday: "어제",
 
   pushRow: "알림 받기",
-  pushNotSetUp: "푸시 설정 안 됨",
   pushAddToHome: "공유 › 홈 화면에 추가 후 켤 수 있음",
   pushUnsupported: "이 브라우저는 받을 수 없음",
   pushBlocked: "브라우저에서 알림 차단됨",
@@ -397,8 +392,6 @@ export const W = {
   fallbackModel: "대체 모델",
   followDefault: "기본값 따름",
   runners: "실행기",
-  /** A runner as the screens name it: its place in the runner list, never its key in the settings. */
-  runnerNumber: (n: number) => `실행기 ${n}`,
   turnOn: "켜기",
   turnedOn: "켬",
   turnedOff: "끔",
@@ -436,7 +429,6 @@ export const W = {
   fastDevice: "빠른 기기",
   modelsOcx: "모델",
   modelsOn: (n: number) => `켜진 모델 ${n}개`,
-  modelsFoot: "앱에서는 모델을 켜고 끌 수 없음",
   quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.round(left)}%`, reset].filter(Boolean).join(SEP),
   usedUp: "다 씀",
   quotaUnknown: "확인 못 함",

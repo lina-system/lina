@@ -84,7 +84,7 @@ function closeFrame() {
 
 /**
  * 닫기 in the head of the desktop pane, and Esc, which close it (lina-app#161). The phone sheet has its own 닫기 in its bar,
- * and a detail opened in 대화 its back control to the agent's card, so neither draws one here. Esc typed while a Korean
+ * and a detail opened in 대화 its back control to the agent's window, so neither draws one here. Esc typed while a Korean
  * syllable is being composed, or while the bell's list is open, is theirs.
  */
 function FrameClose() {

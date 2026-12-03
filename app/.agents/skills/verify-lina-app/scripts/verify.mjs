@@ -1521,14 +1521,13 @@ const drivers = {
       check((await page.locator(".detail-head").getByTestId("goal-why").count()) === 0, "G1, whose record agrees with itself, says why");
       return heads.join(" | ");
     });
-    await step("a done goal's history (기록) reads 등록 first, then its lines oldest first, ending with its close", async () => {
+    await step("a done goal's history (기록) is its lines oldest first, ending with its close, and never 등록", async () => {
       await openApp(page, "#/goals/G4");
       const rows = page.getByTestId("item-history").getByTestId("history-row");
       await rows.first().waitFor();
       const lines = (await rows.allInnerTexts()).map((line) => line.trim());
       const event = /^(어제 |\d+월 \d+일 )?\d\d:\d\d · \S/;
-      check(lines[0] === "등록", "the first row is not 등록: " + lines[0]);
-      check(lines.slice(1).every((line) => event.test(line) && !line.includes("\n")), "a history row is not time · sentence: " + JSON.stringify(lines));
+      check(!lines.includes("등록") && lines.every((line) => event.test(line) && !line.includes("\n")), "기록 reads " + JSON.stringify(lines));
       check(lines[lines.length - 1].endsWith(" · 완료"), "the last row is not the close: " + lines[lines.length - 1]);
       return lines.join(" | ");
     });
@@ -1542,17 +1541,17 @@ const drivers = {
     };
     const clock = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · /;
     const onMachine = / · 글결 · (?:솔방울|징검돌|모래톱|물레방아)$/;
-    await step("a running task: why, then 등록 and three runs", async () => {
+    await step("a running task: why, then three runs", async () => {
       await openApp(page, "#/items/k-101");
       await page.getByTestId("screen-item").waitFor();
       const why = (await page.getByTestId("item-why").innerText()).replace(/\s+/g, " ");
       check(why.includes("병합된 변경이 빠짐없이 목록에 있음"), "왜 reads " + why);
       const lines = await history();
-      check(lines[0] === "등록" && lines.length === 4, "기록 reads " + JSON.stringify(lines));
-      check(lines.slice(1).every((line) => clock.test(line) && onMachine.test(line)), "a run does not end with its worker and machine: " + JSON.stringify(lines));
-      check(lines[1].includes("검증 통과") && !lines[1].includes("완료"), "the first run reads " + lines[1]);
-      check(lines[2].includes("검증 실패") && lines[2].includes("변경마다 한 줄 요약을 붙여 달라고 함"), "the second run reads " + lines[2]);
-      check(lines[3].includes("진행 중"), "the last run reads " + lines[3]);
+      check(lines.length === 3 && !lines.includes("등록"), "기록 reads " + JSON.stringify(lines));
+      check(lines.every((line) => clock.test(line) && onMachine.test(line)), "a run does not end with its worker and machine: " + JSON.stringify(lines));
+      check(lines[0].includes("검증 통과") && !lines[0].includes("완료"), "the first run reads " + lines[0]);
+      check(lines[1].includes("검증 실패") && lines[1].includes("변경마다 한 줄 요약을 붙여 달라고 함"), "the second run reads " + lines[1]);
+      check(lines[2].includes("진행 중"), "the last run reads " + lines[2]);
       return lines.join(" | ");
     });
     await step("an unverified run reads 검증 중 on the item and on the card, never 완료", async () => {
@@ -1593,7 +1592,7 @@ const drivers = {
       check(reopen.length === 0, "a closed item can be reopened: " + reopen.join(" | "));
       return title + "; " + lines.at(-1);
     });
-    await step("a follow-up links the task it follows, and its 기록 is 등록 alone", async () => {
+    await step("a follow-up links the task it follows, and draws no 기록", async () => {
       await openApp(page, "#/items/k-106");
       const box = page.getByTestId("item-follows");
       await box.waitFor();
@@ -1601,8 +1600,7 @@ const drivers = {
       const title = (await link.innerText()).trim();
       check(title === "백업: 지난 기록 살펴보기", "이어서 reads " + title);
       check((await link.getAttribute("href")) === "#/items/k-105", "the link opens " + (await link.getAttribute("href")));
-      const lines = await history();
-      check(JSON.stringify(lines) === JSON.stringify(["등록"]), "기록 reads " + JSON.stringify(lines));
+      check((await page.getByTestId("item-history").count()) === 0, "기록 is drawn");
       await link.click();
       await page.waitForFunction(() => location.hash === "#/items/k-105", null, { timeout: 3_000 }).catch(() => check(false, "the link opened " + page.url()));
       return title + " → " + new URL(page.url()).hash;
@@ -2597,15 +2595,15 @@ const drivers = {
       const groups = await page.getByTestId("screen-settings").evaluate((element) => [...element.children].map((child) => child.dataset.testid).filter(Boolean));
       check(JSON.stringify(groups) === JSON.stringify(["settings-warnings", "settings-defaults", "settings-runners", "settings-rules", "settings-devices", "settings-models", "settings-history"]), "groups " + groups.join(", "));
       const warnings = await page.getByTestId("settings-warning").evaluateAll((items) => items.map((item) => [item.textContent, getComputedStyle(item).color]));
-      check(warnings.length === 2 && warnings[0][0].startsWith("실행기 2 모델의 쿼터가 다 찼습니다") && warnings[1][0].startsWith("실행기 3 모델이 꺼져 있습니다") && warnings.every(([, colour]) => colour === ORANGE), "warnings " + JSON.stringify(warnings));
+      check(warnings.length === 2 && warnings[0][0].startsWith("model-c 모델의 쿼터가 다 찼습니다") && warnings[1][0].startsWith("model-d 모델이 꺼져 있습니다") && warnings.every(([, colour]) => colour === ORANGE), "warnings " + JSON.stringify(warnings));
       // One way to write a model: the warnings name the fallback as the 기본값 row and the picker do.
       const fallback = (await page.getByTestId("settings-defaults").locator("[data-testid=row]").nth(1).locator(".settings-value").innerText()).trim();
       check(fallback === "model-b", "the 기본값 row's fallback reads " + fallback);
       check(warnings.every(([line]) => line.endsWith(" · 다음 실행은 " + fallback + "로 갑니다")), "the warnings name the fallback another way: " + JSON.stringify(warnings));
       const runners = await rows("settings-runners");
-      check(JSON.stringify(runners) === JSON.stringify(["실행기 1 / model-a · 높음", "실행기 2 / model-c · 보통", "실행기 3 / model-d"]), "runners " + JSON.stringify(runners));
+      check(JSON.stringify(runners) === JSON.stringify(["model-a / 높음", "model-c / 보통", "model-d"]), "runners " + JSON.stringify(runners));
       const order = await rules();
-      check(JSON.stringify(order) === JSON.stringify(["문서 → 실행기 2", "급함 · S → 실행기 3", "그 외 → 실행기 1"]), "rules " + JSON.stringify(order));
+      check(JSON.stringify(order) === JSON.stringify(["문서 → model-c", "급함 · S → model-d", "그 외 → model-a"]), "rules " + JSON.stringify(order));
       const work = await rows("devices-work");
       const files = await rows("devices-files");
       const mine = await rows("devices-mine");
@@ -2613,9 +2611,9 @@ const drivers = {
       check(JSON.stringify(mine) === JSON.stringify(["나침반 / 상태만 봅니다"]), "my devices " + JSON.stringify(mine));
       check((await page.getByTestId("devices-mine").locator("a, button, [role=switch]").count()) === 0, "a person's device has a control");
       const models = (await page.getByTestId("settings-models").innerText()).replace(/\s+/g, " ");
-      check(models.includes("켜진 모델 3개") && models.includes("앱에서는 모델을 켜고 끌 수 없음"), "models " + models);
+      check(models.includes("켜진 모델 3개") && !models.includes("앱에서는 모델을 켜고 끌 수 없음"), "models " + models);
       const history = await page.getByTestId("history-row").locator(".title").allInnerTexts();
-      check(history.length === 3 && / · 바깥 편집 · 모래톱 입찰 2 외 1개$/.test(history[0]) && / · 앱 · 실행기 2 모델 model-c$/.test(history[1]) && / · CLI · 모래톱 추가 외 9개$/.test(history[2]) && history.every((line) => /^\d\d-\d\d \d\d:\d\d · /.test(line)), "history " + JSON.stringify(history));
+      check(history.length === 3 && / · 바깥 편집 · 모래톱 입찰 2 외 1개$/.test(history[0]) && / · 앱 · model-c 모델 model-c$/.test(history[1]) && / · CLI · 모래톱 추가 외 9개$/.test(history[2]) && history.every((line) => /^\d\d-\d\d \d\d:\d\d · /.test(line)), "history " + JSON.stringify(history));
       check(!history.some((line) => / · (기기|실행기|배정 규칙|모델)( 외 \d+개)?$/.test(line)), "a history line names a bare section: " + JSON.stringify(history));
       const rollback = await page.getByTestId("rollback").evaluate((button) => getComputedStyle(button).color);
       check(rollback === RED, "한 단계 되돌리기 is drawn " + rollback);
@@ -2635,7 +2633,7 @@ const drivers = {
       return line + "; If-Match " + sent.ifMatch;
     });
     await step("a picker pushes a list of the models OCX serves and saves the choice", async () => {
-      await page.getByRole("link", { name: "실행기 2 · model-c · 보통" }).click();
+      await page.getByRole("link", { name: "model-c · 보통" }).click();
       await settled(page);
       await page.getByRole("link", { name: "모델 · model-c" }).click();
       await settled(page);
@@ -2652,7 +2650,7 @@ const drivers = {
       check((await picker.getByRole("radio", { name: names[0] }).getAttribute("aria-checked")) === "true", "model-a is not checked");
       await until(async () => (await latest()).worker.runners.codex.model, (model) => model === "anthropic/model-a:medium", "codex's model in the settings copy");
       await toSettings();
-      const runners = await until(() => rows("settings-runners"), (list) => list[1] === "실행기 2 / model-a · 보통", "실행기 2's row");
+      const runners = await until(() => rows("settings-runners"), (list) => list[1] === "model-a / 보통", "codex's row");
       return services.join(", ") + ": " + names.join(" | ") + "; chose model-a, codex reads " + runners[1];
     });
     await step("a stepper and a machine's switches save each change", async () => {
@@ -2675,34 +2673,34 @@ const drivers = {
       check((await editState()) === "편집 false", "the rules' button reads " + (await editState()));
       await edit.click();
       check((await editState()) === "완료 true", "편집 did not turn into 완료: " + (await editState()));
-      await page.getByRole("button", { name: "문서 → 실행기 2 아래로" }).click();
-      await until(rules, (list) => list[0] === "급함 · S → 실행기 3" && list[1] === "문서 → 실행기 2", "the rules after moving docs down");
-      await page.getByRole("button", { name: "급함 · S → 실행기 3 삭제" }).click();
-      await until(rules, (list) => JSON.stringify(list) === JSON.stringify(["문서 → 실행기 2", "그 외 → 실행기 1"]), "the rules after deleting quick");
+      await page.getByRole("button", { name: "문서 → model-c 아래로" }).click();
+      await until(rules, (list) => list[0] === "급함 · S → model-d" && list[1] === "문서 → model-c", "the rules after moving docs down");
+      await page.getByRole("button", { name: "급함 · S → model-d 삭제" }).click();
+      await until(rules, (list) => JSON.stringify(list) === JSON.stringify(["문서 → model-c", "그 외 → model-a"]), "the rules after deleting quick");
       await page.getByRole("link", { name: "규칙 추가" }).click();
       await settled(page);
       const form = page.getByTestId("setting-page");
       await form.getByRole("textbox", { name: "라벨" }).fill("검토");
       await form.getByRole("button", { name: "M", exact: true }).click();
-      await form.getByRole("radio", { name: "실행기 3", exact: true }).click();
+      await form.getByRole("radio", { name: "model-d", exact: true }).click();
       await form.getByTestId("rule-save").click();
       await settled(page);
       await page.getByTestId("screen-settings").waitFor();
-      const list = await until(rules, (items) => items.at(-2) === "검토 · M → 실행기 3", "the rules after adding review");
+      const list = await until(rules, (items) => items.at(-2) === "검토 · M → model-d", "the rules after adding review");
       const routing = (await latest()).worker.routing;
       check(JSON.stringify(routing.at(-1)) === JSON.stringify({ name: "rule-2", when: { labels_any: ["검토"], size: ["M"] }, runner: "dsh" }), "the new rule is " + JSON.stringify(routing.at(-1)));
       const kept = await editState();
-      check(kept === "완료 true" && (await page.getByRole("button", { name: "검토 · M → 실행기 3 삭제" }).count()) === 1, "edit mode ended on the way back from 규칙 추가: " + kept);
+      check(kept === "완료 true" && (await page.getByRole("button", { name: "검토 · M → model-d 삭제" }).count()) === 1, "edit mode ended on the way back from 규칙 추가: " + kept);
       await edit.click();
-      check((await editState()) === "편집 false" && (await page.getByRole("button", { name: "검토 · M → 실행기 3 삭제" }).count()) === 0, "완료 did not end edit mode: " + (await editState()));
+      check((await editState()) === "편집 false" && (await page.getByRole("button", { name: "검토 · M → model-d 삭제" }).count()) === 0, "완료 did not end edit mode: " + (await editState()));
       return list.join(", ") + "; still " + kept.split(" ")[0] + " after 규칙 추가, 편집 after 완료";
     });
     await step("a refused write (422) puts the switch back and shows the core's reason under its row", async () => {
-      await toggle("실행기 1 켜기").click();
-      const row = page.getByTestId("settings-runners").locator("li", { has: page.getByRole("switch", { name: "실행기 1 켜기", exact: true }) });
+      await toggle("model-a 켜기").click();
+      const row = page.getByTestId("settings-runners").locator("li", { has: page.getByRole("switch", { name: "model-a 켜기", exact: true }) });
       const reason = (await text(row.getByTestId("write-error"))).trim();
       check(reason === "worker.default_runner: runner 'omo' is off", "the reason reads " + reason);
-      check((await toggle("실행기 1 켜기").getAttribute("aria-checked")) === "true", "omo stayed off");
+      check((await toggle("model-a 켜기").getAttribute("aria-checked")) === "true", "omo stayed off");
       check((await writes()).at(-1).status === 422, "the write was not refused: " + JSON.stringify((await writes()).at(-1)));
       return reason;
     });
@@ -2711,10 +2709,10 @@ const drivers = {
       // Two taps in one go, so the second change waits behind the first write, which the core refuses (422).
       await page.evaluate(() => {
         const toggle = (name) => document.querySelector(`[data-testid=screen-settings] [role=switch][aria-label="${name}"]`);
-        toggle("실행기 1 켜기").click();
+        toggle("model-a 켜기").click();
         toggle("징검돌 켜기").click();
       });
-      const row = page.getByTestId("settings-runners").locator("li", { has: page.getByRole("switch", { name: "실행기 1 켜기", exact: true }) });
+      const row = page.getByTestId("settings-runners").locator("li", { has: page.getByRole("switch", { name: "model-a 켜기", exact: true }) });
       const reason = (await text(row.getByTestId("write-error"))).trim();
       check(reason === "worker.default_runner: runner 'omo' is off", "the reason reads " + reason);
       await until(async () => toggle("징검돌 켜기").getAttribute("aria-checked"), (checked) => checked === "true", "징검돌's switch back on");
@@ -2782,15 +2780,15 @@ const drivers = {
       // Two taps in one go, so the second change waits behind the first write; another device writes as it lands.
       await page.evaluate(() => {
         const button = (name) => document.querySelector(`[data-testid=settings-rules] button[aria-label="${name}"]`);
-        button("문서 → 실행기 2 아래로").click();
-        button("급함 · S → 실행기 3 삭제").click();
+        button("문서 → model-c 아래로").click();
+        button("급함 · S → model-d 삭제").click();
       });
       const said = (await text(page.getByTestId("toast"))).trim();
       check(said === "다른 곳에서 먼저 바뀌었습니다 · 새로 읽었습니다", "the toast reads " + said);
       await until(rev, (line) => line === "r5", "the revision after the other device's write");
       const sent = await writes();
       check(sent.length === 1 && sent[0].ifMatch === "r3" && sent[0].status === 200, "the queued change was sent: " + JSON.stringify(sent));
-      const list = await until(rules, (items) => JSON.stringify(items) === JSON.stringify(["급함 · S → 실행기 3", "문서 → 실행기 2", "그 외 → 실행기 1"]), "the rules after the first change");
+      const list = await until(rules, (items) => JSON.stringify(items) === JSON.stringify(["급함 · S → model-d", "문서 → model-c", "그 외 → model-a"]), "the rules after the first change");
       const work = await until(() => rows("devices-work"), (items) => items[1] === "솔방울 / 입찰 2 · 지정 2", "솔방울's row after the other device's write");
       const drawn = await lineage();
       check(JSON.stringify(drawn.slice(3)) === JSON.stringify(["r4<r3 나침반", "r5<r4 먹물"]), "the revisions after r3 are " + JSON.stringify(drawn));
@@ -2806,13 +2804,13 @@ const drivers = {
       const line = page.getByTestId("models-stale");
       const said = [(await text(line)).trim(), await line.evaluate((item) => getComputedStyle(item).color)];
       check(said[0] === "모델 상태 읽기 실패 · " + time + " 기준", "the line reads " + said[0]);
-      const grey = await page.getByTestId("settings-models").locator(".settings-foot").evaluate((item) => getComputedStyle(item).color);
-      check(said[1] === grey, "the line is drawn " + said[1] + ", not the grey of the models' foot line " + grey);
+      check((await page.locator(".settings-foot").count()) === 0, "the models foot shows");
+      check(said[1] !== ORANGE && said[1] !== RED, "the stale line is drawn " + said[1]);
       const first = await page.getByTestId("screen-settings").evaluate((element) => element.firstElementChild?.dataset.testid);
       check(first === "models-stale", "the first line of the screen is " + first);
       const warnings = await page.getByTestId("settings-warning").allInnerTexts();
       check(warnings.length === 2 && warnings.every((each) => each.endsWith(" · " + time + " 기준")), "warnings " + JSON.stringify(warnings));
-      await page.getByRole("link", { name: /^실행기 2 · / }).click();
+      await page.getByRole("link", { name: /^model-c · / }).click();
       await settled(page);
       await page.getByRole("link", { name: /^모델 · / }).click();
       await settled(page);
@@ -2836,10 +2834,10 @@ const drivers = {
       await page.getByTestId("screen-settings").waitFor();
       await page.evaluate(() => (window.__sameLoad = true));
       const before = await warningLines();
-      check(before.some((line) => line.startsWith("실행기 3 ")) && before.some((line) => line.startsWith("실행기 2 ")), "warnings before " + JSON.stringify(before));
+      check(before.some((line) => line.startsWith("model-d ")) && before.some((line) => line.startsWith("model-c ")), "warnings before " + JSON.stringify(before));
       const written = await elsewhere({ worker: { runners: { dsh: { model: "anthropic/model-a" } } } });
       check(written.ok, "the other device's write was refused: " + JSON.stringify(written));
-      const after = await until(warningLines, (lines) => lines.length === 1 && lines[0].startsWith("실행기 2 "), "the warnings after dsh's model changed elsewhere");
+      const after = await until(warningLines, (lines) => lines.length === 1 && lines[0].startsWith("model-c "), "the warnings after dsh's model changed elsewhere");
       await page.evaluate(() => window.__linaSettingsElsewhere.model("model-c", { state: "ok", left: 55, resetAt: null }));
       await until(warningLines, (lines) => lines.length === 0, "the warnings after model-c came back");
       check(await page.evaluate(() => window.__sameLoad === true), "the page reloaded");
@@ -2851,10 +2849,10 @@ const drivers = {
       const routing = (await latest()).worker.routing.map((rule) => (rule.name === "docs" ? { ...rule, runner: "dsh" } : rule));
       const lines = [];
       for (const [patch, wanted] of [
-        [{ worker: { routing } }, "문서 → 실행기 3"],
+        [{ worker: { routing } }, "문서 → model-d"],
         [{ devices: { workers: { "build-a": { host: "build-a", role: "work", cap: 1 } } } }, "build-a 추가"],
         [{ devices: { workers: { "솔방울": null } } }, "솔방울 삭제"],
-        [{ worker: { runners: { gem: { type: "command", argv: ["gem", "-"], model: "anthropic/model-b" } } } }, "실행기 4 추가"],
+        [{ worker: { runners: { gem: { type: "command", argv: ["gem", "-"], model: "anthropic/model-b" } } } }, "model-b 추가"],
         [{ worker: { runners: { gem: null } } }, "실행기 삭제"],
       ]) {
         const written = await elsewhere(patch);
@@ -2862,7 +2860,7 @@ const drivers = {
         lines.push(await until(firstHistory, (row) => row.endsWith(" · 앱 · " + wanted), "the first history row after " + wanted));
       }
       const list = await rules();
-      check(list[0] === "문서 → 실행기 3", "the rules read " + JSON.stringify(list));
+      check(list[0] === "문서 → model-d", "the rules read " + JSON.stringify(list));
       const work = await rows("devices-work");
       check(work.some((row) => row.startsWith("build-a")) && !work.some((row) => row.startsWith("솔방울")), "기기 (작업) " + JSON.stringify(work));
       return lines.map((line) => line.replace(/^.* · 앱 · /, "")).join(", ") + "; rules " + list.join(", ") + "; " + (await rev());
@@ -2870,8 +2868,7 @@ const drivers = {
     await step("a device that may only read: every control disabled, one grey line, nothing sent", async () => {
       await openApp(page, "#/settings", "&settings=readonly");
       await page.getByTestId("screen-settings").waitFor();
-      const line = await page.getByTestId("read-only").evaluate((item) => [item.textContent, getComputedStyle(item).color]);
-      check(line[0] === "이 기기에서는 볼 수만 있습니다", "the line reads " + line[0]);
+      check((await page.getByTestId("read-only").count()) === 0, "the read-only sentence shows");
       const controls = await page.getByTestId("screen-settings").locator("button").evaluateAll((buttons) => buttons.map((button) => button.disabled));
       check(controls.length > 0 && controls.every(Boolean), (controls.length - controls.filter(Boolean).length) + " of " + controls.length + " buttons are enabled");
       check((await page.getByTestId("rollback").count()) === 0, "한 단계 되돌리기 shows on a device that may only read");
@@ -2889,7 +2886,7 @@ const drivers = {
       check(open.length === 0, "새 규칙 has enabled controls: " + JSON.stringify(open));
       const label = await form.getByRole("textbox").evaluate((input) => [input.disabled, getComputedStyle(input).opacity]);
       check(label[0] === true && label[1] === "0.5", "라벨 is " + JSON.stringify(label));
-      return line.join(" ") + "; " + controls.length + " buttons disabled (" + look.join(", ") + "); no rollback, 기본값 rows open nothing; 새 규칙 by address all disabled";
+      return controls.length + " buttons disabled (" + look.join(", ") + "); no read-only sentence, no rollback, 기본값 rows open nothing; 새 규칙 by address all disabled";
     });
     await step("the scene as it starts is writable: no read-only line, every switch and 한 단계 되돌리기 enabled", async () => {
       await openApp(page, "#/settings");
@@ -4238,7 +4235,7 @@ const drivers = {
       await step("push off in the core: one line, no switch", async () => {
         const { context, tab } = await open({}, "#/inbox", "&push=off");
         const seen = await readRow(tab);
-        check(seen.state === "off" && seen.line === "푸시 설정 안 됨" && seen.switches === 0, "the row is " + JSON.stringify(seen));
+        check(seen.state === "off" && seen.line === null && seen.switches === 0, "the row is " + JSON.stringify(seen));
         await shot(tab, "off");
         await context.close();
         return seen.line;
@@ -4444,15 +4441,13 @@ const drivers = {
       await agentsList.getByRole("link").first().waitFor({ state: "visible" });
       return `${new URL(page.url()).search}; current ${current}; ${await agentsList.getByRole("link").count()} agents`;
     });
-    await step("open a delegated 할 일 from the agent's card to its item detail", async () => {
+    await step("open an agent: the right column stays closed", async () => {
       await openApp(page, "", "&todos=delegated");
       await agentsList.locator('a[href="#/talk/ag-4"]').click();
-      const card = page.getByTestId("agent-card");
-      if (!wide) await card.getByRole("button", { expanded: false }).click();
-      await card.getByRole("list", { name: "할 일" }).getByRole("link", { name: /Review invoices/ }).click();
-      await page.waitForURL((url) => url.hash === "#/items/T1");
-      await page.getByTestId("screen-item").waitFor({ state: "visible" });
-      return `ag-4 · 할 일 · Review invoices → ${new URL(page.url()).hash}`;
+      await box().waitFor({ state: "visible" });
+      check((await page.getByTestId("agent-card").count()) === 0, "the work panel is beside the chat");
+      check((await page.getByTestId("card-pane").count()) === 0, "a detail column is open with no detail");
+      return "ag-4, no work panel";
     });
     await step("open 대화 from the tabs: the agents, no window on all of them", async () => {
       // The tabs show on each tab's first screen on a phone, and on every screen on a wide window.
@@ -4467,33 +4462,36 @@ const drivers = {
       if (wide) check((await text(page.getByTestId("pick-agent"))) === "에이전트를 고르면 대화가 열림", "the middle does not ask to choose an agent");
       // The pressed tab names the screen: no title beside it in the toolbar, no large title over it (lina-app#193).
       check((await page.locator(".toolbar-name, .large-title").count()) === 0, "a title repeats the pressed tab 대화");
-      // Each row: the first line of its last message, or one plain line when it has none (lina-app#143).
-      const row = (index) => page.getByTestId((wide ? "nav-talk-" : "talk-agent-") + index).getByTestId("talk-preview");
-      await row(1).waitFor({ timeout: 5_000 });
-      const previews = [await text(row(0)), await text(row(1))];
-      check(previews[0] === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요." && previews[1] === "아직 나눈 대화 없음", "the rows read " + JSON.stringify(previews));
-      // A row's work in progress and stopped work read in words on its name line, never a bare number by its last message,
-      // and its name says the same; the last message has the row's whole width, counts or none (lina-app#207, #219).
+      // Each row: the first line of its last message. A row with none draws no second line (lina-app#143).
+      const row = (index) => page.getByTestId((wide ? "nav-talk-" : "talk-agent-") + index);
+      await row(0).getByTestId("talk-preview").waitFor({ timeout: 5_000 });
+      const first = await text(row(0).getByTestId("talk-preview"));
+      check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);
+      check((await row(1).getByTestId("talk-preview").count()) === 0, "a row with no message draws a second line");
+      const previews = [first, ""];
+      // A row is the name, a dot when that agent waits, and one line. No count sits on the name (lina-app#339).
       const rows = page.locator(wide ? "[data-testid^=nav-talk-]" : "[data-testid^=talk-agent-]");
-      const marks = [];
+      const waits = [];
       const widths = [];
       for (let index = 0; index < agents; index += 1) {
         const one = rows.nth(index);
         check((await one.locator(".count").count()) === 0, "row " + index + " shows a bare number");
-        widths.push(Math.round((await one.getByTestId("talk-preview").boundingBox()).width));
-        for (const mark of await one.getByTestId("talk-name-line").locator("[data-testid=talk-running], [data-testid=talk-stopped]").allInnerTexts()) {
-          const name = await one.locator("a").getAttribute("aria-label");
-          check(/^(진행 중|중단됨) \d+$/.test(mark.trim()) && name.includes(mark.trim()), "row " + index + " reads " + mark + " named " + name);
-          marks.push(mark.trim());
-        }
+        check((await one.getByTestId("talk-running").count()) === 0 && (await one.getByTestId("talk-stopped").count()) === 0, "row " + index + " shows a count");
+        const name = await one.locator("a").getAttribute("aria-label");
+        const shown = (await one.getByTestId("talk-name-line").locator(".one-line").innerText()).trim();
+        check(name === shown && !/진행 중|중단됨/.test(name), "row " + index + " is named " + name);
+        const waiting = (await one.getByTestId("talk-wait").count()) === 1;
+        check(waiting, "row " + index + " has no wait mark");
+        waits.push(shown);
+        const preview = one.getByTestId("talk-preview");
+        if (await preview.count()) widths.push(Math.round((await preview.boundingBox()).width));
       }
-      check(marks.some((mark) => mark.startsWith("진행 중")) && marks.some((mark) => mark.startsWith("중단됨")), "the rows read their counts as " + JSON.stringify(marks));
-      check(Math.max(...widths) - Math.min(...widths) <= 1, "the last messages' widths differ: " + JSON.stringify(widths));
+      check(widths.length > 0 && Math.max(...widths) - Math.min(...widths) <= 1, "the last messages' widths differ: " + JSON.stringify(widths));
       // The sidebar carries no build string (lina-app#207).
       if (wide) check(!(await page.getByTestId("sidebar").innerText()).includes(packageVersion()), "the sidebar shows the build string");
-      return agents + " agents; " + previews.join(" / ") + "; " + marks.join(", ");
+      return agents + " agents; " + previews.join(" / ") + "; " + waits.join(", ");
     });
-    await step("choose the first agent: its earlier turns, its mark and name once in the bar, no help line, its card holds its goals", async () => {
+    await step("choose the first agent: its earlier turns, its mark and name once in the bar, no help line, no work panel", async () => {
       await page.locator(wide ? "[data-testid=nav-talk-0] a" : "[data-testid=talk-agent-0] a").click();
       await settled(page);
       await box().getByTestId("talk-mine").first().waitFor({ timeout: 10_000 });
@@ -4506,11 +4504,9 @@ const drivers = {
       check((await page.locator(wide ? ".toolbar" : ".navbar").locator(".talk-head > .mark").count()) === 1, "the bar's title has no agent mark");
       check((await box().getByTestId("agent-talk-name").count()) === 0 && (await page.getByTestId("agent-talk-name").count()) === 1, "the name " + name + " is not once, in the bar");
       check(!(await page.locator("body").innerText()).includes("메신저 대화와 따로 남음"), "the help line still shows");
-      const card = page.getByTestId("agent-card");
-      if (!wide) await card.getByRole("button").first().click();
-      const goals = await card.locator("[data-testid=section-goals] [data-testid=row] .title").allInnerTexts();
-      check(goals.includes("릴리스 노트 정리") && !goals.includes("결제 화면 개편"), "the card's goals read " + JSON.stringify(goals));
-      return new URL(page.url()).hash + "; goals " + goals.join(", ");
+      check((await page.getByTestId("agent-card").count()) === 0, "the work panel is open");
+      check((await page.getByTestId("card-pane").count()) === 0, "the right column is open");
+      return new URL(page.url()).hash;
     });
     await step("send: the message on the right, the reply streams in on the left and stays", async () => {
       const field = box().getByRole("textbox", { name: "메시지" });
@@ -4586,9 +4582,9 @@ const drivers = {
       await page.setViewportSize(size);
       return label + " -> at the bottom";
     });
-    await step("a goal on the card opens under 대화, and back returns to the window", async () => {
-      const talk = new URL(page.url()).hash;
-      await page.getByTestId("agent-card").getByRole("link", { name: /릴리스 노트 정리/ }).click();
+    await step("a goal opened in 대화 stands beside the window, and back returns to it", async () => {
+      const talk = new URL(page.url()).hash.split("?")[0];
+      await openApp(page, talk + "?goal=G1");
       await page.locator("article.detail .detail-title").filter({ hasText: "릴리스 노트 정리" }).waitFor({ timeout: 5_000 });
       const hash = new URL(page.url()).hash;
       check(hash === talk + "?goal=G1", "the goal opened at " + hash);
@@ -4615,7 +4611,7 @@ const drivers = {
         check(before && after && Math.round(before.y) === Math.round(after.y) && (await title.isVisible()), "the head moved with the window: " + JSON.stringify([before, after]));
         return heights.join(", ") + " px; head at y " + Math.round(after.y);
       });
-      await step("phone: a conversation three screens long keeps 에이전트 · 목표 n pinned under the bar, at the end, the middle, the top and one scroll up", async () => {
+      await step("phone: a conversation three screens long keeps the bar in place and draws no work panel", async () => {
         // Its own context with the service worker blocked: the app's worker passes reads past page.route.
         const context = await touchContext(page, { serviceWorkers: "block" });
         try {
@@ -4623,38 +4619,30 @@ const drivers = {
           const { turns } = await serveScene(own);
           await own.goto("/app/#/talk/ag-1");
           await own.getByTestId("talk-reply").nth(turns - 1).waitFor({ timeout: 10_000 });
+          check((await own.getByTestId("agent-card").count()) === 0, "the work panel is on the phone");
           const main = own.locator(".phone-main");
           const size = await main.evaluate((element) => ({ scroll: element.scrollHeight, client: element.clientHeight }));
           check(size.scroll >= 3 * size.client, "the conversation is " + size.scroll + " px in a " + size.client + " px window, under three screens");
-          const strip = () =>
+          const head = () =>
             own.evaluate(() => {
               const bar = document.querySelector(".navbar").getBoundingClientRect();
-              const toggle = document.querySelector("[data-testid=agent-card] .agent-card-toggle");
-              const box = toggle.getBoundingClientRect();
-              const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-              return { gap: Math.round(document.querySelector("[data-testid=agent-card]").getBoundingClientRect().top - bar.bottom), onTop: Boolean(hit && toggle.contains(hit)) };
+              return { top: Math.round(bar.top), title: Boolean(document.querySelector(".navbar [data-testid=screen-title]")) };
             });
           const seen = {};
           await own.waitForFunction(() => {
             const element = document.querySelector(".phone-main");
             return element.scrollHeight - element.scrollTop - element.clientHeight < 2;
           });
-          seen.end = await strip();
+          seen.end = await head();
           for (const [name, share] of [
             ["middle", 0.5],
             ["top", 0],
           ]) {
             await main.evaluate((element, at) => element.scrollTo(0, (element.scrollHeight - element.clientHeight) * at), share);
-            seen[name] = await strip();
+            seen[name] = await head();
           }
-          await main.evaluate((element) => element.scrollTo(0, element.scrollHeight));
-          const bottom = await main.evaluate((element) => element.scrollTop);
-          await own.mouse.move(195, 500);
-          await own.mouse.wheel(0, -200);
-          await own.waitForFunction((from) => document.querySelector(".phone-main").scrollTop < from - 100, bottom);
-          seen.up = await strip();
-          for (const [name, look] of Object.entries(seen)) check(look.onTop && look.gap >= 8 && look.gap <= 12, "at the " + name + " the strip reads " + JSON.stringify(look));
-          return turns + " replies, " + size.scroll + "/" + size.client + " px; " + Object.entries(seen).map(([name, look]) => name + " " + look.gap + " px under the bar").join(", ");
+          for (const [name, look] of Object.entries(seen)) check(look.title && look.top === seen.end.top, "at the " + name + " the bar reads " + JSON.stringify(look));
+          return turns + " replies, " + size.scroll + "/" + size.client + " px; bar stays";
         } finally {
           await context.close();
         }
@@ -4722,18 +4710,15 @@ const drivers = {
     });
     // lina-app#231 (QA round 22, the real hub): a goal's row showed a dial at 14/16 while its page's head read 대기, and
     // its done condition with a hole while its page showed it with an issue number.
-    await step("on the hub's shape (&hub=round22), a goal's row on the card reads its page head's state line (G6: 14/16, 대기 · 16일 전; G1 진행 중) and the done condition its page draws, by one rule, with no issue reference (lina-app#231)", async () => {
+    await step("on the hub's shape (&hub=round22), a goal's row reads its page head's state line (G6: 14/16, 대기 · 16일 전; G1 진행 중) and the done condition its page draws, by one rule, with no issue reference (lina-app#231)", async () => {
       const goalRow = async (id) => {
-        await openApp(page, "#/talk/ag-1", "&hub=round22");
-        const card = page.getByTestId("agent-card");
-        const toggle = card.locator(".agent-card-toggle");
-        if ((await toggle.count()) && (await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
-        const row = card.locator("[data-testid=row]").filter({ has: page.locator(`a[href$="goal=${id}"]`) });
+        await openApp(page, "#/agents/ag-1", "&hub=round22");
+        const row = page.getByTestId("screen-agent").locator("[data-testid=row]").filter({ has: page.locator(`a[href="#/goals/${id}"]`) });
         await row.waitFor({ timeout: 5_000 });
         return row.evaluate((element) => ({
           state: element.querySelector("[data-testid=goal-state]")?.textContent ?? null,
           condition: element.querySelector(".sub.wrap-line")?.textContent ?? null,
-          progress: element.querySelector("[data-testid=goal-progress]")?.textContent ?? null,
+          progress: element.querySelector("a")?.getAttribute("aria-label") ?? "",
         }));
       };
       const seen = {};
@@ -4750,7 +4735,7 @@ const drivers = {
         seen[id] = { row, page: page_ };
         check(row.state === page_.head && row.condition === page_.condition && !page_.refs, id + ": " + JSON.stringify(seen[id]));
       }
-      check(seen.G6.row.progress === "14/16" && seen.G6.page.head === "대기 · 16일 전" && /^진행 중 · /.test(seen.G1.page.head ?? ""), "G6 " + JSON.stringify(seen.G6) + ", G1 " + JSON.stringify(seen.G1));
+      check(seen.G6.row.progress.includes("14/16") && seen.G6.page.head === "대기 · 16일 전" && /^진행 중 · /.test(seen.G1.page.head ?? ""), "G6 " + JSON.stringify(seen.G6) + ", G1 " + JSON.stringify(seen.G1));
       return Object.entries(seen).map(([id, look]) => id + " row " + look.row.state + " " + (look.row.progress ?? "") + " = head " + look.page.head + ", condition " + JSON.stringify(look.row.condition)).join("; ");
     });
     await turnControls(page, step, { hash: "#/talk/ag-1", testid: "agent-talk", earlier: ["어디까지 왔어요?"], liveReplies: 2 });

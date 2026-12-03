@@ -44,12 +44,12 @@ export function runnerTable(settings: Settings): [string, SettingsRunner][] {
 }
 
 /**
- * A runner as the screens name it: `실행기 n` by its place in the runner table, so its key in the settings (`omo`,
- * `codex`) never shows. A runner the table no longer holds (one a revision removed) is just `실행기`.
+ * A runner as the screens name it: the model it runs (`modelLabel`), or `기본값` when that model is empty. Its key
+ * in the settings (`omo`, `codex`) never shows. A runner the table no longer holds is just `실행기`.
  */
 export function runnerName(name: string, settings: Settings): string {
-  const index = runnerTable(settings).findIndex(([key]) => key === name);
-  return index < 0 ? W.runners : W.runnerNumber(index + 1);
+  const row = runnerTable(settings).find(([key]) => key === name);
+  return row ? modelLabel(row[1].model, settings, []) : W.runners;
 }
 
 export function defaultRunner(settings: Settings): string {
@@ -147,10 +147,10 @@ export function effortWord(effort: string): string {
   return Object.hasOwn(W.effortWord, effort) ? W.effortWord[effort] : effort;
 }
 
-/** A runner's line under its name: `<모델> · <생각 깊이>`. */
-export function runnerLine(runner: SettingsRunner, settings: Settings, models: readonly SettingsModel[]): string {
+/** A runner's line under its name: the effort word, or nothing when the model names none. */
+export function runnerLine(runner: SettingsRunner, settings: Settings, _models: readonly SettingsModel[]): string {
   const effort = effortOf(runner.model, settings);
-  return [modelLabel(runner.model, settings, models), effort ? effortWord(effort) : null].filter(Boolean).join(SEP);
+  return effort ? effortWord(effort) : "";
 }
 
 /**

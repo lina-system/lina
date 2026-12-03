@@ -77,8 +77,14 @@ test("item 7: a goal opened in 대화 on a wide window adds no second talk box b
   expect(within(view.getByTestId("card-pane")).queryByRole("textbox", { name: "메시지" })).toBeNull();
 });
 
-test("item 7: on a phone the goal sheet in 대화 keeps its one talk box", async () => {
+test("item 7: on a phone the goal sheet in 대화 keeps its one talk box, and the conversation stays under it", async () => {
   const view = await open("#/talk/ag-1?goal=G1", scene(), false);
-  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-goal]")).not.toBeNull());
-  expect(view.getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
+  const goal = await waitFor(() => {
+    const screen = view.container.querySelector("[data-testid=screen-goal]");
+    expect(screen).not.toBeNull();
+    return screen as HTMLElement;
+  });
+  expect(within(goal).getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
+  expect(view.getByTestId("agent-talk")).toBeTruthy();
+  expect(view.queryByTestId("agent-card")).toBeNull();
 });

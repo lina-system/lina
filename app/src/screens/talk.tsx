@@ -6,13 +6,11 @@ import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { ReportCard, reportLinkClick } from "../report/viewer";
-import { agentView, foldTitle, itemWords, todoItemLine } from "../model";
 import { href, linkClick } from "../router";
 import { clock } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
-import { AgentMark, agentName, Box, Disclosure, ErrorLine, Link, ListSection, useApp } from "../ui/parts";
-import { SEP, STATE_WORD, W } from "../words";
-import { GoalLine, goalProgress } from "./lists";
+import { AgentMark, agentName, Box, ErrorLine, useApp } from "../ui/parts";
+import { STATE_WORD, W } from "../words";
 import { PinnedBar } from "./pinned-bar";
 
 /**
@@ -372,7 +370,7 @@ function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () =
   const seen = useRef<{ count: number; lastMine: string | null; question: string | null; approvals: readonly string[] }>({ count: 0, lastMine: null, question: null, approvals: [] });
   const [away, setAway] = useState(false);
   const [unseen, setUnseen] = useState(0);
-  const name = agentName(model, agent) || agent || "";
+  const name = agentName(model, agent) || "";
 
   const toEnd = () => {
     const scroller = list.current && scrollerOf(list.current);
@@ -447,7 +445,7 @@ function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () =
               <div class="talk-lines">
                 {part.mine ? null : (
                   <span class="talk-name" data-testid="talk-name">
-                    {part.agent ? agentName(model, part.agent) || part.agent : name}
+                    {part.agent ? agentName(model, part.agent) : name}
                   </span>
                 )}
                 {part.lines.map((line) =>
@@ -482,7 +480,7 @@ function Thread({ lines, agent, after, mark, ask, approvals = [], onError = () =
             <AgentMark id={agent} />
             <div class="talk-lines">
               <span class="talk-name" data-testid="talk-name">
-                {agent ? agentName(model, agent) || agent : name}
+                {agent ? agentName(model, agent) : name}
               </span>
               <LiveQuestionView question={ask.question} onChoose={ask.onChoose} />
             </div>
@@ -690,7 +688,7 @@ export function Talk({ detail }: { detail: ItemDetail }) {
         : [],
     ),
   ]);
-  const name = agentName(model, last?.agent ?? null) || last?.agent || "";
+  const name = agentName(model, last?.agent ?? null) || "";
   return (
     <Box title={W.talk} testid="talk">
       {lines.length ? (
@@ -814,41 +812,20 @@ function queuePreviewRead(source: Source, read: () => Promise<unknown>): () => v
   };
 }
 
-/** An agent row's name as it reads: the name, then its work in progress and its stopped work in words. */
-export function talkRowName(name: string, running: number, stopped: number): string {
-  return [name, running ? W.runningCount(running) : "", stopped ? W.stoppedCount(stopped) : ""].filter(Boolean).join(SEP);
-}
-
-/**
- * An agent row's first line: its name, then at the right edge its work in progress in grey and its stopped work in red,
- * each in words (`진행 중 1`, `중단됨 6`): a bare number beside `아직 나눈 대화 없음` read as unread messages (lina-app#207,
- * #219). The counts sit here, never beside the preview, so the line under it has the row's whole width.
- */
-export function TalkNameLine({ name, nameClass, running, stopped }: { name: string; nameClass: string; running: number; stopped: number }) {
+/** An agent row's first line: the name, and a dot when that agent waits on the person. */
+export function TalkNameLine({ name, nameClass, waiting }: { name: string; nameClass: string; waiting: boolean }) {
   return (
     <span class="talk-name-line" data-testid="talk-name-line">
       <span class={`${nameClass} one-line`}>{name}</span>
-      {running || stopped ? (
-        <span class="talk-counts">
-          {running ? (
-            <span class="talk-running" data-testid="talk-running">
-              {W.runningCount(running)}
-            </span>
-          ) : null}
-          {stopped ? (
-            <span class="talk-stopped" data-testid="talk-stopped">
-              {W.stoppedCount(stopped)}
-            </span>
-          ) : null}
-        </span>
-      ) : null}
+      {waiting ? <span class="talk-wait" data-testid="talk-wait" aria-hidden="true" /> : null}
     </span>
   );
 }
 
 /**
- * An agent row's second line: the first line of its last message, or `아직 나눈 대화 없음`; nothing until read. While a turn
- * goes it reads `답하는 중` (lina-app#190): neither the owner's own message nor what the core holds mid-turn.
+ * An agent row's second line: the first line of its last message; nothing until read, and nothing when there is no
+ * line. While a turn goes it reads `답하는 중` (lina-app#190): neither the owner's own message nor what the core holds
+ * mid-turn.
  */
 export function TalkPreview({ agent }: { agent: string }) {
   const { store } = useApp();
@@ -876,10 +853,17 @@ export function TalkPreview({ agent }: { agent: string }) {
   }, [agent, store, changes]);
   const line = lastLinesOf(store.source).get(agent);
   const going = outboxes.get(store.source)?.get(agent)?.turns.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued");
-  if (line === undefined && !going) return null;
+  if (going) {
+    return (
+      <span class="sub one-line talk-preview" data-testid="talk-preview">
+        {W.replying}
+      </span>
+    );
+  }
+  if (!line) return null;
   return (
     <span class="sub one-line talk-preview" data-testid="talk-preview">
-      {going ? W.replying : line || W.noTurns}
+      {line}
     </span>
   );
 }
@@ -1174,7 +1158,7 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
   const readSeq = useRef(0);
   const readApplied = useRef(0);
   const opened = useRef(0);
-  const name = agentName(model, agent) || agent;
+  const name = agentName(model, agent) || "";
   const box = outbox(store.source, agent);
   const posting = box.turns.some((turn) => turn.state === "sending");
   const streaming = box.turns.some((turn) => turn.state === "streaming");
@@ -1523,11 +1507,11 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
         ) : null}
         {shown.length || (lines !== null && approvals.length) ? (
           <Thread lines={shown} agent={agent} mark={card} ask={ask} approvals={approvals} onError={setError} />
-        ) : lines === null ? null : (
+        ) : historyError ? (
           <p class="empty" data-testid="no-turns">
-            {historyError ? W.historyFailed : W.noTurns}
+            {W.historyFailed}
           </p>
-        )}
+        ) : null}
       </div>
       <TalkField
         className="agent-talk-form"
@@ -1546,97 +1530,5 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
         <ErrorLine line={error ?? undefined} />
       </TalkField>
     </section>
-  );
-}
-
-/**
- * The agent's card beside its window: what it has running and waiting, and its goals. On a wide window it is the
- * right column; on a phone it sits folded above the conversation, so neither layout drops it.
- */
-export function AgentCard({ agent, folded = false }: { agent: string; folded?: boolean }) {
-  const { model } = useApp();
-  const view = agentView(model, agent);
-  const [open, setOpen] = useState(!folded);
-  if (!view) return null;
-  // Every number has its word; red is 중단됨 and nothing else (lina-app#143). Folded on a phone, the toggle `에이전트 · 목표 n`
-  // heads the goal rows: the counts leave the goals out and the goals draw no head, so `목표 n` reads once (lina-app#190).
-  const parts = (folded ? [view.running, view.review] : [view.running, view.review, view.goals]).flatMap((section) => [
-    { key: section.id, text: `${section.title} ${section.count}`, stopped: false },
-    ...(section.stopped ? [{ key: `${section.id}-stopped`, text: W.stoppedCount(section.stopped), stopped: true }] : []),
-  ]);
-  const counts = (
-    <p class="agent-counts" data-testid="agent-card-counts">
-      {parts.map((part, index) => [
-        index ? SEP : "",
-        <span key={part.key} class={part.stopped ? "is-red" : undefined} data-testid="agent-count">
-          {part.text}
-        </span>,
-      ])}
-    </p>
-  );
-  // A goal opens under 대화, beside the window on a wide one and one step deeper on a phone (lina-app#143). Its mark
-  // follows its to-dos beside the n/n it writes: every n/n draws the done mark, also one that still waits to be closed
-  // (lina-app#200); the goal's page keeps the owner's own done check.
-  const body = (
-    <>
-      {view.todos.length > 0 && (
-        <section class="list-section">
-          <h2 class="section-head">{W.todos}</h2>
-          <ul class="rows" aria-label={W.todos}>
-            {view.todos.map((todo) => (
-              <li key={todo.id} class="row">
-                <Link href={href({ name: "item", id: todo.id })}>
-                  <span class="lines">
-                    <span class="title wrap-line">{todo.title || W.untitled}</span>
-                    <span class="sub">{view.agent.name}{SEP}{itemWords(todoItemLine(model, todo))}</span>
-                    {todo.doneCondition && <span class="sub">{todo.doneCondition}</span>}
-                  </span>
-                  <Disclosure />
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      <ListSection section={folded ? { ...view.goals, title: "" } : view.goals} label={view.goals.title} render={(goal) => <GoalLine key={goal.id} goal={{ ...goal, state: goal.allDone ? "done" : goal.state, href: href({ name: "talk", id: agent, goal: goal.id }) }} showAgent={false} count />} />
-      <ul class="rows" aria-label={W.done}>
-        <li class="row" data-testid="card-done-today">
-          <Link href={href({ name: "done", agent })} label={view.doneToday ? W.doneToday(view.doneToday.count) : W.loading}>
-            <span class="lines">
-              <span class="title">{view.doneToday ? W.doneToday(view.doneToday.count) : W.loading}</span>
-            </span>
-            <Disclosure />
-          </Link>
-        </li>
-      </ul>
-    </>
-  );
-  if (folded) {
-    return (
-      <div class={`agent-card is-folded${open ? " is-open" : ""}`} data-testid="agent-card">
-        <button type="button" class="agent-card-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span class="lines">
-            <span class="title">{W.cardGoals(view.goals.rows.length)}</span>
-            {/* One line by design: the goals' names and progress at a glance, every row a tap away. A goal with no to-dos
-                reads its name alone, as on its row (lina-app#167). Open, the rows under it say the same, so it goes
-                (lina-app#190). */}
-            {open ? null : <span class="sub one-line">{view.goals.rows.map((goal) => [foldTitle(goal.title) ?? W.untitled, goalProgress(goal)].filter(Boolean).join(" ")).join(SEP)}</span>}
-          </span>
-        </button>
-        {open ? (
-          <div class="agent-card-body">
-            {counts}
-            {body}
-          </div>
-        ) : null}
-      </div>
-    );
-  }
-  return (
-    <div class="agent-card" data-testid="agent-card">
-      <h2 class="agent-card-head">{W.agentCard}</h2>
-      {counts}
-      {body}
-    </div>
   );
 }
