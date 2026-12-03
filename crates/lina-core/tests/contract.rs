@@ -279,7 +279,8 @@ async fn item(core: &Core, id: Uuid) -> Value {
     answer.json()
 }
 
-/// Posts a message and reads the whole turn.
+/// Posts a message and reads the whole turn, which must complete: `done` after `run.completed` means its answer is in
+/// the history.
 async fn talk(core: &Core, agent: &str, message: &str) {
     let answer = send(
         client()
@@ -290,6 +291,15 @@ async fn talk(core: &Core, agent: &str, message: &str) {
     .await;
     assert_eq!(answer.status, 200);
     answer.conforms("talk", "POST /agents/{agent}/talk");
+    let frames = frames(&answer.body);
+    let events: Vec<&str> = frames
+        .iter()
+        .map(|frame| frame["event"].as_str().unwrap())
+        .collect();
+    assert!(
+        events.ends_with(&["run.completed", "done"]),
+        "the turn of {agent} did not complete: {frames:?}"
+    );
 }
 
 /// Posts a message whose turn asks the person, and returns the data of the frame that asks. The turn waits on: a
