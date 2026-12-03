@@ -215,6 +215,8 @@ const PARTICLE_APART = /\s(?:(?:으로|에서|을|를|은|는|의|로|와|과)(?
 const MODIFIER_ALONE = new RegExp(String.raw`${MODIFIER}\s*(?:[.,!?。:;)…]|$)`, "u");
 /** A Latin letter (an English word, a product name, a round label `S2`, a code `rc 0`), a ref's `#12`, or a DIGIT_HASH. */
 const LATIN_OR_CODE = new RegExp(String.raw`[A-Za-z]|#\d|${DIGIT_HASH}`, "u");
+/** A ref's `#12` or a DIGIT_HASH: still refused when a stored title or line keeps its Latin letters (lina-app#338). */
+const CODE_MARK = new RegExp(String.raw`#\d|${DIGIT_HASH}`, "u");
 
 const count = (text: string, mark: string) => text.split(mark).length - 1;
 
@@ -247,12 +249,13 @@ function closes(text: string): boolean {
  * (b) ends open (`:`, `|`, a separator, a particle alone, a bracket or quote left open or closed alone), (c) has a hole
  * (an empty bracket, punctuation alone or doubled, a particle apart from its noun, a modifier with no noun), (d) holds a
  * Latin letter, a ref or a digits-only hash (`PR`, a product name, `S2`, `D1~D7`, `rc 0`, `#12`, `4815162342`), or has
- * no Hangul.
+ * no Hangul. `allowLatin` keeps the Latin letter in a title or a line the core stored (lina-app#338); a ref or a
+ * digits-only hash still fails, and a comment does not pass it.
  */
-export function sentenceMayShow(sentence: string): boolean {
+export function sentenceMayShow(sentence: string, allowLatin = false): boolean {
   // A list's number before the sentence is no part of it (`1) 가상 설정이 돌았다.`, `2. 빌드 통과.`).
   const text = sentence.trim().replace(/^\(?\d{1,2}[.)]\s+/, "");
-  if (!HANGUL.test(text) || LATIN_OR_CODE.test(text) || NUMBER_ALONE.test(text)) return false;
+  if (!HANGUL.test(text) || (allowLatin ? CODE_MARK : LATIN_OR_CODE).test(text) || NUMBER_ALONE.test(text)) return false;
   if (STARTS_INSIDE.test(text) || ENDS_OUTSIDE.test(text) || EMPTY_BRACKET.test(text) || LONE_PUNCTUATION.test(text)) return false;
   return !PARTICLE_APART.test(text) && !MODIFIER_ALONE.test(text) && closes(text);
 }
@@ -315,10 +318,11 @@ export function unitOf(text: string | null | undefined): string {
  * (sentenceMayShow over the whole unit: no Latin letter, ref or hash, no start inside another sentence, no open end, no
  * hole), holds no word the screens never use (BANNED_WORDS), no mark of NEVER_DRAWN or a log's time in any sentence, no
  * sentence cut off before its verb (CUT_OFF), and does not end on a list's first mark. Nothing else: no sentence, list
- * or lead-in is drawn apart from its unit. A unit that fails is folded whole, and opens as written.
+ * or lead-in is drawn apart from its unit. A unit that fails is folded whole, and opens as written. `allowLatin` is the
+ * stored now line's (lina-app#338); a comment does not pass it.
  */
-export function unitMayShow(unit: string): boolean {
-  if (!unit || BANNED_WORDS.some((word) => unit.includes(word)) || !sentenceMayShow(unit) || ENDS_ON_MARK.test(unit)) return false;
+export function unitMayShow(unit: string, allowLatin = false): boolean {
+  if (!unit || BANNED_WORDS.some((word) => unit.includes(word)) || !sentenceMayShow(unit, allowLatin) || ENDS_ON_MARK.test(unit)) return false;
   return unit.split(PIECES).every((piece) => !holdsNeverDrawn(piece) && !CUT_OFF.test(piece));
 }
 
@@ -399,15 +403,15 @@ const NOW_REFUSED = [/[0-9]+\s*번/u, /(?:이슈|변경|커밋|풀 리퀘스트)
 
 /**
  * Whether the core's checked now line (`plain.now`) may stand as a card's top line (G138): one sentence of at most 40
- * letters, on one line, that the one gate passes (unitMayShow: no Latin letter, so no English word or worker id; no ref,
- * so no card id or issue number) and that holds no path, command, address or hash, nor what the core refuses (NOW_REFUSED).
- * A line that fails is no now line.
+ * letters, on one line, that the one gate passes (unitMayShow: no Latin letter, so no English word or worker id, unless
+ * `allowLatin`, the line as the core stored it, lina-app#338; no ref, so no card id or issue number) and that holds no
+ * path, command, address or hash, nor what the core refuses (NOW_REFUSED). A line that fails is no now line.
  */
-export function nowMayShow(line: string): boolean {
+export function nowMayShow(line: string, allowLatin = false): boolean {
   const text = line.trim();
   if (!text || [...text].length > NOW_LETTERS || text.includes("\n") || text.split(PIECES).length > 1 || INTERNAL.test(text)) return false;
   if (RULES.some(([reason, rule]) => reason !== "fragment" && rule.test(text)) || NOW_REFUSED.some((rule) => rule.test(text))) return false;
-  return unitMayShow(text);
+  return unitMayShow(text, allowLatin);
 }
 
 /** Whether a bracket's inside is refs, ids or hashes and their separators alone: no word, so cutting it leaves no hole (lina-app#233). */

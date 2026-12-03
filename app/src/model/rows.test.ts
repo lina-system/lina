@@ -219,10 +219,10 @@ test("a card's title keeps an abbreviation in every state, a finished one's as w
   expect(model.home.active.rows.find((each) => each.id === "g1")).toMatchObject({ title: "가짜 MV 네 곡 납품", sub: "가짜 배경 견적 회신" });
   expect(model.cards.get("c1")?.title).toBe("가짜 허브 앱 반영 (QA 18회차 앞)");
   expect(model.cards.get("f1")?.title).toBe("가짜 PR 검사 정리 마치기");
-  // Three Latin words in a row, an ask with a Latin word and too few Hangul letters: its kind of work.
-  expect(model.cards.get("k1")).toMatchObject({ title: null, name: KIND_TITLE.code });
-  // A record goal's title reads by its Hangul words instead (lina-app#214), never with its Latin word.
-  expect(foldTitle("가짜 MV 네 곡 납품")).toBe("가짜 네 곡 납품");
+  // Three Latin words in a row do not name it. The ask is the line the core stored, so it does (lina-app#338).
+  expect(model.cards.get("k1")).toMatchObject({ title: "가짜 PR 검사 대기", name: "가짜 PR 검사 대기" });
+  // A record goal's title is the one the core stored, its Latin word included (lina-app#338).
+  expect(foldTitle("가짜 MV 네 곡 납품")).toBe("가짜 MV 네 곡 납품");
   for (const card of model.cards.values()) expect(card.name, card.id).not.toBe(W.untitled);
 });
 
@@ -302,9 +302,9 @@ test("no row or detail title shows a card or goal id (lina-app#152, #156, #225)"
   // A stopped card's own title keeps a short abbreviation (lina-app#156, #225): it is the second line.
   expect(card("i5")).toMatchObject({ name: "가상 배포 목표", sub: "CLI 배포 순서 정하기" });
   expect(model.cards.get("i6")?.title).toBeNull();
-  // The detail head reads the same title rule (cardTitle).
+  // The detail head reads the same title the row draws (cardTitle), a short abbreviation included (lina-app#338).
   expect(cardTitle(null, "t93 가짜 목록 정리")).toBe("가짜 목록 정리");
-  expect(cardTitle(null, "CLI 배포 순서 정하기", true)).toBeNull();
+  expect(cardTitle(null, "CLI 배포 순서 정하기", true)).toBe("CLI 배포 순서 정하기");
   expect(cardTitle(null, "fake deploy order")).toBeNull();
 });
 

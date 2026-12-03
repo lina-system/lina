@@ -64,6 +64,30 @@ test("a turn that failed right after one whose read had not landed is drawn afte
   expect(said(shown.lines)).toEqual(["me:어디까지 왔어요?", "agent:변경 목록을 모으는 중이에요.", "me:다시 알려 주세요", "agent:금요일 오후예요.", "me:그럼 롤백은요?", "agent:롤백은"]);
 });
 
+test("a turn that opened a card and then a reply draws the card above the reply, and a history that holds both drops the turn from the outbox", () => {
+  // The core streams the card message first and stores it first (lina-app#352). While the reply is still
+  // streaming the history holds the person's message and the card; once the turn is done it holds the reply too.
+  const ref = { kind: "item" as const, id: "item-1" };
+  const person = line("me", true, "할 일 하나 만들어 줘", "m_u");
+  const card = { ...line("card", false, "", "m_card"), ref };
+  const reply = line("reply", false, "만들었어요.", "m_a");
+  const bubbles = [
+    { id: "m_card", text: "", open: false, ref },
+    { id: "m_a", text: "만들었어요.", open: false },
+  ];
+  const live = withTurns([person, card], 1, [turn("t1", "할 일 하나 만들어 줘", { state: "streaming", id: "m_u", after: null, base: 0, from: 1, bubbles })]);
+  expect(live.confirmed).toEqual([]);
+  const cardAt = live.lines.findIndex((each) => each.ref?.id === "item-1");
+  const replyAt = live.lines.findIndex((each) => each.text === "만들었어요.");
+  expect(cardAt).toBeGreaterThanOrEqual(0);
+  expect(cardAt).toBeLessThan(replyAt);
+
+  const settled = turn("t1", "할 일 하나 만들어 줘", { id: "m_u", after: null, base: 0, from: 1, bubbles });
+  const done = withTurns([person, card, reply], 1, [settled]);
+  expect(done.confirmed).toEqual([settled]);
+  expect(done.lines.map((each) => each.key)).toEqual(["me", "card", "reply"]);
+});
+
 test("two turns in a row that failed after one whose read had not landed stay in the order they were sent", () => {
   // A came back whole (the history holds it); B and C went out before the read holding A landed, so both anchors are
   // the line before A, and C names B, which the history does not hold, as the turn before it.
