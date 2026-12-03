@@ -1,5 +1,6 @@
 import type { components as ApprovalApi, paths as ApprovalPaths } from "./approval.generated";
 import type { components as Board, paths as BoardPaths } from "./board.generated";
+import type { components as Desk, paths as DeskPaths } from "./desk.generated";
 import type { components as Push } from "./push.generated";
 import type { components as SettingsApi, paths as SettingsPaths } from "./settings.generated";
 import type { components as Talk, paths as TalkPaths } from "./talk.generated";
@@ -133,7 +134,12 @@ export type Routes = {
   reports: Json<WorkPaths["/reports"]["get"]>;
   /** One report: the route's id is the report's id, or `<id>@<version>` for an earlier version (see reportKey). */
   report: Json<WorkPaths["/reports/{id}"]["get"]>;
+  /** Every folder and file of the inbox and of each area's repositories, at their heads. */
+  desk: Json<DeskPaths["/desk/tree"]["get"]>;
 };
+
+export type DeskTree = Desk["schemas"]["DeskTree"];
+export type DeskRepo = Desk["schemas"]["DeskRepo"];
 
 export type RouteName = keyof Routes;
 
@@ -275,5 +281,12 @@ export function routePath(name: RouteName, id?: string): string {
       const [report, version] = (id ?? "").split("@");
       return `${BOARD_BASE}/reports/${encodeURIComponent(report)}${version ? `?version=${encodeURIComponent(version)}` : ""}`;
     }
+    case "desk":
+      return `${BOARD_BASE}/desk/tree`;
   }
+}
+
+/** One Desk file's bytes at the head of its repository. */
+export function deskFilePath(repo: string, path: string): string {
+  return `${BOARD_BASE}/desk/file?${new URLSearchParams({ repo, path })}`;
 }
