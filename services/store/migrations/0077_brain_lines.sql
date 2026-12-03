@@ -160,9 +160,11 @@ BEGIN
     ), changed AS (
         UPDATE brain.pages AS p
         SET path = files.path, title = files.title, compiled_truth = files.compiled, content_sha256 = files.sha256,
-            type = coalesce(files.type, p.type), compiled_at = now()
+            type = coalesce(files.type, p.type),
+            compiled_at = CASE WHEN p.content_sha256 IS DISTINCT FROM files.sha256 THEN now() ELSE p.compiled_at END
         FROM files
-        WHERE p.slug = files.slug AND p.content_sha256 IS DISTINCT FROM files.sha256
+        WHERE p.slug = files.slug
+            AND (p.content_sha256, p.path, p.title) IS DISTINCT FROM (files.sha256, files.path, files.title)
     )
     INSERT INTO brain.pages (slug, path, type, title, compiled_truth, content_sha256)
     SELECT files.slug, files.path, coalesce(files.type, 'concept'), files.title, files.compiled, files.sha256

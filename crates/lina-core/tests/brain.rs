@@ -297,12 +297,38 @@ A farmer who grows peaches.
 - 2026-01-06 자두도 판다
 ";
 
-/// Writes the page file in `work` and pushes it to the brain repository in one commit.
-fn commit(work: &Path, brain: &Path, page: &str) {
-    fs::write(work.join("사람/복숭아 농부.md"), page).unwrap();
+/// An empty brain repository: the work tree its page files are written in, and the forge that serves it.
+fn repository(name: &str) -> (PathBuf, Git) {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&root);
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    git(
+        &root,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=main",
+            "brain.git",
+        ],
+    );
+    git(&work, &["init", "--quiet", "--initial-branch=main"]);
+    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    (work, forge)
+}
+
+/// Writes the page files, each a path and its text, in `work` and pushes the work tree to the brain repository in one
+/// commit.
+fn commit(work: &Path, pages: &[(&str, &str)]) {
+    for (path, page) in pages {
+        let path = work.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, page).unwrap();
+    }
     git(work, &["add", "-A"]);
     git(work, &["commit", "--quiet", "-m", "edit"]);
-    git(work, &["push", "--quiet", brain.to_str().unwrap(), "main"]);
+    git(work, &["push", "--quiet", "../brain.git", "main"]);
 }
 
 /// The file page and its lines (id, date, grade, text) in the order they were made, read by an agent through the app.
@@ -344,26 +370,11 @@ async fn indexed(
 async fn the_index_follows_the_page_file_and_a_line_keeps_its_row_while_its_text_stays() {
     let database = support::database("brain_index");
     database.lina_core(&["agent", "set", "a", "--model", "test-model"]);
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("brain-index");
-    let _ = fs::remove_dir_all(&root);
-    let work = root.join("work");
-    fs::create_dir_all(work.join("사람")).unwrap();
-    git(
-        &root,
-        &[
-            "init",
-            "--quiet",
-            "--bare",
-            "--initial-branch=main",
-            "brain.git",
-        ],
-    );
-    git(&work, &["init", "--quiet", "--initial-branch=main"]);
-    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    let (work, forge) = repository("brain-index");
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let a = AgentId::new("a");
 
-    commit(&work, &root.join("brain.git"), FARMER);
+    commit(&work, &[("사람/복숭아 농부.md", FARMER)]);
     brain::sync(&store, &forge).await.unwrap();
     let (pages, lines) = indexed(&store, &a).await;
     assert_eq!(
@@ -395,7 +406,7 @@ async fn the_index_follows_the_page_file_and_a_line_keeps_its_row_while_its_text
     );
     let (kept, retagged) = (lines[1].0, lines[3].0);
 
-    commit(&work, &root.join("brain.git"), EDITED);
+    commit(&work, &[("사람/복숭아 농부.md", EDITED)]);
     brain::sync(&store, &forge).await.unwrap();
     let (_, edited) = indexed(&store, &a).await;
     assert_eq!(
@@ -407,4 +418,63 @@ async fn the_index_follows_the_page_file_and_a_line_keeps_its_row_while_its_text
         ]
     );
     assert_eq!((edited[0].0, edited[1].0), (kept, retagged));
+}
+
+#[tokio::test]
+async fn a_page_file_that_moves_or_changes_the_case_of_its_name_updates_path_and_title_and_keeps_compiled_at()
+ {
+    let database = support::database("brain_moved");
+    let owner = owner(&database).await;
+    let (work, forge) = repository("brain-moved");
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    // The path, title and compiled_at of the two pages after a pass.
+    let synced = async || {
+        brain::sync(&store, &forge).await.unwrap();
+        owner
+            .query(
+                "SELECT path, title, compiled_at::text FROM brain.pages ORDER BY slug",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect::<Vec<(String, String, String)>>()
+    };
+    let page = |path: &str, title: &str, compiled_at: &str| {
+        (path.to_owned(), title.to_owned(), compiled_at.to_owned())
+    };
+
+    commit(
+        &work,
+        &[
+            ("fruit/Peach.md", "A fruit.\n"),
+            ("plum.md", "Another fruit.\n"),
+        ],
+    );
+    let first = synced().await;
+    let (peach, plum) = (&first[0].2, page("plum.md", "plum", &first[1].2));
+    assert_eq!(
+        first,
+        [page("fruit/Peach.md", "Peach", peach), plum.clone()]
+    );
+
+    git(&work, &["mv", "fruit", "farm"]);
+    commit(&work, &[]);
+    assert_eq!(
+        synced().await,
+        [page("farm/Peach.md", "Peach", peach), plum.clone()]
+    );
+
+    git(&work, &["mv", "farm/Peach.md", "farm/peach.md"]);
+    commit(&work, &[]);
+    assert_eq!(
+        synced().await,
+        [page("farm/peach.md", "peach", peach), plum.clone()]
+    );
+
+    commit(&work, &[("farm/peach.md", "A sweet fruit.\n")]);
+    let last = synced().await;
+    assert!(last[0].2 > *peach, "{last:?}");
+    assert_eq!(last[1], plum);
 }

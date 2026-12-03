@@ -36,7 +36,8 @@ to the mark `index` of `memory.refine_marks`, it does nothing. Otherwise it fetc
 file ending in `.md` (in any case), and hands the pages to `brain.index`, which in one transaction:
 
 1. deletes every page with a file that is no longer there, with its lines;
-2. adds each new page as shared, and updates a page whose file's sha256 changed;
+2. adds each new page as shared, and updates a page whose file's sha256, path or title changed. `compiled_at` moves
+   only with the sha256: a file that moved, or whose name changed only its case, keeps it;
 3. deletes a line of a file whose text left the file and adds a line for a text that has none. A line whose text
    stays keeps its row, and with it its id and sources, and takes the date and the grade its file gives it now. Lines
    the refiners added are never touched;
