@@ -21,6 +21,7 @@ and no copy inside the store.
 | A work machine's disk limit, by default | 50 GiB | [A work machine's local copy](#a-work-machines-local-copy) |
 | The hold of a silent machine's run, by default | 30 minutes | [Away from the core](#away-from-the-core) |
 | The core's staging limit | 4 GiB | [The forge away](#the-forge-away) |
+| When the three backups run | one time of day, a setting | [Backup and restore](#backup-and-restore) |
 | How long each backup is kept, and a forgotten file is gone | 30 days | [Forgetting](#forgetting) |
 
 ## From the Python tree
@@ -30,6 +31,8 @@ and no copy inside the store.
 - **Improved.** Python answered large media with a partial clone and a sparse checkout (`docs/store.md`, "Cloning
   repositories with large media"). The bytes still lived in the forge, so the forge's disk was the limit. Here they
   leave the forge.
+- **Carried.** `lina store backup` writes a backup under a partial name and renames it when it is complete. The
+  core's daily backup does the same ([Backup and restore](#backup-and-restore)).
 - **Dropped.** The limit on a run's input files, `input_max_mb`, and the rule that private inputs are read in place
   and never copied to a work machine. A work machine fetches a large file by its hash instead.
 
@@ -46,11 +49,13 @@ secret is an environment variable, as `LINA_STORE_DSN` is today, because it hold
 | The large-file store | `--large-files <S3 endpoint url>/<bucket>` | the command line (new) |
 | The store's credentials | `LINA_LARGE_FILES_KEY_ID` and `LINA_LARGE_FILES_SECRET` | the environment (new) |
 
-Three more flags belong to the large-file store:
+Five more flags are new:
 
 - `--large-files-app <url>/<bucket>`: the same bucket as the app reaches it. See
   [the app's address](#the-apps-address). Without it the app is given the first address.
 - `--large-files-region <name>`: the region name S3 signing needs. The default is `us-east-1`.
+- `--backups <folder>` and `--backup-at <HH:MM>`: where the core writes its dumps of the DB and the forge, and the
+  time of day, in UTC, at which it takes them. See [Backup and restore](#backup-and-restore).
 - `--hold <seconds>`: see [Away from the core](#away-from-the-core).
 
 **Two buckets.** The address names one bucket. The core also uses the bucket of that name with `-brain` added. An
@@ -71,6 +76,9 @@ runs.
 | No `--large-files` | starts, and says `lina-core: no --large-files: a file over 8 MiB is refused` |
 | `--large-files` with a credential missing | stops with `lina-core: LINA_LARGE_FILES_KEY_ID must be set` (or the other name) |
 | `--large-files` with no bucket in the url | prints the usage, as for any bad flag |
+| No `--backups` | starts, and says `lina-core: no --backups: the DB and the forge are not backed up` |
+| `--backups` with no `--backup-at`, or the other way round | prints the usage |
+| `--backups` with no `LINA_STORE_OWNER_DSN` | stops with `lina-core: LINA_STORE_OWNER_DSN must be set to a PostgreSQL connection string` (the message of today) |
 
 A core without `--large-files` answers `503 large_files_off` on every path that needs the store. The core does not
 call the store at start. A store that cannot be reached shows on the first request that needs it, as
@@ -91,6 +99,9 @@ is an original of a file.
 Two limits in the table are new: emptying `forge/` at start, since a crash can leave a clone behind, and the 30 days
 of the scratch folders, which nothing removes today. The set-up is small, does not grow with work, and is put back by
 setting the machine up again, so it stays on the core's disk. No large file is ever on the core's disk.
+
+The folder of `--backups` is not under `LINA_HOME`. It is a setting, so it can be a disk of another machine. It holds
+30 days of dumps and nothing older.
 
 ## The pointer
 
@@ -286,17 +297,19 @@ A fetched file that no run linked for 30 days is dropped whatever the disk holds
 
 ## Away from the core
 
-**The rule: a claim holds its run until another machine takes it.** Being silent takes nothing from a machine.
+**The rule: a claim holds its run until another machine takes it.** Being silent takes nothing from a machine. The
+rule is for a run on a work machine. A run the core runs itself keeps today's rule, under "A run the core runs
+itself" below.
 
-- **The lease stays as it is.** 90 seconds by default, renewed by each poll. A `running` run whose lease ran out is
-  silent. Its row does not change, and it is no longer rejected at that moment.
+- **The lease stays as it is.** 90 seconds by default, renewed by each poll. A machine's `running` run whose lease
+  ran out is silent. Its row does not change, and it is no longer rejected at that moment.
 - **The hold.** `lina-core serve --hold <seconds>`, 1,800 by default. For that long after the lease ran out, no other
   machine may take the run. 30 minutes is longer than a network drop, a restart of the core or a deploy, and it is the
   most a dead machine can delay a task that another machine could do.
 - **After the hold, the run is open.** The next poll of any machine with room and the task's tool may take it. The
   taking is one transaction. In it the silent run becomes `rejected` with cause `lost`, and the task's next attempt
-  starts `running` under the new claim. These are the two steps the core takes today when a lease runs out. They move
-  from the 10-second pass to the poll that takes the run, and that pass goes.
+  starts `running` under the new claim. These are the two steps the core takes today when a lease runs out. For a
+  machine's run they move from the 10-second pass to the poll that takes the run.
 - **Until it is taken, nothing is lost.** The first machine's claim holds, however long it was away. Its next poll
   renews the lease, its uploads are accepted and its end report moves the run to `checking`, all as today.
 - **Once it is taken, the second machine's result stands.** The first machine's poll lists the claim under `stop`, and
@@ -315,10 +328,19 @@ any other machine. It may take the run after the hold, and it continues in the t
 **After the core was down.** The leases ran on while it was down. No run is opened before one lease after the core
 started, as today, so every runner gets a whole lease to poll again.
 
+**A run the core runs itself.** The plain subagent's run has no machine
+([verify.md](../core/verify.md#the-plain-subagent)). The core starts it, holds its claim and renews its lease while
+the model works. The poll never hands such a run to a machine, today or after this change, so no poll can take it and
+the hold does not apply to it. Its lease runs out only when the core stopped or the run's own task died, so there is
+nobody to wait for. The 10-second pass therefore stays, for these runs alone. Its query adds `machine_id IS NULL`. As
+today, the pass rejects such a run with cause `lost` and queues its task's next attempt in one commit, and it first
+runs one lease after the core started. The core starts the queued attempt within 10 seconds, as today.
+
 **What the person sees.** The task's item shows a silent run as `running`, with its machine and `last seen <time>`,
 the time of that machine's last poll. When another machine has taken the task, the item shows the first run as
 `rejected`, cause `lost`, and the new run under it. Nothing is shown of a result that came back too late. A silent run
-that no other machine can take stays as it is, and the person can stop it.
+that no other machine can take stays as it is, and the person can stop it. A lost run of the plain subagent shows as
+today: `rejected`, cause `lost`, and the new run under it.
 
 ## The forge away
 
@@ -346,26 +368,41 @@ commit pass and the check after a restore, go to the address written to. Nothing
 
 ## Backup and restore
 
-**Taking the backups.** Every day, in this order: the DB, then the forge, then the store's snapshot. Each is kept 30
-days and carries its time. The order follows what points at what. A row names a commit, and a pointer names an object.
-So a forge backup taken after the DB's holds every commit the DB's rows name, and a snapshot taken after the forge's
-backup holds every object the forge's pointers name. One day's three backups are the "one point in time".
+**What is backed up.** Three things, and nothing else: the store's snapshot, the core's dump of the DB and the core's
+bundles of the forge. Off-site backup is out of scope.
 
-The store's snapshot is of the whole store and is taken once a day, so it sets the day. The DB's backup and the
-forge's are timed before it. How the forge is backed up is the forge's own matter. The design needs only that it
-happens between the other two.
+**Taking the backups.** All three run at one time of day, `--backup-at <HH:MM>` in UTC. The store takes its snapshot
+of the whole store then. That is the store's own setting, and the operator sets it to the same time. At that time
+`lina-core serve` writes into `--backups <folder>`:
+
+1. `<UTC date>/db.dump`: a `pg_dump` of the DB in the custom format, taken on `LINA_STORE_OWNER_DSN`. The owner's
+   connection is needed because `lina_app` does not see every row.
+2. `<UTC date>/<repo>.bundle`: a `git bundle` of every ref of each Desk repository. Those are the areas, `inbox`,
+   and `brain` when the forge has it.
+
+The core writes them into `<UTC date>.partial` and renames the folder when all of it is written. So a day's folder is
+complete, and a backup that was interrupted is never taken for one. The next backup removes a leftover partial folder
+and each day's folder older than 30 days. A backup that fails writes one line to the core's standard error. A core
+that was not running at the time takes no backup that day.
+
+The three do not start at the same instant, so the order is fixed by what points at what. A row names a commit, and a
+pointer names an object. The core takes the dump first and the bundles after it, so the bundles hold every commit the
+dump's rows name. A pointer committed in those minutes can name an object the snapshot missed. The check lists it. One
+day's snapshot, dump and bundles are the "one point in time".
 
 **The order of a restore.**
 
 1. Stop the core.
-2. Restore the store to a snapshot, and note its name.
-3. Restore the forge to its newest backup taken before that snapshot.
-4. Restore the DB to its newest backup taken before that forge backup.
+2. Choose the day. Restore the store to that day's snapshot, and note the snapshot's name.
+3. Restore each repository of the forge from that day's bundle.
+4. Restore the DB from that day's dump, with `pg_restore`.
 5. Run the check.
 6. Start the core.
 
-Work after the DB's point is lost. What the forge and the store hold beyond that point is harmless. A commit no row
-names is a Desk file with no run, and an object nothing names leaves by the 7-day rule.
+When a day has no dump, use the newest day before the snapshot that has one. The DB and the forge are then older than
+the store. That is the harmless direction, and so is everything the forge and the store hold beyond the DB's point. A
+commit no row names is a Desk file with no run, and an object nothing names leaves by the 7-day rule. Work after the
+DB's point is lost.
 
 **The check.** `lina-core storage check [--snapshot <name>]` reads `LINA_STORE_DSN`, `--forge`, `--large-files` and
 the credentials, as `serve` does. It only reads: rows, the history of each Desk repository, and a list of each
@@ -395,9 +432,9 @@ does not build it. It fixes what the large-file store does when it is built, and
   forget them too.
 - **The brain's bucket.** A file forgotten out of the brain is looked for only in the `brain` repository. The same
   bytes in an area are another object in the other bucket. They are a Desk file, and the person's to forget there.
-- **The time: 30 days.** A deleted object is out of every snapshot of the store within 30 days. The forge's backups
-  and the DB's are kept 30 days. So 30 days after the forget, no backup of any of the three holds the file or its
-  pointer. The forge's backups must not be kept longer than the store's snapshots.
+- **The time: 30 days.** A deleted object is out of every snapshot of the store within 30 days. The core removes each
+  day's bundles and dump after 30 days. So 30 days after the forget, no snapshot, bundle or dump holds the file or its
+  pointer. A copy made outside these is outside this design.
 - **Work machines.** A fetched copy leaves a work machine within the same 30 days
   ([A work machine's local copy](#a-work-machines-local-copy)).
 
@@ -412,9 +449,9 @@ code, and the rule depends on nothing, so it can start at once.
 | 1 | **A run's large files.** The store's settings and what the core says at start. Signing, the HEAD, the list and the delete in the core. The pointer, the column `large`, the two new paths of `docs/api/runner.yaml`, the runner's upload of a file over 8 MiB, the commit pass writing pointers, the large answer of the run's file path, `422 pointer_as_file`, and the runner's limit down to 8 MiB | nothing |
 | 2 | **The Desk's large files.** `POST /desk/large-file`, the large answer of `GET /desk/file`, the Desk's limit down to 8 MiB, `--large-files-app`, the CORS test, search and the brain's index skipping pointers, and the app's side | 1 |
 | 3 | **What nothing names.** The daily pass over the buckets and staging, the staging limit with `507 staging_full`, emptying `forge/` at start, and the 30 days of the scratch folders | 1 |
-| 4 | **Away from the core.** `--hold`, the taking in the poll, the end of the 10-second lost pass, the runner's retry of uploads, and `last seen` on the task's item | nothing |
+| 4 | **Away from the core.** `--hold`, the taking in the poll, the 10-second lost pass narrowed to the runs with no machine, the runner's retry of uploads, and `last seen` on the task's item | nothing |
 | 5 | **A work machine's local copy.** `lina-runner fetch`, `files/`, `work/large/`, `--disk` and the order of dropping | 1 |
-| 6 | **Backups and the check after a restore.** The order and the 30 days of the three backups, and `lina-core storage check` | 1 |
+| 6 | **Backups and the check after a restore.** `--backups` and `--backup-at`, the daily dump of the DB and bundles of the forge, their 30 days, and `lina-core storage check` | 1 |
 | 7 | **Settings and document wording.** `docs/core/README.md` says that storage is three addresses and names the large-file store and a work machine's local copy. `verify.md`, `runner.md` and `desk.md` say what is built | 1 to 6 |
 
 Of the issue's expected list, item 1 became issues 1, 2 and 3. Item 2 became issues 4 and 5. Item 3 became issue 6,
