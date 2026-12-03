@@ -778,6 +778,19 @@ impl Forge for Watched {
     async fn search(&self, repo: &str, query: &str) -> Result<Vec<Hit>, ForgeError> {
         self.git.search(repo, query).await
     }
+
+    async fn head(&self, repo: &str) -> Result<Option<String>, ForgeError> {
+        self.git.head(repo).await
+    }
+
+    async fn files(
+        &self,
+        repo: &str,
+        commit: &str,
+        suffix: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, ForgeError> {
+        self.git.files(repo, commit, suffix).await
+    }
 }
 
 /// A goal whose run's files are in the inbox and that was just given the area `album`; the inbox's commit.

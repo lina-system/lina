@@ -4,9 +4,12 @@
 //! no state, and a killed core repeats at most the one model call that was in flight. It runs once at start and again
 //! each time a turn ends (`Services::refine`); no turn waits for it.
 
+pub mod person;
 pub mod summary;
 
-use crate::model::Model;
+use tokio::sync::mpsc;
+
+use crate::model::{Message, Model, ModelError, Request};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Services};
 
@@ -25,12 +28,13 @@ pub trait Refiner: Send + Sync {
         transaction: &Transaction<'_>,
     ) -> impl Future<Output = Result<Option<Self::Batch>, StoreError>> + Send;
 
-    /// The model work. No transaction is open. A refiner decides itself what a failed call gives.
+    /// The model work. No transaction is open. A refiner decides itself what a failed call gives; None leaves the
+    /// input for a later pass and ends the drain, so a call that keeps failing is not asked again before the next wake.
     fn refine(
         &self,
         model: &impl Model,
         batch: &Self::Batch,
-    ) -> impl Future<Output = Self::Output> + Send;
+    ) -> impl Future<Output = Option<Self::Output>> + Send;
 
     /// The output rows and the new mark, in one transaction.
     fn store(
@@ -69,6 +73,7 @@ async fn pass(services: &Services) {
     };
     for agent in &agents {
         drain(services, agent, &summary::Summary::LOOP).await;
+        drain(services, agent, &person::Person).await;
     }
 }
 
@@ -91,7 +96,7 @@ async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
     }
 }
 
-/// One input refined and stored; false when the refiner had none.
+/// One input refined and stored; false when the refiner had none or left it for a later pass.
 pub async fn step<R: Refiner>(
     services: &Services,
     agent: &AgentId,
@@ -104,7 +109,9 @@ pub async fn step<R: Refiner>(
     else {
         return Ok(false);
     };
-    let output = refiner.refine(&services.model, &batch).await;
+    let Some(output) = refiner.refine(&services.model, &batch).await else {
+        return Ok(false);
+    };
     services
         .store
         .scoped(agent, async move |transaction| {
@@ -112,4 +119,33 @@ pub async fn step<R: Refiner>(
         })
         .await?;
     Ok(true)
+}
+
+/// One call of the agent's model with one user message and no tools, in one attempt. Nobody reads the text as it
+/// comes: the answer is taken whole.
+pub async fn ask(
+    model: &impl Model,
+    name: &str,
+    effort: &str,
+    conversation: &str,
+    system: &str,
+    input: &str,
+) -> Result<String, ModelError> {
+    let messages = [Message::User {
+        content: input.to_owned(),
+        parts: Vec::new(),
+    }];
+    let request = Request {
+        model: name,
+        effort,
+        conversation,
+        system,
+        messages: &messages,
+        tools: &[],
+    };
+    let (text, mut deltas) = mpsc::channel(32);
+    let (completion, ()) = tokio::join!(model.complete(request, text), async {
+        while deltas.recv().await.is_some() {}
+    });
+    completion.map(|completion| completion.text)
 }

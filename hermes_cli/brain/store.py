@@ -103,7 +103,8 @@ def _root(conn, index: Index, changes: Changes) -> int:
 
 
 def _drop_foreign_slugs(conn, index: Index, root_id: int) -> None:
-    taken = conn.execute("SELECT slug FROM brain.pages WHERE slug = ANY(%s) AND root_id <> %s",
+    # A page the core indexed from the brain repository has no root, and it holds its slug too.
+    taken = conn.execute("SELECT slug FROM brain.pages WHERE slug = ANY(%s) AND root_id IS DISTINCT FROM %s",
                          (list(index.pages), root_id)).fetchall()
     for (slug,) in taken:
         index.drop(slug, "slug used by another imported directory")
