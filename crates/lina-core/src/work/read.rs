@@ -156,8 +156,10 @@ const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 const PERSON: &str = "SELECT lina_agent, name FROM work.person";
 
 /// Only `todo_open` writes a to-do with no goal, no once_key and a recommendation: the person's own has none.
-const TOLD: &str = "SELECT keeper, what, once_key, recommend FROM work.todos
+const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, '') FROM work.todos
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND recommend <> ''))";
+
+const KEEPER: &str = "SELECT keeper FROM work.todos WHERE todo_id = $1";
 
 const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
@@ -226,7 +228,8 @@ pub struct Told {
     pub what: String,
     /// None for the to-do an agent opened.
     pub once_key: Option<String>,
-    pub recommend: String,
+    /// The answer that ended it; empty while it is open.
+    pub answer: String,
 }
 
 /// Where a goal stands, read from its rows (W6).
@@ -386,8 +389,17 @@ pub async fn todo_told(
         keeper: AgentId::new(row.get::<_, String>(0)),
         what: row.get(1),
         once_key: row.get(2),
-        recommend: row.get(3),
+        answer: row.get(3),
     }))
+}
+
+/// The agent that keeps the to-do; None when no to-do has the id.
+pub async fn todo_keeper(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+) -> Result<Option<AgentId>, StoreError> {
+    let row = transaction.query_opt(KEEPER, &[&todo.0]).await?;
+    Ok(row.map(|row| AgentId::new(row.get::<_, String>(0))))
 }
 
 /// The open to-dos whose once_key starts with `prefix`, oldest first.
