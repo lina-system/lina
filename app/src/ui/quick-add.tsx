@@ -31,9 +31,11 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
 
   const save = async (event: Event) => {
     event.preventDefault();
-    const { agent, text: words } = quickAddKeeper(text, store.get("agents")?.agents ?? []);
+    const submitted = text;
+    const submittedDue = due;
+    const { agent, text: words } = quickAddKeeper(submitted, store.get("agents")?.agents ?? []);
     if (!words) return;
-    const dueDate = due || null;
+    const dueDate = submittedDue || null;
     // The field clears at once, so the next item can be typed while this one is saved (lina-app#372).
     setText("");
     setDue("");
@@ -42,8 +44,9 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
     // The add has no kind of its own in writeError; a comment's table reads its refusals (text, 429).
     if (!result.ok) {
       setError(writeError("comment", result));
-      setText((current) => current || words);
-      setDue((current) => current || dueDate || "");
+      // The typed line comes back with its mention, unless a newer draft already replaced it.
+      setText((current) => current || submitted);
+      setDue((current) => current || submittedDue);
       return;
     }
     onAdded?.();

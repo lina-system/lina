@@ -169,6 +169,14 @@ test("a line with no @ is kept by the agent the settings name, and @name sends t
   expect(named.querySelector(".title")?.textContent).toBe("빵 사기");
   fireEvent.click(named.querySelector(".row-button") as HTMLElement);
   expect(within(named).getByText(W.kept(second.name))).toBeTruthy();
+
+  const field = () => within(form()).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
+  const mention = `@${second.name} 우유 다시`;
+  vi.spyOn(source, "addItem").mockResolvedValueOnce({ ok: false, status: 400, detail: "refused" });
+  type(mention);
+  save();
+  await waitFor(() => expect(field().value).toBe(mention));
+  expect(within(form()).getByTestId("write-error").textContent).not.toBe("");
 });
 
 /** A copy the page keeps, in memory, so a second store is the same page opened again. */
