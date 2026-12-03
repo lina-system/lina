@@ -70,7 +70,7 @@ that has one. Each appends one `todo` event for each to-do it ends.
   commit, a turn in the conversation that asked, which carries the answer
   ([questions.md](questions.md#when-nobody-answers)).
 
-Migration `0081_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
+Migration `0084_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
 the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
 with the line `<doer>: <title>`; a handed task is never ready. A running run with no machine, the plain subagent's,
 reads `running: <title>`. `goal_done` takes the goal's line, and for a linked goal marks its task `done` with that line.
