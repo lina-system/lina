@@ -21,6 +21,10 @@ const STOP: &str =
 const FIRST: &str = "SELECT t.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
     WHERE g.goal_id = $1 AND t.state = 'planned'";
 
+/// The open linked goals of the goal's planned handed tasks.
+const PARTS: &str = "SELECT g.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND g.state = 'open' ORDER BY t.n";
+
 const LIVE_RUNS: &str = "SELECT r.run_id FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
 
@@ -90,8 +94,9 @@ pub(crate) async fn goal_link(
     Ok(())
 }
 
-/// Stops an open goal with the reason and cancels its queued and running runs. The stop of a linked goal changes the
-/// first goal, whose agent then has the move.
+/// Stops an open goal with the reason, cancels its queued and running runs and stops the linked goals of its planned
+/// handed tasks with the same reason, and theirs in turn. The stop of a linked goal changes the first goal, whose agent
+/// then has the move.
 pub async fn goal_stop(
     transaction: &Transaction<'_>,
     goal: GoalId,
@@ -104,6 +109,9 @@ pub async fn goal_stop(
     event(transaction, Kind::Goal, goal.0).await?;
     for row in transaction.query(LIVE_RUNS, &[&goal.0]).await? {
         run::cancel(transaction, RunId(row.get(0))).await?;
+    }
+    for row in transaction.query(PARTS, &[&goal.0]).await? {
+        Box::pin(goal_stop(transaction, GoalId(row.get(0)), why)).await?;
     }
     for row in transaction.query(FIRST, &[&goal.0]).await? {
         touch(transaction, GoalId(row.get(0))).await?;
