@@ -596,6 +596,31 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         b"\x89PNG\r\n\x1a\n a picture",
     )
     .unwrap();
+    // A run whose machine is silent, for the person to cancel: its lease is nothing, and the core's hold is 0.
+    let (garden, _) = crate::goal(&store, "alpha", "Water the plants").await;
+    let water = plan(&store, garden, &[task("Water them", None)]).await[0];
+    let silent = store
+        .shared(async |transaction| {
+            let new = NewRun {
+                brief: "water",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            let run = work::run_queue(transaction, water, new).await?.unwrap();
+            let keeper = AgentId::new("alpha");
+            let machine = work::machine_invite(
+                transaction,
+                "shed",
+                &keeper,
+                "shed-code",
+                Duration::from_secs(60),
+            )
+            .await?;
+            work::run_claim(transaction, machine, &["codex".to_owned()], Duration::ZERO).await?;
+            Ok(run)
+        })
+        .await
+        .unwrap();
     // A run of that task holds one uploaded file.
     let run = store
         .shared(async |transaction| {
@@ -664,7 +689,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     ]);
     let child = server::command(&database, &magpie)
         .args(server::owner_args(&output))
-        .args(["--forge", &forge.url])
+        .args(["--forge", &forge.url, "--hold", "0"])
         .env("LINA_CORE_PROBE", "1")
         .env("LINA_HOME", &home)
         .env("LINA_PUSH_VAPID_PRIVATE_KEY", PUSH_KEY)
@@ -810,6 +835,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             succeeds: Call::to(format!("/work/items/{}/done", packed.0)),
             // Its task's run has no verdict.
             fails: Some(Call::to(format!("/work/items/{}/done", goal.0))),
+        },
+        Row {
+            file: "work",
+            operation: "POST /runs/{run}/cancel",
+            succeeds: Call::to(format!("/runs/{}/cancel", silent.0)),
+            // The run is queued.
+            fails: Some(Call::to(format!("/runs/{}/cancel", run.0))),
         },
         Row {
             file: "work",

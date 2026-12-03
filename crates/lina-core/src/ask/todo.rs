@@ -104,6 +104,7 @@ impl Todo {
             options,
             recommend,
             judgement,
+            ..
         } = question.asked();
         Self {
             what,

@@ -1,11 +1,13 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
-//! on every event gets a 304 when nothing it shows changed; and its two writes, adding an item and answering a to-do,
-//! which for a question that became the person's to-do (crate::ask::todo) or a to-do an agent opened outside a goal,
-//! and for each to-do of that kind the answer also ends as the same decision, starts the turn that carries the answer.
+//! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, cancelling a silent
+//! run, adding an item and answering a to-do, which for a question that became the person's to-do (crate::ask::todo)
+//! or a to-do an agent opened outside a goal, and for each to-do of that kind the answer also ends as the same
+//! decision, starts the turn that carries the answer.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -24,7 +26,7 @@ use super::{App, Refusal, query, talk};
 use crate::ask::todo::{APPROVE, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
-use crate::work::{self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, TodoId};
+use crate::work::{self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, RunId, TodoId};
 
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
@@ -36,6 +38,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/work/items/{id}", get(one))
         .route("/work/items/{id}/answer", post(answer))
         .route("/work/items/{id}/done", post(done))
+        .route("/runs/{run}/cancel", post(cancel))
 }
 
 fn invalid_filter() -> Refusal {
@@ -108,6 +111,7 @@ async fn list(
         agent: agent.as_ref(),
         conversation,
         finished: (query(&uri, "final").as_deref() == Some("true")).then_some(limit),
+        hold: app.hold,
     };
     let items = app
         .services
@@ -127,7 +131,7 @@ async fn one(
     let item = app
         .services
         .store
-        .shared(async |transaction| work::item(transaction, id).await)
+        .shared(async |transaction| work::item(transaction, id, app.hold).await)
         .await
         .map_err(Refusal::store)?
         .ok_or_else(unknown_item)?;
@@ -237,7 +241,7 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
             let todo = work::todo_open(transaction, &agent, new)
                 .await?
                 .expect("a to-do with no once_key always opens");
-            Ok(match work::item(transaction, todo.0).await? {
+            Ok(match work::item(transaction, todo.0, app.hold).await? {
                 Some(item) => Added::Item(item),
                 None => Added::UnknownAgent(agent),
             })
@@ -282,7 +286,7 @@ async fn answer(
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
-            Ok(Ok(ended(transaction, todos).await?))
+            Ok(Ok(ended(transaction, todos, app.hold).await?))
         })
         .await
         .map_err(Refusal::store)?;
@@ -302,7 +306,7 @@ async fn done(
         .shared(async |transaction| {
             Ok(
                 match work::goal_done_by_person(transaction, GoalId(id)).await? {
-                    Marked::Done => Ok(work::item(transaction, id)
+                    Marked::Done => Ok(work::item(transaction, id, app.hold)
                         .await?
                         .expect("a goal is an item")),
                     Marked::Unknown => Err(unknown_item()),
@@ -317,6 +321,26 @@ async fn done(
         .await
         .map_err(Refusal::store)??;
     Ok(Json(item).into_response())
+}
+
+/// The person cancels a run whose machine is silent; its task's next attempt is queued at once.
+async fn cancel(
+    State(app): State<Arc<App>>,
+    _device: Device,
+    Path(run): Path<String>,
+) -> Result<StatusCode, Refusal> {
+    let not_silent = || Refusal::new(StatusCode::CONFLICT, "not_silent", "the run is not silent");
+    let run = RunId(Uuid::parse_str(&run).map_err(|_| not_silent())?);
+    let cancelled = app
+        .services
+        .store
+        .shared(async |transaction| work::run_cancel_silent(transaction, run, app.hold).await)
+        .await
+        .map_err(Refusal::store)?;
+    if !cancelled {
+        return Err(not_silent());
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Answers a to-do in its keeper's scope. Each to-do the answer ends that is a question that became the person's to-do,
@@ -384,7 +408,11 @@ async fn answer_todo(
                     .await?,
                 );
             }
-            Ok(Ok((ended(transaction, todos).await?, turns, grant)))
+            Ok(Ok((
+                ended(transaction, todos, app.hold).await?,
+                turns,
+                grant,
+            )))
         })
         .await
         .map_err(Refusal::store)?;
@@ -403,11 +431,15 @@ async fn answer_todo(
 }
 
 /// The items of the to-dos an answer ended.
-async fn ended(transaction: &Transaction<'_>, todos: Vec<TodoId>) -> Result<Vec<Item>, StoreError> {
+async fn ended(
+    transaction: &Transaction<'_>,
+    todos: Vec<TodoId>,
+    hold: Duration,
+) -> Result<Vec<Item>, StoreError> {
     let mut items = Vec::new();
     for todo in todos {
         items.push(
-            work::item(transaction, todo.0)
+            work::item(transaction, todo.0, hold)
                 .await?
                 .expect("a to-do it ended is an item"),
         );
