@@ -32,6 +32,8 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 - `POST /api/lina/runner/poll`, `POST /api/lina/runner/runs/{run}/end` and
   `PUT /api/lina/runner/runs/{run}/artifacts/{name}` of [`docs/api/runner.yaml`](../api/runner.yaml), with a machine
   token ([runner.md](runner.md), [verify.md](verify.md))
+- `POST /api/lina/runner/runs/{run}/large-artifacts/{name}` and `GET /api/lina/runner/large-files/{sha256}` of
+  [`docs/api/runner.yaml`](../api/runner.yaml), with a machine token ([runner.md](runner.md), [verify.md](verify.md))
 - `GET /api/lina/runs/{run}/artifacts/{name}` of [`docs/api/work-client.yaml`](../api/work-client.yaml)
   ([verify.md](verify.md))
 - `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `GET /api/lina/desk/history`,
@@ -47,6 +49,18 @@ reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it 
 writes through the app ([settings.md](settings.md)). The flag `--forge <git url with {repo}>` names the forge that
 holds the runs' files and the Desk ([verify.md](verify.md#files), [desk.md](desk.md)); without it the files of a run
 stay staged and every Desk path but the lookup answers `502 forge_error`.
+The flag `--large-files <S3 endpoint url>/<bucket>` names the large-file store, where each file over 8 MiB of a run
+goes under its sha256 instead of through the core ([verify.md](verify.md#files)); a url with no bucket prints the
+usage. The bucket of that name with `-brain` added is the second bucket, for the objects of the `brain` repository; a
+run's file goes to the first. The operator makes both buckets, and the core makes none. `--large-files-region <name>`
+is the region S3 signing needs, `us-east-1` by default. With `--large-files`, a missing or empty
+`LINA_LARGE_FILES_KEY_ID` or `LINA_LARGE_FILES_SECRET` stops the core with a message that names the variable, and the
+terminal tool removes both from every command it runs. The core does not call the store at start: a store it cannot
+reach shows as `502 large_files_error` on the first request that needs it. Without `--large-files` every path of the
+store answers `503 large_files_off`, and a file of up to 64 MiB goes through the core into git, as before. A core
+started without one of the two flags says so in one line on standard error:
+`lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error`, and
+`lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`.
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.

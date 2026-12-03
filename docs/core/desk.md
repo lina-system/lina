@@ -14,7 +14,9 @@ work).
 
 - `GET /desk/tree`: every folder and file at the head of each Desk repository.
 - `GET /desk/file`: a file's bytes at the head or at a commit, typed by its extension.
-- `PUT /desk/file`: writes a file as one commit on the head of the default branch, `Save <path>`.
+- `PUT /desk/file`: writes a file as one commit on the head of the default branch, `Save <path>`. A body that is
+  exactly a pointer of a large file ([verify.md](verify.md#files)) is refused with `422 pointer_as_file`, since only
+  the core writes one.
 - `GET /desk/history`: the commits that changed a file, newest first; a commit by the core is the agents'.
 - `GET /desk/diff`: git's unified diff of a file between two commits.
 - `POST /desk/restore`: writes a file's bytes at an earlier commit as one new commit on top,

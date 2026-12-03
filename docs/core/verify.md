@@ -44,23 +44,48 @@ transaction. Bytes are addressed by their hash, so a write never changes bytes a
 claim leaves only a file no row names. The app reads a file's bytes with `GET /api/lina/runs/{run}/artifacts/{name}`
 ([`docs/api/work-client.yaml`](../api/work-client.yaml)).
 
+On a core with a large-file store (`lina-core serve --large-files`, [README.md](README.md#lina-core-serve)), a file over
+8 MiB never passes through the core (lina#1588). The runner asks
+`POST /api/lina/runner/runs/{run}/large-artifacts/{name}` under its claim with the file's sha256 and size. When the
+store does not hold that object, the core answers `202` with a signed PUT of the store and the headers it must carry,
+one of them the sha256 as `x-amz-checksum-sha256`, so the store refuses other bytes. The runner sends the bytes there
+and asks again. When a HEAD of the store answers that sha256 and size, the core writes the run's row with `large` set
+(migration `0097_work_artifact_large.sql`) and answers `204`. The core never reads the bytes and keeps nothing between
+the two requests. The row's `sha256` and `bytes` are the object's, the check counts the file as uploaded, and nothing
+of it is staged. The object's key is its sha256 in the store's first bucket.
+
+With a store the PUT takes a body of up to 8 MiB and answers a larger one `413 large_file`. With none it takes up to
+64 MiB, as before, and a runner whose large request is answered `503 large_files_off` sends the file by the PUT. A
+body that is exactly a pointer is refused with `422 pointer_as_file`, with or without a store, so every pointer in the
+forge is one the core wrote. A pointer is three lines, each ended by a line feed:
+
+```
+lina-large-file 1
+sha256 <64 lowercase hex digits>
+size <the file's bytes, in decimal>
+```
+
 The staged copy is not the original: the forge copy is. `lina-core serve --forge <git url>` names each repository with
 `{repo}` in the URL, for example `https://github.com/<owner>/{repo}.git`, and git signs in as the core's environment
 has it set up. Every 10 seconds the core commits the files of each `proven` or `accepted` run of a task that is not
 code (`crates/lina-core/src/forge.rs`), in this order:
 
 1. One commit on the default branch of the goal's area's repository, or of the `inbox` repository for a goal with no
-   area, adds every file of the run at `<goal id>/<name>`. The push is not forced, so a branch that moved is left as
-   it is.
+   area, adds every file of the run at `<goal id>/<name>`. A row with `large` adds the file's pointer there in place
+   of its bytes, and nothing of it is read from staging. The push is not forced, so a branch that moved is left as it
+   is.
 2. The run's rows of `work.artifacts` get that repository in `repo` and that commit in `commit` (migrations
    `0070_work_artifact_commit.sql` and `0078_work_artifact_repo.sql`).
-3. `LINA_HOME/artifacts/<run>/` is removed.
+3. `LINA_HOME/artifacts/<run>/` is removed. A run with only large files has none.
 
 A step that fails leaves the steps after it undone, so the next pass starts again at step 1, and it never changes a
 setting of the forge. A pass that finds the files on the branch with the same bytes, after a commit whose rows were
 not written, makes no new commit and records the branch's head. The read path reads a file from the forge at its
 row's repository and commit once it has them (`502 forge_error` when the forge cannot be read), and from the staged
-copy before. Without `--forge` the files stay staged. A task of code is unchanged: its result is a branch and a pull
+copy before. A large file's read answers `200` with `Content-Type: application/vnd.lina.large-file+json` and
+`{sha256, size, url, expires_at}`, a GET of the store signed from the row's sha256 for one hour, before and after the
+commit and without the forge; on a core with no store it answers `503 large_files_off`. Without `--forge` the files stay
+staged. A task of code is unchanged: its result is a branch and a pull
 request.
 
 `work::goal_area` gives an open goal with no area an area (lina#1408). From then on, each pass that finds the goal's
@@ -71,8 +96,9 @@ never by time or order. It holds the forge's lock, the one every Desk save and r
 2. Commits each one to `<goal id>/<path>` in the area's repository where the area has no file at that path, in one
    commit whose message names the inbox commit they came from. Where the area holds other bytes, the area's file
    stays and so does the inbox's; the pass reports the paths it left.
-3. Points the goal's rows whose name and bytes now stand in the area at the area's commit. Any other row keeps its
-   inbox commit, which still holds its bytes.
+3. Points the goal's rows whose name and bytes now stand in the area at the area's commit. A pointer is matched to
+   its rows by the sha256 it names, so a large file's row follows its pointer. Any other row keeps its inbox commit,
+   which still holds its bytes.
 4. Takes out of the inbox, in one commit that names the area's commit, each file whose bytes at the inbox's head
    equal the bytes now in the area. Every earlier version stays readable at its earlier commit.
 
