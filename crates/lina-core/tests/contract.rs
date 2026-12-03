@@ -658,6 +658,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     )
     .unwrap();
     let forge = desk::forge(&output);
+    let large_files = desk::empty_store().await;
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
     // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
     // until its row answers it. The two talk rows consume a stream each, the agent's and then the goal's; each magpie
@@ -689,8 +690,17 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     ]);
     let child = server::command(&database, &magpie)
         .args(server::owner_args(&output))
-        .args(["--forge", &forge.url, "--hold", "0"])
+        .args([
+            "--forge",
+            &forge.url,
+            "--hold",
+            "0",
+            "--large-files",
+            &large_files,
+        ])
         .env("LINA_CORE_PROBE", "1")
+        .env("LINA_LARGE_FILES_KEY_ID", "synthetic-key-id")
+        .env("LINA_LARGE_FILES_SECRET", "synthetic-secret")
         .env("LINA_HOME", &home)
         .env("LINA_PUSH_VAPID_PRIVATE_KEY", PUSH_KEY)
         .stdout(File::create(&stdout).unwrap())
@@ -1060,6 +1070,18 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             fails: Some(Call::bytes(
                 "/desk/file?repo=nowhere&path=notes.md",
                 b"Take the bus.\n",
+            )),
+        },
+        Row {
+            file: "desk",
+            operation: "POST /desk/large-file",
+            succeeds: Call::with(
+                "/desk/large-file?repo=inbox&path=talk.mp4",
+                json!({"sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "size": 9_000_000}),
+            ),
+            fails: Some(Call::with(
+                "/desk/large-file?repo=inbox&path=talk.mp4",
+                json!({"sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "size": 9}),
             )),
         },
         Row {

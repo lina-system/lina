@@ -14,6 +14,8 @@ use serde_norway::{Mapping, Value};
 use sha2::{Digest as _, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 
+use crate::large_files::Pointer;
+
 const TYPES: [&str; 9] = [
     "person",
     "organization",
@@ -105,12 +107,14 @@ pub fn pages(files: Vec<(String, Vec<u8>)>) -> Vec<Page> {
 }
 
 /// The page of one file, its slug still empty; None for a file the index skips: a hidden one or one in a hidden
-/// folder, a metafile, and bytes no page holds (not UTF-8, or a NUL, which Postgres text cannot hold).
+/// folder, a metafile, a large file's pointer, and bytes no page holds (not UTF-8, or a NUL, which Postgres text cannot
+/// hold).
 fn page(path: String, bytes: Vec<u8>) -> Option<Page> {
     let name = path.rsplit('/').next().unwrap_or_default();
     if path.split('/').any(|part| part.starts_with('.'))
         || METAFILES.contains(&name.to_lowercase().as_str())
         || bytes.contains(&0)
+        || Pointer::parse(&bytes).is_some()
     {
         return None;
     }
@@ -280,4 +284,24 @@ fn nfc(text: &str) -> String {
 
 fn hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::large_files::Sha256;
+
+    #[test]
+    fn a_pointer_is_no_page() {
+        let pointer = Pointer {
+            sha256: Sha256([0; 32]),
+            size: 9_000_000,
+        };
+        let pages = pages(vec![
+            ("large.md".to_owned(), pointer.bytes()),
+            ("page.md".to_owned(), b"A page.\n".to_vec()),
+        ]);
+        let paths: Vec<&str> = pages.iter().map(|page| page.path.as_str()).collect();
+        assert_eq!(paths, ["page.md"]);
+    }
 }
