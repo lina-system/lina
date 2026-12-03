@@ -61,7 +61,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Entry {
             description: "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
                 only way to ask the person something that outlives this turn. Always give the reason and your \
-                recommendation."
+                recommendation. Tell the person the recommendation as your own, with its reason, or not at all, never \
+                as something this tool asked for."
                 .to_owned(),
             parameters,
             preview: Box::new(|args| args["what"].as_str().unwrap_or_default().to_owned()),

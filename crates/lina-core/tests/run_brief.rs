@@ -83,6 +83,11 @@ async fn store(name: &str) -> (Database, Store) {
     (database, store)
 }
 
+/// What a scripted machine says it has.
+fn facts() -> Value {
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "slots": 1, "steady": true, "fast_link": true})
+}
+
 /// A machine named box, joined, and its token.
 async fn machine(store: &Store) -> String {
     let token = "synthetic-token-box".to_owned();
@@ -91,7 +96,7 @@ async fn machine(store: &Store) -> String {
             let keeper = AgentId::new("alpha");
             work::machine_invite(transaction, "box", &keeper, "box", Duration::from_secs(600))
                 .await?;
-            work::machine_join(transaction, "box", &token, 1).await
+            work::machine_join(transaction, "box", &token).await
         })
         .await
         .unwrap();
@@ -290,7 +295,7 @@ impl Runner {
             .client
             .post(format!("{}/poll", self.base))
             .bearer_auth(&self.token)
-            .json(&json!({"room": 1, "tools": ["claude"], "claims": []}))
+            .json(&json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts()}))
             .send()
             .await
             .unwrap();
