@@ -12,6 +12,20 @@ const OPEN: &str =
 /// Part of the opening, so the goal's open event covers it.
 const LINK: &str = "UPDATE work.goals SET task_id = $2 WHERE goal_id = $1";
 
+/// One statement, so the insert of the title the goal leaves and the update of the title it has now share a snapshot.
+const RENAME: &str = "WITH old AS (
+        SELECT goal_id, title FROM work.goals WHERE goal_id = $1 AND title IS DISTINCT FROM $2),
+    kept AS (
+        INSERT INTO work.goal_titles (goal_id, n, title)
+        SELECT goal_id, coalesce((SELECT max(n) FROM work.goal_titles WHERE goal_id = old.goal_id), 0) + 1, title
+        FROM old
+        RETURNING goal_id),
+    renamed AS (
+        UPDATE work.goals AS g SET title = $2, changed_at = now(), wake_tries = 0
+        FROM old WHERE g.goal_id = old.goal_id
+        RETURNING g.goal_id)
+    SELECT renamed.goal_id FROM renamed JOIN kept ON kept.goal_id = renamed.goal_id";
+
 const STOP: &str =
     "UPDATE work.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(),
         wake_tries = 0
@@ -83,6 +97,25 @@ pub async fn goal_open(
         .await?;
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(goal)
+}
+
+/// Gives the goal this title and keeps the one it leaves. False when the goal is missing or already has this title,
+/// and then nothing is written.
+pub async fn goal_rename(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    title: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction
+        .query_opt(RENAME, &[&goal.0, &title])
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    event(transaction, Kind::Goal, goal.0).await?;
+    Ok(true)
 }
 
 /// Makes a goal the linked goal of the handed task, in the transaction that opened it.
