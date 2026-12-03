@@ -454,8 +454,8 @@ async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrot
             let run = work::run_queue(transaction, task, new).await?.unwrap();
             transaction
                 .execute(
-                    "INSERT INTO work.artifacts (run_id, name, sha256, bytes, commit)
-                     VALUES ($1, 'notes.md', '\\x00', 1, $2)",
+                    "INSERT INTO work.artifacts (run_id, name, sha256, bytes, repo, commit)
+                     VALUES ($1, 'notes.md', '\\x00', 1, 'album', $2)",
                     &[&run.0, &written],
                 )
                 .await?;
