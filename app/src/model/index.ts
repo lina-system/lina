@@ -335,13 +335,13 @@ export function cardTitle(checked: string | null, own: string | null, _stopped =
 
 /**
  * A title with its ids, references and hashes cut (withoutRefs), when what is left passes the one rule every drawn
- * sentence passes (sentenceMayShow, lina-app#156, #222): one with no Hangul, a Latin word, a product name or a round
- * label in it is not. A worker run's page also lets a name in Latin alone through when it holds no raw text (`latin`); no
- * row does.
+ * sentence passes (sentenceMayShow, lina-app#156, #222). A Latin word stays: it is the title the core stored
+ * (lina-app#338). One with no Hangul is not, unless a worker run's page asks for a name in Latin alone that holds no raw
+ * text (`latin`); no row does.
  */
 function cleanTitle(title: string, latin = false): string | null {
   const cut = withoutRefs(title);
-  return cut && (sentenceMayShow(cut) || (latin && mayDraw(cut, true))) ? cut : null;
+  return cut && (sentenceMayShow(cut, true) || (latin && mayDraw(cut, true))) ? cut : null;
 }
 
 /**
@@ -369,28 +369,30 @@ function asWritten(text: string): string {
 
 /**
  * A sentence exactly as written (lina-app#231, asWritten), null when anything else would have to be cut for it to pass
- * the one rule (sentenceMayShow): a Latin word, a ref or a hash outside a ref-only bracket, or the debris a cut would
- * leave. A goal's and a card's 끝 조건 read so.
+ * the one rule (sentenceMayShow): a ref or a hash outside a ref-only bracket, or the debris a cut would leave. A Latin
+ * word stays: it is the line the core stored (lina-app#338). A goal's and a card's 끝 조건 read so.
  */
 export function wholeTitle(title: string | null | undefined): string | null {
   const whole = title ? asWritten(title) : "";
-  return whole && withoutRefs(whole) === whole && sentenceMayShow(whole) ? whole : null;
+  return whole && withoutRefs(whole) === whole && sentenceMayShow(whole, true) ? whole : null;
 }
 
 /** Three Latin words or more in a row: an English phrase, not a product or tool name in a Korean title. */
 const LATIN_RUN = /(?<![\w.\-/])[A-Za-z][\w.\-/]*(?:[\s,:·]+[A-Za-z][\w.\-/]*){2,}/;
 
 /**
- * The title a stopped, planned or running card's row draws (lina-app#156, #225): the core's title with only what is
+ * The title a stopped, planned or running card's row draws (lina-app#156, #225, #338): the core's title with only what is
  * internal cut (issue and pull request references, hashes, ids, code names and the bracket that held only them,
- * withoutRefs), product and tool names and short abbreviations kept. Null only when no Hangul is left, a run of three
- * Latin words or more is, or raw text such as a path or a command is (foldReason). Not the sentence rule: a title is no
- * sentence. A finished card's row reads the same rule `whole` (lina-app#231): as written (asWritten), never cut, so a
- * title with anything internal outside a ref-only bracket is null and counted in 완료's grey line, never drawn with a hole.
+ * withoutRefs). A Latin word, a product name and a slash the old sentence rule called a path stay, so a task title is
+ * never dropped for its goal's (lina-app#338). Null only when no Hangul is left, or a run of three Latin words or more
+ * is. Not the sentence rule: a title is no sentence. A finished card's row reads the same rule `whole` (lina-app#231):
+ * as written (asWritten), never cut, and still refuses a path, a command, a hash or an address, so a title with anything
+ * internal outside a ref-only bracket is null and counted in 완료's grey line, never drawn with a hole.
  */
 export function workTitle(title: string | null | undefined, whole = false): string | null {
   const text = title ? (whole ? asWritten(title) : withoutRefs(title)) : "";
-  return text && (!whole || withoutRefs(text) === text) && HANGUL.test(text) && !LATIN_RUN.test(text) && mayDraw(text, true) ? text : null;
+  if (!text || (whole && withoutRefs(text) !== text) || !HANGUL.test(text) || LATIN_RUN.test(text)) return null;
+  return !whole || mayDraw(text, true) ? text : null;
 }
 
 /** A work card's own name on its row and its detail head alike: its checked title, else its own (workTitle, whole when finished). */
@@ -436,12 +438,12 @@ function mayDraw(title: string, latin = false): boolean {
 }
 
 /**
- * A line from an agent the row draws under its title (a stopped card's ask, a card question's context): the raw-text
- * rule and the one rule every drawn sentence passes (sentenceMayShow, lina-app#222), and no word the screens never use
- * (lina-app#148). Null draws no line.
+ * A line from an agent the row draws under its title (a stopped card's ask, a card question's context): the core's line
+ * as stored (lina-app#338), so a Latin word is not a reason to drop it, and no word the screens never use
+ * (lina-app#148). A path, a command, a hash or an address still draws nothing (foldReason). Null draws no line.
  */
 export function plainLine(text: string | null | undefined): string | null {
-  return text && mayDraw(text) && sentenceMayShow(text) && !BANNED_WORDS.some((word) => text.includes(word)) ? text : null;
+  return text && mayDraw(text, true) && sentenceMayShow(text, true) && !BANNED_WORDS.some((word) => text.includes(word)) ? text : null;
 }
 
 /** How many letters of a stop reason a row says after its words, so its state line stays two lines at 390 (lina-app#171). */
@@ -1003,13 +1005,13 @@ export function restatesReason(reason: string | null, now: string | null | undef
 /**
  * What a card does now, as one short line (G138): its row's second line, its detail's 지금 and its going round's line in
  * 기록 read it from here, so they never say two things. Only a card at work, waiting or stopped has one: the core's checked
- * now line when it passes the 40-letter gate (nowMayShow), else what its state says it waits for (todoLine). A stopped
- * card's wait is its head's already, so it reads only the core's line. No bot comment, block reason or ask is read: with
- * neither, null, and the screens say its state alone.
+ * now line when it passes the 40-letter gate (nowMayShow), a Latin word kept as stored (lina-app#338), else what its state
+ * says it waits for (todoLine). A stopped card's wait is its head's already, so it reads only the core's line. No bot
+ * comment, block reason or ask is read: with neither, null, and the screens say its state alone.
  */
 export function cardNow(card: Pick<WorkCardSummary, "state" | "plain"> & Pick<CardSummary, "reason" | "waitingOn" | "retry">, asked = false): { readonly text: string; readonly from: "plain" | "state" } | null {
   if (card.state !== "in_progress" && card.state !== "waiting" && card.state !== "stopped") return null;
-  if (card.plain.now && nowMayShow(card.plain.now)) return { text: card.plain.now.trim(), from: "plain" };
+  if (card.plain.now && nowMayShow(card.plain.now, true)) return { text: card.plain.now.trim(), from: "plain" };
   if (card.state === "stopped") return null;
   const wait = todoLine(card, asked);
   return wait ? { text: wait, from: "state" } : null;
