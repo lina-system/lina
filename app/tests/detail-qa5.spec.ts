@@ -6,15 +6,6 @@ import { expect, test } from "@playwright/test";
 // sheet has no field, and its way to the chat opens the window with the one field.
 const APP = "/app/?source=synthetic";
 
-test("#/running shows the to-do list", async ({ page }, info) => {
-  test.skip(info.project.name === "phone", "the pane beside the list is the wide layout");
-  await page.setViewportSize({ width: 1280, height: 420 });
-  await page.goto(`${APP}#/running`);
-  await expect(page.getByTestId("freshness-line")).toHaveText("");
-  await expect(page.getByTestId("screen-todos")).toBeVisible();
-  await expect(page.getByTestId("screen-running")).toHaveCount(0);
-});
-
 test("a question opened in 대화 has no answer field and no 대화 box of its own", async ({ page }, info) => {
   await page.goto(`${APP}#/talk/ag-3?goal=G3-ask`);
   await expect(page.getByTestId("freshness-line")).toHaveText("");

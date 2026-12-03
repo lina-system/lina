@@ -33,7 +33,7 @@ function chipBeforeBell(head: Element): HTMLElement {
 
 test("on a wide window the chip stands before the bell in the toolbar of 작업, 상태 and 대화", async () => {
   setWide(true);
-  for (const hash of ["#/running", "#/status", "#/talk/ag-1"]) {
+  for (const hash of ["#/todos", "#/settings", "#/talk/ag-1"]) {
     const view = await open(hash, { text: "시험 사본", kind: "test" });
     const chip = chipBeforeBell(view.container.querySelector(".toolbar")!);
     expect(chip.textContent, hash).toBe("시험 사본");
@@ -45,7 +45,7 @@ test("on a wide window the chip stands before the bell in the toolbar of 작업,
 
 test("at 390 the chip is in the navbar on a tab root, a pushed screen and under a detail sheet", async () => {
   setWide(false);
-  for (const hash of ["#/talk", "#/status", "#/running", "#/items/T4"]) {
+  for (const hash of ["#/talk", "#/settings", "#/todos", "#/items/T4"]) {
     const view = await open(hash, { text: "실제 · 읽기 전용", kind: "real" });
     const chip = chipBeforeBell(view.container.querySelector(".navbar")!);
     expect(chip.textContent, hash).toBe("실제 · 읽기 전용");
@@ -56,7 +56,7 @@ test("at 390 the chip is in the navbar on a tab root, a pushed screen and under 
 
 test("a label without a kind is neutral, and no label draws no element at all", async () => {
   setWide(false);
-  const neutral = await open("#/running", { text: "사본", kind: null });
+  const neutral = await open("#/todos", { text: "사본", kind: null });
   expect(neutral.getByTestId("install-label").className).toBe("install-label");
   neutral.unmount();
   for (const wide of [false, true]) {

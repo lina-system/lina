@@ -8,32 +8,10 @@ function Icon({ children, size = 18 }: { children: ComponentChildren; size?: num
   );
 }
 
-export const InboxIcon = () => (
-  <Icon>
-    <path d="M3.5 13.5 6 5.5h12l2.5 8" />
-    <path d="M3.5 13.5V18.5h17v-5h-5.5a3 3 0 0 1-6 0z" />
-  </Icon>
-);
-
-export const CalendarIcon = () => (
-  <Icon>
-    <rect x="4" y="5.5" width="16" height="14" rx="2.5" />
-    <path d="M4 10h16M8.5 3.5v4M15.5 3.5v4" />
-  </Icon>
-);
-
 export const DoneIcon = () => (
   <Icon>
     <circle cx="12" cy="12" r="8.5" />
     <path d="m8.5 12.3 2.4 2.4 4.6-5" />
-  </Icon>
-);
-
-export const GoalIcon = () => (
-  <Icon>
-    <circle cx="12" cy="12" r="8.5" />
-    <circle cx="12" cy="12" r="4.5" />
-    <circle cx="12" cy="12" r="0.8" />
   </Icon>
 );
 
@@ -55,12 +33,6 @@ export const BellIcon = () => (
   <Icon>
     <path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" />
     <path d="M10 20a2 2 0 0 0 4 0" />
-  </Icon>
-);
-
-export const PlusIcon = () => (
-  <Icon>
-    <path d="M12 5.5v13M5.5 12h13" />
   </Icon>
 );
 

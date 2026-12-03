@@ -11,8 +11,8 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 ## Intended behavior
 
 - In the full app the parent in an item's title opens the goal identified by `parent`.
-- A to-do opens in the one detail frame (lina-app#142), wherever it is chosen (the home, a goal, 마감일, 수신함): the right-hand pane beside the list at desktop width, a sheet rising from the bottom over the list at phone width, opened where the owner is looking. The tab, the header and the list stay as they were (a to-do chosen on the home never turns the list into 수신함). Back closes the frame; the list is at the scroll it had and the chosen row stays highlighted. At desktop width the pane's head has `닫기`; it and Esc close the pane and focus goes back to the row (lina-app#161, card-detail.md).
-- An item's head title is `<goal> › <item>` when it has a goal; a goal's head reads its own name. While its `결정 필요` row is listed the line under the title is the row's sentence (lina-app#157).
+- A to-do opens in the one detail frame (lina-app#142), wherever it is chosen (the 할 일 view, a goal): the right-hand pane beside the list at desktop width, a sheet rising from the bottom over the list at phone width, opened where the owner is looking. The tab, the header and the list stay as they were. Back closes the frame; the list is at the scroll it had and the chosen row stays highlighted. At desktop width the pane's head has `닫기`; it and Esc close the pane and focus goes back to the row (lina-app#161).
+- An item's head title is `<goal> › <item>` when it has a goal; a goal's head reads its own name.
 - The head shows `state · time`. A to-do or goal with a due date shows `마감일 · <n월 n일>` under it, red once it has passed and orange on the day (lina-app#161).
 - Right under the head, in this order (lina-app#96):
   - `왜`: a goal's direction, a to-do's reason, a task's done condition. No box when it is empty.
@@ -52,7 +52,7 @@ Preconditions:
 - **Running task.** `#/items/k-101`: `왜` reads `병합된 변경이 빠짐없이 목록에 있음`; `기록` reads three timed runs, each ending with its worker and machine, and no `등록`. The first run reads `검증 통과`, the second `검증 실패` and its cause, the last `진행 중`.
 - **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기`; `#/items/k-108` (its run checking) reads `검증 중`; `#/items/G3` (waiting on the person's to-do) reads `결정 필요`. None reads `진행 중`.
 - **Goal line.** `#/items/G1`: the goal's own line under its state, its keeper and `<agent>와 대화 ›`, and no talk box, message or field; after a reload the same.
-- **Unchecked run.** `#/items/k-104`: the one run reads `검증 중` and never `완료`. The same run on `#/cards/k-104` reads `검증 중` in `기록` and never `완료`.
+- **Unchecked run.** `#/items/k-104`: the one run reads `검증 중` and never `완료`.
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line holds `중단됨 · 응답 없음`.
 - **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; the last `기록` line is `<time> · 완료 · 지난 한 달 백업이 모두 끝까지 돌았음`; no control reopens it.
 - **Follow-up.** `#/items/k-106`: the `이어서` box reads `백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; no `기록` box is drawn.

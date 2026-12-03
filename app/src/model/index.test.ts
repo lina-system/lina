@@ -46,7 +46,7 @@ test("a work card's own title names it until its checked title exists, and its k
   // An own title with a ref, a file name and English words only: drawn as stored all the same (lina-app#394).
   const raw = summary("k-raw", "LINA-41 release notes / CHANGES.md", null, "done");
   const cards: WorkCardList = { cards: [running, done, checked, raw] };
-  const record = { items: { agents: [], items: [] }, goals: { goals: [] }, cards, inbox: { blocked: [], questions: [] }, mine: [], dueRows: [] } as unknown as RecordView;
+  const record = { items: { agents: [], items: [] }, goals: { goals: [] }, cards, inbox: { blocked: [], questions: [] } } as unknown as RecordView;
   const model = buildModel(
     {
       record,
@@ -60,8 +60,6 @@ test("a work card's own title names it until its checked title exists, and its k
   // from that title (문서, not the code fallback the empty checked title would give).
   expect(model.cards.get("k-running")).toMatchObject({ name: "위키: 배포 문서 정리", title: "위키: 배포 문서 정리", work: "docs" });
   expect(model.cards.get("k-done")).toMatchObject({ name: "결제: 안내 문서 다듬기", title: "결제: 안내 문서 다듬기", work: "docs" });
-  expect(model.home.active.rows.map((card) => card.name)).toContain("위키: 배포 문서 정리");
-  expect(model.done.map((card) => card.name)).toContain("결제: 안내 문서 다듬기");
 
   // A checked title wins over the card's own title, and the kind is read from the checked one.
   expect(model.cards.get("k-checked")).toMatchObject({ name: "결제: 카드 입력 폼 다듬기", title: "결제: 카드 입력 폼 다듬기", work: "code" });

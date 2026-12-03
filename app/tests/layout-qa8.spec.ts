@@ -4,10 +4,10 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 
 // lina-app#167: UI QA round 8. The hub's titles, done conditions and decision questions run long (a done condition up
 // to 90 characters), so the synthetic scene is served through the core's client API with every title, question and done
-// condition made as long, in made-up words. At 1280 nothing in 대화 is cut, and a list beside an open detail
-// about 380 px: nothing there is cut. At 390 the 대화 field bar is opaque and the 대화 list has the 메뉴 the other tabs have.
+// condition made as long, in made-up words. At 1280 nothing in 대화 is cut. At 390 the 대화 field bar is opaque and a chat's
+// 메뉴 opens the sidebar.
 test.use({ serviceWorkers: "block" });
-const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["settingsModels"]];
 const DETAIL_ROUTES: readonly RouteName[] = ["item"];
 /** A card opens with its reports read (the route's `?item=`): none, so the open detail has nothing else to draw. */
 const REPORTS_PATH = routePath("reports", "").split("?")[0];
@@ -23,15 +23,8 @@ function lengthen(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, LONG_KEYS.has(key) && typeof field === "string" && field.length > 3 ? `${field}${LONGER}` : lengthen(field)]));
 }
 
-/** The hub's runner-sync check as it served it (lina-app#160): its Korean line is the longest the 점검 panel draws. */
-const RUNNER_SYNC =
-  'hold: dsh on hub 0.2.2-rc.1 (trial): trial: ACP error: Internal error: turn failed: llm-deepseek: no API key for provider route "deepseek-official"; store DEEPSEEK_API_KEY through the credentials service (the web Mo';
-
 async function serveCore(page: Page): Promise<void> {
-  const at = Math.floor(Date.now() / 1000) - 20 * 60;
-  const scene = new SyntheticSource().scene;
-  const checks = { ...scene.checks, checks: [{ name: "runner-sync", ok: false, line: RUNNER_SYNC, at, staleAfter: 172800, stale: false, state: "failing" as const, file: "runner-sync.json" }, ...scene.checks.checks] };
-  const source = new SyntheticSource({ scene: { ...scene, checks } });
+  const source = new SyntheticSource();
   const rows = source.scene.rows;
   const first = rows.find((row) => row.kind === "goal" && row.agent === "ag-1")!;
   for (let index = 0; index < 6; index += 1) rows.push({ ...first, id: `GX${index + 1}`, title: `문서 사이트 첫 화면 손보기 ${index + 1}단계`, due: null });
@@ -111,40 +104,6 @@ test.describe("at 1280", () => {
     await page.screenshot({ path: info.outputPath("talk-1280.png") });
     expect(await cutText(page)).toEqual([]);
   });
-
-  test("nothing is cut in 수신함 beside an open decision", async ({ page }, info) => {
-    await serveCore(page);
-    await page.goto("/app/#/inbox");
-    const decisions = page.getByRole("list", { name: "결정 필요" });
-    await decisions.getByRole("link").first().click();
-    await expect(page.getByTestId("detail-pane")).toBeVisible();
-    await settled(page);
-    await page.screenshot({ path: info.outputPath("inbox-open-1280.png") });
-    expect(await cutText(page)).toEqual([]);
-  });
-
-  test("nothing is cut in 작업 lists beside an open detail", async ({ page }, info) => {
-    await serveCore(page);
-    const cut: string[] = [];
-    for (const [list, hash] of [
-      ["goals", "#/goals"],
-      ["due", "#/due"],
-      ["running", "#/running"],
-    ] as const) {
-      await page.goto(`/app/${hash}`);
-      if (hash === "#/running") {
-        await expect(page.getByTestId("screen-running")).toHaveCount(0);
-        await expect(page.getByTestId("screen-todos")).toBeVisible();
-        continue;
-      }
-      await page.locator(".list-pane").locator("a[href^='#/cards/'], a[href^='#/items/'], a[href^='#/goals/']").first().click();
-      await expect(page.getByTestId("detail-pane")).toBeVisible();
-      await settled(page);
-      await page.screenshot({ path: info.outputPath(`${list}-open-1280.png`) });
-      cut.push(...(await cutText(page)).map((line) => `${list}: ${line}`));
-    }
-    expect(cut).toEqual([]);
-  });
 });
 
 test.describe("at 390", () => {
@@ -179,16 +138,6 @@ test.describe("at 390", () => {
       });
       expect(hit, at).toBe(true);
     }
-  });
-
-  test("the 점검 lines are not cut", async ({ page }, info) => {
-    await serveCore(page);
-    await page.goto("/app/#/status");
-    const checks = page.getByRole("list", { name: "점검" });
-    await expect(checks.getByText("실행기 업데이트 보류 · DeepSeek · API 키 없음")).toBeVisible();
-    await settled(page);
-    await checks.screenshot({ path: info.outputPath("status-checks-390.png") });
-    expect(await cutText(page)).toEqual([]);
   });
 
   test("a chat's 메뉴 opens the sidebar over it, and a row there goes and closes it", async ({ page }, info) => {

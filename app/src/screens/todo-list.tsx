@@ -11,8 +11,8 @@ import { CardMark, openDetail } from "../ui/card";
 import { QuickAddForm } from "../ui/quick-add";
 import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
 import { ROUND9_WORD, SEP, STATE_WORD, W } from "../words";
-import { CardScreen, GoalScreen } from "./details";
-import { DueDate, MoreRow } from "./lists";
+import { GoalScreen } from "./details";
+import { DueDate, MoreRow } from "../ui/rows";
 import { AgentTalk, TalkHead } from "./talk";
 
 /** An agent's chat in the panel, at the card of `card` when one is named, else at its newest line. */
@@ -264,12 +264,8 @@ export function TodoPanelHead({ panel, bar = false }: { panel: TodoPanel; bar?: 
   );
 }
 
-/**
- * What the panel holds: the agent's chat, at the card it names, or the detail openDetail opens: a task's card page, with
- * its result and runs, else the goal's or the to-do's page.
- */
+/** What the panel holds: the agent's chat, at the card it names, or the item's detail that openDetail opens. */
 export function TodoPanelBody({ panel }: { panel: TodoPanel }) {
-  const { store } = useApp();
   if (panel.kind === "chat") return <AgentTalk key={panel.agent} agent={panel.agent} card={panel.card} />;
-  return store.get("item", panel.id)?.kind === "task" ? <CardScreen key={panel.id} id={panel.id} /> : <GoalScreen key={panel.id} id={panel.id} />;
+  return <GoalScreen key={panel.id} id={panel.id} />;
 }

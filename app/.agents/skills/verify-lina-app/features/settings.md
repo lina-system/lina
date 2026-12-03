@@ -10,7 +10,7 @@
 
 ## Intended behavior
 
-- `설정` is one line in `상태`'s sidebar right under the `기기` line under `상태`, and on a phone's `상태` the last row under the machines and quota.
+- `설정` is the row at the sidebar's foot, and on a phone a row of the menu behind `메뉴`.
 - Top to bottom: the warnings, one orange line each, at most 3 then `외 n개`, naming a model the way the rows and the pickers do (`model-b`, not `anthropic/model-b`); `기본값` (`기본 실행기`, `대체 모델`); `실행기`, one row per runner titled by its model, or `기본값` when it has none (its key, `omo` or `codex`, is never drawn) reading the effort when it has one, with a `켜기` switch; `배정 규칙`, the rules in order as `<라벨> → <모델>` (with the size when set), then `그 외 → <기본 모델>`; `기기` with `작업 기기` rows `입찰 n · 지정 n` and a `켜기` switch, `파일 기기` rows `지정 n` and a switch, and `내 기기` rows reading `상태만 봅니다` with no control; `모델` with `켜진 모델 n개`; `기록` with the last 5 changes as `<MM-DD HH:mm> · <앱|CLI|바깥 편집|되돌리기> · <what changed>`, `모든 기록` and a red `한 단계 되돌리기`; then `설정 <rev>` small and grey.
 - `<what changed>` names the first thing a revision changed, then `외 n개` for the rest: a device or runner added or removed whole (`build-a 추가`, `<모델> 추가`, and `실행기 삭제` for a runner the list no longer holds), a field with its new value (`모래톱 입찰 2`, `<모델> 모델 <모델>`), a rule added, removed or changed, named by its label (`검토 · M 규칙 추가`, `문서 → <모델>`) or `배정 규칙 순서`. A revision that writes a whole section (the first one writes `기기` and `실행기` at once) names the first device in it, never a bare section word.
 - A picker pushes a list and saves on the choice. `기본 실행기` lists only runners that are on. A model picker lists only the models OCX serves, grouped by service (`Claude`, `ChatGPT`, `Gemini`, `Grok`, others as the core names them), each with `남은 양 n% · n시간 후` (`n일 후` from a day on), a red `다 씀`, or a grey `확인 못 함`. `생각 깊이` lists only the chosen model's efforts. `접근 권한` reads `읽기만`, `작업 폴더 쓰기`, `전체`. A runner's own `대체 모델` adds `기본값 따름`. A runner's page shows no command line: the runner's program is an internal name. A history row's second line is the device the change came from, never the owner's id or the CLI's `local`; the screen draws no revision (`설정 r3` is never shown).
@@ -26,7 +26,7 @@
 
 ## Sub-features
 
-- `settings-line` puts `설정` under the `기기` line in `상태`'s sidebar and under the machines on a phone's `상태`
+- `settings-line` puts `설정` at the sidebar's foot and in a phone's menu
 - `settings-warnings` lists what does not run now, in orange, at most 3 then `외 n개`
 - `settings-defaults` picks the default runner and the fallback model
 - `settings-runners` turns runners on and off and picks each one's model, thinking depth, access and fallback
@@ -39,7 +39,7 @@
 
 ## How to get to it (user POV)
 
-- Choose `상태` in the tabs, then `설정` (under the `기기` line on a wide window, the last row on a phone).
+- Choose `설정` at the sidebar's foot on a wide window, or in the menu behind `메뉴` on a phone.
 - Address `/app/#/settings`. Each list it pushes has its own address:
   - `#/settings/default-runner`: the `기본 실행기` picker.
   - `#/settings/fallback`: the default `대체 모델` picker.
@@ -58,7 +58,7 @@ Preconditions:
 - The page is `/app/?source=synthetic`, the synthetic scene: runners `omo`, `codex` and `dsh` (drawn `model-a`, `model-c`, `model-d`); rules labelled `문서` and `급함 · S`; models `model-a` and `model-b` (Claude) and `model-c` (ChatGPT, out of quota) on, `model-d` off; machines `모래톱`, `솔방울`, `징검돌` and the person's `나침반`; three revisions. `&settings=stale` makes another device write just before the page's first write, `&settings=race` just after it lands; `&settings=readonly` makes this device read-only; `&settings=ocx-down` serves the models as the last good list, read 7 minutes before, with an `ocx` error; `&settings=many-warnings` gives `omo` and the default fallback `model-d` (off), so four models are warned about. Without a `&settings=` variant the scene is writable.
 - `window.__linaScene` is a read-only copy of the scene (changing it changes nothing). Another device or OCX acts through `window.__linaSettingsElsewhere`: `write(patch)` writes a merge patch as the owner on `먹물` with the core's checks and answers `{ ok, rev }` or `{ ok: false, detail }`; `model(id, { state, left, resetAt })` changes what OCX says of one model. Both emit the `settings` change event another device's write would, and the settings view and the models view both read the changed scene.
 
-- **Open the screen.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive settings`. On `#/status`, `상태`'s sidebar is the `기기` line then `설정` (wide); on a phone `설정` is the last row; choosing it opens the screen titled `설정`.
+- **Open the screen.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive settings`. From `#/`, choose `설정` at the sidebar's foot (wide) or in the menu (phone): the screen is titled `설정`.
 - **Read the groups.** Two orange warnings, `model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다` and `model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다`, the fallback written as the `대체 모델` row writes it (`model-b`); runners `model-a` (`높음`), `model-c` (`보통`), `model-d`; rules `문서 → model-c`, `급함 · S → model-d`, `그 외 → model-a`; `모래톱` `입찰 2 · 지정 2`, `솔방울` `입찰 1 · 지정 1`, `징검돌` `지정 1`, `나침반` `상태만 봅니다` with no switch; `켜진 모델 3개` and no foot line under the models; three history rows, `… · 바깥 편집 · 모래톱 입찰 2 외 1개`, `… · 앱 · model-c 모델 model-c`, `… · CLI · 모래톱 추가 외 9개`, none ending in a bare section word; no revision line.
 - **Toggle.** Press `솔방울 켜기`: it turns off at once, the revision (`data-revision`, never drawn) moves to `r4`, the first history row reads `… · 앱 · 솔방울 끔`, and the page's copy of the settings has `솔방울` off, written with If-Match `r3`.
 - **Picker.** Open `model-c · 보통`, then `모델`: the list has `Claude` (`model-a · 남은 양 72% · 3시간 후`, `model-b · 남은 양 40% · 2일 후`) and `ChatGPT` (`model-c` with a red `다 씀`), and no `model-d`. Choose `model-a`: the check moves to it, and the runner reads `model-a · 보통` back on the settings screen.

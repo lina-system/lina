@@ -14,26 +14,8 @@ export type ApprovalResolved = Json<ApprovalPaths["/approvals/{request_id}"]["po
 export type WorkState = Board["schemas"]["WorkState"];
 export type BoardSnapshot = Board["schemas"]["BoardSnapshot"];
 export type RunCard = Board["schemas"]["RunCard"];
-export type DecideRow = Board["schemas"]["DecideRow"];
-export type MineRow = Board["schemas"]["MineRow"];
-export type ItemRow = Board["schemas"]["ItemRow"];
-export type DueGroups = Board["schemas"]["DueGroups"];
 export type Notice = Board["schemas"]["Notice"];
-export type Machine = Board["schemas"]["Machine"];
 export type SourceError = Board["schemas"]["SourceError"];
-export type DevicesView = Board["schemas"]["DevicesView"];
-/** What the core serves for `/devices` and `/models/state` (board-client.yaml). */
-export type MachinesView = Board["schemas"]["MachinesView"];
-export type CoreModelsState = Board["schemas"]["CoreModelsState"];
-export type DeviceAction = Board["schemas"]["DeviceAction"];
-export type PersonDevice = Board["schemas"]["PersonDevice"];
-/** The hub's power equipment, read only (lina#483): present only when the core watches it. */
-export type PowerView = Board["schemas"]["PowerView"];
-export type PowerStation = Board["schemas"]["PowerStation"];
-export type RunnerCell = Board["schemas"]["RunnerCell"];
-/** The hub's own health checks (lina#233). */
-export type StatusCheck = Board["schemas"]["StatusCheck"];
-export type StatusChecks = Board["schemas"]["StatusChecks"];
 export type Person = Board["schemas"]["Person"];
 export type ItemList = Board["schemas"]["ItemList"];
 export type ItemSummary = Board["schemas"]["ItemSummary"];
@@ -43,10 +25,6 @@ export type ItemRun = Board["schemas"]["ItemRun"];
 export type ActionResult = Board["schemas"]["ActionResult"];
 /** The change stream (lina#150): what changed, by source and id, with no body; the screens refetch the snapshot. */
 export type ChangeEvent = Board["schemas"]["ChangeEvent"];
-/** One worker run's own record, round by round (lina#201). */
-export type RunRecord = Board["schemas"]["RunRecord"];
-export type RecordRound = Board["schemas"]["RecordRound"];
-export type RecordRow = Board["schemas"]["RecordRow"];
 export type ChangeBatch = Board["schemas"]["ChangeBatch"];
 export type ChangeResync = Board["schemas"]["ChangeResync"];
 export type ChangeMessage = Board["schemas"]["ChangeMessage"];
@@ -84,7 +62,6 @@ export type WorkGoal = Work["schemas"]["WorkGoal"];
 export type WorkCardList = Work["schemas"]["WorkCardList"];
 export type WorkCardSummary = Work["schemas"]["WorkCardSummary"];
 export type WorkCardDetail = Work["schemas"]["WorkCardDetail"];
-export type PlainHistoryLine = Work["schemas"]["PlainHistoryLine"];
 export type WorkInbox = Work["schemas"]["Inbox"];
 /** A report (lina#263): its card line without the body, and the report with one version's body and every version's line. */
 export type ReportSummary = Work["schemas"]["ReportSummary"];
@@ -123,13 +100,11 @@ export type Routes = {
   approvals: Json<ApprovalPaths["/approvals"]["get"]>;
   item: Json<WorkPaths["/work/items/{id}"]["get"]>;
   agents: Json<BoardPaths["/agents"]["get"]>;
-  devices: Json<BoardPaths["/devices"]["get"]>;
-  modelsState: Json<BoardPaths["/models/state"]["get"]>;
-  checks: Json<BoardPaths["/status/checks"]["get"]>;
   settings: Json<SettingsPaths["/work/settings"]["get"]>;
   /** The audit lines, newest first: the route's id is the `limit` (see routePath). */
   settingsHistory: Json<SettingsPaths["/work/settings/history"]["get"]>;
   settingsModels: Json<SettingsPaths["/work/settings/models"]["get"]>;
+  devices: Json<BoardPaths["/devices"]["get"]>;
   /** The reports of one item: the route's id is the item's id. */
   reports: Json<WorkPaths["/reports"]["get"]>;
   /** One report: the route's id is the report's id, or `<id>@<version>` for an earlier version (see reportKey). */
@@ -144,6 +119,8 @@ export type DeskRepo = Desk["schemas"]["DeskRepo"];
 export type RouteName = keyof Routes;
 
 /** The core's address on the origin the app is served from. */
+/** What the core serves for `/devices`: the machines 설정 lists (lina-app#408). */
+export type MachinesView = Board["schemas"]["MachinesView"];
 export const BOARD_BASE = "/api/lina";
 
 /** How many final rows the `final` route asks for when its id names no limit. */
@@ -181,9 +158,6 @@ export const EVENTS_PATH = `${BOARD_BASE}/events`;
 export const EVENTS_TICKET_PATH = `${BOARD_BASE}/events/ticket`;
 /** The ticket's answer: it works once and for `expires_in` seconds (30). */
 export type EventsTicket = { ticket: string; expires_in: number };
-
-/** A node's service the owner restarts (board-client.yaml). */
-export type DeviceService = JsonBody<BoardPaths["/devices/{name}/restart"]["post"]>["service"];
 
 /** One turn with the agent that owns a goal or to-do (talk-client.yaml); the reply streams as server-sent events. */
 export type TalkRequest = JsonBody<TalkPaths["/work/items/{item_id}/talk"]["post"]>;
@@ -263,18 +237,14 @@ export function routePath(name: RouteName, id?: string): string {
       return `${BOARD_BASE}/approvals`;
     case "agents":
       return `${BOARD_BASE}/agents`;
-    case "devices":
-      return `${BOARD_BASE}/devices`;
-    case "modelsState":
-      return `${BOARD_BASE}/models/state`;
-    case "checks":
-      return `${BOARD_BASE}/status/checks`;
     case "settings":
       return SETTINGS_PATH;
     case "settingsHistory":
       return `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`;
     case "settingsModels":
       return `${SETTINGS_PATH}/models`;
+    case "devices":
+      return `${BOARD_BASE}/devices`;
     case "reports":
       return `${BOARD_BASE}/reports?item=${enc}`;
     case "report": {

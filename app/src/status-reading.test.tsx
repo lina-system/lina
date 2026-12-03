@@ -12,14 +12,9 @@ async function open(hash: string) {
   return view;
 }
 
-function stateOf(screen: Element, id: string): string {
-  const link = screen.querySelector(`[data-testid=row] a[href="#/cards/${id}"]`);
-  return link?.querySelector("[data-testid=state]")?.textContent ?? "";
-}
-
 /** A card's row in a screen: its state line, and the kind its icon draws, or null with no icon. */
 function row(screen: Element, id: string) {
-  const link = screen.querySelector(`[data-testid=row] a[href="#/cards/${id}"]`)!;
+  const link = screen.querySelector(`[data-testid=row] a[href="#/items/${id}"]`)!;
   return { line: link.querySelector("[data-testid=state]")!.parentElement!.textContent, icon: link.querySelector(".kind")?.getAttribute("data-kind") ?? null };
 }
 
@@ -29,31 +24,13 @@ afterEach(() => {
 
 // lina-app#355: the status line reads the core's item field. A queued run a machine can take still reads 대기열.
 test("a queued run no joined machine can take reads that on its status line, and one a machine can take reads 대기열", async () => {
-  // #/running is the to-do list (lina-app#349). These tasks sit on the agent's list.
-  const list = await open("#/agents/ag-1");
-  const screen = list.getByTestId("screen-agent");
-  expect(stateOf(screen, "k-109")).toBe("머신 없음");
-  expect(stateOf(screen, "k-110")).toBe("대기열");
-  list.unmount();
-
-  const card = await open("#/cards/k-109");
+  const card = await open("#/items/k-109");
   const head = await waitFor(() => card.container.querySelector("article.detail [data-testid=state]"));
   expect(head?.textContent).toBe("머신 없음");
 });
 
 // lina-app#337: the core reads a task running as soon as it has any run, even one no machine took.
-// #/running is the to-do list (lina-app#349), so these rows are read on the agent's list.
-test("the status line is the core's reading: a queued task and its goal never read 진행 중, a checking one reads 검증 중, a running one n분 전 시작, and a code row has no icon", async () => {
-  const pesk = await open("#/agents/ag-1");
-  const screen = pesk.getByTestId("screen-agent");
-  expect(row(screen, "k-108").line).toBe("검증 중 · 25분 전 시작");
-  expect(row(screen, "k-101")).toEqual({ line: "진행 중 · 12분 전 시작", icon: null });
-  pesk.unmount();
-
-  const mirel = await open("#/agents/ag-2");
-  expect(row(mirel.getByTestId("screen-agent"), "k-102").icon).toBe("docs");
-  mirel.unmount();
-
+test("a queued task and its goal never read 진행 중", async () => {
   const goal = await open("#/goals/G10");
   const detail = await waitFor(() => goal.container.querySelector("article.detail")!);
   await waitFor(() => expect(detail.querySelector("[data-testid=row]")).not.toBeNull());
@@ -75,7 +52,7 @@ test("a goal waiting on the person reads 결정 필요, never 대기", async () 
 });
 
 // lina-app#395: the state word is said once for one item, on its status line, in its card and in its detail.
-test("a goal waiting on the person says 결정 필요 once in its detail and once in its card", async () => {
+test("a goal waiting on the person says 결정 필요 once in its detail and once in its question", async () => {
   const count = (text: string | null) => (text?.match(/결정 필요|승인 필요/g) ?? []).length;
   const goal = await open("#/goals/G3");
   const detail = await waitFor(() => goal.container.querySelector("article.detail")!);
@@ -83,9 +60,9 @@ test("a goal waiting on the person says 결정 필요 once in its detail and onc
   expect(count(detail.textContent)).toBe(1);
   goal.unmount();
 
-  const card = await open("#/cards/G3-ask");
+  const card = await open("#/items/G3-ask");
   const page = await waitFor(() => card.container.querySelector("article.detail")!);
-  await waitFor(() => expect(page.querySelector("[data-testid=decision]")).not.toBeNull());
+  await waitFor(() => expect(page.querySelector("[data-testid=state]")).not.toBeNull());
   expect(page.querySelector("[data-testid=state]")?.textContent).toBe("결정 필요");
   expect(count(page.textContent)).toBe(1);
   card.unmount();

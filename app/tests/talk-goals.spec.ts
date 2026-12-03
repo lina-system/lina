@@ -4,7 +4,7 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 
 // The app's service worker would fetch past page.route once it takes the page.
 test.use({ serviceWorkers: "block" });
-const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["settingsModels"]];
 
 async function serveCore(page: Page): Promise<void> {
   const source = new SyntheticSource();

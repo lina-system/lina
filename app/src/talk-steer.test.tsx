@@ -297,7 +297,7 @@ test("a steer during a tool call draws the answer below the steering message", a
   await flush();
   expect(bubbleText(thread())).toEqual([...expected, "그다음", "이어서 답."]);
   await act(async () => {
-    navigate({ name: "inbox" });
+    navigate({ name: "todos" });
     await vi.advanceTimersByTimeAsync(0);
   });
   expect(view.queryByTestId("agent-talk")).toBeNull();

@@ -4,10 +4,10 @@ import { BOARD_BASE, type WorkState } from "../api/client";
 import type { AppLabel } from "../data/http-source";
 import type { ReportImage } from "../data/source";
 import type { Store } from "../data/store";
-import { restatesReason, type CardRow, type ItemLine, type Model, type Section } from "../model";
+import { restatesReason, type CardRow, type ItemLine, type Model } from "../model";
 import { linkClick } from "../router";
 import { ago, duration } from "../time";
-import { KIND_WORD, SEP, STATE_WORD, stateLabel, W } from "../words";
+import { SEP, STATE_WORD, stateLabel, W } from "../words";
 import { ChevronIcon, CodeIcon, DeviceKindIcon, DocsIcon, ResearchIcon } from "./icons";
 import type { CardKind } from "../model/kind";
 
@@ -145,18 +145,6 @@ export function Progress({ done, total, word = false }: { done: number; total: n
   );
 }
 
-/** A work card's kind: its icon, and the kind word beside it in a detail head. */
-export function KindMark({ work, word = false }: { work: CardKind; word?: boolean }) {
-  return (
-    <span class="kind-mark" data-testid="kind">
-      <span class="kind" data-kind={work}>
-        {KIND_ICON[work]()}
-      </span>
-      {word ? <span class="kind-name">{KIND_WORD[work]}</span> : null}
-    </span>
-  );
-}
-
 export function StateText({ state, reason, stop }: { state: WorkState; reason?: string | null; stop?: CardRow["stop"] }) {
   return (
     <span class={stop && !stop.known ? "state is-plain" : "state"} data-state={state} data-testid="state">
@@ -190,7 +178,7 @@ export function sinceText(state: WorkState, since: number | null, now: number): 
   return state === "in_progress" ? duration(now - since) : ago(now - since);
 }
 
-/** A goal's or to-do's state line's time (itemLine): an open decision waits since it was asked, as its 수신함 row says. */
+/** A goal's or to-do's state line's time (itemLine): an open decision waits since it was asked. */
 export function itemTime(line: ItemLine, now: number): string {
   return line.asked && line.since !== null ? ago(now - line.since) : sinceText(line.state, line.since, now);
 }
@@ -289,28 +277,6 @@ export function CountPair({ count, stopped, showZero = false, countId = "count",
   );
 }
 
-export function SectionHead({ section }: { section: Section<unknown> }) {
-  if (!section.title) return null;
-  return (
-    <h2 class="section-head" data-testid={`head-${section.id}`}>
-      <span>{section.title}</span>
-      <CountPair count={section.count} stopped={section.stopped} showZero />
-    </h2>
-  );
-}
-
-export function ListSection<T>({ section, render, label }: { section: Section<T>; render: (row: T) => ComponentChildren; label?: string }) {
-  if (!section.count && !section.stopped) return null;
-  return (
-    <section class="list-section" data-testid={`section-${section.id}`}>
-      <SectionHead section={section} />
-      <ul class="rows" aria-label={label ?? section.title}>
-        {section.rows.map(render)}
-      </ul>
-    </section>
-  );
-}
-
 export function Box({ title, children, testid }: { title?: string; children: ComponentChildren; testid?: string }) {
   return (
     <section class="box" data-testid={testid}>
@@ -320,37 +286,12 @@ export function Box({ title, children, testid }: { title?: string; children: Com
   );
 }
 
-/**
- * A to-do's round mark where pressing it does nothing (a work card's to-dos): a plain status mark, not a control. A
- * done one says 완료 to a screen reader; an open one says nothing beside its title (lina-app#128).
- */
-export function CheckBox({ done }: { done: boolean }) {
-  return (
-    <>
-      <span class={`check${done ? " is-done" : ""}`} aria-hidden="true" data-testid="todo-mark" />
-      {done ? <span class="visually-hidden">{STATE_WORD.done}</span> : null}
-    </>
-  );
-}
-
 export function ErrorLine({ line }: { line: string | undefined }) {
   if (!line) return null;
   return (
     <p class="write-error" role="alert" data-testid="write-error">
       {line}
     </p>
-  );
-}
-
-export function Dial({ done, totalCount }: { done: number; totalCount: number }) {
-  const r = 8;
-  const circumference = 2 * Math.PI * r;
-  const part = totalCount ? done / totalCount : 0;
-  return (
-    <svg class="dial" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-      <circle cx="10" cy="10" r={r} class="dial-track" />
-      {part > 0 ? <circle cx="10" cy="10" r={r} class="dial-fill" stroke-dasharray={`${circumference * part} ${circumference}`} transform="rotate(-90 10 10)" /> : null}
-    </svg>
   );
 }
 

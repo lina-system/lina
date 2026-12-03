@@ -11,26 +11,15 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   // `#/talk` opens the first agent's chat; one agent's window with its card, and 오늘.
   { id: "talk-agents", hash: "#/talk" },
   { id: "talk-agent", hash: "#/talk/ag-1", open: async (page) => void (await page.getByTestId("talk-mine").first().waitFor()) },
-  { id: "today", hash: "#/today" },
-  { id: "inbox", hash: "#/inbox" },
-  { id: "live-connecting", hash: "#/inbox", query: "&live=down", line: "연결 중" },
-  { id: "running", hash: "#/running" },
-  { id: "due", hash: "#/due" },
-  { id: "done", hash: "#/done" },
-  { id: "agent", hash: "#/agents/ag-2" },
-  { id: "goals", hash: "#/goals" },
+  { id: "todos", hash: "#/todos" },
+  { id: "live-connecting", hash: "#/todos", query: "&live=down", line: "연결 중" },
   { id: "goal-detail", hash: "#/goals/G2" },
   { id: "goal-done", hash: "#/goals/G4" },
   { id: "item-detail", hash: "#/items/T3" },
   { id: "item-decision", hash: "#/items/T2" },
   { id: "goal-decision", hash: "#/goals/G3" },
-  { id: "card-question", hash: "#/cards/k-102-ask" },
-  { id: "card-detail", hash: "#/cards/k-101" },
-  // 완료 filtered to one agent in its address.
-  { id: "done-filtered", hash: "#/done?agent=ag-1" },
-  // An agent with a card just created: 예정 after 검증 중, no time beside it.
-  { id: "agent-planned", hash: "#/agents/ag-3" },
-  { id: "status", hash: "#/status" },
+  { id: "task-question", hash: "#/items/k-102-ask" },
+  { id: "task-detail", hash: "#/items/k-101" },
   { id: "settings", hash: "#/settings" },
   { id: "settings-model-picker", hash: "#/settings/runner/codex/model" },
   { id: "settings-device", hash: "#/settings/device/machine-a" },
@@ -53,7 +42,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   },
   {
     id: "safe-area",
-    hash: "#/cards/k-101",
+    hash: "#/items/k-101",
     phoneOnly: true,
     open: async (page) => {
       // An iPhone's status bar and home indicator, through the tokens the page reads from env().
@@ -63,34 +52,9 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
       });
     },
   },
-  { id: "read-failed", hash: "#/status", query: "&error=checks" },
-  {
-    id: "decision-open",
-    hash: "#/inbox",
-    open: async (page) => {
-      // A decision opens in the detail frame at once (lina-app#142), its question and its answer field there.
-      const rows = page.getByRole("list", { name: "결정 필요" }).locator(".decision-row > a");
-      await rows.filter({ hasText: "배포를 금요일" }).click();
-      await expect(page.getByTestId("detail-frame").getByRole("button", { name: "금요일 오후" })).toBeVisible();
-      // On a phone the frame is a sheet over the list: it closes before the next row.
-      if ((page.viewportSize()?.width ?? 0) < 900) await page.getByTestId("frame-close").click();
-      await rows.filter({ hasText: "복구 연습" }).click();
-      await expect(page.getByTestId("detail-frame").getByTestId("decision")).toContainText("복구 연습");
-    },
-  },
-  {
-    id: "answered-toast",
-    hash: "#/inbox",
-    open: async (page) => {
-      await page.getByRole("list", { name: "결정 필요" }).locator(".decision-row > a").first().click();
-      await page.getByTestId("detail-frame").getByRole("button", { name: "금요일 오후" }).click();
-      await expect(page.getByTestId("toast")).toHaveText(/^답함/);
-    },
-  },
-  { id: "running-stopped-only", hash: "#/running", query: "&running=none" },
   {
     id: "bell",
-    hash: "#/inbox",
+    hash: "#/todos",
     open: async (page) => {
       await page.getByTestId("bell").click();
       await expect(page.getByTestId("notices")).toBeVisible();
@@ -138,9 +102,9 @@ const LABELS = [
 ] as const;
 const LABEL_SCREENS = [
   { id: "talk-agents", hash: "#/talk" },
-  { id: "today", hash: "#/today" },
-  { id: "status", hash: "#/status" },
-  { id: "card-detail", hash: "#/cards/k-101" },
+  { id: "todos", hash: "#/todos" },
+  { id: "settings", hash: "#/settings" },
+  { id: "task-detail", hash: "#/items/k-101" },
 ] as const;
 
 test.describe("install label", () => {
@@ -190,7 +154,7 @@ test.describe("push row", () => {
       const { viewport, colorScheme, hasTouch, isMobile, locale, baseURL } = testInfo.project.use;
       const context = await browser.newContext({ viewport, colorScheme, hasTouch, isMobile, locale, baseURL, deviceScaleFactor: 1, ...(row.userAgent ? { userAgent: row.userAgent } : {}), ...(row.granted ? { permissions: ["notifications"] } : {}) });
       const page = await context.newPage();
-      await page.goto(`${APP}${row.query ?? ""}#/inbox`);
+      await page.goto(`${APP}${row.query ?? ""}#/todos`);
       await expect(page.getByTestId("freshness-line")).toHaveText("");
       await page.getByTestId("bell").click();
       const shown = page.getByTestId("notices").getByTestId("push-row");

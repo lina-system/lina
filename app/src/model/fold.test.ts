@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { foldReason, sentenceMayShow, unitMayShow, unitOf, wholeText, withoutRefs } from "./fold";
+import { foldReason, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./fold";
 
 test("a comment shows as it is unless it would show a path, a command, a hash, an issue number, an address or a fragment", () => {
   for (const plain of ["오류 문구 초안을 공유했어요.", "카드 번호는 앞 여섯 자리까지 보여 줄까요?", "1.5배 빨라졌어요."]) expect(foldReason(plain)).toBeNull();
@@ -161,23 +161,6 @@ test.each([
   expect(sentenceMayShow(sentence)).toBe(shows);
 });
 
-// lina-app#241: a list is no unit of its own. A comment holding one is drawn whole when it is one line within the limit
-// (two sentences, 120 letters) and the one gate passes it, however its marks run; a longer one folds whole. A range is no
-// list's mark.
-const LIST = "가짜 검토 결과: (1) 첫 화면 문구를 맞췄다. (2) 버튼을 아래로 옮겼다. (3) 카드사 이름을 굵게 바꿨다.";
-test.each([
-  [LIST, null],
-  [`${LIST} 다음 문장도 있다.`, null],
-  ["가짜 순서: 1) 빌드를 마친다. 2) 배포를 한다.", "가짜 순서: 1) 빌드를 마친다. 2) 배포를 한다."],
-  ["가짜 차례: 2. 금액 칸을 누른다. 1. 목록을 연다.", "가짜 차례: 2. 금액 칸을 누른다. 1. 목록을 연다."],
-  ["(1) 가짜 목록을 연다. ② 금액 칸을 누른다.", "(1) 가짜 목록을 연다. ② 금액 칸을 누른다."],
-  ["가짜 남은 일: (1) 영수증 금액 줄을 다시 본다.\n(2) 환불 문구 확인.", null],
-  ["가짜 순서는 1.", null],
-  ["가짜 보고(검토 기간 11-16) 내용을 고쳤다.", "가짜 보고(검토 기간 11-16) 내용을 고쳤다."],
-])("wholeText(%j) is %j: a list is drawn whole or folds whole with its comment (lina-app#241)", (text, drawn) => {
-  expect(wholeText(text)).toBe(drawn);
-});
-
 // lina-app#228: a ref or a Latin word cut from between a separator (or the title's start) and the bracket after it
 // leaves that bracket an aside on nothing (`손보기: (지난 판 되돌림) 이후`): a hole, so the cut gives nothing. A bracket the title
 // itself opens after its colon, with nothing cut, stays; one that ends the title is the colon's aside, its colon gone.
@@ -192,63 +175,10 @@ test.each([
   expect(withoutRefs(title)).toBe(cut);
 });
 
-// lina-app#228: a run of seven digits or more is a hash with no letter in it (a short commit hash). A sentence holding
-// it is not drawn, as one holding any code-like token, and a bracket of it alone goes, as one of any hash; six digits and
-// a number with its commas are counts.
-test.each([
-  ["가짜 판은 아직 4815162342 그대로다.", []],
-  ["가짜 판은 아직 1234567 그대로다.", []],
-  ["가짜 판을 다시 올렸다 (4815162342).", ["가짜 판을 다시 올렸다."]],
-  ["가짜 대기 건수가 123456건으로 늘었다.", ["가짜 대기 건수가 123456건으로 늘었다."]],
-  ["가짜 대기 건수가 1,234,567건으로 늘었다.", ["가짜 대기 건수가 1,234,567건으로 늘었다."]],
-])("wholeText(%j) is %j: a digits-only hash is never drawn (lina-app#228)", (text, drawn) => {
-  expect(wholeText(text)).toBe(drawn[0] ?? null);
-});
-
-// lina-app#230: a sentence holding exactly one time of day with a Korean particle or word glued after it (`12:50에`,
-// `12:50경`) is a plain fact, drawn when it is otherwise drawable: the row's own time beside it is another time and both read.
-// Two times, a time with seconds, or one followed by a space (a log line's head), a separator, an end mark or nothing are not drawn.
-test.each([
-  ["가짜 판을 12:50에 배포했다.", ["가짜 판을 12:50에 배포했다."]],
-  ["가짜 검토는 9:05부터 다시 했다.", ["가짜 검토는 9:05부터 다시 했다."]],
-  ["가짜 정리를 14:00까지 마친다.", ["가짜 정리를 14:00까지 마친다."]],
-  ["가짜 배포가 12:50경 끝났다.", ["가짜 배포가 12:50경 끝났다."]],
-  ["가짜 배포가 12:50쯤 끝났다.", ["가짜 배포가 12:50쯤 끝났다."]],
-  ["22:45 기준으로 가짜 문구를 다시 확인함.", []],
-  ["12:50 가짜 배포 시작", []],
-  ["가짜 배포를 12:50에 시작해 13:05에 마쳤다.", []],
-  ["12:50 · 가짜 배포를 마쳤다.", []],
-  ["12:50 — 가짜 배포를 마쳤다.", []],
-  ["12:50 - 가짜 배포를 마쳤다.", []],
-  ["12:50 | 가짜 배포를 마쳤다.", []],
-  ["가짜 배포를 마쳤다 12:50", []],
-  ["가짜 배포 시각은 12:50.", []],
-  ["가짜 배포를 12:50:33에 마쳤다.", []],
-  ["가짜 대비는 3.55:1로 올랐다.", ["가짜 대비는 3.55:1로 올랐다."]],
-])("wholeText(%j) is %j: one time of day with its particle is a fact (lina-app#230)", (text, drawn) => {
-  expect(wholeText(text)).toBe(drawn[0] ?? null);
-});
-
-// lina-app#230: a run of seven digits or more with a unit glued after it (`원`, `건`) or a thousands comma is a number,
-// drawn as any; with nothing after it, a particle or a space, it stays a hash and its sentence is not drawn.
-test.each([
-  ["가짜 가격은 12345678원으로 정했다.", ["가짜 가격은 12345678원으로 정했다."]],
-  ["가짜 누적 건수가 1234567건을 넘었다.", ["가짜 누적 건수가 1234567건을 넘었다."]],
-  ["가짜 매출은 1234567,890원이다.", ["가짜 매출은 1234567,890원이다."]],
-  ["가짜 판은 아직 1234567 그대로다.", []],
-  ["가짜 해시 1234567을 지웠다.", []],
-  ["가짜 판을 4815162342로 올렸다.", []],
-  ["가짜 판은 4815162342.", []],
-])("wholeText(%j) is %j: a long number with its unit is a number, not a hash (lina-app#230)", (text, drawn) => {
-  expect(wholeText(text)).toBe(drawn[0] ?? null);
-  expect(foldReason(text)).toBe(drawn.length ? null : "hash");
-});
-
 test("a title holding a digits-only hash passes the sentence rule only once the hash is cut (lina-app#228)", () => {
   expect(sentenceMayShow("가짜 판은 아직 4815162342 그대로다.")).toBe(false);
   expect(withoutRefs("가짜 빌드 4815162342 올리기")).toBe("가짜 빌드 올리기");
 });
-
 
 // lina-app#222, #226, #241: comment shapes of round 18 and the hub's real ones, the words made up, the address host an
 // example name. The one gate reads the whole unit: one sentence that fails it folds the unit, and nothing is cut out of it.
@@ -287,8 +217,6 @@ test.each([
 test("a unit is the text as written, less its markers, its opening stamp and brackets of refs alone; its lines stay (lina-app#241)", () => {
   expect(unitOf("[가짜 기록 11-16 09:41 · 목표] **가짜 줄을 붙였다** (lina#12).\n둘째 줄  그대로.")).toBe("가짜 줄을 붙였다.\n둘째 줄 그대로.");
 });
-
-
 
 // lina-app#218: the shapes the hub's comments and titles took after a cut (round 17), the words made up. A particle glued
 // to a bracket the cut took whole goes back onto the word before it; a colon with only a bracket after it goes.
@@ -339,19 +267,18 @@ test.each([
   ["가짜 두 묶음+fake_config 정리."],
 ])("withoutRefs(%j) is empty: the cut left a hole (lina-app#218)", (text) => {
   expect(withoutRefs(text)).toBe("");
-  expect(wholeText(`${text} 가짜 시험을 마침.`)).toBeNull();
 });
 
-test("the round 17 comment shape folds whole: no sentence of it is drawn apart (lina-app#218, #241)", () => {
-  expect(wholeText("이 가짜 카드의 끝 조건(가짜 값 = a1b2c3d4e5f6)은 더 새 dev 0aa65fe53a로 충족됨. 가짜 시험을 마친 뒤 닫아도 된다.")).toBeNull();
-});
-
-
+// lina-app#230: a run of seven digits or more with a unit glued after it (`원`, `건`) or a thousands comma is a number,
+// drawn as any; with nothing after it, a particle or a space, it stays a hash and its sentence is not drawn.
 test.each([
-  ["설정 파일을 고쳤다. 고치는 중이", null],
-  ["고치는 중이. 설정 파일을 고쳤다.", null],
-  ["설정 파일을 고쳤다. 서버를 켰다.", "설정 파일을 고쳤다. 서버를 켰다."],
-])("wholeText(%j) is %j: a complete sentence does not mask a cut-off one (lina-app#239 review)", (text, drawn) => {
-  expect(wholeText(text)).toBe(drawn);
+  ["가짜 가격은 12345678원으로 정했다.", ["가짜 가격은 12345678원으로 정했다."]],
+  ["가짜 누적 건수가 1234567건을 넘었다.", ["가짜 누적 건수가 1234567건을 넘었다."]],
+  ["가짜 매출은 1234567,890원이다.", ["가짜 매출은 1234567,890원이다."]],
+  ["가짜 판은 아직 1234567 그대로다.", []],
+  ["가짜 해시 1234567을 지웠다.", []],
+  ["가짜 판을 4815162342로 올렸다.", []],
+  ["가짜 판은 4815162342.", []],
+])("foldReason(%j) is %j: a long number with its unit is a number, not a hash (lina-app#230)", (text, drawn) => {
+  expect(foldReason(text)).toBe(drawn.length ? null : "hash");
 });
-

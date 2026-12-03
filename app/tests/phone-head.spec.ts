@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 // with room above and below it, its name one type step over the body. At 390 light and dark.
 test.use({ serviceWorkers: "block" });
 
-const screens = ["#/talk/ag-1", "#/todos", "#/desk", "#/status"];
+const screens = ["#/talk/ag-1", "#/todos", "#/desk", "#/settings"];
 
 async function open(page: Page, hash: string) {
   await page.goto(`/app/?source=synthetic${hash}`);

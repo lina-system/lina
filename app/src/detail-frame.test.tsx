@@ -1,5 +1,5 @@
-import { act, fireEvent, render, waitFor, within } from "@testing-library/preact";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
@@ -27,41 +27,8 @@ async function frame(view: ReturnType<typeof render>): Promise<HTMLElement> {
   return view.getByTestId("detail-frame");
 }
 
-async function goBack() {
-  await act(async () => {
-    window.history.back();
-    await new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
-  });
-}
-
 afterEach(() => {
   vi.unstubAllGlobals();
-});
-
-describe.each([
-  ["1280", true, "panel"],
-  ["390", false, "sheet"],
-] as const)("the detail frame at %s", (_width, wide, kind) => {
-  test("#/running shows the to-do list", async () => {
-    const view = await open("#/running", { wide });
-    expect(view.queryByTestId("screen-running")).toBeNull();
-    expect(view.getByTestId("screen-todos")).toBeTruthy();
-  });
-
-  test("a goal opens in the frame over 목표; back closes the frame and the tapped row stays highlighted", async () => {
-    const view = await open("#/goals", { wide });
-    const row = view.getByTestId("screen-goals").querySelector("a[href^='#/goals/']") as HTMLElement;
-    const target = row.getAttribute("href");
-    fireEvent.click(row);
-    const shown = await frame(view);
-    expect(shown.getAttribute("data-frame")).toBe(kind);
-    expect(within(shown).getByTestId("screen-goal")).toBeTruthy();
-    expect(view.getByTestId("screen-title").textContent).toBe("목표");
-    await goBack();
-    await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
-    expect(view.getByTestId("screen-title").textContent).toBe("목표");
-    expect(view.getByTestId("screen-goals").querySelector(`a[href="${target}"]`)?.getAttribute("aria-current")).toBe("page");
-  });
 });
 
 test("a goal opened in 대화 opens in the frame and keeps 대화", async () => {

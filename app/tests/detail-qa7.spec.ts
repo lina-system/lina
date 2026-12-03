@@ -9,9 +9,9 @@ const LONG_OWN_TITLE = "결제: 실패 화면에서 다시 시도 단추와 안�
 const DETAILS: readonly { name: string; query: string; hash: string; prepare?: (page: Page) => Promise<void> }[] = [
   { name: "decision", query: "", hash: "#/items/T2" },
   {
-    name: "card with its own name",
+    name: "task with its own name",
     query: "",
-    hash: "#/cards/k-102",
+    hash: "#/items/k-102",
     prepare: async (page) => {
       // The head reads the card's own name (lina-app#242), so it is the line the hub's long titles cut.
       await page.locator("[data-frame] .detail-title").evaluate((line, title) => {
@@ -19,7 +19,7 @@ const DETAILS: readonly { name: string; query: string; hash: string; prepare?: (
       }, LONG_OWN_TITLE);
     },
   },
-  { name: "stopped card", query: "", hash: "#/cards/k-103" },
+  { name: "stopped task", query: "", hash: "#/items/k-103" },
   { name: "to-do with a due date", query: "", hash: "#/items/T3" },
   { name: "goal", query: "", hash: "#/goals/G2" },
 ];

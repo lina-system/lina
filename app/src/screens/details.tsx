@@ -1,25 +1,22 @@
-import { Fragment, type ComponentChildren } from "preact";
+import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Answer } from "../api/client";
-import type { ItemDetail, WorkState } from "../api/client";
+import type { ItemDetail } from "../api/client";
 import { KoreanInput } from "../korean-input";
-import { cardNow, chatHolding, doneFor, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, ownTitle, todoState, waitsOnOwner, type CardRow, type CardSummary, type ItemLine, type Model, type StopReasonText } from "../model";
-import { foldReason, wholeText } from "../model/fold";
-import { plainText } from "../model/plain";
-import { stopReason } from "../model/stop-reason";
+import { chatHolding, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, todoState, type ItemLine, type Model } from "../model";
+import { nowMayShow } from "../model/fold";
 import { stopResult } from "../model/items";
 import { answerOf } from "../model/timeline";
+import { plainText } from "../model/plain";
 import { choiceLabel } from "../model/todos";
-import type { CardKind } from "../model/kind";
-import type { Store } from "../data/store";
 import { WORK_ONLY } from "../mode";
-import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf, type Route } from "../router";
-import { ago, clockAt, dayLabel } from "../time";
+import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf } from "../router";
+import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
-import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progress, StateTime, cardTime, stateWords, useApp } from "../ui/parts";
-import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, STOP_WORD, W, stateLabel, todoWord } from "../words";
-import { FoldLine, SendButton } from "./comments";
-import { FinishedLine } from "./lists";
+import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp } from "../ui/parts";
+import { CRUMB, DETAIL_WORD, SEP, STOP_WORD, W } from "../words";
+import { SendButton } from "./comments";
+import { FinishedLine } from "../ui/rows";
 import { StoryBoxes } from "./item-detail";
 import { CardReports } from "../report/viewer";
 
@@ -249,16 +246,6 @@ function ItemDecision({ detail }: { detail: ItemDetail }) {
   );
 }
 
-/** A history (기록) row: `time · one sentence` on one line (lina-app#123). */
-function HistoryLine({ at, text, kind, who }: { at: number; text: string; kind?: string; who?: string }) {
-  const { now } = useApp();
-  return (
-    <li class="history-row one-line" data-testid="history-row" data-kind={kind} title={who || undefined}>
-      {[clockAt(at, now), text].join(SEP)}
-    </li>
-  );
-}
-
 /**
  * A goal's or to-do's state line on its own page (itemLine): a goal reads the same fold of its cards as the work tab, a
  * stopped card makes it 중단됨 (lina-app#148); so does a to-do, of the cards its runs take it on in (lina-app#170). An open
@@ -293,6 +280,8 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   const item = store.get("item", detail.id);
   const stopped = item?.kind === "task" && line.state === "stopped" && !line.reason;
   const result = stopped ? stopResult(item) : null;
+  // An open task's current line, as its card page drew it, unless the result above already says it.
+  const current = item?.kind === "task" && (line.state === "in_progress" || line.state === "waiting" || line.state === "stopped") && detail.why && detail.why !== result && nowMayShow(detail.why, true) ? detail.why : null;
   // An answered decision no longer waits on the owner: the head reads 답함 and when, until the item moves on (lina-app#153).
   // So does one whose answer waits for its toast (lina-app#166).
   const answered = (detail.decision?.answered || (detail.decision && answering(`decide:${detail.id}`))) && detail.state !== "done";
@@ -317,6 +306,11 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
         ) : null}
       </div>
       {result ? <WholeReason text={result} /> : null}
+      {current ? (
+        <span class="sub" data-testid="task-line">
+          {current}
+        </span>
+      ) : null}
       {/* The one sentence the agent wrote for the goal's state (lina-app#337). */}
       {detail.kind === "goal" && detail.why ? (
         <span class="sub" data-testid="goal-line">
@@ -452,193 +446,6 @@ function TodoBody({ detail }: { detail: ItemDetail }) {
   );
 }
 
-export function ItemScreen({ id }: { id: string }) {
-  const { store } = useApp();
-  const detail = store.itemDetail(id);
-  const status = store.status("item", id);
-  if (!detail) return status === "missing" ? <Missing /> : <Loading />;
-  return detail.kind === "goal" ? <GoalBody detail={detail} /> : <TodoBody detail={detail} />;
-}
-
-export const GoalScreen = ItemScreen;
-
-/**
- * A work card's head: its kind icon and word, its name (the name its row reads, else the checked title or the card's
- * own title, lina-app#153) and its state line. The kind is never the title (lina-app#149): with no title at all the
- * head reads 제목 없음 in grey. The core serves no kind of a card, and `code` is what cardKind reads when nothing
- * names one: a kind not known shows no kind, never 코드 (lina-app#153).
- */
-function CardHead({ work, title, untitled, children }: { work: CardKind; title: string | null; untitled?: string; children: ComponentChildren }) {
-  return (
-    <header class="detail-head">
-      <FrameClose />
-      {work === "code" ? null : <KindMark work={work} word />}
-      <h1 class={title ? "detail-title" : "detail-title is-kind"}>{title ?? untitled ?? W.untitled}</h1>
-      {children}
-    </header>
-  );
-}
-
-/**
- * Where to answer a read-only card that waits on the owner (lina-app#171): the 대화 of the agent that owns it, when the card
- * names one the app knows. Text and a link only: a read-only card has no write control at all (lina-app#149), so no line
- * says it cannot be changed (G138).
- */
-function AnswerWhere({ agent = null }: { agent?: string | null }) {
-  const { model } = useApp();
-  const owner = model.agents.find((each) => each.id === agent);
-  return owner ? (
-    <span class="sub answer-where" data-testid="answer-where">
-      {`${ROUND9_WORD.answerWhere}${SEP}`}
-      <Link href={href({ name: "talk", id: owner.id })}>{ROUND9_WORD.talkWith(owner.name)}</Link>
-    </span>
-  ) : null;
-}
-
-/** What a card does now as its 지금 box says it (cardNow): none when its head's state line already says the same words. */
-function nowShown(text: string | null | undefined, state: WorkState, reason: string | null, stop: CardRow["stop"]): string | null {
-  if (!text || text === stateLabel(state, reason)) return null;
-  return state === "stopped" && [stop?.words, stop?.reason?.text].some((said) => said?.includes(text)) ? null : text;
-}
-
-/**
- * The cards a folded line stands for (lina-app#171), in the detail it opens: one `time · state · sentence` line each, the
- * opened card first, then newest first, each the link to its own card. The sentence is its result line, else the first
- * sentence of its latest note a person may read, else its own name. The cards nothing names, when they are several
- * agents', say how many each agent has instead, each the link to that agent's 완료 (lina-app#237).
- */
-function FoldMembers({ id, fold, byAgent }: { id: string; fold: readonly CardRow[] | undefined; byAgent: boolean }) {
-  const { model, store, now } = useApp();
-  if (!fold) return null;
-  if (byAgent) {
-    const counts = new Map<string, number>();
-    for (const card of fold) counts.set(card.agent ?? "", (counts.get(card.agent ?? "") ?? 0) + 1);
-    return (
-      <Box title={ROUND9_WORD.foldMembers(fold.length)} testid="fold-members">
-        <ul class="history-rows" aria-label={ROUND9_WORD.foldMembers(fold.length)}>
-          {[...counts].sort((a, b) => b[1] - a[1]).map(([agent, count]) => (
-            <li key={agent} class="history-row" data-testid="fold-agent">
-              <Link href={href(agent ? { name: "done", agent } : { name: "done" })}>{[agentName(model, agent), W.cardsCount(count)].filter(Boolean).join(SEP)}</Link>
-            </li>
-          ))}
-        </ul>
-      </Box>
-    );
-  }
-  const note = (cardId: string) => wholeText(store.record()?.cards.cards.find((card) => card.id === cardId)?.now);
-  const cards = [...fold.filter((card) => card.id === id), ...fold.filter((card) => card.id !== id)];
-  // A card nothing names has no sentence of its own: its line is its time and state, never the kind word (lina-app#242).
-  return (
-    <Box title={ROUND9_WORD.foldMembers(cards.length)} testid="fold-members">
-      <ul class="history-rows" aria-label={ROUND9_WORD.foldMembers(cards.length)}>
-        {cards.map((card) => {
-          const at = card.endedAt ?? card.stateAt ?? card.startedAt;
-          const line = [at === null ? "" : clockAt(at, now), stateWords(card.state, card.reason, card.stop), card.result ?? note(card.id) ?? card.own ?? (card.title === null ? "" : card.name)].filter(Boolean).join(SEP);
-          return (
-            <li key={card.id} class="history-row" data-testid="fold-member">
-              <Link href={card.href}>{line}</Link>
-            </li>
-          );
-        })}
-      </ul>
-    </Box>
-  );
-}
-
-/**
- * The line of the cards nothing names that a group's address names (lina-app#244): the one its list draws with that
- * card newest, from that list (every agent's 완료, one agent's, or a goal's work list), never another list's.
- */
-export function groupOf(route: Extract<Route, { name: "group" }>, model: Model, store: Store): CardRow | undefined {
-  const goal = route.goal ? store.itemDetail(route.goal) : undefined;
-  const rows = route.goal
-    ? goal
-      ? goalCards(model, goal, undefined).cards.rows
-      : []
-    : route.agent
-      ? doneFor(model, route.agent)
-      : model.home.finished.rows;
-  return rows.find((line) => line.title === null && line.id === route.id && line.fold);
-}
-
-/**
- * The detail of a line of the cards nothing names, opened from that line (lina-app#242) at its own address (lina-app#244):
- * it speaks of the line, never of the one card it opens first. Its head is the line's name (how many cards), 완료 with
- * the newest card's time said as such, and how many agents' cards it holds (or the one agent's name); under it the cards
- * by agent (FoldMembers).
- */
-export function GroupScreen({ route }: { route: Extract<Route, { name: "group" }> }) {
-  const { model, store, now } = useApp();
-  const line = groupOf(route, model, store);
-  // A list read only in part, or a goal not read yet, may still hold the line.
-  if (!line?.fold) return !model.finished.all || (route.goal && store.status("item", route.goal) === "pending") ? <Loading /> : <Missing />;
-  const fold = line.fold;
-  const agents = new Set(fold.map((card) => card.agent)).size;
-  return (
-    <article class="detail" data-testid="screen-card">
-      <Header title={line.name}>
-        <span class="sub" data-testid="group-head">
-          <span class="state" data-state="done">
-            {STATE_WORD.done}
-          </span>
-          {line.endedAt === null ? null : <span class="time">{`${SEP}${W.newest(ago(now - line.endedAt))}`}</span>}
-        </span>
-        <span class="sub" data-testid="group-agents">
-          {agents > 1 ? W.agentsCount(agents) : agentName(model, line.agent)}
-        </span>
-      </Header>
-      <FoldMembers id={line.id} fold={fold} byAgent={agents > 1} />
-    </article>
-  );
-}
-
-/** The card's own title under its head's state line when the head reads another name, its row's (lina-app#153). */
-function OwnTitleLine({ own, title }: { own: string | null; title: string | null }) {
-  if (!own || own === title) return null;
-  return (
-    <span class="sub one-line" data-testid="card-own-title">
-      {own}
-    </span>
-  );
-}
-
-/**
- * A detail head's state line: a stopped one reads the words and the time its list row reads (stopReason, cardTime).
- * A read-only card has no place to answer, so it makes no claim that the owner must act: the state word alone
- * (lina-app#153).
- */
-/** Whether the state line already says why a stopped card stopped: its row's stop words follow 중단됨 there (lina-app#156). */
-function stateSaysWhy(state: WorkState, reason: string | null, row: CardRow | undefined, readOnly: boolean): boolean {
-  return state === "stopped" && Boolean(row?.stop) && !(readOnly && waitsOnOwner(state, reason, row));
-}
-
-function HeadState({ state, reason, row, time, readOnly = false }: { state: WorkState; reason: string | null; row: CardRow | undefined; time: string; readOnly?: boolean }) {
-  if (readOnly && waitsOnOwner(state, reason, row)) return <StateTime state={state} time={time} />;
-  // A reason longer than the row says is said whole under the state line, which keeps the words before it (lina-app#171).
-  const stop = state === "stopped" && row?.stop ? { ...row.stop, words: row.stop.reason?.lead ?? stopReason(row).word } : undefined;
-  return <StateTime state={state} reason={reason} stop={stop} time={time} />;
-}
-
-/**
- * Why a stopped card stopped, one line under its state line (lina-app#157): what it waits for by the core's reason
- * (결정 필요, 승인 필요, else the reason's own word) and its ask. A card that gives neither draws no line here
- * (lina-app#372). A reason longer than its row says (`whole`) is said once, all of it, wrapped, under the words before
- * it (lina-app#171).
- */
-function StopWhy({ reason, words, whole = null, carried, stoppedAt, card }: { reason: string | null; words: string | null | undefined; whole?: StopReasonText | null; carried: boolean; stoppedAt: number | null; card?: CardRow }) {
-  const line = whole?.lead || words || todoWord(reason) || reasonWord(reason) || "";
-  return (
-    <>
-      {carried || !line ? null : (
-        <span class="sub" data-testid="stop-why">
-          {line}
-        </span>
-      )}
-      {whole?.folded ? <FoldLine label={DETAIL_WORD.foldedReason} held={[{ at: stoppedAt, by: card?.agent ?? null, text: whole.text }]} /> : whole ? <WholeReason text={whole.text} /> : null}
-    </>
-  );
-}
-
 /**
  * A stop's reason that the one gate passes, all of it (lina-app#241): three lines at most until 더 보기 opens it, so the
  * question it asks the owner is always in it or one tap away; 더 보기 shows only when the three lines cut it.
@@ -667,130 +474,12 @@ function WholeReason({ text }: { text: string }) {
   );
 }
 
-export function CardScreen({ id }: { id: string }) {
-  const { model, store, now } = useApp();
-  const answering = useAnswering();
-  const detail = store.cardDetail(id);
-  const row = model.cards.get(id);
-  // The work tab's row of the card: one of several under one title, in its group or another, leads with its own name
-  // (lina-app#242), so the head reads that name and its goal's title is the 목표 line under it. A finished card reads
-  // the 완료 line it stands in.
-  const listed =
-    [...model.running.rows, ...model.home.planned.rows, ...model.home.waiting.rows, ...model.home.review.rows.flatMap((each) => (each.type === "review" ? [each.card] : []))].find((card) => card.id === id) ??
-    model.home.finished.rows.find((line) => line.title !== null && (line.fold ?? [line]).some((card) => card.id === id));
-  const led = listed && listed.title !== null && listed.name !== listed.title ? { name: listed.name, goal: listed.title } : null;
-  if (!detail) {
-    if (store.status("item", id) === "missing") return <Missing />;
-    if (!row) return <Loading />;
-    // The card's detail is read only now that it is open: its list row's head and now line show while it comes.
-    return (
-      <article class="detail" data-testid="screen-card">
-        <CardHead work={row.work} title={led?.name ?? row.title}>
-          <HeadState state={row.state} reason={row.reason} row={row} time={cardTime(row, now)} readOnly={row.readOnly} />
-          {row.state === "stopped" ? <StopWhy reason={row.reason} words={row.stop?.words} whole={row.stop?.reason} carried={stateSaysWhy(row.state, row.reason, row, Boolean(row.readOnly))} stoppedAt={row.stateAt} card={row} /> : null}
-          <OwnTitleLine own={row.own} title={led?.name ?? row.title} />
-          {led ? (
-            <span class="sub" data-testid="card-goal">
-              {[W.goals, led.goal].join(SEP)}
-            </span>
-          ) : null}
-          {row.readOnly && waitsOnOwner(row.state, row.reason, row) ? <AnswerWhere agent={row.agent} /> : null}
-        </CardHead>
-        {nowShown(row.now, row.state, row.reason, row.stop) ? (
-          <Box title={W.now} testid="card-now">
-            <p class="box-text">{row.now}</p>
-          </Box>
-        ) : null}
-        <Loading />
-      </article>
-    );
-  }
-  // Every question the card has, answered or not yet. Only a wait on the person can be answered, with one of its
-  // options or in words (`POST /work/items/{id}/answer`); a stopped task has no place to answer.
-  const everyQuestion = (store.record()?.inbox.questions ?? []).filter((question) => question.cardId === id);
-  const questions = everyQuestion.filter((question) => !answering(`question:${id}:${question.commentId}`));
-  const item = store.get("item", id);
-  const wait = item?.kind === "todo" ? item.todo : null;
-  // The goal (project) the card serves, in its head; a goal title that would show raw text is left out.
-  const goal = store.record()?.goals.goals.find((candidate) => candidate.workCards.some((card) => card.id === id));
-  const goalLine = (goal && !foldReason(goal.title) ? goal.title : null) ?? led?.goal ?? null;
-  // A card from a board the core only reads (lina#481) has no place to answer and no other write (lina-app#149).
-  const readOnly = Boolean(detail.readOnly || row?.readOnly);
-  // The head reads the name of the row that was tapped (its goal's title when the row leads with it); the card's own
-  // title is the line under it when it differs (lina-app#153), read by its row's rule (ownTitle).
-  const own = ownTitle(detail) ?? row?.own ?? null;
-  // A card opened by its address before the list holds its row: its name is the row's, so the head reads 불러오는 중 until
-  // the list is read, never 제목 없음 (lina-app#253), which stays for a card the board does not know.
-  const unlisted = !row && store.status("items") === "pending";
-  const title = unlisted ? null : (led?.name ?? row?.title ?? own);
-  // The head reads the state of the row that was pressed, the list's snapshot, until the next refresh moves both; the
-  // detail read later may already say another (lina-app#157). A card with no row reads its detail's.
-  const state = row?.state ?? detail.state;
-  const reason = row ? row.reason : detail.reason;
-  const foldLine = model.home.finished.rows.find((line) => line.fold?.some((card) => card.id === id));
-  const fold = foldLine?.fold;
-  // What the card does now (G138), from the one function its row reads too: the 지금 box.
-  const summary = store.record()?.cards.cards.find((card) => card.id === id) as CardSummary | undefined;
-  const doing = cardNow({ state, plain: detail.plain, reason, waitingOn: summary?.waitingOn, retry: summary?.retry }, everyQuestion.length > 0);
-  const nowLine = nowShown(doing?.text, state, reason, row?.stop);
-  // The runs the core lists for the task, newest first: when each began, its tool, how it stands and why it ended.
-  const runs = [...detail.runs].sort((a, b) => b.startedAt - a.startedAt);
-  const nothing = cardShowsNothing({ fold: Boolean(fold), questions: questions.length, now: Boolean(nowLine), result: Boolean(detail.plain.result), runs: runs.length });
-  return (
-    <article class="detail" data-testid="screen-card">
-      <CardHead work={row?.work ?? "code"} title={title} untitled={unlisted ? W.loading : undefined}>
-        <HeadState state={state} reason={reason} row={row} time={row ? cardTime(row, now) : ""} readOnly={readOnly} />
-        {state === "stopped" ? <StopWhy reason={reason} words={row?.stop?.words} whole={row?.stop?.reason} carried={stateSaysWhy(state, reason, row, readOnly)} stoppedAt={row?.stateAt ?? null} card={row} /> : null}
-        {unlisted ? null : <OwnTitleLine own={own} title={title} />}
-        {goalLine && goalLine !== title ? (
-          <span class="sub" data-testid="card-goal">
-            {[W.goals, goalLine].join(SEP)}
-          </span>
-        ) : null}
-        {state === "in_progress" && detail.todoProgress.total > 0 ? <Progress done={detail.todoProgress.done} total={detail.todoProgress.total} word /> : null}
-        {readOnly && waitsOnOwner(state, reason, row) ? <AnswerWhere agent={row?.agent ?? detail.agent} /> : null}
-      </CardHead>
-      <FoldMembers id={id} fold={fold} byAgent={foldLine?.title === null && new Set(fold?.map((card) => card.agent)).size > 1} />
-      {WORK_ONLY ? null : <CardReports id={id} />}
-      {/* Each question with the place to answer it, keyed as its 수신함 row, so answering here hides that row too. */}
-      {questions.map((question) => (
-        <Fragment key={question.commentId}>
-          <DecisionBox text={plainText(question.body)} agent={question.agent} at={question.askedAt} />
-          {readOnly ? null : <AnswerPlace key={question.commentId} answerKey={`question:${id}:${question.commentId}`} target={{ kind: "card", id }} label={W.answerField} choices={wait?.options ?? []} labelOf={(choice) => (item ? choiceLabel(item, choice) : choice)} recommended={wait?.recommend || null} testid="decision-answer" />}
-        </Fragment>
-      ))}
-      {nowLine ? (
-        <Box title={W.now} testid="card-now">
-          <p class="box-text">{nowLine}</p>
-        </Box>
-      ) : null}
-      {detail.plain.result ? (
-        <Box title={W.doneSoFar} testid="card-done-so-far">
-          <p class="box-text">{detail.plain.result}</p>
-        </Box>
-      ) : null}
-      {nothing ? (
-        <p class="empty" data-testid="card-nothing">
-          {ROUND11_WORD.nothingYet}
-        </p>
-      ) : null}
-      {runs.length ? (
-        <Box title={W.record} testid="card-runs">
-          <ul class="history-rows" aria-label={W.record}>
-            {runs.map((run) => (
-              <HistoryLine key={run.id} at={run.startedAt} text={[run.profile, RUN_STATE_WORD[run.status] ?? run.status, run.summary].filter(Boolean).join(SEP)} kind="run" />
-            ))}
-          </ul>
-        </Box>
-      ) : null}
-    </article>
-  );
+export function ItemScreen({ id }: { id: string }) {
+  const { store } = useApp();
+  const detail = store.itemDetail(id);
+  const status = store.status("item", id);
+  if (!detail) return status === "missing" ? <Missing /> : <Loading />;
+  return detail.kind === "goal" ? <GoalBody detail={detail} /> : <TodoBody detail={detail} />;
 }
 
-/**
- * Whether a card has nothing of its own to show yet (lina-app#179), the one place its 아직 기록 없음 line is decided: no
- * folded line, question, now or result line or run.
- */
-function cardShowsNothing(card: { readonly fold: boolean; readonly questions: number; readonly now: boolean; readonly result: boolean; readonly runs: number }): boolean {
-  return !card.fold && !card.questions && !card.now && !card.result && !card.runs;
-}
+export const GoalScreen = ItemScreen;

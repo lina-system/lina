@@ -39,27 +39,26 @@ for (const {} of [true, false]) {
 
 test("item 3: the desktop pane has a close control in its head; it and Esc close the pane", async () => {
   for (const close of ["button", "escape"] as const) {
-    const view = await open("#/cards/k-101", new SyntheticSource({ now: Math.floor(Date.now() / 1000) }));
+    const view = await open("#/items/k-101", new SyntheticSource({ now: Math.floor(Date.now() / 1000) }));
     const pane = await frame(view);
     const button = within(pane.querySelector(".detail-head") as HTMLElement).getByRole("button", { name: "닫기" });
     if (close === "button") fireEvent.click(button);
     else fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(view.queryByTestId("detail-pane")).toBeNull());
-    expect(view.queryByTestId("screen-running")).toBeNull();
     expect(view.getByTestId("screen-todos")).toBeTruthy();
     view.unmount();
   }
 });
 
 test("item 3: Esc while typing Korean (composing) does not close the pane", async () => {
-  const view = await open("#/cards/k-101", new SyntheticSource({ now: Math.floor(Date.now() / 1000) }));
+  const view = await open("#/items/k-101", new SyntheticSource({ now: Math.floor(Date.now() / 1000) }));
   await frame(view);
   fireEvent.keyDown(document, { key: "Escape", isComposing: true });
   expect(view.queryByTestId("detail-pane")).not.toBeNull();
 });
 
 test("item 3: the phone sheet keeps its own 닫기 and gets no second one in the head", async () => {
-  const view = await open("#/cards/k-101", new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), false);
+  const view = await open("#/items/k-101", new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), false);
   const sheet = await frame(view);
   expect(within(sheet).getAllByRole("button", { name: "닫기" })).toHaveLength(1);
   expect(sheet.querySelector(".detail-head [data-testid=frame-close]")).toBeNull();

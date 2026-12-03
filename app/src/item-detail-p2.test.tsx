@@ -55,7 +55,7 @@ function checkedRuns(source: SyntheticSource): TaskItem {
   return task;
 }
 
-test("a card's run reads the core's check in its story and its detail, and an unverified run never reads 완료", async () => {
+test("a card's run reads the core's check in its story and its item history, and an unverified run never reads 완료", async () => {
   const now = Math.floor(Date.now() / 1000);
   const source = new SyntheticSource({ now });
   const task = checkedRuns(source);
@@ -71,12 +71,6 @@ test("a card's run reads the core's check in its story and its detail, and an un
     expect.stringContaining("검증 실패"),
   ]);
   expect(itemRows.find((row) => row.includes("검증 중"))).not.toContain("완료");
-
-  window.location.hash = "#/cards/k-104";
-  const cardRows = [...(await waitFor(() => item.getByTestId("card-runs"))).querySelectorAll("[data-testid=history-row]")].map((row) => row.textContent ?? "");
-  const checkWord = (row: string) => ["검증 중", "검증 실패", "검증 통과"].find((word) => row.includes(word)) ?? row;
-  expect(cardRows.map(checkWord)).toEqual(["검증 실패", "검증 통과", "검증 통과", "검증 중"]);
-  expect(cardRows.find((row) => row.includes("검증 중"))).not.toContain("완료");
 });
 
 test("a goal's why draws its bullet lines as a list and its other lines as text", async () => {
