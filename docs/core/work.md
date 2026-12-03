@@ -79,7 +79,7 @@ reads `running: <title>`. `goal_done` takes the goal's line, and for a linked go
 `plan_change` stops the linked goal of a task it drops, and `goal_stop` of a linked goal changes the first goal. `goal_stop` also stops the
 linked goals of the planned handed tasks of the goal it stops.
 
-Migration `0089_work_decisions.sql` adds `work.decisions` (lina#1536) in place of the list `work.goals.decided`. It
+Migration `0091_work_decisions.sql` adds `work.decisions` (lina#1536) in place of the list `work.goals.decided`. It
 carries each line of that list over as the agent's and each to-do the person had ended as the person's. `decision_add`
 is the one writer: it adds one row for a goal, marks the goal changed and appends a `goal` event. `todo_close` calls
 it for a to-do of a goal that the person ended, or that an agent ended, then as the person's when the agent's turn holds
