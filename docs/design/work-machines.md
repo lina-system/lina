@@ -47,7 +47,7 @@ Every poll carries one new object, `facts`. The join trades the code for the tok
 | `cpus` | logical processors | the runner | at start |
 | `memory` | the machine's memory, in MiB | the runner | at start |
 | `gpus` | each offered GPU: its `index` on the machine and its `memory` in MiB | the runner reads them; the person chooses which are offered | before every poll |
-| `permissions` | the names of the grants that hold now | the runner; the person grants them in the operating system | before every poll |
+| `permissions` | the names of the grants that hold now for the program that uses them | the runner asks that program; the person grants them in the operating system | before every poll |
 | `slots` | the runs the machine drives at once | the person, `--room <n>` at join, 2 by default (as today) | at start |
 | `gpu_slots` | the slots a batch GPU run holds ([Slots and a GPU](#slots-and-a-gpu)) | the person, `--gpu-slots <n>` at join, 1 by default | at start |
 | `steady` | false when the machine may go away or restart without warning | the person, `--unsteady` at join; true by default | at start |
@@ -65,8 +65,12 @@ fact cannot be wrong by a typing mistake.
   memory is reported with the machine's memory. A GPU whose memory cannot be read is left out, and the runner's log
   says so: a task that needs so much memory must not land on a GPU nobody measured.
 - The first permissions are the two macOS grants `screen_recording` and `accessibility`, under the names the Python
-  tree already uses. The runner asks the operating system whether each holds for its own process, which is the grant
-  the tools it starts run under. On another operating system the list is empty.
+  tree already uses. A grant belongs to one program, and the runner's own grants decide nothing here: the screen is
+  read and driven by the screen driver that LINA Helper runs, which inherits the helper's grants
+  (`helper/macos/docs/fleet.md`). So the runner asks that driver for its permission status, as
+  `tools/computer_use/permissions.py` does, and reports a grant only when the driver says it holds. A machine with no
+  driver, or with one that does not answer, reports neither grant. Every later permission is read the same way: from
+  the program that uses it, never from the runner's own process. On another operating system the list is empty.
 
 **What the person sets at join.** Five things, kept in `state.json` on the machine. `--room <n>` and `--gpu-slots <n>`
 are the two slot counts. `--gpu <indexes>|none` says which GPUs the machine offers to batch runs (all of them by
@@ -293,7 +297,7 @@ Each is one pull request and changes `docs/core` and the contract it touches in 
 | # | Issue | What it builds | Size | Depends on |
 | --- | --- | --- | --- | --- |
 | 1 | `feat(runner): a machine says what it has in every poll` | `facts` in the poll with `os`, `arch`, `cpus`, `memory`, `slots` and the two marks `steady` and `fast_link`, set at join with `--unsteady` and `--slow-link`; `work.machines.facts`, stored and followed by a `machine` event when it changes; `room` leaves the join and the table | M | none |
-| 2 | `feat(runner): a machine reports the permissions granted on it` | `permissions`, read before every poll; the two macOS grants | S | 1 |
+| 2 | `feat(runner): a machine reports the permissions granted on it` | `permissions`, read before every poll; the two macOS grants, asked of the screen driver and not read from the runner's own process | S | 1 |
 | 3 | `feat(runner): a machine reports the GPUs it offers` | `gpus` with their memory, read before every poll; `--gpu` and `--gpu-slots` at join | M | 1 |
 | 4 | `feat(board): the devices read shows a machine's facts` | the new fields of `GET /api/lina/devices`, all but `busy` | S | 1 |
 | 5 | `feat(work): a task says what it needs` | `work.tasks.needs` with `own` and `joined`; `needs` on `plan` with its refusals; `os`, `memory`, `permissions`, `steady` and `fast_link` matched in `run_claim` and in `no_machine` | M | 1 |
@@ -313,7 +317,7 @@ lina#1578.
 | | What | Where |
 | --- | --- | --- |
 | Carry over | Reading the operating system, the architecture, the processors and the memory from the system itself, with no program started | `hermes_platform/host/facts.py` |
-| Carry over | The two macOS grants and their names | `tools/computer_use/permissions.py` |
+| Carry over | The two macOS grants, their names, and asking the screen driver whether they hold | `tools/computer_use/permissions.py` |
 | Carry over | A slot count for each machine, set by the person | `hermes_cli/worker/settings.py` (`cap`) |
 | Improve | A GPU is known by its maker's class, with no memory and no count. Here it is its memory, one entry for each GPU | `hermes_platform/host/facts.py` (`gpu_class`) |
 | Improve | A GPU that cannot be read passes the check. Here it is not reported, so it matches nothing | `hermes_platform/resolver/availability.py` |
