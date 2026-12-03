@@ -514,7 +514,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
             ("goal", text("Nothing to plan yet.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "Find me five office chair vendors.").await;
     until("the goal session was not woken", async || {
         asked(&magpie, "goal").len() == 1
@@ -907,7 +907,7 @@ async fn a_follow_up_keeps_the_brief_the_session_revised() {
             ("goal", text("The task runs on the 2024 list.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
 
     // The first run is blocked, so the core leaves it and the session sends it back with a new brief.

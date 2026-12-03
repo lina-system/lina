@@ -15,7 +15,7 @@ use lina_core::work::{self, GoalId, Reading, Stand};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use server::{Core, TOKEN};
+use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
@@ -241,7 +241,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
         ("alpha", text("The goal is done.")),
     ]);
     let magpie = Magpie::keyed(session, replies);
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "Buy chairs, and have beta look up five vendors.").await;
 
     until(
@@ -400,7 +400,7 @@ async fn a_part_goes_only_to_another_served_agent_and_dropping_it_stops_the_link
         ("beta", Reply::GatedCalls(Vec::new(), held)),
     ]);
     let magpie = Magpie::keyed(session, replies);
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "Buy chairs, and have beta look up five vendors.").await;
 
     until("alpha did not drop the part", async || {
@@ -455,7 +455,7 @@ async fn a_linked_goal_that_stops_gives_the_first_goal_the_move_with_its_why() {
         ("alpha", text("The goal is stopped.")),
     ]);
     let magpie = Magpie::keyed(session, replies);
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "Buy chairs, and have beta look up five vendors.").await;
 
     until("alpha was not woken for the stopped part", async || {
@@ -498,7 +498,7 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
         ("alpha", Reply::GatedCalls(Vec::new(), part_held)),
     ]);
     let magpie = Magpie::keyed(session, replies);
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "Buy chairs, and have beta look up five vendors.").await;
 
     until("alpha's plan turn did not end", async || {
