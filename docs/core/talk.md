@@ -33,9 +33,11 @@ when the turn fails, so the next request carries it. A reply splits into message
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
 `GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)), and never a row the
-core wrote for the model alone, a goal's digest or a note (`native.note`, [goal.md](goal.md)). Each of the owner's
-messages carries `state`, the state of the turn it opened or steered, so a client that reads the history again draws
-a turn that waits, runs or was stopped as it drew it live.
+core wrote for the model alone, a goal's digest or a note (`native.note`, [goal.md](goal.md)). It also shows each
+question a call put to the person, with its answer, after the message that carries the call
+([questions.md](questions.md#in-the-history)). Each of the owner's messages carries `state`, the state of the turn it
+opened or steered, so a client that reads the history again draws a turn that waits, runs or was stopped as it drew
+it live.
 
 `POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
 goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app
