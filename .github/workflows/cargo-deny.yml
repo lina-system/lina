@@ -24,7 +24,6 @@ env:
   # A release binary, checked by its checksum (from the release's .sha256 asset).
   CARGO_DENY_VERSION: 0.22.2
   CARGO_DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
-  RUSTUP_TOOLCHAIN: 1.100.0
 
 jobs:
   pull-request:
@@ -54,7 +53,7 @@ jobs:
         if: steps.changed.outputs.manifests == 'true'
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup toolchain install
           name="cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz"
@@ -86,7 +85,7 @@ jobs:
       - name: Install cargo-deny
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup toolchain install
           name="cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz"
