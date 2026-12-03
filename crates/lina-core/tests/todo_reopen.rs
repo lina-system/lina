@@ -23,7 +23,6 @@ async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
         why: "",
         recommend: "",
         material: "",
-        awaited: None,
         once_key: None,
         options: &[],
         due: None,
