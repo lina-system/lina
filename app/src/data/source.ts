@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, DeviceAction, DeviceService, Item, Items, NewItem, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, DeviceAction, DeviceService, Item, Items, ItemTalkEvent, NewItem, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -41,7 +41,9 @@ export interface Source {
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   /** One turn with the agent that owns the item, in that agent's app conversation; `signal` stops reading the reply. */
-  talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult>;
+  talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult<ItemTalkEvent>>;
+  /** The earlier turns of the item's conversation (a goal's own), oldest first. */
+  itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
   /** One turn in the owner's own app window on `agent` (not its messenger chat); `signal` stops reading the reply. */
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   /**

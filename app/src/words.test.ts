@@ -33,9 +33,9 @@ test("a gate the person has to approve reads 승인 필요", () => {
   expect(words.STOP_WORD.why.gate).toBe("승인 필요");
 });
 
-test("a running row counts from its start with words from the table: 시작 n분 전", () => {
-  expect(duration(30)).toBe("시작 1분 전");
-  expect(duration(12 * 60)).toBe("시작 12분 전");
-  expect(duration(3 * 3600 + 5)).toBe("시작 3시간 전");
-  expect(duration(2 * 86400)).toBe("시작 2일 전");
+test("a running row counts from its start with words from the table: n분 전 시작", () => {
+  expect(duration(30)).toBe("1분 전 시작");
+  expect(duration(12 * 60)).toBe("12분 전 시작");
+  expect(duration(3 * 3600 + 5)).toBe("3시간 전 시작");
+  expect(duration(2 * 86400)).toBe("2일 전 시작");
 });

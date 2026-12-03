@@ -1,4 +1,4 @@
-import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
+import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
 import { nowSeconds, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
@@ -216,7 +216,8 @@ export class HttpSource implements Source {
     }
     const at = nowSeconds();
     if (response.status === 304) return { kind: "unchanged", at };
-    if (response.status === 404) return { kind: "missing", at };
+    // 405: this server serves no such read (the relay has no item history, only the core does): nothing there, not a failure.
+    if (response.status === 404 || response.status === 405) return { kind: "missing", at };
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
     try {
@@ -238,8 +239,15 @@ export class HttpSource implements Source {
   }
 
   /** POST, not EventSource: the reply is read off the fetch body as it streams. */
-  talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult> {
-    return this.turn<TalkEvent>(talkPath(id), body, signal);
+  talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult<ItemTalkEvent>> {
+    return this.turn<ItemTalkEvent>(talkPath(id), body, signal);
+  }
+
+  /** A full read, as agentTalkHistory's is. */
+  itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>> {
+    const url = talkPath(id);
+    this.etags.delete(url);
+    return this.get<AgentTalkHistory>(url);
   }
 
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
