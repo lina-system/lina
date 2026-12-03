@@ -248,3 +248,46 @@ async fn an_answer_to_one_of_two_same_decisions_ends_both_and_tells_each_opener(
         "{sent}"
     );
 }
+
+#[tokio::test]
+async fn a_decision_opened_again_as_a_judgement_is_one_that_rest_leaves_open() {
+    let (database, store) = store("todo_twin_judgement").await;
+    let mut judged = decision("2026-12-05");
+    judged["judgement"] = json!(true);
+    let magpie = Magpie::start(vec![
+        call("todo_open", decision("2026-12-04")),
+        call("todo_open", judged),
+        text("The date is yours."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let response = reqwest::Client::new()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Leave the release date to me."}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("event: run.completed")
+    );
+    let [(todo, ..)] = <[_; 1]>::try_from(todos(&store).await).unwrap();
+
+    let api = core.agents.strip_suffix("/agents").unwrap();
+    let response = reqwest::Client::new()
+        .post(format!("{api}/work/items/{todo}/answer"))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"rest": "as_recommended"}))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let refusal: Value = response.json().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "judgement", "{refusal}");
+    let [(_, state, ..)] = <[_; 1]>::try_from(todos(&store).await).unwrap();
+    assert_eq!(state, "open");
+}
