@@ -1,8 +1,7 @@
-//! The core judges a finished run and writes its report in the same transaction as the change (lina#1146, checks W5 and
-//! the boxes 3 and 4 of the build 5 design on lina#1099): a run that ended while the core was down is judged once the
-//! core starts, with one card and one report however often it restarts; a report that cannot be written leaves the run
-//! `checking` with nothing told, and the next pass writes both; and the files of a run go up through the runner route
-//! and back through the app's.
+//! The core judges a finished run (lina#1146, check W5 of the build 5 design on lina#1099): a run that ended while the
+//! core was down is judged once the core starts, however often it restarts; a proven run makes its task done and moves
+//! its goal's item, and writes no message; and the files of a run go up through the runner route and back through the
+//! app's.
 
 use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "these tests start their core with variables")]
@@ -13,7 +12,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use lina_core::judge;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{
     self, Claimed, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind,
@@ -23,7 +21,6 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use server::{Core, TOKEN};
 use support::Database;
-use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 const MEMO: &str = "result: done\ntitle: Ship\nstands: It shipped.\n\nThe notes of the run.";
@@ -56,12 +53,12 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
 }
 
 /// An open goal of alpha in a conversation of its own, with one task of another kind than code and its queued run.
-async fn queued(store: &Store) -> (Uuid, TaskId, RunId) {
+async fn queued(store: &Store) -> (GoalId, TaskId, RunId) {
     queued_with(store, None).await
 }
 
 /// As [`queued`], the task and its run naming this tool.
-async fn queued_with(store: &Store, tool: Option<&str>) -> (Uuid, TaskId, RunId) {
+async fn queued_with(store: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunId) {
     let owner = AgentId::new("alpha");
     let conversation: Uuid = store
         .scoped(&owner, async |transaction| {
@@ -77,7 +74,7 @@ async fn queued_with(store: &Store, tool: Option<&str>) -> (Uuid, TaskId, RunId)
         })
         .await
         .unwrap();
-    let (task, run) = shared(store, async |transaction| {
+    shared(store, async |transaction| {
         let goal: GoalId =
             work::goal_open(transaction, &owner, conversation, "ship", "do it", None).await?;
         let new = NewTask {
@@ -96,10 +93,9 @@ async fn queued_with(store: &Store, tool: Option<&str>) -> (Uuid, TaskId, RunId)
             tool,
         };
         let run = work::run_queue(transaction, task, new).await?.unwrap();
-        Ok((task, run))
+        Ok((goal, task, run))
     })
-    .await;
-    (conversation, task, run)
+    .await
 }
 
 /// A joined machine and its token.
@@ -159,31 +155,14 @@ async fn states(store: &Store, run: RunId) -> (String, String) {
     .await
 }
 
-/// The ids alpha's messages of this ref kind point at, with the conversation each is in.
-async fn pointing(store: &Store, kind: &str) -> Vec<(String, String)> {
-    store
-        .scoped(&AgentId::new("alpha"), async |transaction| {
-            let rows = transaction
-                .query(
-                    "SELECT conversation_id::text, native->'ref'->>'id' FROM memory.messages
-                     WHERE native->'ref'->>'kind' = $1 ORDER BY ts",
-                    &[&kind],
-                )
-                .await?;
-            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
-        })
-        .await
-        .unwrap()
-}
-
-/// The body of the report with this id.
-async fn report_body(store: &Store, report: &str) -> String {
+/// How many of alpha's messages, in any conversation, point at something: a card or a report.
+async fn pointing(store: &Store) -> i64 {
     store
         .scoped(&AgentId::new("alpha"), async |transaction| {
             Ok(transaction
                 .query_one(
-                    "SELECT body FROM reports.report_version WHERE report_id = $1",
-                    &[&report],
+                    "SELECT count(*) FROM memory.messages WHERE native ? 'ref'",
+                    &[],
                 )
                 .await?
                 .get(0))
@@ -192,31 +171,26 @@ async fn report_body(store: &Store, report: &str) -> String {
         .unwrap()
 }
 
-/// The talk history of alpha as the app reads it.
-async fn talk(core: &Core) -> Value {
-    reqwest::Client::new()
-        .get(format!("{}/alpha/talk", core.agents))
+/// The item as the app reads it.
+async fn item(core: &Core, id: Uuid) -> Value {
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let response = reqwest::Client::new()
+        .get(format!("{base}/work/items/{id}"))
         .header("x-hermes-session-token", TOKEN)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
 }
 
-/// How many messages of the talk history are the card of this task: empty, from the assistant, pointing at the item.
-async fn cards(core: &Core, task: TaskId) -> usize {
-    talk(core).await["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| {
-            message["ref"] == json!({"kind": "item", "id": task.0.to_string()})
-                && message["role"] == "assistant"
-                && message["content"] == ""
-        })
-        .count()
+/// A goal item's tasks done, and its tasks not dropped.
+async fn counts(core: &Core, goal: Uuid) -> (Option<i64>, Option<i64>) {
+    let item = item(core, goal).await;
+    (
+        item["goal"]["tasks_verified"].as_i64(),
+        item["goal"]["tasks_planned"].as_i64(),
+    )
 }
 
 async fn connect(database: &Database) -> Store {
@@ -229,7 +203,7 @@ async fn a_run_that_ended_while_the_core_was_down_is_judged_once_whatever_the_re
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = connect(&db).await;
     let (machine, _) = machine(&store).await;
-    let (conversation, task, run) = queued(&store).await;
+    let (goal, _, run) = queued(&store).await;
     let claimed = claim(&store, machine).await;
     end(&store, &claimed, MEMO).await;
     assert_eq!(
@@ -237,30 +211,24 @@ async fn a_run_that_ended_while_the_core_was_down_is_judged_once_whatever_the_re
         ("checking".to_owned(), "planned".to_owned())
     );
 
+    // The proven run moves its goal's item, and no message is written for it.
     let (core, _) = start(&db, "w5");
-    until("the card or the report is missing", async || {
-        cards(&core, task).await == 1
-            && pointing(&store, "report").await.len() == 1
-            && states(&store, run).await.0 == "proven"
+    until("the run is not proven", async || {
+        states(&store, run).await.0 == "proven"
     })
     .await;
-    let reports = pointing(&store, "report").await;
-    assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].0, conversation.to_string());
-    assert!(
-        report_body(&store, &reports[0].1)
-            .await
-            .contains("The notes of the run.")
-    );
     assert_eq!(
         states(&store, run).await,
         ("proven".to_owned(), "done".to_owned())
     );
+    let one_of_one = (Some(1), Some(1));
+    assert_eq!(counts(&core, goal.0).await, one_of_one);
+    assert_eq!(pointing(&store).await, 0);
 
-    // The core dies; another run ends while it is down. Once the second start has judged that one, the first run's
-    // card and report are still one each.
+    // The core dies; another run ends while it is down. Once the second start has judged that one, each goal reads its
+    // one task proven, and still no message points at anything.
     drop(core);
-    let (_, second_task, second_run) = queued(&store).await;
+    let (second_goal, _, second_run) = queued(&store).await;
     let second = claim(&store, machine).await;
     end(&store, &second, MEMO).await;
     let (core, _) = start(&db, "w5");
@@ -268,63 +236,13 @@ async fn a_run_that_ended_while_the_core_was_down_is_judged_once_whatever_the_re
         states(&store, second_run).await.0 == "proven"
     })
     .await;
-    assert_eq!(cards(&core, task).await, 1);
-    assert_eq!(cards(&core, second_task).await, 1);
-    assert_eq!(pointing(&store, "report").await.len(), 2);
     assert_eq!(
         states(&store, run).await,
         ("proven".to_owned(), "done".to_owned())
     );
-}
-
-#[tokio::test]
-async fn a_report_that_cannot_be_written_leaves_the_run_checking_with_nothing_told_until_the_next_pass()
- {
-    let db = support::database("judge_box34");
-    db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
-    let store = connect(&db).await;
-    let (machine, _) = machine(&store).await;
-    let (_, task, run) = queued(&store).await;
-    let claimed = claim(&store, machine).await;
-    end(&store, &claimed, MEMO).await;
-
-    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    owner
-        .batch_execute(
-            "CREATE FUNCTION public.refuse_report() RETURNS trigger LANGUAGE plpgsql
-                 AS $$ BEGIN RAISE EXCEPTION 'no report'; END $$;
-             CREATE TRIGGER refuse_report BEFORE INSERT ON reports.report
-                 FOR EACH ROW EXECUTE FUNCTION public.refuse_report()",
-        )
-        .await
-        .unwrap();
-    assert!(judge::judge(&store, run).await.is_err());
-    assert_eq!(
-        states(&store, run).await,
-        ("checking".to_owned(), "planned".to_owned())
-    );
-    assert!(pointing(&store, "item").await.is_empty());
-    assert!(pointing(&store, "report").await.is_empty());
-
-    owner
-        .batch_execute("DROP TRIGGER refuse_report ON reports.report")
-        .await
-        .unwrap();
-    // The next pass tries the change and its report again; a third changes nothing.
-    for _ in 0..2 {
-        judge::drive(&store).await;
-        assert_eq!(
-            states(&store, run).await,
-            ("proven".to_owned(), "done".to_owned())
-        );
-        let cards = pointing(&store, "item").await;
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].1, task.0.to_string());
-        assert_eq!(pointing(&store, "report").await.len(), 1);
-    }
+    assert_eq!(counts(&core, goal.0).await, one_of_one);
+    assert_eq!(counts(&core, second_goal.0).await, one_of_one);
+    assert_eq!(pointing(&store).await, 0);
 }
 
 /// The runner's route to a file of a run.
@@ -377,7 +295,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
     let named = "result: done\nstands: It shipped.\nartifacts: notes.md\n\nSee the file.";
 
     // A memo that names a file the run never uploaded is rejected.
-    let (_, _, run) = queued(&store).await;
+    let (_, task, run) = queued(&store).await;
     let claimed = claim(&store, machine).await;
     end(&store, &claimed, named).await;
     until("the run is not rejected", async || {
@@ -393,10 +311,26 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
     .await;
     assert_eq!(cause, "exit: notes.md was not uploaded");
 
-    // The file of another run goes up: a wrong hash is refused and stages nothing, a right one is stored, a name that
-    // leaves the folder and a claim that holds nothing are refused.
-    let (_, _, run) = queued(&store).await;
+    // The core follows the rejected run up once by itself. The file of that run goes up: a wrong hash is refused and
+    // stages nothing, a right one is stored, a name that leaves the folder and a claim that holds nothing are refused.
+    let mut follow_up = None;
+    until("the rejected run has no follow-up", async || {
+        follow_up = shared(&store, async |transaction| {
+            Ok(transaction
+                .query_opt(
+                    "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'queued'",
+                    &[&task.0],
+                )
+                .await?
+                .map(|row| RunId(row.get(0))))
+        })
+        .await;
+        follow_up.is_some()
+    })
+    .await;
+    let run = follow_up.unwrap();
     let claimed = claim(&store, machine).await;
+    assert_eq!(claimed.run, run);
     let claim_token = claimed.claim.0.to_string();
     let bytes: &'static [u8] = b"the notes of the run";
     let wrong = put(run, "notes.md", &claim_token, &sha256(b"other"), bytes).await;
@@ -448,19 +382,15 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_memo_that_names_one_no
         assert_eq!(fs::read(staged).unwrap(), kept);
     }
 
-    // Its memo names the file it uploaded, so the run is proven, and its report lists the file.
+    // Its result names the file it uploaded, so the run is proven, and the task's item lists the file under that run.
     end(&store, &claimed, named).await;
     until("the run is not proven", async || {
         states(&store, run).await.0 == "proven"
     })
     .await;
-    let reports = pointing(&store, "report").await;
-    assert_eq!(reports.len(), 1);
-    assert!(
-        report_body(&store, &reports[0].1)
-            .await
-            .contains("- notes.md")
-    );
+    let runs = item(&core, task.0).await["task"]["runs"].clone();
+    assert_eq!(runs[1]["state"], "proven", "{runs}");
+    assert_eq!(runs[1]["artifacts"], json!(["notes.md"]), "{runs}");
 }
 
 #[tokio::test]
@@ -469,7 +399,7 @@ async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_judge
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = connect(&db).await;
     let (machine, _) = machine(&store).await;
-    let (_, task, run) = queued_with(&store, Some("subagent")).await;
+    let (_, _, run) = queued_with(&store, Some("subagent")).await;
     // No machine is given the run, whatever tools it lists.
     let given = shared(&store, async |transaction| {
         work::run_claim(
@@ -513,11 +443,7 @@ async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_judge
         .unwrap();
     assert_eq!(read.status(), StatusCode::OK);
     assert_eq!(read.bytes().await.unwrap(), "the look-up".as_bytes());
-    until("the card is not told", async || {
-        cards(&core, task).await == 1
-    })
-    .await;
-    assert_eq!(pointing(&store, "report").await.len(), 1);
+    assert_eq!(pointing(&store).await, 0);
 }
 
 #[tokio::test]

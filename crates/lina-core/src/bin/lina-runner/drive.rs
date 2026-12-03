@@ -1,12 +1,14 @@
 //! Drives one run: prepares its task folder, starts the tool there in its own process group, pushes the task's branch
-//! while the tool runs, and says how it ended. No rule looks at the tool's output; the wall time is the only bound.
+//! while the tool runs, and says how it ended. The wall time is the only bound; the tool's output is read only when it
+//! failed, for a usage limit, which the run waits out (crate::limit).
 
 use std::convert::Infallible;
 use std::fs::{self, File};
 use std::future;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rustix::process::{self, Pid, Signal};
 use tokio::process::{Child, Command};
@@ -16,6 +18,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use lina_core::memo::Memo;
 
 use crate::folder::{Checkout, Folder, SetUp, note};
+use crate::limit;
 use crate::protocol::{Cause, Core, Given, Held, Report};
 use crate::tools::{Brief, Tool};
 
@@ -24,6 +27,9 @@ const GRACE: Duration = Duration::from_secs(5);
 
 /// The most of RESULT.md an end report carries.
 const MEMO_MAX: usize = 64 * 1024;
+
+/// The most of what a failed run wrote to log.txt that is read for a usage limit: the end, where the tool says why.
+const LOG_TAIL: u64 = 16 * 1024;
 
 /// How long the push after the tool's end may take before the run is reported without it.
 const PUSH_LIMIT: Duration = Duration::from_secs(600);
@@ -38,6 +44,8 @@ pub struct Limits {
 struct Process {
     child: Child,
     group: Option<Pid>,
+    /// The length of log.txt when the tool started: what follows is this run's.
+    log_from: u64,
 }
 
 impl Process {
@@ -130,6 +138,16 @@ async fn upload(core: &Core, held: Held, folder: &Folder, memo: &str) {
     }
 }
 
+/// The last LOG_TAIL bytes of what log.txt got from `from` on.
+fn appended(folder: &Folder, from: u64) -> io::Result<String> {
+    let mut log = File::open(folder.log_path())?;
+    let start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
+    log.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    log.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// A set-up that did not finish ends the run with no exit code.
 fn failed(cause: Cause) -> Report {
     Report {
@@ -137,6 +155,7 @@ fn failed(cause: Cause) -> Report {
         exit_code: None,
         result: None,
         head: None,
+        limit_until: None,
     }
 }
 
@@ -148,6 +167,7 @@ async fn start(
     let (tool, binary) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool).await?;
+    let log_from = folder.log.metadata()?.len();
     let stdin = match tool.brief {
         Brief::Stdin => Stdio::from(File::open(folder.brief())?),
         Brief::After(_) => Stdio::null(),
@@ -164,7 +184,12 @@ async fn start(
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw);
-    Ok((Process { child, group }, prepared.checkout))
+    let process = Process {
+        child,
+        group,
+        log_from,
+    };
+    Ok((process, prepared.checkout))
 }
 
 /// Waits for the tool to exit, pushing every `push_every` beside the wait, so a push that stalls holds back neither
@@ -188,16 +213,23 @@ async fn watch(
         _ = &mut *stop => Ending::Stop,
         never = pushes(checkout.as_ref(), &folder.log, limits.push_every) => match never {},
     };
-    let (cause, exit_code) = match ending {
+    let (cause, exit_code, limit_until) = match ending {
         Ending::Exit(exit_code) => {
             // What the tool left running ends with it, before the last push and the task's next run.
             tool.stop().await;
-            (Cause::Exit, exit_code)
+            // Read before the last push writes there: a tool that failed may say it hit its usage limit.
+            let limit_until = match exit_code {
+                Some(0) => None,
+                _ => appended(folder, tool.log_from)
+                    .ok()
+                    .and_then(|text| limit::reset(&text, SystemTime::now())),
+            };
+            (Cause::Exit, exit_code, limit_until)
         }
         Ending::Wall => {
             note(&folder.log, "the tool reached the wall time; stopping it");
             tool.stop().await;
-            (Cause::Timeout, None)
+            (Cause::Timeout, None, None)
         }
         Ending::Stop => {
             tool.stop().await;
@@ -222,6 +254,7 @@ async fn watch(
         exit_code,
         result: memo(folder),
         head,
+        limit_until,
     })
 }
 

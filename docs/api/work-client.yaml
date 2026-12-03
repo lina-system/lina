@@ -321,7 +321,7 @@ paths:
       summary: The bytes of one file a run uploaded; the one read path of a run's files.
       description: >
         `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in
-        `artifacts`; a report of the run lists those names.
+        `artifacts`; the task's item lists those names under the run's `artifacts`.
       parameters:
         - name: run
           in: path

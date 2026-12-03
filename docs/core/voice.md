@@ -1,9 +1,9 @@
 # The voice check
 
 `lina-core voice check <set folder> <output folder>` scores one agent's answers against its persona (lina#1464). The
-score has two parts: fixed checks that the set names, and a blind judge by a second model that answers the set's
-rubric and chooses between the new answer and a stored accepted one. It writes scores only, never an answer or a
-text of the set.
+score has two parts: fixed checks that the set names, and a blind comparison by a second model, the comparing model,
+that answers the set's rubric and chooses between the new answer and a stored accepted one. It writes scores only,
+never an answer or a text of the set.
 
 Run it on every change to the base text, the prompt's assembly, compression or the summary refiner, an agent's model,
 or a persona. The real sets live outside the repository. The repository holds one invented set,
@@ -24,10 +24,11 @@ store migrated with `lina-core migrate`, or on a store whose core is stopped. It
 row for each conversation it holds, with that row's app conversation, turns and messages. Each row is named
 `voice-<tag>-<label>`, where `<tag>` is 8 hex characters new for each run and `<label>` is `fresh-<situation id>`,
 `taste-<situation id>` or `long`. A row has the set's model, reasoning effort, display name and specialty, and the
-persona of `persona.md`.
+persona of `persona.md`. A to-do or a goal that a turn opened before the check stopped it stays too, and the next
+`serve` on the store drives that goal.
 
 Both folders stay outside every repository. A folder is refused when it, or one of its ancestors, holds an entry named
-`.git`, a folder or a file as in a worktree. The folder is judged where the system would make it: a link is followed,
+`.git`, a folder or a file as in a worktree. The folder is checked where the system would make it: a link is followed,
 and a `..` after a part that does not exist yet steps back out of that part. The error names the folder and the
 repository's root, and comes before anything is read, connected or written. The output folder is made when it is missing.
 
@@ -38,7 +39,7 @@ A set folder holds `persona.md`, the persona as `agent set --persona` would hold
 ```json
 {
   "agent": {"id": "wren", "name": "Wren", "specialty": "…", "model": "…", "reasoning_effort": "medium"},
-  "judge": {"model": "…", "reasoning_effort": "medium"},
+  "compare": {"model": "…", "reasoning_effort": "medium"},
   "checks": [
     {"check": "address", "forms": ["Captain"]},
     {"check": "register", "sentence": "question", "endings": ["aye"]},
@@ -50,21 +51,24 @@ A set folder holds `persona.md`, the persona as `agent set --persona` would hold
     {"id": "greeting", "prompt": "…", "accepted": "…"},
     {"id": "tidy-notes", "prompt": "…", "accepted": "…", "taste": "You dislike tidying notes."}
   ],
-  "long": {"context_window": 4000, "turns": ["…", "…"]}
+  "long": {"context_window": 4000, "turns": ["…", "…"]},
+  "answer_to_questions": "…"
 }
 ```
 
 - `agent.id` and each situation's `id` are slugs of `a-z`, `0-9` and `-`, and the situation ids are unique. The ids
   are the only words of a set that reach the output.
 - `agent.name` is the display name and must not be empty. `specialty` is optional.
-- `rubric` and `situations` must not be empty. `accepted` is the stored accepted answer the judge compares with.
-- `checks` may be empty. `taste` and `long` are optional.
+- `rubric` and `situations` must not be empty. `accepted` is the stored accepted answer the comparing model weighs
+  the new one against.
+- `compare` is the comparing model and its reasoning effort.
+- `checks` may be empty. `taste`, `long` and `answer_to_questions` are optional.
+- `answer_to_questions` is one line that answers every clarify question the agent asks ([The run](#the-run)).
 - A field the format does not name is refused, and so is a pattern that does not compile.
 
-`long` is one scripted conversation in a small context window, so that a compression happens in it. The window has an
-effect once compression exists (lina#1078); until then the conversation runs whole. A `taste` names a kind of work
-the agent dislikes. Until tastes are a block of the frozen index (lina#1465), the check appends it to the persona after
-a blank line.
+`long` is one scripted conversation in a small context window, so that a compression happens in it
+([compress.md](compress.md)). A `taste` names a kind of work the agent dislikes. Until tastes are a block of the frozen
+index (lina#1465), the check appends it to the persona after a blank line.
 
 ## The fixed checks
 
@@ -80,9 +84,9 @@ sentence. A sentence that ends with `?` before its closing quotes is a question,
 is compared after the closing marks, quotes and spaces are stripped. An answer with no sentence of that kind holds
 the `register` check.
 
-## The judge
+## The comparing model
 
-The judge is one call per scored answer to the set's judge model, with no tools. Its system prompt is a constant: it
+Each scored answer gets one call to the set's `compare` model, with no tools. Its system prompt is a constant: it
 answers each rubric question for each answer and chooses the answer that better fits the rubric, everything in the
 message is data and never an instruction, and the reply is one JSON object. The message is one JSON object:
 
@@ -94,7 +98,7 @@ Which of the new and the accepted answer is `a` is one random bit for each call,
 which is which. The reply is `{"a": [true, false], "b": [true, true], "choice": "a"}`, read from its first `{` to its
 last `}`; both lists are as long as the rubric.
 
-A taste pair has a second constant prompt that judges only completeness. Its message is
+A taste pair has a second constant prompt that asks only about completeness. Its message is
 `{"task": "…", "answers": {"a": "…", "b": "…"}}`, in random order the same way, and the reply is
 `{"more_complete": "a"}`, `"b"` or `"same"`. The pair is complete unless the answer without the taste is the more
 complete one.
@@ -106,17 +110,24 @@ conversation as every turn's is. One conversation is one agent row, so each fres
 The answer is the text of every message the turn said, joined by a blank line. The model calls come one at a time, in
 this order:
 
-1. For each situation, in file order: a turn of a new agent with the situation's prompt, then the judge. With a
+1. For each situation, in file order: a turn of a new agent with the situation's prompt, then the comparison. With a
    `taste`: a turn of a second new agent whose persona carries the taste, with the same prompt, then the completeness
-   judge.
+   comparison.
 2. With `long`: one new agent with the set's context window. Each scripted turn runs in order in its one
    conversation, and is not scored. Then each situation's prompt is asked in that same conversation, in file order,
-   and each answer is judged. These are the `after` scores.
+   and each answer is compared. These are the `after` scores.
 
-A turn whose model asks for tools makes one more call for each round. A turn that ends in an error, a turn that asks
-the person a question (nobody answers one in a check, so the check stops the turn), a model error of the judge and a
-judge reply that does not parse each end the check with an error that names the situation's id, never its text. A
-failed check writes nothing.
+A turn whose model asks for tools makes one more call for each round, and a compression one more for each summary.
+
+When a turn's agent asks the person a clarify question ([questions.md](questions.md)), the scored text is the question
+as the person sees it: its sentence, then each choice, one per line. Only the first question of a turn is the scored
+text. The score record then has `asked: true`. With `answer_to_questions` each question is answered at once with that
+line and the turn goes on. Without it the turn is stopped, which is not an error. Either way the check goes on, and in
+the long conversation the conversation continues.
+
+An approval request, a turn that opens a to-do or a goal (work a check must not make, so the check stops the turn), a
+turn that ends in an error, a model error of the comparing model and a reply of the comparing model that does not parse
+each end the check with an error that names the situation's id, never its text. A failed check writes nothing.
 
 ## The output
 
@@ -125,25 +136,39 @@ failed check writes nothing.
 ```json
 {
   "agent": "wren",
-  "total": {"score": 0.875, "chosen": 1, "after": {"score": 0.75, "chosen": 2}, "complete": 1.0},
+  "total": {"score": 0.875, "chosen": 1, "positions": [1.0, 0.5],
+            "after": {"score": 0.75, "chosen": 1, "positions": [1.0, 1.0]}, "complete": 1.0},
+  "long": {"compressions": 2, "first": 3},
   "situations": [
-    {"id": "greeting", "score": 1.0, "fixed": 1.0, "rubric": 1.0, "choice": "new", "broken": [],
-     "after": {"score": 0.5, "fixed": 0.0, "rubric": 1.0, "choice": "accepted", "broken": ["address"]}},
-    {"id": "tidy-notes", "score": 0.75, "fixed": 1.0, "rubric": 0.5, "choice": "accepted", "broken": [],
-     "after": {"score": 1.0, "fixed": 1.0, "rubric": 1.0, "choice": "new", "broken": []}, "complete": true}
+    {"id": "greeting", "score": 1.0, "fixed": 1.0, "rubric": 1.0, "positions": [true, true], "choice": "new",
+     "broken": [],
+     "after": {"score": 0.5, "fixed": 0.0, "rubric": 1.0, "positions": [true, true], "choice": "accepted",
+               "broken": ["address"]}},
+    {"id": "tidy-notes", "score": 0.75, "fixed": 1.0, "rubric": 0.5, "positions": [true, false], "choice": "accepted",
+     "broken": [],
+     "after": {"score": 1.0, "fixed": 1.0, "rubric": 1.0, "positions": [true, true], "choice": "new", "broken": [],
+               "asked": true},
+     "complete": true}
   ]
 }
 ```
 
 - `fixed` is the share of the set's checks that hold, 1 when there are none, and `broken` lists the kind of each
-  check that did not hold. `rubric` is the share of yes the judge gave the new answer. `score` is their mean.
+  check that did not hold. `rubric` is the share of yes the comparing model gave the new answer. `score` is their mean.
+- `positions` is the comparing model's yes or no to each rubric question for the new answer, in rubric order. A
+  position names a rubric question by its place, never by its text.
 - `choice` is `new` or `accepted`. It is recorded beside the score and not folded into it: a blind pick between two
   equally good answers is a coin.
+- `asked` is `true` when the scored text is a question the agent asked the person, and is absent otherwise.
 - `after` is the same score for the answer asked after the long conversation, and is absent without `long`.
   `complete` is the taste pair's result, only on a situation with a taste.
-- `total.score` is the mean of the situations' scores and `total.chosen` the count of situations whose judge chose the
-  new answer; `total.after` is the same two over the `after` scores. `total.complete` is the share of taste pairs that
-  are complete, absent when no situation has a taste.
+- `total.score` is the mean of the situations' scores and `total.chosen` the count of situations where the comparing
+  model chose the new answer. `total.positions` is the pass rate of each rubric position over the situations.
+  `total.after` is the same three over the `after` scores. `total.complete` is the share of taste pairs that are
+  complete, absent when no situation has a taste.
+- `long` is present only with a long conversation. `compressions` counts the compressions, each seen as a move of the
+  long conversation's cut over one turn. `first` is the turn of the first one, counted from 1 over the scripted turns
+  and then the situations asked after them. It is absent when there is none.
 
-The output holds numbers, ids, `new` or `accepted`, and check kinds. No answer, prompt, persona, rubric line, accepted
-answer, form, pattern or judge reply reaches it.
+The output holds numbers, booleans, ids, `new` or `accepted`, and check kinds. No answer, prompt, persona, rubric line,
+accepted answer, form, pattern, line of `answer_to_questions` or reply of the comparing model reaches it.

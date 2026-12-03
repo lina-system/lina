@@ -74,6 +74,9 @@ pub struct Report {
     pub result: Option<String>,
     /// The commit origin's branch of the task had after this run's last push.
     pub head: Option<String>,
+    /// When the tool's usage limit resets, in epoch seconds, for a tool that stopped on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_until: Option<i64>,
 }
 
 #[derive(Serialize)]

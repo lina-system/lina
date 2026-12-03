@@ -104,13 +104,29 @@ pub fn resolve(home: &Path, agent: &AgentId, role: &str) -> BTreeMap<String, Fou
         }
     }
     resolved.retain(|_, found| match found {
-        Found::One(skill) => skill
-            .roles
-            .as_ref()
-            .is_none_or(|roles| roles.iter().any(|allowed| allowed == role)),
+        Found::One(skill) => allows(skill.roles.as_ref(), role),
         Found::Many(_) => true,
     });
     resolved
+}
+
+/// Whether `role` may start the skill whose SKILL.md is `text`, by the same reading [`resolve`] uses. No frontmatter,
+/// or frontmatter with no `roles`, is every role. `disable-model-invocation: true` is none.
+pub fn role_may_start(text: &str, role: &str) -> bool {
+    let roles = frontmatter(text).as_ref().and_then(marked_roles);
+    allows(roles.as_ref(), role)
+}
+
+fn marked_roles(front: &Frontmatter) -> Option<Vec<String>> {
+    if front.person_only {
+        Some(Vec::new())
+    } else {
+        front.roles.clone()
+    }
+}
+
+fn allows(roles: Option<&Vec<String>>, role: &str) -> bool {
+    roles.is_none_or(|roles| roles.iter().any(|allowed| allowed == role))
 }
 
 /// The skill folders under `dir`, in path order. A missing folder holds none; a dot folder and a symlinked one are
@@ -150,15 +166,11 @@ fn read(dir: PathBuf) -> Skill {
                 .to_string_lossy()
                 .into_owned()
         });
-    let (description, variables, roles) = frontmatter.map_or_else(Default::default, |front| {
+    let roles = frontmatter.as_ref().and_then(marked_roles);
+    let (description, variables) = frontmatter.map_or_else(Default::default, |front| {
         (
             front.description.unwrap_or_default(),
             front.required_environment_variables,
-            if front.person_only {
-                Some(Vec::new())
-            } else {
-                front.roles
-            },
         )
     });
     let required = variables

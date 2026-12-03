@@ -12,11 +12,15 @@ use uuid::Uuid;
 
 use crate::frames::Frame;
 use crate::store::AgentId;
-use crate::turn::{Opener, Services, Turn, insert_message, opening, send, stored};
+use crate::turn::{
+    Opener, Services, Target, Turn, insert_message, opening, pointing, send, stored,
+};
 
 /// A message that waits for a step of its conversation's turn.
 pub struct Steer {
     pub agent: AgentId,
+    /// Where it opens its turn when no turn takes it, and the item its row points at either way.
+    pub target: Target,
     /// The run id of its stream, and the id of the turn it opens when no turn takes it. Its row is stored under the
     /// uid of that turn's opening message (crate::turn::opening), the one its `talk.started` names.
     pub id: Uuid,
@@ -68,7 +72,7 @@ impl Steers {
 /// `done`.
 pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<(), String> {
     // Only the conversation's own task takes or pops its steers, so the ones read here are still first after the commit.
-    let taken: Vec<(String, String, Vec<String>)> =
+    let taken: Vec<(String, String, Vec<String>, Option<Uuid>)> =
         match services.steers.waiting().get(&turn.conversation) {
             Some(queue) => queue
                 .iter()
@@ -77,6 +81,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<()
                         opening(&steer.agent, steer.id),
                         steer.words.clone(),
                         steer.images.clone(),
+                        steer.target.item,
                     )
                 })
                 .collect(),
@@ -85,7 +90,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<()
     services
         .store
         .scoped(&turn.agent, async |transaction| {
-            for (message, words, images) in &taken {
+            for (message, words, images, item) in &taken {
                 insert_message(
                     transaction,
                     turn,
@@ -94,6 +99,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<()
                     Opener::Owner,
                     words,
                     images,
+                    pointing(*item),
                 )
                 .await?;
             }

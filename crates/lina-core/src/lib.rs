@@ -1,9 +1,11 @@
 pub mod artifacts;
 mod ask;
 mod compress;
+mod drive;
 mod events;
 pub mod forge;
 mod frames;
+mod goal;
 pub mod hooks;
 pub mod judge;
 pub mod mcp;

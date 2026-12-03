@@ -15,6 +15,8 @@ use crate::protocol::Given;
 use crate::skills;
 use crate::tools::Tool;
 
+const LOG: &str = "log.txt";
+
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
     #[error(transparent)]
@@ -133,7 +135,7 @@ impl Folder {
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(root.join("log.txt"))?;
+            .open(root.join(LOG))?;
         Ok(Self {
             work: root.join("work"),
             root,
@@ -143,6 +145,11 @@ impl Folder {
 
     pub fn brief(&self) -> PathBuf {
         self.root.join("brief.md")
+    }
+
+    /// The path of [`Folder::log`], to read what a run wrote there.
+    pub fn log_path(&self) -> PathBuf {
+        self.root.join(LOG)
     }
 
     /// Makes work/ ready for the run, renders its skills for the tool and writes its brief. A RESULT.md an earlier run

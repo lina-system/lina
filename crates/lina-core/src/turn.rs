@@ -21,10 +21,11 @@ use crate::ask::{Questions, todo};
 use crate::compress::compress;
 use crate::events;
 use crate::frames::Frame;
+use crate::goal;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
 use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
-use crate::point::Pointer;
+use crate::point::{Pointer, PointerKind};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
 use crate::skills;
@@ -77,8 +78,9 @@ const REQUEST: &str =
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1),
-        agents.role
-    FROM memory.turns JOIN memory.agents ON agents.agent_id = turns.agent_id
+        conversations.kind, agents.role
+    FROM memory.turns JOIN memory.conversations USING (conversation_id)
+        JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
 
 /// The stored system prompt, the summary block that follows it, and whether the block holds what the store lost.
@@ -89,7 +91,8 @@ const PROMPT: &str =
 /// turn that failed mid-round left a call row whose results may be missing, and a request that carries it fails; an
 /// interrupted turn kept each result it stored, and a request drops its calls that have none (`answered`). A request
 /// stops at its own turn: the message of a later turn that waits behind it is not in it. It starts after the cut: the
-/// summary block stands for the turns up to it.
+/// summary block stands for the turns up to it. A turn that stands alone (`$3`, a goal's) carries the rows of its own
+/// turn only, whatever the cut.
 const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
         extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
         messages.native->'parts' AS parts
@@ -97,25 +100,28 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
         AND turns.seq <= (SELECT own.seq FROM memory.turns AS own WHERE own.turn_id = $2)
-        AND turns.seq > coalesce((SELECT after_turn FROM memory.conversations WHERE conversation_id = $1), 0)
+        AND CASE WHEN $3::boolean THEN turns.turn_id = $2
+            ELSE turns.seq > coalesce((SELECT after_turn FROM memory.conversations WHERE conversation_id = $1), 0) END
     ORDER BY turns.seq, messages.message_id";
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
-/// owner's, what complete and interrupted turns said with text, and every row of no turn, which is a message that
-/// points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply stored last before it: turns
-/// of a conversation run one at a time and their replies are stored while they run, so replies are in `seq` order by
-/// `message_id`, while the owner's message of a waiting turn is stored early and does not count. A turn's notes, its
-/// skills note (crate::skills::note) and what its hooks told the model (hook_note), are for the model only and stay out.
+/// user rows but the core's notes and digests, what complete and interrupted turns said with text, and every row of no
+/// turn, which is a message that points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply
+/// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
+/// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
+/// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
+/// the model only and stay out.
 const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
         SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
             extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
+            coalesce(messages.native ? 'note', false) AS note,
             coalesce(turns.seq,
                      max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                      0) AS place
         FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
         WHERE messages.agent_id = $1 AND messages.session_id = $2
             AND (messages.native ?| array['skills', 'hook']) IS NOT TRUE) AS conversation
-    WHERE role = 'user' OR turn_id IS NULL
+    WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
         OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
     ORDER BY place, message_id";
 
@@ -138,9 +144,10 @@ const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_
 const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at = now()
     WHERE turn_id = $1 AND state IN ('queued', 'running')";
 
-/// The turn's last message as the history shows it, so never a note; the owner's message is always there.
+/// The turn's last message as the history shows it, so never a note or a goal turn's digest; a goal session's wake may
+/// have none.
 const LAST: &str = "SELECT uid FROM memory.messages
-    WHERE turn_id = $1 AND (native ?| array['skills', 'hook']) IS NOT TRUE
+    WHERE turn_id = $1 AND (native ?| array['skills', 'hook', 'note']) IS NOT TRUE
         AND (role = 'user' OR (role = 'assistant' AND content <> ''))
     ORDER BY message_id DESC LIMIT 1";
 
@@ -184,6 +191,21 @@ pub enum Admission {
     UnknownAgent,
 }
 
+/// The kind of a turn's conversation: the person's conversation with the agent, or a goal's, whose turns stand alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    App,
+    Goal,
+}
+
+/// Where a message of the person's opens its turn, and the item it points at.
+#[derive(Clone, Copy)]
+pub struct Target {
+    /// None for the agent's app conversation, made when it has none.
+    pub conversation: Option<Uuid>,
+    pub item: Option<Uuid>,
+}
+
 /// An admitted turn: its row is `queued` and the owner's message is stored.
 pub struct Turn {
     pub agent: AgentId,
@@ -212,8 +234,9 @@ struct Context {
     model: String,
     effort: String,
     workdir: Option<PathBuf>,
-    /// The agent's time zone, for the first line of a steer the turn takes.
+    /// The agent's time zone, for the first line of a steer or a note the turn takes.
     timezone: String,
+    kind: Kind,
     /// The model's context window in tokens.
     window: i64,
     /// The prompt tokens of the conversation's last answer before the turn.
@@ -259,10 +282,10 @@ pub struct History {
 }
 
 #[derive(Serialize)]
-struct Entry {
+pub(crate) struct Entry {
     id: String,
-    role: String,
-    content: String,
+    pub(crate) role: String,
+    pub(crate) content: String,
     timestamp: f64,
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pointer: Option<Pointer>,
@@ -280,6 +303,25 @@ pub fn opening(agent: &AgentId, id: Uuid) -> String {
 /// A client that left does not stop its turn, so a closed response is not an error.
 pub fn send(frames: &UnboundedSender<Frame>, frame: Frame) {
     let _ = frames.send(frame);
+}
+
+/// A pointing message a tool stored in the turn's conversation: it is whole once its commit is done, so it streams
+/// at once with no delta.
+pub fn pointed(frames: &UnboundedSender<Frame>, message: String, pointer: Pointer, content: &str) {
+    send(
+        frames,
+        Frame::MessageStarted {
+            id: message.clone(),
+            pointer: Some(pointer),
+        },
+    );
+    send(
+        frames,
+        Frame::AssistantCompleted {
+            message_id: message,
+            content: content.to_owned(),
+        },
+    );
 }
 
 /// The detail of a store error goes to stderr only; tokio-postgres keeps the server's message in the source.
@@ -323,11 +365,14 @@ pub async fn app_conversation(
         .get(0))
 }
 
-/// Who a user message of a turn is from: the label of its first line and its speaker.
+/// Who a turn's message is from: the label of its first line and its speaker. The core writes a goal turn's digest and
+/// a note into a running turn.
 #[derive(Clone, Copy)]
 pub enum Opener {
     Owner,
     Schedule,
+    Goal,
+    Note,
 }
 
 impl Opener {
@@ -335,15 +380,56 @@ impl Opener {
         match self {
             Opener::Owner => "[LINA app]",
             Opener::Schedule => "[LINA schedule]",
+            Opener::Goal => "[LINA goal]",
+            Opener::Note => "[LINA note]",
         }
     }
 
     pub(crate) fn speaker(self) -> &'static str {
         match self {
-            Opener::Schedule => "gateway",
+            Opener::Schedule | Opener::Goal | Opener::Note => "gateway",
             Opener::Owner => "owner",
         }
     }
+}
+
+/// The native members of a message that points at `item`.
+pub(crate) fn pointing(item: Option<Uuid>) -> Option<Value> {
+    item.map(|item| {
+        json!({"ref": Pointer {
+            kind: PointerKind::Item,
+            id: item.to_string(),
+        }})
+    })
+}
+
+/// Queues a turn at the end of `conversation` with no message yet; its first message goes under `Turn.message`. Locks
+/// the conversation row.
+pub async fn queue_turn(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    conversation: Uuid,
+    id: Uuid,
+) -> Result<Turn, StoreError> {
+    transaction
+        .execute(LOCK_CONVERSATION, &[&conversation])
+        .await?;
+    let model: &str = row.get("model");
+    let effort: &str = row.get("reasoning_effort");
+    transaction
+        .execute(
+            QUEUE_TURN,
+            &[&id, &agent.as_str(), &conversation, &model, &effort],
+        )
+        .await?;
+    Ok(Turn {
+        agent: agent.clone(),
+        conversation,
+        id,
+        message: opening(agent, id),
+        content: String::new(),
+    })
 }
 
 /// Queues a turn at the end of `conversation` with its first message. Locks the conversation row.
@@ -361,24 +447,7 @@ pub async fn queue(
     words: &str,
     images: &[String],
 ) -> Result<Turn, StoreError> {
-    transaction
-        .execute(LOCK_CONVERSATION, &[&conversation])
-        .await?;
-    let model: &str = row.get("model");
-    let effort: &str = row.get("reasoning_effort");
-    transaction
-        .execute(
-            QUEUE_TURN,
-            &[&id, &agent.as_str(), &conversation, &model, &effort],
-        )
-        .await?;
-    let mut turn = Turn {
-        agent: agent.clone(),
-        conversation,
-        id,
-        message: opening(agent, id),
-        content: String::new(),
-    };
+    let mut turn = queue_turn(transaction, agent, row, conversation, id).await?;
     turn.content = insert_message(
         transaction,
         &turn,
@@ -387,13 +456,19 @@ pub async fn queue(
         opener,
         words,
         images,
+        None,
     )
     .await?;
     Ok(turn)
 }
 
 /// Stores a message of `turn` under `uid`: the words under a first line that names who sent them and tells the model
-/// the date in the agent's time zone, with the images sent with them. Returns its stored content.
+/// the date in the agent's time zone, with the images sent with them and the caller's `native` members beside their
+/// parts. Returns its stored content.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a message's turn, uid and first line, then its words, images and native members"
+)]
 pub async fn insert_message(
     transaction: &Transaction<'_>,
     turn: &Turn,
@@ -402,12 +477,20 @@ pub async fn insert_message(
     opener: Opener,
     words: &str,
     images: &[String],
+    native: Option<Value>,
 ) -> Result<String, StoreError> {
     let first: String = transaction
         .query_one(FIRST_LINE, &[&opener.label(), &timezone])
         .await?
         .get(0);
-    let (content, native) = with_images(format!("{first}\n\n{words}"), images.to_vec());
+    let (content, parts) = with_images(format!("{first}\n\n{words}"), images.to_vec());
+    let native = match (parts, native) {
+        (Some(Value::Object(mut parts)), Some(Value::Object(members))) => {
+            parts.extend(members);
+            Some(Value::Object(parts))
+        }
+        (parts, native) => parts.or(native),
+    };
     transaction
         .execute(
             USER_MESSAGE,
@@ -460,11 +543,14 @@ async fn hook_note(
     insert_note(transaction, turn, &content, json!({"hook": true})).await
 }
 
-/// Admits a turn of the owner's under `id`, its message with the images sent with it, as data URLs. Their words
-/// answer each question of the conversation that became their to-do, and the turn carries them.
+/// Admits a turn of the owner's under `id` in the target's conversation of the agent, its message with the images sent
+/// with it, as data URLs, pointing at the target's item. Their words answer each question of the conversation that
+/// became their to-do, and the turn carries them. In a goal's conversation the turn opens with its digest
+/// (crate::goal).
 pub async fn admit(
     store: &Store,
     agent: &AgentId,
+    target: Target,
     id: Uuid,
     words: &str,
     images: &[String],
@@ -474,20 +560,30 @@ pub async fn admit(
             let Some(row) = self::agent(transaction, agent).await? else {
                 return Ok(Admission::UnknownAgent);
             };
-            let conversation = app_conversation(transaction, agent, &row).await?;
+            let conversation = match target.conversation {
+                Some(conversation) => conversation,
+                None => app_conversation(transaction, agent, &row).await?,
+            };
             // Before the conversation's row lock: a work change takes the events lock first.
             for raised in work::todos_raised(transaction, &todo::prefix(conversation)).await? {
                 work::todo_close(transaction, raised, words, EndedBy::Person).await?;
             }
-            let turn = queue(
+            if let Some(goal) = goal::of_conversation(transaction, conversation).await? {
+                let turn =
+                    goal::admit_words(transaction, &goal, &row, id, words, images, target.item)
+                        .await?;
+                return Ok(Admission::Admitted(turn));
+            }
+            let mut turn = queue_turn(transaction, agent, &row, conversation, id).await?;
+            turn.content = insert_message(
                 transaction,
-                agent,
-                &row,
-                conversation,
-                id,
+                &turn,
+                &turn.message,
+                row.get("timezone"),
                 Opener::Owner,
                 words,
                 images,
+                pointing(target.item),
             )
             .await?;
             Ok(Admission::Admitted(turn))
@@ -602,8 +698,15 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
             let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
-            let role: String = row.get(6);
-            skills::note(transaction, &services.home, turn, &role).await?;
+            let kind = match row.get(6) {
+                "goal" => Kind::Goal,
+                _ => Kind::App,
+            };
+            let role: String = row.get(7);
+            // A goal turn stands alone and is offered no skill tool, so a note on skills would name tools it lacks.
+            if kind == Kind::App {
+                skills::note(transaction, &services.home, turn, &role).await?;
+            }
             Ok(Context {
                 model: row.get(0),
                 effort: row.get(1),
@@ -611,6 +714,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
                 timezone: row.get(3),
                 window: row.get::<_, i32>(4).into(),
                 tokens: row.get(5),
+                kind,
                 role,
             })
         })
@@ -640,13 +744,14 @@ async fn answer(
             .map_err(stored)?,
         Err(message) => {
             let reply = spoken(message, None, &turn.agent, frames);
-            return finish(&services.store, turn, Vec::new(), reply).await;
+            return finish(&services.store, turn, Vec::new(), reply, None).await;
         }
     }
     let tools = Tools::offered(&Needs {
         agent: &turn.agent,
         conversation: turn.conversation,
         frames,
+        kind: context.kind,
         role: &context.role,
         services,
         turn,
@@ -657,22 +762,32 @@ async fn answer(
     let mut said = Vec::new();
     let mut nudges = 0;
     let mut tokens = context.tokens;
+    // A goal's turn stands alone, and a compression would put the person's prompt in place of the goal's.
+    let compresses = context.kind == Kind::App;
     // A request refused as too long is sent once more, after a compression that moved the cut.
     let mut refused = false;
     loop {
-        // A step boundary: the steers that wait join the turn, after every call before them has its result.
+        // A step boundary: the steers that wait join the turn, after every call before them has its result, and then
+        // the step's one note.
         steer::take(services, turn, &context.timezone).await?;
-        let mut prompt = request(&services.store, turn).await.map_err(stored)?;
+        goal::note(services, turn, context.kind, &context.timezone).await?;
+        let mut prompt = request(&services.store, turn, context.kind)
+            .await
+            .map_err(stored)?;
         // The trigger: the block lost what it stands for, or the last answer's prompt reached 3/4 of the window.
-        if prompt.stale || tokens.is_some_and(|tokens| tokens * 4 >= context.window * 3) {
+        if compresses
+            && (prompt.stale || tokens.is_some_and(|tokens| tokens * 4 >= context.window * 3))
+        {
             tokens = None;
             if compressed(services, turn, context.window).await? {
-                prompt = request(&services.store, turn).await.map_err(stored)?;
+                prompt = request(&services.store, turn, context.kind)
+                    .await
+                    .map_err(stored)?;
             }
         }
         let mut reply = match call(services, context, &prompt, &round.tools, turn, frames).await {
             Ok(reply) => reply,
-            Err(ModelError::TooLong { message }) if !refused => {
+            Err(ModelError::TooLong { message }) if compresses && !refused => {
                 refused = true;
                 if compressed(services, turn, context.window).await? {
                     continue;
@@ -694,6 +809,19 @@ async fn answer(
                 Outcome::Dropped => continue,
                 Outcome::Stored => None,
                 Outcome::Halted(text) => Some(text),
+                Outcome::Asked => {
+                    said.extend(reply.messages);
+                    // A question left to the person ends the turn with no message; its to-do is what they see.
+                    let last = said
+                        .last()
+                        .map_or_else(|| turn.message.clone(), |message| message.uid.clone());
+                    let reply = Reply {
+                        messages: Vec::new(),
+                        calls: Vec::new(),
+                        usage: reply.usage,
+                    };
+                    return finish(&services.store, turn, said, reply, Some(last)).await;
+                }
             };
             said.extend(reply.messages);
             let Some(text) = halt else { continue };
@@ -704,7 +832,7 @@ async fn answer(
             said.extend(reply.messages);
             continue;
         }
-        return finish(&services.store, turn, said, reply).await;
+        return finish(&services.store, turn, said, reply, None).await;
     }
 }
 
@@ -726,14 +854,19 @@ fn spoken(
     }
 }
 
-/// Commits the reply that ends the turn, after the messages the turn `said` before it.
+/// Commits the reply that ends the turn, after the messages the turn `said` before it. `run.completed` names `last`
+/// when given, else the reply's last message, which it must have.
 async fn finish(
     store: &Store,
     turn: &Turn,
     mut said: Vec<Said>,
     reply: Reply,
+    last: Option<String>,
 ) -> Result<Answer, String> {
-    let last = reply.messages.last().ok_or(NO_TEXT)?.uid.clone();
+    let last = match last {
+        Some(last) => last,
+        None => reply.messages.last().ok_or(NO_TEXT)?.uid.clone(),
+    };
     match commit(store, turn, &reply).await {
         Ok(true) => {
             said.extend(reply.messages);
@@ -796,22 +929,26 @@ async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<boo
         .map_err(stored)
 }
 
-/// The next model request of the turn, from the conversation's row and its messages after the cut.
-async fn request(store: &Store, turn: &Turn) -> Result<Prompt, StoreError> {
+/// The next model request of the turn, from the conversation's row and its messages after the cut; a goal's turn has
+/// no summary block.
+async fn request(store: &Store, turn: &Turn, kind: Kind) -> Result<Prompt, StoreError> {
     store
         .scoped(&turn.agent, async |transaction| {
             let row = transaction.query_one(PROMPT, &[&turn.conversation]).await?;
             let system: String = row.get(0);
             let messages = transaction
-                .query(TRANSCRIPT, &[&turn.conversation, &turn.id])
+                .query(
+                    TRANSCRIPT,
+                    &[&turn.conversation, &turn.id, &(kind == Kind::Goal)],
+                )
                 .await?
                 .iter()
                 .map(message)
                 .collect();
             Ok(Prompt {
                 system: match row.get::<_, Option<&str>>(1) {
-                    Some(block) => format!("{system}\n\n{block}"),
-                    None => system,
+                    Some(block) if kind == Kind::App => format!("{system}\n\n{block}"),
+                    _ => system,
                 },
                 messages: answered(messages),
                 stale: row.get(2),
@@ -1037,7 +1174,8 @@ async fn fail(store: &Store, turn: &Turn, message: &str) {
 
 /// Ends a stopped turn as interrupted and returns its last message that is stored. Its rows stay, `open` gets
 /// their results (crate::round), and the reply that was streaming is not stored. A turn that already ended
-/// another way keeps its state. A store error leaves the owner's message as the last.
+/// another way keeps its state. A store error, or a turn with no message the history shows, leaves its opening
+/// message as the last.
 async fn interrupt(store: &Store, turn: &Turn, open: &[(Call, &'static str)]) -> String {
     let interrupted = store
         .scoped(&turn.agent, async |transaction| {
@@ -1045,11 +1183,14 @@ async fn interrupt(store: &Store, turn: &Turn, open: &[(Call, &'static str)]) ->
                 round::interrupted(transaction, turn, open).await?;
                 events::append(transaction, &turn.agent).await?;
             }
-            Ok(transaction.query_one(LAST, &[&turn.id]).await?.get(0))
+            Ok(transaction
+                .query_opt(LAST, &[&turn.id])
+                .await?
+                .map(|row| row.get(0)))
         })
         .await;
     match interrupted {
-        Ok(last) => last,
+        Ok(last) => last.unwrap_or_else(|| turn.message.clone()),
         Err(error) => {
             report(&error);
             turn.message.clone()
@@ -1075,20 +1216,7 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
                 .await?
                 .map(|row| row.get(0));
             let session_id = conversation.map(|id| id.to_string());
-            let messages = transaction
-                .query(HISTORY, &[&agent.as_str(), &session_id])
-                .await?
-                .iter()
-                .map(|row| Entry {
-                    id: row.get("uid"),
-                    role: row.get("role"),
-                    content: row.get("content"),
-                    timestamp: row.get("ts"),
-                    pointer: row
-                        .get::<_, Option<Json<Pointer>>>("pointer")
-                        .map(|Json(pointer)| pointer),
-                })
-                .collect();
+            let messages = entries(transaction, agent, session_id.as_deref()).await?;
             Ok(Some(History {
                 agent: agent.as_str().to_owned(),
                 session_id,
@@ -1096,4 +1224,45 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
             }))
         })
         .await
+}
+
+/// The messages of one conversation of the agent, as [`history`] gives the app conversation's.
+pub async fn history_of(
+    store: &Store,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<History, StoreError> {
+    store
+        .scoped(agent, async |transaction| {
+            let session_id = conversation.to_string();
+            let messages = entries(transaction, agent, Some(&session_id)).await?;
+            Ok(History {
+                agent: agent.as_str().to_owned(),
+                session_id: Some(session_id),
+                messages,
+            })
+        })
+        .await
+}
+
+/// The history's messages of the conversation `session_id`, in order; none for no conversation.
+pub(crate) async fn entries(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    session_id: Option<&str>,
+) -> Result<Vec<Entry>, StoreError> {
+    Ok(transaction
+        .query(HISTORY, &[&agent.as_str(), &session_id])
+        .await?
+        .iter()
+        .map(|row| Entry {
+            id: row.get("uid"),
+            role: row.get("role"),
+            content: row.get("content"),
+            timestamp: row.get("ts"),
+            pointer: row
+                .get::<_, Option<Json<Pointer>>>("pointer")
+                .map(|Json(pointer)| pointer),
+        })
+        .collect())
 }
