@@ -1,0 +1,120 @@
+name: cargo-deny
+
+# The Rust dependency check (docs/ci.md, "cargo-deny"; rules in deny.toml). A pull request
+# always gets the `cargo-deny` check: bans and sources when a Cargo.toml, Cargo.lock, deny.toml
+# or this file changed, advisories too when Cargo.lock or deny.toml changed. Advisories do not
+# run on every pull request: a newly published one would turn every open pull request red.
+# Once a day on dev they run alone and open one issue per hit.
+
+on:
+  pull_request:
+    branches: [dev, main]
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cargo-deny-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # A release binary, checked by its checksum (from the release's .sha256 asset).
+  CARGO_DENY_VERSION: 0.22.2
+  CARGO_DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+jobs:
+  pull-request:
+    name: cargo-deny
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          fetch-depth: 2 # the merge commit; HEAD^1 is the base tip
+
+      - name: What changed
+        id: changed
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          rules='^(deny\.toml|\.github/workflows/cargo-deny\.yml)$'
+          manifests=false; lock=false
+          if printf '%s\n' "$changed" | grep -Eq "(^|/)Cargo\.(toml|lock)\$|$rules"; then manifests=true; fi
+          if printf '%s\n' "$changed" | grep -Eq "^(Cargo\.lock|deny\.toml)\$"; then lock=true; fi
+          echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
+          echo "lock=$lock" >> "$GITHUB_OUTPUT"
+          echo "Rust manifests or rules changed: $manifests; Cargo.lock or deny.toml changed: $lock"
+
+      - name: Install cargo-deny
+        if: steps.changed.outputs.manifests == 'true'
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          name="cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Bans and sources
+        if: steps.changed.outputs.manifests == 'true'
+        run: cargo-deny --locked check bans sources
+
+      - name: Advisories
+        if: steps.changed.outputs.lock == 'true'
+        run: cargo-deny --locked check advisories
+
+  daily:
+    name: cargo-deny advisories (dev)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          ref: dev
+
+      - name: Install cargo-deny
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          name="cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Advisories, one issue per hit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          cargo-deny --format json --locked check advisories 2> "$RUNNER_TEMP/deny.jsonl"
+          status=$?
+          set -e
+          # An open issue already naming the advisory id is enough; a closed one with the hit still
+          # present gets a new one.
+          jq -rR 'fromjson? | select(.type == "diagnostic" and .fields.severity == "error" and .fields.advisory != null)
+                 | .fields.advisory | [.id, .package, .title] | @tsv' "$RUNNER_TEMP/deny.jsonl" | sort -u |
+          while IFS=$'\t' read -r id crate title; do
+            echo "::error::$id in $crate: $title"
+            open=$(gh issue list --state open --search "\"$id\" in:title" --json number --jq length)
+            if [ "$open" = 0 ]; then
+              gh issue create --title "cargo-deny: $id in $crate" \
+                --body "$title. https://rustsec.org/advisories/$id.html, found on dev by $RUN_URL. Fix it, or ignore it in deny.toml with a dated reason."
+            fi
+          done
+          echo "::group::cargo-deny output"; cat "$RUNNER_TEMP/deny.jsonl"; echo "::endgroup::"
+          exit "$status"
