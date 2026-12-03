@@ -47,6 +47,20 @@ pub struct Approval {
     state: &'static str,
 }
 
+impl Approval {
+    pub(crate) fn seen(&self) -> String {
+        format!("{}\n{}", self.target, self.action_summary)
+    }
+
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    pub(crate) fn content_version(&self) -> &str {
+        &self.content_version
+    }
+}
+
 /// The person's answer to an approval.
 pub enum Verdict {
     Approved,

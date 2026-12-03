@@ -3,6 +3,7 @@
 //! this file only composes them.
 
 mod artifacts;
+mod cors;
 mod desk;
 mod devices;
 mod events;
@@ -49,11 +50,14 @@ use crate::tools::Shells;
 pub use crate::tools::end_terminals;
 use crate::turn::{self, Services};
 
+pub use cors::Origin;
 pub use gate::Owner;
 
 /// What `main` starts the core with. Its fields are in name order, as [`App`]'s are: a new one has its own place, so
 /// two changes that each add one do not meet at the tail.
 pub struct Core {
+    /// The one origin CORS answers for. None sends no CORS header.
+    pub cors: Option<Origin>,
     /// Where a proven run's files are committed; None keeps them staged in the home.
     pub forge: Option<Git>,
     /// The LINA home, whose credential stores the tools never read.
@@ -144,6 +148,7 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    let cors = core.cors;
     let vapid = push::Vapid::from_env();
     let inbox = core.forge.as_ref().map(|forge| forge.inbox.clone());
     let app = Arc::new(App {
@@ -188,6 +193,11 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             Arc::clone(&app),
             require_token,
         ));
+    // Outside the token layer, so a preflight returns before that gate. Unset adds no layer.
+    let api = match cors {
+        Some(origin) => api.layer(middleware::from_fn_with_state(origin, cors::layer)),
+        None => api,
+    };
     let router = Router::new()
         .nest("/api/lina", api)
         // Beside the layer above: a work machine holds its machine token, not the app's.
