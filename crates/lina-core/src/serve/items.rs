@@ -1,6 +1,7 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
-//! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, cancelling a silent
-//! run, adding an item and answering a to-do, which for a question that became the person's to-do (crate::ask::todo)
+//! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, opening again a to-do
+//! the person ended, cancelling a silent run, adding an item and answering a to-do, which for a question that became
+//! the person's to-do (crate::ask::todo)
 //! or a to-do an agent opened outside a goal, and for each to-do of that kind the answer also ends as the same
 //! decision, starts the turn that carries the answer.
 
@@ -26,7 +27,9 @@ use super::{App, Refusal, query, talk};
 use crate::ask::todo::{APPROVE, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
-use crate::work::{self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, RunId, TodoId};
+use crate::work::{
+    self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, Reopened, RunId, TodoId,
+};
 
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
@@ -38,6 +41,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/work/items/{id}", get(one))
         .route("/work/items/{id}/answer", post(answer))
         .route("/work/items/{id}/done", post(done))
+        .route("/work/items/{id}/reopen", post(reopen))
         .route("/runs/{run}/cancel", post(cancel))
 }
 
@@ -291,6 +295,41 @@ async fn answer(
         .await
         .map_err(Refusal::store)?;
     Ok(Json(json!({"items": answered?})).into_response())
+}
+
+async fn reopen(
+    State(app): State<Arc<App>>,
+    _device: Device,
+    Path(id): Path<String>,
+) -> Result<Response, Refusal> {
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_todo())?;
+    let item = app
+        .services
+        .store
+        .shared(async |transaction| {
+            Ok(match work::todo_reopen(transaction, TodoId(id)).await? {
+                Reopened::Open => Ok(work::item(transaction, id, app.hold)
+                    .await?
+                    .expect("a reopened to-do is an item")),
+                Reopened::Unknown => Err(unknown_todo()),
+                Reopened::Refused => Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    "not_reopenable",
+                    "the to-do is open, or an answer or the core ended it",
+                )),
+            })
+        })
+        .await
+        .map_err(Refusal::store)??;
+    Ok(Json(item).into_response())
+}
+
+fn unknown_todo() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "unknown_item",
+        "no to-do has this id",
+    )
 }
 
 /// The person marks a goal done, which accepts every file of its runs. It answers the goal's item.
