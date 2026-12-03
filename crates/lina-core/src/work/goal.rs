@@ -36,6 +36,8 @@ const DONE: &str = "UPDATE work.goals g SET state = 'done', state_at = now(), ch
 const AREA: &str = "UPDATE work.goals SET area = $2, leaving_inbox_since = now(), changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open' AND area IS NULL";
 
+const AREA_OF: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
+
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 
 const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
@@ -108,6 +110,15 @@ pub async fn goal_area(
     }
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(true)
+}
+
+/// The goal's area; None for a goal with no area, and for no such goal.
+pub async fn goal_area_of(
+    transaction: &Transaction<'_>,
+    goal: Uuid,
+) -> Result<Option<String>, StoreError> {
+    let row = transaction.query_opt(AREA_OF, &[&goal]).await?;
+    Ok(row.and_then(|row| row.get(0)))
 }
 
 /// Appends the decided lines of the goal's agent to an open goal.

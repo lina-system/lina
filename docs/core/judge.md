@@ -66,14 +66,16 @@ the Desk included. The move holds the forge's lock, the one every Desk save and 
 either repository to its last write, so no save lands between them:
 
 1. One commit in the area's repository adds the folder's files at `<goal id>/<path>`; its message names the inbox
-   commit they came from. When the area's repository holds a path with other bytes, the version committed later
-   stays.
+   commit they came from. When the area's repository holds a path with other bytes, the area's version stays,
+   unless it is an earlier copy of this move and the inbox changed the path after the commit that copy names. The
+   order comes from the commit graph, never from commit times.
 2. The goal's rows whose name and bytes went there get the area's repository and commit. A row whose bytes did not
    move, such as a version the owner edited since, keeps its inbox commit, which still holds them.
 3. One commit in the inbox repository takes `<goal id>/` out of the tree; its message names the area's commit. Every
    earlier version stays readable at its earlier commit.
-4. The next pass finds no folder in the inbox and clears `leaving_inbox_since`. A Desk save that waited for the lock
-   and put a file back in the folder is moved by that pass instead.
+4. The next pass finds no folder in the inbox and clears `leaving_inbox_since`. Once the goal has an area, a Desk
+   save or restore of a path in its inbox folder goes to the area's repository, under the same lock, so nothing puts
+   the folder back after the move.
 
 A move that stops between steps leaves each row naming a commit that holds its file, and the next pass finishes it
 with no second commit. A push the forge refuses, such as one with a token that cannot write to the area's repository,
