@@ -88,6 +88,23 @@ test("a turn that opened a card and then a reply draws the card above the reply,
   expect(done.lines.map((each) => each.key)).toEqual(["me", "card", "reply"]);
 });
 
+test("a read that began before a finished turn was sent draws that turn once, where the history holds it, and a later message after it", () => {
+  // The read left before the second send (read 3, from 5) and came back holding that turn by id, then another tab's message.
+  const history = [
+    line("a", true, "첫 메시지", "m_u1"),
+    line("b", false, "첫 답", "m_a1"),
+    line("c", true, "둘째 메시지", "m_u2"),
+    line("d", false, "둘째 답", "m_a2"),
+    line("e", true, "다른 탭", "m_u3"),
+    line("f", false, "다른 답", "m_a3"),
+  ];
+  const second = turn("t2", "둘째 메시지", { reply: "둘째 답", id: "m_u2", after: "m_a1", base: 2, from: 5 });
+  const shown = withTurns(history, 3, [second]);
+  expect(said(shown.lines)).toEqual(["me:첫 메시지", "agent:첫 답", "me:둘째 메시지", "agent:둘째 답", "me:다른 탭", "agent:다른 답"]);
+  expect(shown.confirmed).toEqual([second]);
+  expect(new Set(shown.lines.map((each) => each.key)).size).toBe(shown.lines.length);
+});
+
 test("two turns in a row that failed after one whose read had not landed stay in the order they were sent", () => {
   // A came back whole (the history holds it); B and C went out before the read holding A landed, so both anchors are
   // the line before A, and C names B, which the history does not hold, as the turn before it.
