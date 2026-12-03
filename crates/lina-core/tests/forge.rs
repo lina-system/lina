@@ -477,6 +477,8 @@ async fn a_goal_given_an_area_moves_its_files_to_the_areas_repository_in_one_com
                 .await
                 .iter()
                 .any(|(_, at, _)| at != repo)
+            // The folder leaves the inbox after the rows.
+            || (repo != "inbox" && commits(&forge_folder, "inbox").len() < 2)
         {
             assert!(Instant::now() < deadline, "the files did not reach {repo}");
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -554,19 +556,7 @@ async fn a_move_that_stops_half_way_stays_readable_and_finishes_with_no_second_c
     }
     readable(&store, &forge, goal, run).await;
 
-    // As if it had stopped before the rows too: they still name the inbox commit, which holds the files.
-    shared(&store, async |transaction| {
-        transaction
-            .execute(
-                "UPDATE work.artifacts SET repo = 'inbox', commit = $2 WHERE run_id = $1",
-                &[&run.0, &inbox],
-            )
-            .await?;
-        Ok(())
-    })
-    .await;
-    readable(&store, &forge, goal, run).await;
-
+    // The next pass finishes the removal from the goal alone: no row names the inbox any more.
     fs::remove_file(hook).unwrap();
     forge::drive(&store, &home, &forge).await;
     assert_eq!(
@@ -717,5 +707,51 @@ async fn a_goal_whose_newest_files_went_straight_to_the_area_still_leaves_the_in
     for (_, repo, commit) in placed(&store, run).await {
         assert_eq!((repo.as_str(), commit.as_str()), ("inbox", inbox.as_str()));
     }
+    readable(&store, &forge, goal, run).await;
+}
+
+#[tokio::test]
+async fn a_desk_save_that_lands_during_the_move_is_moved_too() {
+    let database = support::database("forge_move_race");
+    let root = folder("move-race");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+    in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
+
+    // Once the move's commit reaches the area, and before the move takes the folder out of the inbox, the owner saves
+    // an edit of notes.md and a new file through the Desk. The hook runs once.
+    let work = root.join("desk");
+    let hook = forge_folder.join("album.git/hooks/post-receive");
+    let script = format!(
+        "#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE GIT_QUARANTINE_PATH\nrm -f \"$0\"\n\
+         git clone -q {inbox} {work} && cd {work} && \
+         printf 'the owner edits' > {goal}/notes.md && printf 'late' > {goal}/late.txt && git add -A && \
+         git -c user.name=owner -c user.email=owner@example.com commit -qm Save && git push -q origin HEAD\n",
+        inbox = forge_folder.join("inbox.git").display(),
+        work = work.display(),
+        goal = goal.0,
+    );
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    forge::drive(&store, &home, &forge).await;
+    assert!(!hook.exists(), "the save ran during the move");
+    forge::drive(&store, &home, &forge).await;
+
+    for (name, bytes) in [
+        ("notes.md", &b"the owner edits"[..]),
+        ("late.txt", b"late"),
+        ("out/data.csv", FILES[1].1),
+    ] {
+        let path = forge::path(goal.0, name);
+        assert_eq!(
+            shown(&forge_folder, "album", &format!("HEAD:{path}")),
+            bytes,
+            "{name}"
+        );
+    }
+    assert!(inbox_folder(&forge_folder, goal).is_empty());
     readable(&store, &forge, goal, run).await;
 }

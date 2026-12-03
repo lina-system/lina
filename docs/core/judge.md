@@ -61,17 +61,19 @@ row's repository and commit once it has them (`502 forge_error` when the forge c
 copy before. Without `--forge` the files stay staged. A task of code is unchanged: its result is a branch and a pull
 request.
 
-`work::goal_area` gives an open goal with no area an area (lina#1408). The same pass then moves the goal's folder as
-the `inbox` repository holds it, files the owner edited or added on the Desk included:
+`work::goal_area` gives an open goal with no area an area (lina#1408) and sets `work.goals.leaving_inbox_since`. While
+it is set, the same pass moves the goal's folder as the `inbox` repository holds it, files the owner edited or added on
+the Desk included:
 
 1. One commit in the area's repository adds the folder's files at `<goal id>/<path>`; its message names the inbox
-   commit they came from. A file the area's repository already holds stays, because a run or the Desk wrote it there
-   after the goal got its area.
+   commit they came from. A file the area's repository already holds with other bytes stays, because a run or the
+   Desk wrote it there after the goal got its area, unless an earlier copy of this move wrote it.
 2. The goal's rows whose name and bytes went there get the area's repository and commit. A row whose bytes did not
    move, such as a version the owner edited since, keeps its inbox commit, which still holds them.
-3. One commit in the inbox repository takes `<goal id>/` out of the tree; its message names the area's commit. Every
-   earlier version stays readable at its earlier commit.
-4. `work.goals.inbox_left_at` is set, so the pass leaves the goal alone from then on.
+3. One commit in the inbox repository takes `<goal id>/` out of the tree; its message names the area's commit. The
+   forge refuses it when the folder changed since the commit the files were copied from, such as by a Desk save
+   during the move, and the next pass copies again. Every earlier version stays readable at its earlier commit.
+4. `leaving_inbox_since` is cleared, so the pass leaves the goal alone from then on.
 
 A move that stops between steps leaves each row naming a commit that holds its file, and the next pass finishes it
 with no second commit. A push the forge refuses, such as one with a token that cannot write to the area's repository,

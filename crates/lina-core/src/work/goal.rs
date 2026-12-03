@@ -28,7 +28,7 @@ const DONE: &str = "UPDATE work.goals g SET state = 'done', state_at = now(), ch
       AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
                       WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))";
 
-const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tries = 0
+const AREA: &str = "UPDATE work.goals SET area = $2, leaving_inbox_since = now(), changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open' AND area IS NULL";
 
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
