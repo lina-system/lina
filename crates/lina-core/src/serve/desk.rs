@@ -1,10 +1,10 @@
 //! The Desk (lina#1422): the workbench the person and the agents share, held as the forge's repositories, one for each
-//! area some goal names and the inbox. This file is the Desk's boundary: a request's repository, path and commits are
-//! checked here, once, before any of them reaches a git command line.
+//! area some goal names, the inbox, and the brain repository when the forge has it (lina#1505). This file is the Desk's
+//! boundary: a request's repository, path and commits are checked here, once, before any of them reaches a git command
+//! line.
 
 use std::ffi::OsStr;
 use std::fmt::Display;
-use std::iter;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -174,13 +174,25 @@ async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
         .map_err(Refusal::store)
 }
 
-/// The Desk repository a request names: the inbox or an area some goal names. No other name reaches the forge.
+/// The Desk repository a request names: the inbox, an area some goal names, or the brain repository when the forge has
+/// it. No other name reaches the forge.
 async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
     if repo == forge::INBOX || areas(app).await?.contains(&repo) {
-        Ok(repo)
-    } else {
-        Err(unknown_repo())
+        return Ok(repo);
+    }
+    if repo == forge::BRAIN && brain_present(app).await? {
+        return Ok(repo);
+    }
+    Err(unknown_repo())
+}
+
+/// The forge has a `brain` repository. One that does not is not a failure of the Desk's other repositories.
+async fn brain_present(app: &App) -> Result<bool, Refusal> {
+    match forge(app)?.head(forge::BRAIN).await {
+        Ok(_) => Ok(true),
+        Err(error) if forge::repository_absent(&error) => Ok(false),
+        Err(error) => Err(refused(error)),
     }
 }
 
@@ -219,10 +231,15 @@ async fn tree(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
         areas_listed.push(json!({"area": area, "repos": [listed(repo, &entries)]}));
     }
     let inbox = forge.tree(forge::INBOX).await.map_err(refused)?;
-    Ok(Json(json!({
+    let mut body = json!({
         "areas": areas_listed,
         "inbox": listed(forge::INBOX, &inbox),
-    })))
+    });
+    if brain_present(&app).await? {
+        let entries = forge.tree(forge::BRAIN).await.map_err(refused)?;
+        body["brain"] = listed(forge::BRAIN, &entries);
+    }
+    Ok(Json(body))
 }
 
 async fn file(State(app): State<Arc<App>>, uri: Uri) -> Result<Response, Refusal> {
@@ -390,17 +407,22 @@ async fn lookup(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Re
     })))
 }
 
-/// The inbox first, then the areas in name order, until MAX_HITS.
+/// The inbox first, then the brain repository when the forge has it, then the areas in name order, until MAX_HITS.
 async fn search(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
     let q = query(&uri, "q")
         .filter(|q| !q.is_empty())
         .ok_or_else(invalid_query)?;
     let forge = forge(&app)?;
     let areas = areas(&app).await?;
-    let repos = iter::once(forge::INBOX).chain(areas.iter().map(|area| forge::repo(Some(area))));
+    let mut repos = Vec::with_capacity(areas.len() + 2);
+    repos.push(forge::INBOX.to_owned());
+    if brain_present(&app).await? {
+        repos.push(forge::BRAIN.to_owned());
+    }
+    repos.extend(areas);
     let mut hits = Vec::new();
     for repo in repos {
-        let found = forge.search(repo, &q).await.map_err(refused)?;
+        let found = forge.search(&repo, &q).await.map_err(refused)?;
         hits.extend(found.into_iter().take(MAX_HITS - hits.len()).map(
             |hit| json!({"repo": repo, "path": hit.path, "line": hit.line, "text": hit.text}),
         ));
