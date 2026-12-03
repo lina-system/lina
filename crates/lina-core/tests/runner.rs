@@ -706,6 +706,101 @@ async fn a_runner_uploads_the_files_its_memo_names_before_the_end_report() {
     }
 }
 
+const RESUMED_FILE: &str = "\
+if test -f notes.md; then
+  printf 'fresh\\n' > notes.md
+  printf 'result: done\\nstands: The file is current.\\nartifacts: notes.md\\n\\nFresh.\\n' > RESULT.md
+  exit 0
+fi
+printf 'stale\\n' > notes.md
+printf 'result: done\\nstands: Stopped at the limit.\\nartifacts: notes.md\\n\\nStale.\\n' > RESULT.md
+echo 'usage limit reached. Your limit resets at 2020-01-01T00:00:00Z'
+exit 1
+";
+
+const RESUMED_FILE_GONE: &str = "\
+if test -f notes.md; then
+  rm -f notes.md
+  printf 'result: done\\nstands: The file is gone.\\nartifacts: notes.md\\n\\nGone.\\n' > RESULT.md
+  exit 0
+fi
+printf 'stale\\n' > notes.md
+printf 'result: done\\nstands: Stopped at the limit.\\nartifacts: notes.md\\n\\nStale.\\n' > RESULT.md
+echo 'usage limit reached. Your limit resets at 2020-01-01T00:00:00Z'
+exit 1
+";
+
+async fn resumed(
+    name: &str,
+    brief: &str,
+    state: &str,
+) -> (
+    support::Database,
+    Store,
+    RunId,
+    (String, Option<i32>, Option<String>, Option<String>),
+) {
+    let (database, store, magpie) = core_and_store(name).await;
+    let scratch = Scratch::new(name);
+    let (_, _, run_id) = queued_task(&store, TaskKind::Other { doer: None }, brief).await;
+    let (_, token) = machine(&store, name).await;
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner =
+        lina_runner::Runner::start(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
+    let ended = reaches(&store, run_id, state).await;
+    let attempt: i32 = shared(&store, async |transaction| {
+        Ok(transaction
+            .query_one(
+                "SELECT attempt FROM work.runs WHERE run_id = $1",
+                &[&run_id.0],
+            )
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(attempt, 1, "a usage limit resumes the same run");
+    (database, store, run_id, ended)
+}
+
+#[tokio::test]
+async fn a_run_resumed_after_a_usage_limit_is_not_proved_by_a_file_from_before_it() {
+    let (_database, _store, _run, ended) =
+        resumed("runner_limit_stale", RESUMED_FILE_GONE, "rejected").await;
+    assert_eq!(
+        (ended.0.as_str(), ended.1, ended.2.as_deref()),
+        (
+            "exit: notes.md was not uploaded",
+            Some(0),
+            Some("result: done\nstands: The file is gone.\nartifacts: notes.md\n\nGone.\n")
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_run_resumed_after_a_usage_limit_is_judged_on_the_files_it_uploads() {
+    let (_database, store, run_id, ended) =
+        resumed("runner_limit_fresh", RESUMED_FILE, "proven").await;
+    assert_eq!((ended.0.as_str(), ended.1), ("exit", Some(0)));
+    assert_eq!(
+        ended.2.as_deref(),
+        Some("result: done\nstands: The file is current.\nartifacts: notes.md\n\nFresh.\n")
+    );
+    let stored = shared(&store, async |transaction| {
+        work::artifact(transaction, run_id, "notes.md").await
+    })
+    .await
+    .unwrap();
+    let fresh = b"fresh\n";
+    assert_eq!(
+        (stored.sha256, stored.bytes),
+        (
+            lina_core::artifacts::sha256(fresh).to_vec(),
+            i64::try_from(fresh.len()).unwrap()
+        )
+    );
+}
+
 #[tokio::test]
 async fn a_core_that_was_down_past_the_lease_loses_no_run_whose_runner_polls_again() {
     let (database, store, magpie) = core_and_store("runner_core_down").await;
