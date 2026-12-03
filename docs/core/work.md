@@ -107,9 +107,10 @@ yet.
 Migration `0094_todo_judgement.sql` adds `work.todos.judgement` (lina#1537), false for the rows that were there. A
 judgement is a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing
 is. The agent says so when it opens the to-do with `todo_open`, or when it asks a `clarify` question that becomes one
-([questions.md](questions.md#when-nobody-answers)). A to-do the core raises on its own, one the person adds and an
-approval's are no judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for
-a judgement has tier 3.
+([questions.md](questions.md#when-nobody-answers)). An approval's to-do is always a judgement: it asks for what
+cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own and one the person adds are no
+judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
+tier 3. The daily ceiling on to-dos, when it is built, does not hold an approval back.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one
