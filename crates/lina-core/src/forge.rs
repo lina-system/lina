@@ -1,8 +1,10 @@
 //! The forge, where a run's files are kept (lina#1472) and the Desk's repositories live (lina#1422). A proven run's
 //! files are staged in the core's data folder (crate::artifacts) until [`drive`] commits them under the goal's folder
-//! of the area's repository; the forge copy is then the original, the row keeps the commit, and the staged copy goes.
-//! Every write to the forge is [`Forge::commit`]. Callers hand it repositories, paths and commits already checked.
-//! The forge also keeps the wiki's page files, in the [`BRAIN`] repository that the brain's index reads (lina#1032).
+//! of the area's repository; the forge copy is then the original, the row keeps the repository and the commit, and the
+//! staged copy goes. When a goal with no area gets one (lina#1408), [`drive`] moves its files from the inbox repository
+//! to the area's. Every write to the forge is [`Forge::commit`]. Callers hand it repositories, paths and commits already
+//! checked. The forge also keeps the wiki's page files, in the [`BRAIN`] repository that the brain's index reads
+//! (lina#1032).
 
 use std::ffi::OsStr;
 use std::io;
@@ -12,7 +14,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 use crate::artifacts;
@@ -94,16 +96,50 @@ pub struct Hit {
     pub text: Option<String>,
 }
 
+/// What one commit does to the tree.
+pub enum Change<'a> {
+    /// Writes each `(path, bytes)`.
+    Write(&'a [(String, Vec<u8>)]),
+    /// Writes each `(path, bytes)` where the head has no file at the path; a file there stays as it is.
+    Add(&'a [(String, Vec<u8>)]),
+    /// Takes out each path whose file at the head holds these bytes; any other file stays.
+    Remove(&'a [(String, Vec<u8>)]),
+}
+
+/// While it is held, no other write of this core reaches the forge, in any repository.
+pub struct Writes<'a> {
+    _held: MutexGuard<'a, ()>,
+}
+
 pub trait Forge: Sync {
-    /// Writes each `(path, bytes)` on the default branch of `repo` in one commit by `author`, and returns the commit
-    /// that holds them. When the branch holds these bytes there already, it makes no commit and returns its head.
-    fn commit(
+    /// Waits until no other write of this core is under way, in any repository, and keeps them out until it is dropped.
+    fn lock(&self) -> impl Future<Output = Writes<'_>> + Send;
+
+    /// [`Forge::commit`] for a caller that holds the lock, as one that reads before it writes does.
+    fn commit_held(
         &self,
+        writes: &Writes<'_>,
         repo: &str,
-        files: &[(String, Vec<u8>)],
+        change: Change<'_>,
         author: &Author,
         message: &str,
     ) -> impl Future<Output = Result<String, ForgeError>> + Send;
+
+    /// Makes the change on the default branch of `repo` in one commit by `author`, and returns the commit. When the
+    /// change leaves the branch's tree as it is, it makes no commit and returns the branch's head.
+    fn commit(
+        &self,
+        repo: &str,
+        change: Change<'_>,
+        author: &Author,
+        message: &str,
+    ) -> impl Future<Output = Result<String, ForgeError>> + Send {
+        async move {
+            let writes = self.lock().await;
+            self.commit_held(&writes, repo, change, author, message)
+                .await
+        }
+    }
 
     /// The bytes of `path` at `commit` of `repo`, or at the head of its default branch when None.
     fn read(
@@ -317,14 +353,20 @@ async fn clone(
 }
 
 impl Forge for Git {
-    async fn commit(
+    async fn lock(&self) -> Writes<'_> {
+        Writes {
+            _held: self.writes.lock().await,
+        }
+    }
+
+    async fn commit_held(
         &self,
+        _writes: &Writes<'_>,
         repo: &str,
-        files: &[(String, Vec<u8>)],
+        change: Change<'_>,
         author: &Author,
         message: &str,
     ) -> Result<String, ForgeError> {
-        let _writes = self.writes.lock().await;
         let url = self.url(repo);
         let commit = self
             .scratched(async |scratch| {
@@ -336,6 +378,25 @@ impl Forge for Git {
                     Some(head) => git(&dir, &["read-tree", head], None, &index).await?,
                     None => git(&dir, &["read-tree", "--empty"], None, &index).await?,
                 };
+                // Decided in the clone that pushes: the push is not forced, so the head it judged is the head it moves.
+                let (files, add) = match change {
+                    Change::Write(files) => (files, false),
+                    Change::Add(files) => (files, true),
+                    Change::Remove(files) => {
+                        for (path, bytes) in files {
+                            let Some(head) = &head else { break };
+                            let oid =
+                                line(&dir, &["hash-object", "--stdin"], Some(bytes), &[]).await?;
+                            let at = format!("{head}:{path}");
+                            let verify = ["rev-parse", "--quiet", "--verify", &at];
+                            if line(&dir, &verify, None, &[]).await.ok() == Some(oid) {
+                                git(&dir, &["rm", "-q", "--cached", "--", path], None, &index)
+                                    .await?;
+                            }
+                        }
+                        (&[][..], false)
+                    }
+                };
                 for (path, bytes) in files {
                     let oid =
                         line(&dir, &["hash-object", "-w", "--stdin"], Some(bytes), &[]).await?;
@@ -344,6 +405,9 @@ impl Forge for Git {
                         Some(head) => line(&dir, &["ls-tree", head, "--", path], None, &[]).await?,
                         None => String::new(),
                     };
+                    if add && !listed.is_empty() {
+                        continue;
+                    }
                     let mode = if listed.starts_with("100755 ") {
                         "100755"
                     } else {
@@ -628,7 +692,16 @@ const UNCOMMITTED: &str = "SELECT r.run_id, g.goal_id, g.area, t.title,
     ORDER BY r.state_at";
 
 const COMMITTED: &str =
-    "UPDATE work.artifacts SET commit = $2 WHERE run_id = $1 AND commit IS NULL";
+    "UPDATE work.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
+
+/// The goals among `$1` that have an area: those whose folder in the inbox repository moves to their area's.
+const MOVING: &str = "SELECT goal_id, area FROM work.goals WHERE goal_id = ANY($1) AND area IS NOT NULL ORDER BY goal_id";
+
+/// The goal's rows in the inbox `$2` with these names and hashes now name `$4` of `$3`.
+const MOVED: &str = "UPDATE work.artifacts a SET repo = $3, commit = $4
+    FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.repo = $2
+      AND (a.name, a.sha256) IN (SELECT * FROM unnest($5::text[], $6::bytea[]))";
 
 /// One run whose files wait for their commit, with the name and sha256 of each.
 struct Uncommitted {
@@ -685,6 +758,111 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
             );
         }
     }
+    // Every pass looks at the inbox, so a file saved to a goal's folder there at any time moves on the next pass.
+    let folders: Vec<Uuid> = match forge.tree(INBOX).await {
+        Ok(entries) => entries
+            .into_iter()
+            .filter(|entry| matches!(entry.kind, EntryKind::Folder))
+            .filter_map(|entry| Uuid::parse_str(&entry.path).ok())
+            .collect(),
+        Err(error) => return eprintln!("lina-core: reading the inbox: {error}"),
+    };
+    if folders.is_empty() {
+        return;
+    }
+    let goals = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query(MOVING, &[&folders])
+                .await?
+                .iter()
+                .map(|row| (row.get::<_, Uuid>(0), row.get::<_, String>(1)))
+                .collect::<Vec<_>>())
+        })
+        .await;
+    let goals = match goals {
+        Ok(goals) => goals,
+        Err(error) => return turn::report(&error),
+    };
+    for (goal, area) in &goals {
+        match move_files(store, forge, *goal, area).await {
+            Ok(left) if !left.is_empty() => eprintln!(
+                "lina-core: goal {goal}: left in the inbox, as {area} holds other bytes there: {}",
+                left.join(", ")
+            ),
+            Ok(_) => {}
+            Err(error) => eprintln!("lina-core: goal {goal}: the move to {area}: {error}"),
+        }
+    }
+}
+
+/// Moves the files of the goal's inbox folder to the area's repository by their bytes, never by time or order, and
+/// returns the paths it leaves in the inbox. Under the forge's lock:
+///
+/// 1. It reads the files of the goal's folder at the inbox's head.
+/// 2. One commit in the area's repository adds each file where the area has no file at its path, and names the inbox
+///    commit it came from. Where the area holds other bytes, the area's file stays, and so does the inbox's.
+/// 3. The goal's rows whose name and bytes now stand in the area name the area's commit.
+/// 4. One commit takes out of the inbox each file whose bytes at the inbox's head, judged again in that commit's own
+///    clone, equal the bytes now in the area, and names the area's commit. Any other file stays.
+///
+/// Steps 2 and 4 decide in the clone that pushes, so a save that lands between steps, from the Desk or from outside
+/// the core, is neither overwritten nor removed. Each step is safe to run again.
+async fn move_files(
+    store: &Store,
+    forge: &impl Forge,
+    goal: Uuid,
+    area: &str,
+) -> Result<Vec<String>, CommitError> {
+    let writes = forge.lock().await;
+    let folder = goal.to_string();
+    let prefix = format!("{folder}/");
+    let paths: Vec<String> = forge
+        .tree(INBOX)
+        .await?
+        .into_iter()
+        .filter(|entry| matches!(entry.kind, EntryKind::File) && entry.path.starts_with(&prefix))
+        .map(|entry| entry.path)
+        .collect();
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let source = forge.history(INBOX, &folder).await?.swap_remove(0).commit;
+    let mut files = Vec::new();
+    for path in paths {
+        let bytes = forge.read(INBOX, Some(&source), &path).await?;
+        files.push((path, bytes));
+    }
+    let core = Author::core();
+    let message = format!("Move {folder} from {INBOX} {source}");
+    let moved = forge
+        .commit_held(&writes, area, Change::Add(&files), &core, &message)
+        .await?;
+    let (mut same, mut left) = (Vec::new(), Vec::new());
+    for (path, bytes) in files {
+        match forge.read(area, Some(&moved), &path).await {
+            Ok(there) if there == bytes => same.push((path, bytes)),
+            Ok(_) | Err(ForgeError::Missing) => left.push(path),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let (names, hashes): (Vec<&str>, Vec<Vec<u8>>) = same
+        .iter()
+        .map(|(path, bytes)| (&path[prefix.len()..], artifacts::sha256(bytes).to_vec()))
+        .unzip();
+    store
+        .shared(async |transaction| {
+            transaction
+                .execute(MOVED, &[&goal, &INBOX, &area, &moved, &names, &hashes])
+                .await?;
+            Ok(())
+        })
+        .await?;
+    let message = format!("Move {folder} to {area} {moved}");
+    forge
+        .commit_held(&writes, INBOX, Change::Remove(&same), &core, &message)
+        .await?;
+    Ok(left)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -709,13 +887,14 @@ async fn commit(
         files.push((path(run.goal, name), bytes));
     }
     let message = format!("{} (run {})", run.title, run.run.0);
+    let repo = repo(run.area.as_deref());
     let commit = forge
-        .commit(repo(run.area.as_deref()), &files, &Author::core(), &message)
+        .commit(repo, Change::Write(&files), &Author::core(), &message)
         .await?;
     store
         .shared(async |transaction| {
             transaction
-                .execute(COMMITTED, &[&run.run.0, &commit])
+                .execute(COMMITTED, &[&run.run.0, &repo, &commit])
                 .await?;
             Ok(())
         })
