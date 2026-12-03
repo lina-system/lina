@@ -11,6 +11,7 @@ use rustix::process::{self, Pid, Signal};
 use tokio::process::{Child, Command};
 use uuid::Uuid;
 
+use crate::disk;
 use crate::fetch;
 use crate::protocol::Given;
 use crate::skills;
@@ -132,7 +133,11 @@ async fn read(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 impl Folder {
+    /// Blocks while a sweep is under way. One that saw the task idle has ended when this returns, with the folder
+    /// made anew if it removed it, and every later one sees the task running.
     pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
+        let gate = disk::gate(folder)?;
+        gate.lock()?;
         let root = folder.join("tasks").join(task.to_string());
         fs::create_dir_all(&root)?;
         let log = OpenOptions::new()

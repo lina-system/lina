@@ -169,14 +169,23 @@ impl Runner {
     /// over the disk limit, which is said each time the folder becomes so.
     async fn fits(&mut self) -> bool {
         let (folder, gib) = (self.folder.clone(), self.limits.disk);
-        // A fetch that holds the gate measures for itself; the poll waits for no download and keeps the last answer.
+        // Whoever holds the gate is waited for by no poll, which keeps the last answer. While a fetch downloads, its
+        // partial file is counted and kept.
         let swept = tokio::task::spawn_blocking(move || {
             let gate = disk::gate(&folder)?;
             match gate.try_lock() {
-                Ok(()) => disk::sweep(&folder, disk::bytes(gib), 0).map(Some),
-                Err(TryLockError::WouldBlock) => Ok(None),
-                Err(TryLockError::Error(error)) => Err(error),
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(error)) => return Err(error),
             }
+            // Only tried, so taking it after the gate cannot deadlock with a fetch, which takes it before.
+            let downloads = disk::downloads(&folder)?;
+            let partials = match downloads.try_lock() {
+                Ok(()) => true,
+                Err(TryLockError::WouldBlock) => false,
+                Err(TryLockError::Error(error)) => return Err(error),
+            };
+            disk::sweep(&folder, disk::bytes(gib), 0, partials).map(Some)
         })
         .await;
         let fits = match swept.map_err(io::Error::other).and_then(|swept| swept) {

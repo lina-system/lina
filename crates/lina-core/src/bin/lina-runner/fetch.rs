@@ -133,13 +133,8 @@ async fn write(mut response: Response, partial: &Path, sha256: Sha256) -> Result
     Ok(())
 }
 
-/// Fetches the object from the store into files/, once there is room for it.
-async fn download(
-    folder: &Path,
-    sha256: Sha256,
-    size: Option<u64>,
-    disk: u64,
-) -> Result<(), FetchError> {
+/// The store's answer for the object, its body still to come.
+async fn ask(folder: &Path, sha256: Sha256) -> Result<Response, FetchError> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let url = address(
         &Core::new(&state.core, state.token).map_err(CallError::from)?,
@@ -155,20 +150,7 @@ async fn download(
     if !response.status().is_success() {
         return Err(LargeError::Status(response.status()).into());
     }
-    let incoming = response.content_length().or(size).unwrap_or(0);
-    if !disk::sweep(folder, disk::bytes(disk), incoming)? {
-        return Err(Full(disk).into());
-    }
-    let files = folder.join("files");
-    fs::create_dir_all(&files)?;
-    let partial = files.join(format!(".{sha256}.{}", process::id()));
-    let written = write(response, &partial, sha256)
-        .await
-        .and_then(|()| Ok(fs::rename(&partial, files.join(sha256.to_string()))?));
-    if written.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    written
+    Ok(response)
 }
 
 /// Links `kept` at `link`, in place of a link that is there.
@@ -185,18 +167,45 @@ fn link(kept: &Path, link: &Path) -> io::Result<()> {
 }
 
 /// Links the file `target` names into work/large/, fetching it when this machine does not hold it. `disk` is the
-/// limit in GiB.
+/// limit in GiB. Each look at files/ and each change there is under the gate, which no download holds.
 pub async fn fetch(target: &str, disk: u64) -> Result<(), FetchError> {
     let here = env::current_dir()?;
     let (work, folder) = places(&here).ok_or(FetchError::Outside)?;
     let (sha256, size, under) = wanted(work, target)?;
-    let kept = folder.join("files").join(sha256.to_string());
-    // Blocks this one-shot command while another fetch downloads; released when it returns.
+    let files = folder.join("files");
+    let kept = files.join(sha256.to_string());
+    let at = work.join("large").join(under);
     let gate = disk::gate(folder)?;
     gate.lock()?;
-    if !kept.exists() {
-        download(folder, sha256, size, disk).await?;
+    if kept.exists() {
+        return Ok(link(&kept, &at)?);
     }
-    link(&kept, &work.join("large").join(under))?;
-    Ok(())
+    gate.unlock()?;
+    // Blocks this one-shot command while another fetch downloads; released when it returns.
+    let downloads = disk::downloads(folder)?;
+    downloads.lock()?;
+    let response = ask(folder, sha256).await?;
+    gate.lock()?;
+    // Another fetch may have got it while this one waited.
+    if kept.exists() {
+        return Ok(link(&kept, &at)?);
+    }
+    let incoming = response.content_length().or(size).unwrap_or(0);
+    if !disk::sweep(folder, disk::bytes(disk), incoming, true)? {
+        return Err(Full(disk).into());
+    }
+    gate.unlock()?;
+    fs::create_dir_all(&files)?;
+    let partial = files.join(format!(".{sha256}.{}", process::id()));
+    let published = async {
+        write(response, &partial, sha256).await?;
+        gate.lock()?;
+        fs::rename(&partial, &kept)?;
+        Ok::<_, FetchError>(link(&kept, &at)?)
+    }
+    .await;
+    if published.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    published
 }
