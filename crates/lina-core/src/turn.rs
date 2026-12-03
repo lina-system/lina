@@ -1241,12 +1241,9 @@ async fn fail(store: &Store, turn: &Turn, message: &str) {
 /// their results (crate::round), and what the reply that was `streaming` said so far is stored after them; its
 /// messages a round already stored stay as they are. A turn that already ended another way keeps its state. A store
 /// error, or a turn with no message the history shows, leaves its opening message as the last.
-async fn interrupt(
-    store: &Store,
-    turn: &Turn,
-    open: &[(Call, &'static str)],
-    streaming: Vec<Said>,
-) -> String {
+/// What a stop stores of the messages that were streaming: the ones with text, cut to [`STOPPED_KEPT`] bytes in all
+/// at a character boundary.
+fn kept(streaming: Vec<Said>) -> Vec<Said> {
     let mut room = STOPPED_KEPT;
     let mut messages = Vec::new();
     for mut said in streaming {
@@ -1258,8 +1255,17 @@ async fn interrupt(
         room -= said.content.len();
         messages.push(said);
     }
+    messages
+}
+
+async fn interrupt(
+    store: &Store,
+    turn: &Turn,
+    open: &[(Call, &'static str)],
+    streaming: Vec<Said>,
+) -> String {
     let partial = Reply {
-        messages,
+        messages: kept(streaming),
         calls: Vec::new(),
         usage: None,
     };
@@ -1356,4 +1362,30 @@ pub(crate) async fn entries(
             state: row.get("state"),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(content: String) -> Said {
+        Said {
+            uid: "m".to_owned(),
+            content,
+        }
+    }
+
+    #[test]
+    fn a_stopped_reply_is_kept_whole_under_the_limit_and_cut_at_a_character_over_it() {
+        let short = "안녕하세요".repeat(10);
+        assert_eq!(kept(vec![said(short.clone())])[0].content, short);
+
+        // Each syllable is three bytes and the limit is not a multiple of three, so it falls inside a syllable.
+        let long = "가".repeat(STOPPED_KEPT);
+        assert_ne!(STOPPED_KEPT % 3, 0);
+        let cut = kept(vec![said(long)]).remove(0).content;
+        assert!(cut.len() <= STOPPED_KEPT);
+        assert!(cut.len() > STOPPED_KEPT - 3);
+        assert!(cut.chars().all(|c| c == '가'));
+    }
 }
