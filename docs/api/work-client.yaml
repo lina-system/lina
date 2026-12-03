@@ -232,6 +232,54 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /work/items/{id}/done:
+    post:
+      operationId: markGoalDone
+      summary: The person marks a goal done.
+      description: >
+        Ends an open goal as `done` with no retro, refused while a task is planned or a run has no verdict, as the
+        agent's `goal_set` is. It accepts every file of the goal's runs, which the Desk's lookup then calls `final`
+        (desk-client.yaml); a goal the agent ends accepts none. It passes the owner-device gate, answers the goal's
+        item, and the change is one `work` event.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: The goal's item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_item`: the id is not a uuid, or no goal has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`not_done`: the goal is not open, or a task is planned or a run has no verdict."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   # Reports (lina#263): `lina-core serve` serves them under /api/lina behind the token check of the whole prefix. An
   # update is announced on GET /api/lina/events as source `reports` (docs/api/board-client.yaml ChangeEvent). Neither
   # read declares an ETag. The core has one token, the owner's, so a private report is served to the token holder and

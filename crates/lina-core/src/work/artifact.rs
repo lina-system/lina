@@ -1,10 +1,11 @@
 //! The files a run produced: a row of name, sha256 and size for each, written while the run runs. The bytes are staged
 //! on disk (crate::artifacts); a row means they were uploaded with that hash. Once the forge holds them (crate::forge),
-//! the row names the repository and the commit.
+//! the row names the repository and the commit. A file is a draft until the person accepts it, on the Desk or by
+//! marking its goal done; the core's verdict on the run accepts nothing.
 
 use uuid::Uuid;
 
-use super::{Claim, RunId, lock};
+use super::{Claim, GoalId, RunId, lock};
 use crate::forge;
 use crate::store::{StoreError, Transaction};
 
@@ -22,11 +23,21 @@ const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL
 
 /// The rows of a name of a goal's runs whose repository is $1 ($4 for a goal with no area), oldest run first: nothing
 /// moves `not_before` from the time the run was queued.
-const LOOKUP: &str = "SELECT a.run_id, t.task_id, t.goal_id, a.commit, r.state = 'accepted'
+const LOOKUP: &str = "SELECT a.run_id, t.task_id, t.goal_id, a.commit, a.accepted_at IS NOT NULL
     FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
     JOIN work.goals g USING (goal_id)
     WHERE coalesce(g.area, $4) = $1 AND t.goal_id = $2 AND a.name = $3
     ORDER BY r.not_before, r.run_id";
+
+/// The rows LOOKUP reads; a row the person accepted keeps its first time.
+const ACCEPT: &str = "UPDATE work.artifacts a SET accepted_at = now()
+    FROM work.runs r JOIN work.tasks t USING (task_id) JOIN work.goals g USING (goal_id)
+    WHERE a.run_id = r.run_id AND coalesce(g.area, $4) = $1 AND t.goal_id = $2 AND a.name = $3
+      AND a.accepted_at IS NULL";
+
+const ACCEPT_GOAL: &str = "UPDATE work.artifacts a SET accepted_at = now()
+    FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.accepted_at IS NULL";
 
 /// A run that wrote a file of the Desk.
 pub struct Touch {
@@ -35,6 +46,7 @@ pub struct Touch {
     pub goal: Uuid,
     /// The forge commit that holds the file; None while it is only staged.
     pub commit: Option<String>,
+    /// The person accepted the file: it is final, no longer a draft.
     pub accepted: bool,
 }
 
@@ -105,6 +117,30 @@ pub async fn artifact_lookup(
             accepted: row.get(4),
         })
         .collect())
+}
+
+/// The person accepts the file `name` of `goal`'s runs in the repository `repo`, the rows `artifact_lookup` reads.
+pub async fn artifact_accept(
+    transaction: &Transaction<'_>,
+    repo: &str,
+    goal: Uuid,
+    name: &str,
+) -> Result<(), StoreError> {
+    lock(transaction).await?;
+    transaction
+        .execute(ACCEPT, &[&repo, &goal, &name, &forge::INBOX])
+        .await?;
+    Ok(())
+}
+
+/// The person accepts every file of the goal's runs, as marking the goal done does.
+pub(super) async fn artifacts_accept(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<(), StoreError> {
+    lock(transaction).await?;
+    transaction.execute(ACCEPT_GOAL, &[&goal.0]).await?;
+    Ok(())
 }
 
 /// The file of this name, or None when the run uploaded none.
