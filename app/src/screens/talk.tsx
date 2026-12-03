@@ -463,6 +463,8 @@ export function Talk({ detail }: { detail: ItemDetail }) {
   const nextKey = useRef(1);
   const readers = useRef<AbortController[]>([]);
   const postingRef = useRef(false);
+  /** A running turn's key to the steer that owns the answer arriving after the core took it (lina-app#317). */
+  const handed = useRef(new Map<number, number>());
 
   useEffect(
     () => () => {
@@ -503,6 +505,8 @@ export function Talk({ detail }: { detail: ItemDetail }) {
     let completed = false;
     let failed = false;
     let cancelled = false;
+    let ran = false;
+    let passed = false;
     let delivery: TalkDelivery | undefined;
     // The core's own words for how the turn failed: the message of its `error` frame.
     let reason: string | null = null;
@@ -516,11 +520,40 @@ export function Talk({ detail }: { detail: ItemDetail }) {
             if (!delivery) openReply();
             break;
           case "run.started":
-            if (delivery === "queued") openReply();
+            // A steer opens this turn when the running reply is already final (lina-app#317).
+            if (delivery === "queued" || delivery === "steered") {
+              ran = true;
+              openReply();
+            }
+            break;
+          case "done":
+            // Taken at the next step, before the answer. That answer belongs under this message (lina-app#317).
+            if (delivery === "steered" && !ran) {
+              setTurns((all) => {
+                const running = all.find((turn) => turn.key !== key && turn.state === "streaming");
+                if (running) handed.current.set(running.key, key);
+                return all;
+              });
+            }
             break;
           case "message.started":
           case "assistant.delta":
           case "assistant.completed": {
+            const steerKey = handed.current.get(key);
+            if (steerKey !== undefined && (event.event === "message.started" || passed)) {
+              passed = true;
+              const replyAt = Date.now() / 1000;
+              setTurns((all) =>
+                all.map((turn) => {
+                  if (turn.key === key) return { ...turn, bubbles: turn.bubbles.filter((bubble) => bubble.text !== "") };
+                  if (turn.key !== steerKey) return turn;
+                  const bubbles = applyAssistantFrame(turn.bubbles.length ? turn.bubbles : [OPEN_BUBBLE], event);
+                  const state = event.event === "assistant.completed" && bubblesDone(bubbles) ? ("done" as const) : ("streaming" as const);
+                  return { ...turn, bubbles, state, replyAt };
+                }),
+              );
+              break;
+            }
             if (event.event === "assistant.completed") completed = true;
             const replyAt = Date.now() / 1000;
             update((turn) => {
@@ -552,7 +585,8 @@ export function Talk({ detail }: { detail: ItemDetail }) {
       readers.current = readers.current.filter((reader) => reader !== controller);
     }
     if (cancelled) update((turn) => ({ state: "stopped", bubbles: turn.bubbles.map((bubble) => ({ ...bubble, open: false })) }));
-    else if (delivery === "steered") update(() => ({ state: "done", bubbles: [] }));
+    else if (delivery === "steered" && !ran) update(() => ({ state: "done", bubbles: [] }));
+    else if (handed.current.has(key) && !failed) update((turn) => ({ state: "done", bubbles: turn.bubbles.filter((bubble) => bubble.text !== "") }));
     else if (!completed || failed) {
       update(() => ({ state: "failed" }));
       setError(reason ?? W.talkFailed);
@@ -809,6 +843,11 @@ export interface Sent {
   replyAt: number;
   /** A failed turn the open window has said so about already: a later window does not say it again. */
   told: boolean;
+  /**
+   * A steer taken at the next step owns the reply that follows it, so this turn's bubbles stop before that reply.
+   * A history read that holds only this message can drop the turn (lina-app#317).
+   */
+  replyTaken?: boolean;
 }
 
 /** The window open on an agent now: it redraws a streaming turn, says so when a reply broke off, and shows a refusal. */
@@ -841,6 +880,10 @@ interface Outbox {
 }
 
 const outboxes = new WeakMap<Source, Map<string, Outbox>>();
+/** The steer a running turn hands its later assistant messages to, once that steer's stream says `done` before the answer. */
+const replyFor = new WeakMap<Sent, Sent>();
+/** Running turns that have handed off the assistant message that started after the steer. */
+const handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
 function outbox(source: Source, agent: string): Outbox {
@@ -945,7 +988,10 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     if (!held) continue;
     for (const index of held) used.add(index);
     const assistants = held.length - 1;
-    if (turn.bubbles.length > 0 && assistants >= turn.bubbles.length && turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped") confirmed.push(turn);
+    const settled = turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped";
+    // A taken steer leaves the running turn with no bubble of its own. The history holds that message and nothing after it.
+    const covered = assistants >= turn.bubbles.length && (turn.bubbles.length > 0 || (assistants === 0 && turn.replyTaken === true));
+    if (settled && covered) confirmed.push(turn);
     else {
       for (const index of held) left.add(index);
       holds.set(turn, held);
@@ -1160,12 +1206,40 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
             box.window?.redraw();
             break;
           case "run.started":
-            if (delivery === "queued") openReply();
+            // A steer opens this turn when the running reply is already final (lina-app#317).
+            if (delivery === "queued" || delivery === "steered") {
+              if (turn.bubbles.length === 0) turn.bubbles = [OPEN_BUBBLE];
+              turn.state = "streaming";
+            }
             box.window?.redraw();
+            break;
+          case "done":
+            // Taken at the next step: this `done` is after the tool and before the answer, which belongs under this message (lina-app#317).
+            if (delivery === "steered" && turn.state !== "streaming" && !turn.bubbles.some((bubble) => bubble.text)) {
+              const running = box.turns.find((other) => other !== turn && other.state === "streaming");
+              if (running) replyFor.set(running, turn);
+            }
             break;
           case "message.started":
           case "assistant.delta":
           case "assistant.completed": {
+            const owner = replyFor.get(turn);
+            if (owner && (event.event === "message.started" || handedOff.has(turn))) {
+              if (event.event === "message.started") {
+                handedOff.add(turn);
+                turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "");
+              }
+              if (owner.bubbles.length === 0) owner.bubbles = [OPEN_BUBBLE];
+              if (owner.state !== "stopped") owner.state = "streaming";
+              owner.bubbles = applyAssistantFrame(owner.bubbles, event);
+              owner.replyAt = Date.now() / 1000;
+              if (event.event === "assistant.completed" && bubblesDone(owner.bubbles)) {
+                owner.state = "done";
+                settle(box, owner);
+                keepLastLine(store.source, agent, plainLine(referencesAsSummaries(owner.bubbles.at(-1)?.text ?? "")));
+              } else box.window?.redraw();
+              break;
+            }
             openReply();
             turn.bubbles = applyAssistantFrame(turn.bubbles, event);
             turn.replyAt = Date.now() / 1000;
@@ -1195,9 +1269,19 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     if (cancelled) {
       turn.state = "stopped";
       turn.bubbles = turn.bubbles.map((bubble) => ({ ...bubble, open: false }));
+      const owner = replyFor.get(turn);
+      if (owner && owner.state === "streaming") {
+        owner.state = "done";
+        owner.bubbles = owner.bubbles.map((bubble) => ({ ...bubble, open: false }));
+      }
       turn.told = true;
       box.window?.redraw();
       keepLastLine(store.source, agent, firstLine(message));
+    } else if (handedOff.has(turn)) {
+      turn.replyTaken = true;
+      turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "");
+      if (turn.state === "streaming" || turn.state === "sending") turn.state = "done";
+      box.window?.redraw();
     } else if (turn.state === "streaming" || turn.state === "sending") {
       turn.state = "failed";
       settle(box, turn);
