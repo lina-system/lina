@@ -20,10 +20,8 @@ const WINDOW: &str = "UPDATE memory.agents SET context_window = $2 WHERE agent_i
 const CUT: &str =
     "SELECT after_turn FROM memory.conversations WHERE agent_id = $1 AND kind = 'app'";
 
-const APPROVAL: &str = "the agent asked the person for an approval, which nobody gives in a voice check, so the turn was stopped";
-
 /// What one turn said: the text of every message it said, joined by a blank line, or, when it asked the person a
-/// question, that question as the person sees it.
+/// question or for an approval, that request as the person sees it.
 pub struct Said {
     pub text: String,
     pub asked: bool,
@@ -58,7 +56,8 @@ pub async fn make(
 }
 
 /// What one turn of `agent` said to `words`. Err says why there is none. A question to the person is answered at once
-/// with `answer`, and without one it stops the turn: it would wait its limit and become a to-do nobody answers.
+/// with `answer`, and without one it stops the turn: it would wait its limit and become a to-do nobody answers. An
+/// approval is denied, and the turn goes on so the model reads the refusal.
 pub async fn ask(
     services: &Services,
     agent: &AgentId,
@@ -74,7 +73,7 @@ pub async fn ask(
     let (frames, mut received) = mpsc::unbounded_channel();
     let asked = Notify::new();
     let mut said = Vec::new();
-    let mut question = None;
+    let mut asked_text = None;
     let mut ended = Ok(());
     // The turn drops its sender when it ends, which ends the loop.
     tokio::join!(
@@ -84,9 +83,13 @@ pub async fn ask(
                 match frame {
                     Frame::AssistantCompleted { content, .. } => said.push(content),
                     Frame::Error { message } => ended = Err(message),
-                    Frame::ApprovalRequest(_) => {
-                        ended = Err(APPROVAL.to_owned());
-                        asked.notify_one();
+                    Frame::ApprovalRequest(approval) => {
+                        asked_text.get_or_insert_with(|| approval.seen());
+                        let _ = services.questions.decide(
+                            approval.request_id(),
+                            approval.content_version(),
+                            false,
+                        );
                     }
                     Frame::ClarifyRequest {
                         request_id,
@@ -94,7 +97,7 @@ pub async fn ask(
                         choices,
                         ..
                     } => {
-                        question.get_or_insert_with(|| {
+                        asked_text.get_or_insert_with(|| {
                             iter::once(sentence)
                                 .chain(choices)
                                 .collect::<Vec<_>>()
@@ -112,7 +115,7 @@ pub async fn ask(
             }
         }
     );
-    ended.map(|()| match question {
+    ended.map(|()| match asked_text {
         Some(text) => Said { text, asked: true },
         None => Said {
             text: said.join("\n\n"),

@@ -1,9 +1,16 @@
 //! The scores a check writes. Their fields are numbers, ids, `new` or `accepted` and the kind names of checks: no text
-//! of a set, an answer or the comparing model's reply has a place here: a rubric question is named by its position.
+//! of a set, an answer or the comparing model's reply has a place here. A rubric question is named by its position,
+//! and so is a fixed check that did not hold.
 
 use serde::Serialize;
 
 use super::checks::Check;
+
+#[derive(Serialize)]
+struct Broken {
+    kind: &'static str,
+    position: usize,
+}
 
 /// Which answer the comparing model chose: the agent's new one or the set's accepted one.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -23,9 +30,9 @@ pub struct Scored {
     /// The comparing model's yes or no to each rubric question, in the rubric's order.
     positions: Vec<bool>,
     choice: Choice,
-    /// The kind of each check that did not hold, in the set's order.
-    broken: Vec<&'static str>,
-    /// The answer is a question the agent asked the person.
+    /// Each check that did not hold, in the set's order.
+    broken: Vec<Broken>,
+    /// The scored text is a question or an approval the agent put to the person.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     asked: bool,
 }
@@ -40,8 +47,12 @@ impl Scored {
     ) -> Self {
         let broken: Vec<_> = checks
             .iter()
-            .filter(|check| !check.holds(answer))
-            .map(Check::kind)
+            .enumerate()
+            .filter(|(_, check)| !check.holds(answer))
+            .map(|(position, check)| Broken {
+                kind: check.kind(),
+                position,
+            })
             .collect();
         let fixed = if checks.is_empty() {
             1.0
