@@ -240,6 +240,8 @@ pub async fn todo_held(
     if options.is_empty() {
         return Ok(Vec::new());
     }
+    // The open that follows in this transaction must see every to-do a concurrent session opened.
+    lock(transaction).await?;
     let rows = transaction
         .query(HELD, &[&keeper.as_str(), &options])
         .await?;

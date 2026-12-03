@@ -1,7 +1,7 @@
 //! The same decision named twice is one to-do for the person (lina#1645). An agent that already keeps an open to-do with
 //! a decision's choices is told of it and opens nothing until the call says `same_as` that to-do or `different`; the
 //! title does not decide. Said the same by its conversation and a session of its goal, in either order, it is the
-//! goal's one to-do with one card: the goal waits on the person and the answer goes to the goal alone, and the
+//! goal's one to-do with one card: the goal has the person's to-do open and the answer goes to the goal alone, and the
 //! conversation's next step is told the answer. Said the same of another goal or task, it is a row of its own linked to
 //! the first, and the answer to either ends both.
 
