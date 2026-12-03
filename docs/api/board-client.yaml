@@ -22,9 +22,10 @@ paths:
     get:
       operationId: getDevices
       summary: >
-        The work machines the record holds (lina#234, build 5): for each machine not removed, who keeps it, whether
-        it joined, when it last reported, its capacity, its running runs and its runners. The read goes to the record
-        each time, so a `work` change event of kind `machine` is followed by a read of the new state.
+        The work machines the record holds (lina#234, build 5; facts lina#1601): for each machine not removed, who
+        keeps it, whether it joined, when it last reported, its capacity, and os, arch, cpus, memory, steady and
+        fastLink from its last poll. The read goes to the record each time, so a `work` change event of kind `machine`
+        is followed by a read of the new state.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -1122,7 +1123,7 @@ components:
     RecordMachine:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, runners]
+      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink]
       properties:
         name:
           type: string
@@ -1163,6 +1164,33 @@ components:
               signingIn:
                 type: boolean
                 description: True while a sign-in of this runner is open (POST /devices/{name}/sign-in).
+        os:
+          type: string
+          nullable: true
+          enum: [linux, macos, null]
+          description: The machine's operating system, from its last poll; null before the first poll.
+        arch:
+          type: string
+          nullable: true
+          description: x86_64 or aarch64, from its last poll; null before the first poll.
+        cpus:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Logical processors, from its last poll; null before the first poll.
+        memory:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: The machine's memory in MiB, from its last poll; null before the first poll.
+        steady:
+          type: boolean
+          nullable: true
+          description: False when the machine may go away or restart without warning; null before the first poll.
+        fastLink:
+          type: boolean
+          nullable: true
+          description: False when the machine's link is slow; null before the first poll.
     DeviceAsk:
       type: object
       additionalProperties: false

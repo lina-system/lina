@@ -2,7 +2,8 @@
 
 Design for lina#1579. An install of LINA has three roles: the core, storage (lina#1578) and work machines. Nothing in
 the product names a machine. A work machine says what it has, a task says what it needs, and the core hands a run only
-to a machine that has it. Build 1 is built; nothing else here is yet. Each section changes in the pull request that builds it.
+to a machine that has it. Build 1 is built, and the devices read shows the facts build 1 stores. Each later
+section changes in the pull request that builds it.
 
 Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.yaml)):
 
@@ -11,8 +12,9 @@ Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.
 - `run_claim` (`crates/lina-core/src/work/run.rs`) gives a machine the oldest queued run whose tool it named. Nothing
   else is matched, and every run takes one slot.
 - The core stores, for a machine, its name, its keeper, its tools and its facts (`work.machines.facts`, with a
-  `machine` event when they change). `GET /api/lina/devices` shows the slots as `cap`, and none of the other facts
-  yet.
+  `machine` event when they change). `GET /api/lina/devices` shows `os`, `arch`, `cpus`, `memory`, `steady` and
+  `fast_link` from the last poll, null before that poll, and the slots as `cap`. `permissions`, `gpus` and `busy`
+  are later builds.
 
 Three rules hold through the whole document:
 
