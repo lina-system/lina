@@ -364,8 +364,9 @@ function GoalBody({ detail }: { detail: ItemDetail }) {
 }
 
 /**
- * Whether the agent's own talk window stands beside the frame: a detail opened in 대화 on a wide window. The detail
- * then has no talk box of its own, so there is one place to talk to the agent (lina-app#153).
+ * Whether the agent's own talk window stands beside the frame: a detail opened in 대화 on a wide window. A goal
+ * then has no talk box of its own, so there is one place to talk to that agent (lina-app#153). A to-do keeps its
+ * own conversation (lina-app#370).
  */
 function talkWindowOpen(wide: boolean): boolean {
   if (!wide) return false;
@@ -375,7 +376,7 @@ function talkWindowOpen(wide: boolean): boolean {
 }
 
 function TodoBody({ detail }: { detail: ItemDetail }) {
-  const { model, wide } = useApp();
+  const { model } = useApp();
   const parent = !WORK_ONLY && detail.parent ? model.items.get(detail.parent) : null;
   const parentTitle = parent?.kind === "goal" ? foldTitle(parent.title) : null;
   const ownName = foldTitle(detail.title) ?? detail.title;
@@ -401,7 +402,7 @@ function TodoBody({ detail }: { detail: ItemDetail }) {
           </ul>
         </Box>
       ) : null}
-      {WORK_ONLY || talkWindowOpen(wide) ? null : <Talk key={detail.id} detail={detail} />}
+      {WORK_ONLY ? null : <Talk key={detail.id} detail={detail} />}
     </article>
   );
 }
