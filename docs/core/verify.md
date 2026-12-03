@@ -50,7 +50,7 @@ On a core with a large-file store (`lina-core serve --large-files`, [README.md](
 store does not hold that object, the core answers `202` with a signed PUT of the store and the headers it must carry,
 one of them the sha256 as `x-amz-checksum-sha256`, so the store refuses other bytes. The runner sends the bytes there
 and asks again. When a HEAD of the store answers that sha256 and size, the core writes the run's row with `large` set
-(migration `0097_work_artifact_large.sql`) and answers `204`. The core never reads the bytes and keeps nothing between
+(migration `0100_work_artifact_large.sql`) and answers `204`. The core never reads the bytes and keeps nothing between
 the two requests. The row's `sha256` and `bytes` are the object's, the check counts the file as uploaded, and nothing
 of it is staged. The object's key is its sha256 in the store's first bucket.
 

@@ -1139,7 +1139,7 @@ components:
         cap:
           type: integer
           minimum: 0
-          description: How many runs the machine has room for.
+          description: How many runs the machine drives at once, the `slots` of its last poll's facts; 0 before its first poll.
         running:
           type: integer
           minimum: 0

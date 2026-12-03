@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use lina_core::artifacts;
+use lina_core::work::Facts;
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -29,6 +30,7 @@ pub struct Failing {
 
 #[derive(Serialize)]
 struct Poll<'a> {
+    facts: &'a Facts,
     room: u32,
     tools: &'a [&'a str],
     failing: &'a [Failing],
@@ -89,7 +91,6 @@ struct End<'a> {
 #[derive(Serialize)]
 struct Join<'a> {
     code: &'a str,
-    room: u32,
 }
 
 /// What a join gives the machine.
@@ -119,10 +120,10 @@ fn base(core: &str) -> String {
 }
 
 /// Trades a join code for a machine token. The one call with no bearer: the machine has no token yet.
-pub async fn join(core: &str, code: &str, room: u32) -> Result<Joined, CallError> {
+pub async fn join(core: &str, code: &str) -> Result<Joined, CallError> {
     let response = client()?
         .post(format!("{}/join", base(core)))
-        .json(&Join { code, room })
+        .json(&Join { code })
         .send()
         .await?;
     if response.status() != StatusCode::OK {
@@ -149,6 +150,7 @@ impl Core {
 
     pub async fn poll(
         &self,
+        facts: &Facts,
         room: u32,
         tools: &[&str],
         failing: &[Failing],
@@ -159,6 +161,7 @@ impl Core {
             .post(format!("{}/poll", self.base))
             .bearer_auth(&self.token)
             .json(&Poll {
+                facts,
                 room,
                 tools,
                 failing,

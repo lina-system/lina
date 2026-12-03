@@ -270,7 +270,7 @@ async fn machine(store: &Store, name: &str) -> String {
     shared(store, async |transaction| {
         let keeper = AgentId::new("alpha");
         work::machine_invite(transaction, name, &keeper, name, Duration::from_secs(600)).await?;
-        work::machine_join(transaction, name, &token, 1).await
+        work::machine_join(transaction, name, &token).await
     })
     .await
     .unwrap();
@@ -310,7 +310,12 @@ impl Machine {
             .client
             .post(format!("{}/poll", self.base))
             .bearer_auth(&self.token)
-            .json(&json!({"room": 1, "tools": ["claude"], "claims": []}))
+            .json(&json!({
+                "room": 1,
+                "tools": ["claude"],
+                "claims": [],
+                "facts": {"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "slots": 1, "steady": true, "fast_link": true},
+            }))
             .send()
             .await
             .unwrap();

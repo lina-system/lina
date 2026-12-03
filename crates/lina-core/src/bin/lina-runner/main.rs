@@ -3,6 +3,7 @@
 //! It reads only its folder: state.json, which the join writes, tasks/, and the proof-<tool>/ of a proof that failed.
 
 mod drive;
+mod facts;
 mod folder;
 mod large;
 mod limit;
@@ -21,6 +22,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use lina_core::work::Facts;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -30,7 +32,7 @@ use drive::Limits;
 use protocol::{CallError, Core, Failing, Given, Held, Report};
 use upkeep::{Every, Kept, Note};
 
-const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--folder <path>]
+const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]
        lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>] [--update-every <seconds>]
                         [--retry-every <seconds>]";
 
@@ -75,6 +77,15 @@ struct State {
     token: String,
     /// The runs it drives at once.
     room: u32,
+    /// A state.json written before the two marks reads as steady with a fast link.
+    #[serde(default = "yes")]
+    steady: bool,
+    #[serde(default = "yes")]
+    fast_link: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A run the machine holds, from its claim until its end report is in. The run's own task drives it and then
@@ -91,7 +102,8 @@ struct Holding {
 struct Runner {
     folder: PathBuf,
     core: Arc<Core>,
-    room: u32,
+    /// Read once at start and sent whole with every poll.
+    facts: Facts,
     limits: Limits,
     every: Every,
     tools: Vec<Kept>,
@@ -145,7 +157,8 @@ impl Runner {
     /// before the next.
     async fn poll(&mut self) -> Duration {
         let room = self
-            .room
+            .facts
+            .slots
             .saturating_sub(u32::try_from(self.held.len()).unwrap_or(u32::MAX));
         let (names, failing) = self.standing();
         let claims: Vec<Held> = self
@@ -156,7 +169,11 @@ impl Runner {
                 claim: holding.claim,
             })
             .collect();
-        let answer = match self.core.poll(room, &names, &failing, &claims).await {
+        let answer = match self
+            .core
+            .poll(&self.facts, room, &names, &failing, &claims)
+            .await
+        {
             Ok(answer) => answer,
             Err(error) => {
                 eprintln!("lina-runner: {error}");
@@ -269,6 +286,8 @@ enum Command {
         core: String,
         code: String,
         room: u32,
+        steady: bool,
+        fast_link: bool,
         /// None for .lina-runner in the home directory.
         folder: Option<PathBuf>,
     },
@@ -279,7 +298,7 @@ enum Command {
     },
 }
 
-/// The flags after a command, each with its value. None when the last has none.
+/// The flags after `run`, each with its value. None when the last has none.
 fn pairs(flags: &[String]) -> Option<Vec<(&str, &str)>> {
     flags
         .chunks(2)
@@ -294,10 +313,14 @@ fn parse(args: &[String]) -> Option<Command> {
     match args {
         [command, core, code, flags @ ..] if command == "join" => {
             let (mut room, mut folder) = (DEFAULT_ROOM, None);
-            for (flag, value) in pairs(flags)? {
-                match flag {
-                    "--room" => room = value.parse().ok()?,
-                    "--folder" => folder = Some(PathBuf::from(value)),
+            let (mut steady, mut fast_link) = (true, true);
+            let mut flags = flags.iter();
+            while let Some(flag) = flags.next() {
+                match flag.as_str() {
+                    "--room" => room = flags.next()?.parse().ok()?,
+                    "--unsteady" => steady = false,
+                    "--slow-link" => fast_link = false,
+                    "--folder" => folder = Some(PathBuf::from(flags.next()?)),
                     _ => return None,
                 }
             }
@@ -305,6 +328,8 @@ fn parse(args: &[String]) -> Option<Command> {
                 core: core.clone(),
                 code: code.clone(),
                 room,
+                steady,
+                fast_link,
                 folder,
             })
         }
@@ -350,17 +375,26 @@ fn state_file(folder: &Path) -> Result<File, Error> {
 }
 
 /// Joins the core with the code, keeps what it gave in the folder, and runs there in the foreground.
-async fn join(core: String, code: &str, room: u32, folder: Option<PathBuf>) -> Result<(), Error> {
+async fn join(
+    core: String,
+    code: &str,
+    room: u32,
+    steady: bool,
+    fast_link: bool,
+    folder: Option<PathBuf>,
+) -> Result<(), Error> {
     let folder = match folder {
         Some(folder) => folder,
         None => env::home_dir().ok_or(Error::NoHome)?.join(".lina-runner"),
     };
     let mut file = state_file(&folder)?;
-    let joined = protocol::join(&core, code, room).await?;
+    let joined = protocol::join(&core, code).await?;
     let state = State {
         core,
         token: joined.token,
         room,
+        steady,
+        fast_link,
     };
     let bytes = serde_json::to_vec(&state)?;
     file.set_len(0)
@@ -389,7 +423,7 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
     let runner = Runner {
         folder: folder.to_owned(),
         core: Arc::new(Core::new(&state.core, state.token)?),
-        room: state.room,
+        facts: facts::read(state.room, state.steady, state.fast_link),
         limits,
         every,
         tools,
@@ -413,8 +447,10 @@ async fn main() -> ExitCode {
             core,
             code,
             room,
+            steady,
+            fast_link,
             folder,
-        }) => join(core, &code, room, folder).await,
+        }) => join(core, &code, room, steady, fast_link, folder).await,
         Some(Command::Run {
             folder,
             limits,
