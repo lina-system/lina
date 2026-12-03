@@ -443,6 +443,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     let store = match flags.large_files {
         Some(address) => Some(LargeFiles::new(
             address,
+            None,
             flags.region,
             required("LINA_LARGE_FILES_KEY_ID")?,
             required("LINA_LARGE_FILES_SECRET")?,

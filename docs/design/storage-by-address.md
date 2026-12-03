@@ -2,8 +2,9 @@
 
 The design that lina#1578 asks for. Storage is three addresses, so no single machine's disk limits LINA. The issue's
 Decided section is taken as settled and is not argued here. Each section below answers one item of the issue's Done
-when, in its order, as data, rules and the reason for each. Build issue 1, a run's large files (lina#1588), build issue
-3, what nothing names (lina#1592), [Away from the core](#away-from-the-core) (lina#1593) and
+when, in its order, as data, rules and the reason for each. Build issues 1, a run's large files (lina#1588), 2, the
+Desk's large files (lina#1591), and 3, what nothing names (lina#1592), [Away from the core](#away-from-the-core)
+(lina#1593) and
 [Backup and restore](#backup-and-restore) (lina#1595) are built; the rest is not built yet. The last section lists the
 build issues, and a section changes in the same pull request that builds it.
 
@@ -249,9 +250,10 @@ There is no fallback through the core. A relay would make every large byte pass 
 store ends. Without the second address the app is given the first. When it cannot reach it, the app shows the file's
 name and size and the error `This device cannot reach the large-file store. Set the app's address on the core.`
 
-It is not known whether the store answers CORS. A page that sends a PUT to another origin needs it. A
-GET into a media element or a download does not. The build issue for the Desk tests this first. Where the store does
-not answer CORS, whatever serves the second address adds the headers for the app's origin.
+It is not known whether the store answers CORS. A page that sends a PUT to another origin needs it. A GET into a
+media element or a download does not. `crates/lina-core/tests/large_files.rs` holds an `#[ignore]` test of a real
+store's CORS answer for the app, run by hand against that store; it has not yet been run against the operator's store.
+Where the store does not answer CORS, whatever serves the second address adds the headers for the app's origin.
 
 ## Objects of a run that is never verified
 

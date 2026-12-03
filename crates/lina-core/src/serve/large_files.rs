@@ -1,8 +1,8 @@
 //! The runner's paths of the large-file store (docs/design/storage-by-address.md): a run's file over
 //! [`POINTER_LIMIT`] moves between the work machine and the store by an address the core signs, so its bytes never pass
 //! through the core. The core asks the store whether it holds the bytes before it writes the row, and keeps nothing
-//! between the two asks of one upload. Also the refusals that the PUT of a run's file, the Desk's save and the run's
-//! file path give for a large file.
+//! between the two asks of one upload. Also what the Desk's and the run's file paths share for a large file: the
+//! refusals, the limit of a file sent through the core, the signed upload and the large answer of a read.
 
 use std::sync::Arc;
 
@@ -20,19 +20,22 @@ use super::desk::media_type;
 use super::runner::{bearer, invalid_name, stale_claim, unauthorized};
 use super::{App, Refusal};
 use crate::artifacts;
-use crate::large_files::{Bucket, LARGEST, LargeFiles, LargeFilesError, POINTER_LIMIT, Sha256};
+use crate::large_files::{
+    Bucket, For, LARGEST, LargeFiles, LargeFilesError, POINTER_LIMIT, Sha256, Upload,
+};
 use crate::work::{self, Claim, RunId};
 
-/// With no store, how big a run's file sent through the core may be.
-const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+/// With no store, how big a file sent through the core may be.
+const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The content type of a large file's answer, which carries an address in place of the bytes.
 const LARGE_FILE: &str = "application/vnd.lina.large-file+json";
 
+/// The sender names the large file it sends or has sent.
 #[derive(Deserialize)]
-struct Ask {
-    sha256: Sha256,
-    size: u64,
+pub(super) struct Ask {
+    pub(super) sha256: Sha256,
+    pub(super) size: u64,
 }
 
 /// Under `/api/lina/runner`, beside the runner's other paths.
@@ -42,13 +45,13 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/large-files/{sha256}", get(download))
 }
 
-/// How big a run's file sent through the core may be: the pointer limit on a core with a store, so that one number says
-/// which way a file goes, and 64 MiB, as before, on one without.
-pub(super) fn artifact_limit(app: &App) -> usize {
+/// How big a run's file or a Desk save sent through the core may be: the pointer limit on a core with a store, so that
+/// one number says which way a file goes, and 64 MiB, as before, on one without.
+pub(super) fn file_limit(app: &App) -> usize {
     if app.large_files.is_some() {
         POINTER_LIMIT as usize
     } else {
-        MAX_ARTIFACT_BYTES
+        MAX_FILE_BYTES
     }
 }
 
@@ -61,7 +64,7 @@ pub(super) fn large_files_off() -> Refusal {
 }
 
 /// The detail goes to stderr, never into the answer.
-fn large_files_error(error: &LargeFilesError) -> Refusal {
+pub(super) fn large_files_error(error: &LargeFilesError) -> Refusal {
     eprintln!("lina-core: the large-file store: {error}");
     Refusal::new(
         StatusCode::BAD_GATEWAY,
@@ -103,11 +106,11 @@ pub(super) fn pointer_as_file() -> Refusal {
     )
 }
 
-/// A run's file as the PUT carries it. On a core with a store, a body over the limit is refused in the `Error` shape;
-/// on one without, the refusal stays axum's own.
-pub(super) struct ArtifactBody(pub(super) Bytes);
+/// A file as a PUT carries it, a run's or a Desk save. On a core with a store, a body over the limit is refused in the
+/// `Error` shape; on one without, the refusal stays axum's own.
+pub(super) struct FileBody(pub(super) Bytes);
 
-impl FromRequest<Arc<App>> for ArtifactBody {
+impl FromRequest<Arc<App>> for FileBody {
     type Rejection = Response;
 
     async fn from_request(request: Request, app: &Arc<App>) -> Result<Self, Response> {
@@ -136,8 +139,35 @@ async fn machine(app: &App, headers: &HeaderMap) -> Result<(), Refusal> {
     if known { Ok(()) } else { Err(unauthorized()) }
 }
 
-fn store(app: &App) -> Result<&LargeFiles, Refusal> {
+pub(super) fn store(app: &App) -> Result<&LargeFiles, Refusal> {
     app.large_files.as_ref().ok_or_else(large_files_off)
+}
+
+/// The store, for a size that is a large file's.
+pub(super) fn store_for(app: &App, size: u64) -> Result<&LargeFiles, Refusal> {
+    let large_files = store(app)?;
+    if size <= POINTER_LIMIT {
+        return Err(small_file());
+    }
+    if size > LARGEST {
+        return Err(too_large());
+    }
+    Ok(large_files)
+}
+
+/// `202` with the signed upload; the sender PUTs the bytes, then asks again.
+pub(super) fn upload_answer(upload: Upload) -> Response {
+    let headers: Map<String, Value> = upload
+        .headers
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), Value::String(value)))
+        .collect();
+    let body = json!({
+        "url": upload.url.as_str(),
+        "headers": headers,
+        "expires_at": upload.expires_at,
+    });
+    (StatusCode::ACCEPTED, Json(body)).into_response()
 }
 
 /// A sha256 the core wrote itself, always 32 bytes.
@@ -154,16 +184,11 @@ async fn ask(
     Json(ask): Json<Ask>,
 ) -> Result<Response, Refusal> {
     machine(&app, &headers).await?;
-    let large_files = store(&app)?;
+    store(&app)?;
     if !artifacts::valid(&name) {
         return Err(invalid_name());
     }
-    if ask.size <= POINTER_LIMIT {
-        return Err(small_file());
-    }
-    if ask.size > LARGEST {
-        return Err(too_large());
-    }
+    let large_files = store_for(&app, ask.size)?;
     let run = RunId(run);
     let claim = headers
         .get("x-lina-claim")
@@ -185,18 +210,9 @@ async fn ask(
         .await
         .map_err(|error| large_files_error(&error))?;
     if !holds {
-        let upload = large_files.upload(Bucket::Files, &ask.sha256, media_type(&name));
-        let headers: Map<String, Value> = upload
-            .headers
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), Value::String(value)))
-            .collect();
-        let body = json!({
-            "url": upload.url.as_str(),
-            "headers": headers,
-            "expires_at": upload.expires_at,
-        });
-        return Ok((StatusCode::ACCEPTED, Json(body)).into_response());
+        let upload =
+            large_files.upload(For::Machine, Bucket::Files, &ask.sha256, media_type(&name));
+        return Ok(upload_answer(upload));
     }
     let size = ask.size.cast_signed();
     let added = app
@@ -230,7 +246,7 @@ async fn download(
     headers: HeaderMap,
 ) -> Result<Json<Value>, Refusal> {
     machine(&app, &headers).await?;
-    let download = store(&app)?.download(Bucket::Files, &sha256);
+    let download = store(&app)?.download(For::Machine, Bucket::Files, &sha256);
     Ok(Json(json!({
         "url": download.url.as_str(),
         "expires_at": download.expires_at,
@@ -239,9 +255,18 @@ async fn download(
 
 /// A run's large file on its read path: an address of the store signed from the row's hash, so the read needs neither
 /// the staging folder nor the forge.
-pub(super) fn large_answer(app: &App, sha256: &[u8], size: i64) -> Result<Response, Refusal> {
-    let sha256 = stored(sha256);
-    let download = store(app)?.download(Bucket::Files, &sha256);
+pub(super) fn large_artifact(app: &App, sha256: &[u8], size: i64) -> Result<Response, Refusal> {
+    large_answer(app, Bucket::Files, &stored(sha256), size.cast_unsigned())
+}
+
+/// The read of a large file, by the app: an address of the store in place of the bytes.
+pub(super) fn large_answer(
+    app: &App,
+    bucket: Bucket,
+    sha256: &Sha256,
+    size: u64,
+) -> Result<Response, Refusal> {
+    let download = store(app)?.download(For::App, bucket, sha256);
     let body = json!({
         "sha256": sha256.to_string(),
         "size": size,
