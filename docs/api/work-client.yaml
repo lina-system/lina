@@ -1628,7 +1628,7 @@ components:
               description: What the agent prepared for the decision.
             awaited:
               type: string
-              description: person, or the outside party the person tracks.
+              description: person, the only one a to-do waits for.
             answer:
               type: string
               nullable: true

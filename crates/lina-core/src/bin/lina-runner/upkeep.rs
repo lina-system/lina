@@ -1,7 +1,7 @@
 //! Keeps the coding tools healthy: reads each tool's version, runs the vendor's own updater once a day when the tool
 //! has no run, and proves a tool with one short real run when it was never proven at its current version, when the
 //! version changed, or once a day. A tool that fails its proof takes no runs; the poll reports it as failing. The
-//! runner's own loop starts every check, so nothing here schedules itself.
+//! runner's own loop starts every check, so nothing here starts itself.
 
 use std::fs::{self, File};
 use std::io;

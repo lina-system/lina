@@ -40,7 +40,7 @@ const TABLES: [&str; 11] = [
     "work.todos",
     "work.corrections",
     "work.retros",
-    "work.schedules",
+    "work.routines",
     "work.fires",
     "memory.events",
 ];
@@ -74,9 +74,8 @@ impl Runner {
         response.json().await.unwrap()
     }
 
-    async fn end(&self, run: &str, claim: &str, memo: &str) -> StatusCode {
-        let report =
-            json!({"claim": claim, "cause": "exit", "exit_code": 0, "result": memo, "head": null});
+    async fn end(&self, run: &str, claim: &str, run_result: &str) -> StatusCode {
+        let report = json!({"claim": claim, "cause": "exit", "exit_code": 0, "result": run_result, "head": null});
         let response = self
             .client
             .post(format!("{}/runs/{run}/end", self.base))
@@ -170,7 +169,7 @@ async fn snapshot(store: &Store) -> Vec<String> {
     .await
 }
 
-/// The run as (state, cause, machine, lease_until, memo).
+/// The run as (state, cause, machine, lease_until, result).
 async fn run(
     store: &Store,
     run: Uuid,
@@ -184,7 +183,7 @@ async fn run(
     shared(store, async |transaction| {
         let row = transaction
             .query_one(
-                "SELECT state, cause, machine_id, lease_until, memo FROM work.runs WHERE run_id = $1",
+                "SELECT state, cause, machine_id, lease_until, result FROM work.runs WHERE run_id = $1",
                 &[&run],
             )
             .await?;
@@ -321,15 +320,15 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         loser.end(next_run, next_claim, "shipped").await,
         StatusCode::NO_CONTENT
     );
-    // The memo is not a RESULT.md the core can read, so it judges the run unverified at once.
-    let (cause, _, memo, _) = reaches(&store, RunId(next), "unverified").await;
+    // The run result is not a RESULT.md the core can read, so it verifies the run as unverified at once.
+    let (cause, _, run_result, _) = reaches(&store, RunId(next), "unverified").await;
     assert_eq!(
-        (cause.as_str(), memo.as_deref()),
+        (cause.as_str(), run_result.as_deref()),
         (format!("exit{UNREAD}").as_str(), Some("shipped"))
     );
 }
 
-/// The run's end as (cause, exit_code, memo, head), once it is in `state`.
+/// The run's end as (cause, exit_code, run_result, head), once it is in `state`.
 async fn reaches(
     store: &Store,
     run: RunId,
@@ -340,7 +339,7 @@ async fn reaches(
         let row = shared(store, async |transaction| {
             Ok(transaction
                 .query_one(
-                    "SELECT state, cause, exit_code, memo, head FROM work.runs WHERE run_id = $1",
+                    "SELECT state, cause, exit_code, result, head FROM work.runs WHERE run_id = $1",
                     &[&run.0],
                 )
                 .await?)
@@ -455,13 +454,14 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     let scratch = Scratch::new("code");
     let origin = lina_runner::origin(&scratch.0);
     let repo = origin.to_str().unwrap().to_owned();
-    let based = "printf 'the memo' > RESULT.md; echo two > two.txt; git add -A; git commit -qm two";
+    let based =
+        "printf 'the run result' > RESULT.md; echo two > two.txt; git add -A; git commit -qm two";
     let on_feature = TaskKind::Code {
         repo: repo.clone(),
         base: Some("feature".to_owned()),
     };
     let (_, based_task, based_run) = queued_task(&store, on_feature, based).await;
-    // The memo arrives without the NUL the store's text cannot hold.
+    // The run result arrives without the NUL the store's text cannot hold.
     let failing = "echo left > left.txt; printf 'fai\\000led' > RESULT.md; exit 3";
     let on_main = TaskKind::Code { repo, base: None };
     let (_, failing_task, failing_run) = queued_task(&store, on_main, failing).await;
@@ -471,10 +471,10 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     let folder = scratch.0.join("machine");
     let _runner = lina_runner::Runner::start(&folder, &core, &token, 2, &bin, &[]);
 
-    let (cause, exit_code, memo, head) = reaches(&store, based_run, "checking").await;
+    let (cause, exit_code, run_result, head) = reaches(&store, based_run, "checking").await;
     assert_eq!(
-        (cause.as_str(), exit_code, memo.as_deref()),
-        ("exit", Some(0), Some("the memo"))
+        (cause.as_str(), exit_code, run_result.as_deref()),
+        ("exit", Some(0), Some("the run result"))
     );
     let head = head.unwrap();
     let branch = format!("lina/{}", based_task.0);
@@ -500,20 +500,20 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
         based
     );
 
-    let (cause, exit_code, memo, head) = reaches(&store, failing_run, "checking").await;
+    let (cause, exit_code, run_result, head) = reaches(&store, failing_run, "checking").await;
     assert_eq!(
-        (cause.as_str(), exit_code, memo.as_deref(), head),
+        (cause.as_str(), exit_code, run_result.as_deref(), head),
         ("exit", Some(3), Some("failed"), None)
     );
 
-    // The task's next run on this machine finds what the last one left in work/, but not its memo.
+    // The task's next run on this machine finds what the last one left in work/, but not its run result.
     let continued = "test -f left.txt; test ! -f RESULT.md; printf continued > RESULT.md";
     let next = shared(&store, async |transaction| {
         let rejected = Check::Rejected("it exited with 3");
         assert!(work::run_check(transaction, failing_run, rejected).await?);
         let new = NewRun {
             brief: continued,
-            started_by: StartedBy::Owner,
+            started_by: StartedBy::Agent,
             tool: None,
         };
         Ok(work::run_queue(transaction, failing_task, new)
@@ -521,9 +521,9 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
             .unwrap())
     })
     .await;
-    let (cause, exit_code, memo, _) = reaches(&store, next, "checking").await;
+    let (cause, exit_code, run_result, _) = reaches(&store, next, "checking").await;
     assert_eq!(
-        (cause.as_str(), exit_code, memo.as_deref()),
+        (cause.as_str(), exit_code, run_result.as_deref()),
         ("exit", Some(0), Some("continued"))
     );
     let log = fs::read_to_string(folder.join(format!("tasks/{}/log.txt", failing_task.0))).unwrap();
@@ -559,7 +559,7 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
         &bin,
         &["--wall", "1"],
     );
-    // The core judges an ended run of this kind at once; with no RESULT.md it is unverified, its end's cause kept.
+    // The core verifies an ended run of this kind at once; with no RESULT.md it is unverified, its end's cause kept.
     let ending = reaches(&store, timed, "unverified").await;
     assert_eq!(ending, (format!("timeout{UNREAD}"), None, None, None));
     let work = scratch.0.join(format!("timed/tasks/{}/work", timed_task.0));
@@ -677,7 +677,7 @@ printf 'result: done\\nstands: It is written.\\nartifacts: notes.md, out/data.cs
 ";
 
 #[tokio::test]
-async fn a_runner_uploads_the_files_its_memo_names_before_the_end_report() {
+async fn a_runner_uploads_the_files_its_run_result_names_before_the_end_report() {
     let (database, store, magpie) = core_and_store("runner_artifacts").await;
     let scratch = Scratch::new("artifacts");
     let (_, task, run_id) = queued_task(&store, TaskKind::Other { doer: None }, WITH_FILES).await;
@@ -777,7 +777,7 @@ async fn a_run_resumed_after_a_usage_limit_is_not_proved_by_a_file_from_before_i
 }
 
 #[tokio::test]
-async fn a_run_resumed_after_a_usage_limit_is_judged_on_the_files_it_uploads() {
+async fn a_run_resumed_after_a_usage_limit_is_verified_on_the_files_it_uploads() {
     let (_database, store, run_id, ended) =
         resumed("runner_limit_fresh", RESUMED_FILE, "proven").await;
     assert_eq!((ended.0.as_str(), ended.1), ("exit", Some(0)));
@@ -855,7 +855,7 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
             assert!(work::run_check(transaction, run, Check::Rejected("once more")).await?);
             let new = NewRun {
                 brief: ONE_MORE,
-                started_by: StartedBy::Owner,
+                started_by: StartedBy::Agent,
                 tool: None,
             };
             Ok(work::run_queue(transaction, task, new).await?.unwrap())
