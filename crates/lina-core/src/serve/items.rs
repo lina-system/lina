@@ -18,11 +18,12 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::gate::Device;
 use super::{App, Refusal, query, talk};
 use crate::ask::todo::{APPROVE, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
-use crate::work::{self, Answer, Answered, Filter, Item, NewTodo, Raised, TodoId};
+use crate::work::{self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, Raised, TodoId};
 
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
@@ -33,6 +34,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/work/items", get(list).post(add))
         .route("/work/items/{id}", get(one))
         .route("/work/items/{id}/answer", post(answer))
+        .route("/work/items/{id}/done", post(done))
 }
 
 fn invalid_filter() -> Refusal {
@@ -183,6 +185,12 @@ impl AnswerBody {
 }
 
 async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refusal> {
+    enum Added {
+        Item(Item),
+        UnknownAgent(AgentId),
+        NoAgent,
+    }
+
     let Json(new) = Json::<NewItem>::from_bytes(&body).unwrap_or_default();
     let text = new.text.unwrap_or_default();
     let text = text.trim();
@@ -194,13 +202,20 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
         .map(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d"))
         .transpose()
         .map_err(|_| bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
-    let agent = AgentId::new(new.agent.unwrap_or_default());
+    let named = new.agent;
     let added = app
         .services
         .store
         .shared(async |transaction| {
+            let agent = match named {
+                Some(id) => AgentId::new(id),
+                None => match work::person(transaction).await?.lina_agent {
+                    Some(id) => AgentId::new(id),
+                    None => return Ok(Added::NoAgent),
+                },
+            };
             if !work::agent_served(transaction, &agent).await? {
-                return Ok(None);
+                return Ok(Added::UnknownAgent(agent));
             }
             let new = NewTodo {
                 goal: None,
@@ -217,12 +232,18 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
             let todo = work::todo_open(transaction, &agent, new)
                 .await?
                 .expect("a to-do with no once_key always opens");
-            work::item(transaction, todo.0).await
+            Ok(match work::item(transaction, todo.0).await? {
+                Some(item) => Added::Item(item),
+                None => Added::UnknownAgent(agent),
+            })
         })
         .await
         .map_err(Refusal::store)?;
-    let item = added.ok_or_else(|| Refusal::unknown_agent(&agent))?;
-    Ok((StatusCode::CREATED, Json(item)).into_response())
+    match added {
+        Added::Item(item) => Ok((StatusCode::CREATED, Json(item)).into_response()),
+        Added::UnknownAgent(agent) => Err(Refusal::unknown_agent(&agent)),
+        Added::NoAgent => Err(bad_request("no_agent", "name an agent, or set lina_agent")),
+    }
 }
 
 async fn answer(
@@ -263,6 +284,36 @@ async fn answer(
         .await
         .map_err(Refusal::store)?;
     Ok(Json(json!({"items": answered?})).into_response())
+}
+
+/// The person marks a goal done, which accepts every file of its runs. It answers the goal's item.
+async fn done(
+    State(app): State<Arc<App>>,
+    _device: Device,
+    Path(id): Path<String>,
+) -> Result<Response, Refusal> {
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
+    let item = app
+        .services
+        .store
+        .shared(async |transaction| {
+            Ok(
+                match work::goal_done_by_person(transaction, GoalId(id)).await? {
+                    Marked::Done => Ok(work::item(transaction, id)
+                        .await?
+                        .expect("a goal is an item")),
+                    Marked::Unknown => Err(unknown_item()),
+                    Marked::Refused => Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "not_done",
+                        "the goal is not open, or a task is planned or a run has no verdict",
+                    )),
+                },
+            )
+        })
+        .await
+        .map_err(Refusal::store)??;
+    Ok(Json(item).into_response())
 }
 
 /// Answers a question that became the person's to-do. The answer and a new turn of the owner's that carries it are one

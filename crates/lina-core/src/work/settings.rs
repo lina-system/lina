@@ -71,16 +71,11 @@ impl SettingsRevision {
         self.etag_with(None, None, false)
     }
 
-    pub fn etag_with(
-        &self,
-        front_agent: Option<&str>,
-        name: Option<&str>,
-        picture: bool,
-    ) -> String {
+    pub fn etag_with(&self, lina_agent: Option<&str>, name: Option<&str>, picture: bool) -> String {
         let mut hasher = DefaultHasher::new();
         self.settings.to_string().hash(&mut hasher);
-        if front_agent.is_some() || name.is_some() || picture {
-            front_agent.hash(&mut hasher);
+        if lina_agent.is_some() || name.is_some() || picture {
+            lina_agent.hash(&mut hasher);
             name.hash(&mut hasher);
             picture.hash(&mut hasher);
         }
@@ -163,7 +158,7 @@ pub async fn settings_write(
     let newest = newest(transaction).await?;
     let person = super::read::person(transaction).await?;
     let etag = newest.etag_with(
-        person.front_agent.as_deref(),
+        person.lina_agent.as_deref(),
         person.name.as_deref(),
         picture,
     );
@@ -224,7 +219,7 @@ pub async fn settings_write(
         .await?;
     let revision = SettingsRevision::from_row(&row);
     let etag = revision.etag_with(
-        person.front_agent.as_deref(),
+        person.lina_agent.as_deref(),
         person.name.as_deref(),
         picture,
     );
