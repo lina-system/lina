@@ -6,10 +6,8 @@ for (const colorScheme of ["light", "dark"] as const) {
   test(`on a phone nothing of the screen behind shows above the sheet's grab handle (${colorScheme})`, async ({ page }, info) => {
     test.skip(info.project.name !== "phone", "phone layout only");
     await page.emulateMedia({ colorScheme });
-    await page.goto("/app/?source=synthetic#/inbox");
+    await page.goto("/app/?source=synthetic#/goals/G2");
     await expect(page.getByTestId("freshness-line")).toHaveText("");
-    await expect(page.locator(".phone-main .large-title")).toBeVisible();
-    await page.locator("[data-testid=screen-inbox] [data-testid=row] > a").first().click();
     const frame = page.getByTestId("detail-frame");
     await expect(frame).toHaveAttribute("data-frame", "sheet");
     await frame.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));

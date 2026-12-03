@@ -3,7 +3,6 @@ import { bootstrapLabel, HttpSource } from "./http-source";
 import { chooseSource } from "./select";
 import { Store } from "./store";
 import { BOARD_BASE, type ChangeMessage, type ItemTalkEvent, type TalkEvent } from "../api/client";
-import { SCENE_COUNTS } from "../fixtures/synthetic";
 import { STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS } from "./synthetic-source";
 
 test("reads each route on the core's path under /api/lina with the session token and the last ETag", async () => {
@@ -20,8 +19,6 @@ test("reads each route on the core's path under /api/lina with the session token
   await source.read("items", "final:50");
   await source.read("item", "a b");
   await source.read("agents");
-  await source.read("checks");
-  await source.read("modelsState");
   await source.read("reports", "k-101");
 
   expect(calls.map((call) => call.url)).toEqual([
@@ -30,8 +27,6 @@ test("reads each route on the core's path under /api/lina with the session token
     "/api/lina/work/items?final=true&limit=50",
     "/api/lina/work/items/a%20b",
     "/api/lina/agents",
-    "/api/lina/status/checks",
-    "/api/lina/models/state",
     "/api/lina/reports?item=k-101",
   ]);
   expect(calls[0].headers["X-Hermes-Session-Token"]).toBe("token-a");
@@ -43,9 +38,9 @@ test("reads each route on the core's path under /api/lina with the session token
 test("tells an unreachable core from a failed route, a refused token and a missing record", async () => {
   const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
   expect(await offline.read("items")).toMatchObject({ kind: "failed", offline: true });
-  const failing = new HttpSource({ fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/status/checks") ? 500 : url.endsWith("/devices") ? 401 : 404 })) as typeof fetch });
-  expect(await failing.read("checks")).toMatchObject({ kind: "failed", offline: false });
-  expect(await failing.read("devices")).toMatchObject({ kind: "failed", denied: true });
+  const failing = new HttpSource({ fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/agents") ? 500 : url.endsWith("/approvals") ? 401 : 404 })) as typeof fetch });
+  expect(await failing.read("agents")).toMatchObject({ kind: "failed", offline: false });
+  expect(await failing.read("approvals")).toMatchObject({ kind: "failed", denied: true });
   expect(await failing.read("item", "gone")).toMatchObject({ kind: "missing" });
 });
 
@@ -68,14 +63,7 @@ test("picks the synthetic scene only when asked", () => {
   expect(chooseSource({ search: "" }, undefined)).toBeInstanceOf(HttpSource);
 });
 
-test("&error=checks fails the checks read and leaves the other slow routes answering", async () => {
-  const source = chooseSource({ search: "?source=synthetic&error=checks" }, undefined);
-  expect(source).toBeInstanceOf(SyntheticSource);
-  expect(await source.read("checks")).toMatchObject({ kind: "failed", offline: false });
-  expect((await source.read("devices")).kind).toBe("data");
-});
-
-test("machines, OCX's state and checks are read on the same refresh, at most once a minute", async () => {
+test("the settings' model list is read on the same refresh, at most once a minute", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     const reads: string[] = [];
@@ -90,20 +78,18 @@ test("machines, OCX's state and checks are read on the same refresh, at most onc
       },
     });
     const store = new Store(source);
-    const slow = () => ["devices", "modelsState", "checks"].map((route) => reads.filter((name) => name === route).length);
+    const slow = () => reads.filter((name) => name === "settingsModels").length;
     await store.refresh();
-    expect(slow()).toEqual([1, 1, 1]);
-    expect(store.get("checks")?.checks).toHaveLength(SCENE_COUNTS.checks);
-    expect(store.input().modelsState?.enabled).toBe(SCENE_COUNTS.modelsEnabled);
+    expect(slow()).toBe(1);
     for (let tick = 1; tick <= 5; tick += 1) {
       vi.advanceTimersByTime(10_000);
       await store.refresh();
     }
-    expect(slow()).toEqual([1, 1, 1]);
+    expect(slow()).toBe(1);
     expect(reads.filter((name) => name === "items")).toHaveLength(12);
     vi.advanceTimersByTime(10_000);
     await store.refresh();
-    expect(slow()).toEqual([2, 2, 2]);
+    expect(slow()).toBe(2);
   } finally {
     vi.useRealTimers();
   }
@@ -404,39 +390,6 @@ test("the synthetic models view warns for each runner whose model does not run n
   ]);
   expect(view?.fallback).toMatchObject({ model: "anthropic/model-b", usable: true, warning: null });
   expect(view?.warnings).toHaveLength(2);
-});
-
-test("restart and sign-in post to the device's routes with the session token", async () => {
-  const answer = (url: string) =>
-    new Response(JSON.stringify({ ok: true, device: "솔 방울", action: url.endsWith("/sign-in") ? "sign-in" : "restart", state: url.endsWith("/sign-in") ? "started" : "restarted", reason: null }), {
-      status: url.endsWith("/sign-in") ? 202 : 200,
-    });
-  const { calls, fetchImpl } = recordingFetch(answer);
-  const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
-  expect(await source.restartDevice("솔 방울", "worker")).toMatchObject({ ok: true, data: { action: "restart", state: "restarted" } });
-  expect(await source.signInDevice("솔 방울", "글결")).toMatchObject({ ok: true, data: { action: "sign-in", state: "started" } });
-  expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
-    ["POST", "/api/lina/devices/%EC%86%94%20%EB%B0%A9%EC%9A%B8/restart", { service: "worker" }],
-    ["POST", "/api/lina/devices/%EC%86%94%20%EB%B0%A9%EC%9A%B8/sign-in", { runner: "글결" }],
-  ]);
-  expect(calls.every((call) => call.headers["X-Hermes-Session-Token"] === "token-a")).toBe(true);
-});
-
-test("sign-in waits and answers started, refuses one already running, an unknown machine and an unknown runner; restart takes worker or proxy", async () => {
-  const source = new SyntheticSource();
-  const machine = source.scene.devices.machines[0];
-  const runner = machine.runners[0].name;
-  const first = source.signInDevice(machine.name, runner);
-  expect(await source.signInDevice(machine.name, runner)).toMatchObject({ ok: false, status: 409 });
-  expect(await first).toMatchObject({ ok: true, data: { action: "sign-in", state: "started" } });
-  expect(await source.signInDevice("없는 기기", runner)).toMatchObject({ ok: false, status: 404 });
-  expect(await source.signInDevice(machine.name, "없는 실행기")).toMatchObject({ ok: false, status: 404 });
-  expect(await source.restartDevice(machine.name, "proxy")).toMatchObject({ ok: true, data: { action: "restart", state: "restarted" } });
-  expect(await source.restartDevice("없는 기기", "worker")).toMatchObject({ ok: false, status: 404 });
-  expect(source.deviceWrites).toEqual([
-    { device: machine.name, action: "sign-in", runner },
-    { device: machine.name, action: "restart", service: "proxy" },
-  ]);
 });
 
 test("a read that lands after another read of the same route keeps the data the first one brought", async () => {

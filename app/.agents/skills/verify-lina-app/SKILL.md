@@ -33,8 +33,8 @@ Read-only. It prints JSON with `"healthy"`, `problems` and `notes`, and exits `1
 ## Drive
 
 ```sh
-node .agents/skills/verify-lina-app/scripts/verify.mjs drive inbox
-node .agents/skills/verify-lina-app/scripts/verify.mjs drive running card-detail
+node .agents/skills/verify-lina-app/scripts/verify.mjs drive actions
+node .agents/skills/verify-lina-app/scripts/verify.mjs drive item-detail item-card
 node .agents/skills/verify-lina-app/scripts/verify.mjs drive --all
 node .agents/skills/verify-lina-app/scripts/verify.mjs map
 ```
@@ -74,7 +74,7 @@ A pull request that changes what people see carries the `ui` label and gets one 
    - **Confirmed Done when**: each Done when item proven, with the evidence file that proves it.
    - **Suggestions**: improvements that are not defects, including anything a feature lists under `Not goals`. Suggestions go into the sprint's one suggestions issue, not into this pull request.
    - **Map drift**: feature files that no longer match the app, missing feature files, and `map` output.
-4. Read each card screen as its reader (G138, lina-app#263). A count of lines or a line's shape proves nothing: from the top line of a running, waiting or stopped card alone, can you say within ten seconds what it is doing now? If you cannot, that card is a defect, whatever the line's shape. Run it on the hub's real cards as well as the synthetic scene: open at least three cards of each of the three states, at 1280 and 390, and keep the captures; a pass on synthetic data alone is not a pass. On the same real cards (lina-app#269): read the `기록` of the going cards and of five or more stopped cards from the top line down. Each line is `<time> · what was done in that step`, one sentence; `검토 통과` or `검토 필요` stands only as a small mark beside a line, never as a line or a sentence of its own; a card with no steps shows only a closed `이전 기록` fold. A line open on screen that does not say what was done is a defect. A stopped or waiting row whose detail has a `지금` sentence shows it as its second line.
+4. Read each item's detail as its reader (G138, lina-app#263). A count of lines or a line's shape proves nothing: from the head and the top `기록` line alone, can you say within ten seconds what the item is doing now? If you cannot, that detail is a defect, whatever the line's shape. Run it on the hub's real items as well as the synthetic scene: open at least three items of each of the three states, at 1280 and 390, and keep the captures; a pass on synthetic data alone is not a pass. Each `기록` line is `<time> · what was done in that step`, one sentence; `검토 통과` or `검토 필요` stands only as a small mark beside a line, never as a line or a sentence of its own. A line open on screen that does not say what was done is a defect.
 5. Clean up and check that the evidence is still there.
 
 The `UI QA` workflow (`.github/workflows/ui-qa.yml`) runs the scripted part on every push to a pull request labelled `ui`: it drives every feature `drive --all` still runs, fails on a defect, writes defects and map drift to the job summary, and uploads the evidence. The agent's comment adds the confirmed Done when items and the suggestions.

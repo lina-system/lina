@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, DeviceAction, DeviceService, Item, Items, ItemTalkEvent, NewItem, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, Item, Items, ItemTalkEvent, NewItem, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -72,10 +72,6 @@ export interface Source {
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   /** Writes the revision before the newest as a new one, asked of revision `revision`, like patchSettings. */
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
-  /** Restarts one service on a node (lina#234). 200 shows nothing new; a refusal is one `detail` line. */
-  restartDevice(name: string, service: DeviceService): Promise<WriteResult<DeviceAction>>;
-  /** Starts sign-in for one runner on a node (lina#234). 202 means it started; the next devices read says whether it took. */
-  signInDevice(name: string, runner: string): Promise<WriteResult<DeviceAction>>;
   /**
    * One of a report's own images, by its place (lina#263); a report draws no other image. The answer is an address the
    * page may draw until `release` is called, or the status it was refused with (0: no answer).

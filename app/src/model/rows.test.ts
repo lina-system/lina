@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import type { ItemDetail, ItemList, WorkGoal } from "../api/client";
 import type { RecordView } from "./items";
-import { KIND_TITLE, STATE_WORD, W } from "../words";
-import { agentView, buildModel, cardCount, doneFor, storedTitle, goalCards, goalState, type CardRow, type CardSummary, type Section } from "./index";
+import { W } from "../words";
+import { buildModel, storedTitle, goalCards, goalState, type CardRow, type CardSummary } from "./index";
 
 /**
  * A scene in the shape of the hub's real `/work/cards` rows (lina-app#148): every row carries `goalTitle`, `ask`,
@@ -111,7 +111,7 @@ function item(id: string, kind: "goal" | "todo", title: string, parent: string |
 
 
 function realModel(rows: readonly RealRow[] = cards) {
-  const record = { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] }, mine: [], dueRows: [] } as unknown as RecordView;
+  const record = { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] } } as unknown as RecordView;
   return buildModel({ record, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
 }
 
@@ -125,53 +125,6 @@ function duplicates(rows: readonly CardRow[]): number {
   return [...seen.values()].filter((count) => count > 1).reduce((sum, count) => sum + count, 0);
 }
 
-test("no two rows of a group read the same: line 1 is the goal's title, line 2 the card's own name, then when it moved; rows sharing a goal lead with their own names (lina-app#148, #152, #242)", () => {
-  const model = realModel();
-  const groups: Section<CardRow>[] = [model.home.stopped, model.home.active, model.home.planned, model.home.waiting, model.home.finished];
-  for (const group of groups) expect(duplicates(group.rows), group.id).toBe(0);
-  expect(duplicates(model.done)).toBe(0);
-  const agent = agentView(model, "ag-a");
-  for (const group of [agent?.running, agent?.planned]) expect(duplicates(group?.rows ?? [])).toBe(0);
-
-  const card = (id: string) => model.done.find((each) => each.id === id);
-  // The goal's title stays the row's title; the card's own name, as stored (lina-app#394), is the second line.
-  expect(card("d2")).toMatchObject({ name: MEMORY, sub: "가짜 이행 2단계: 허브 노드 전환 (lina#235)" });
-  // An own name with Latin words is the second line too (lina-app#394), never the kind word (lina-app#152).
-  expect(card("d3")?.sub).toBe("fake worker run 받기 정리");
-  expect(model.done.some((each) => each.sub?.includes(KIND_TITLE.code))).toBe(false);
-  // A row whose goal title does not repeat still names its own card under it (lina-app#152).
-  expect(card("d6")).toMatchObject({ name: "가상 혼자인 목표", sub: "가짜 혼자 끝난 정리" });
-  // The planned group's two rows of one goal read apart by their first line: each its own name, the goal's under it (lina-app#242).
-  expect(model.home.planned.rows.find((each) => each.id === "p1")).toMatchObject({ name: "가짜 푸시 구독 저장", sub: PUSH });
-  // The stopped rows of one goal name their own cards too, whatever their asks (lina-app#152), each as stored (lina-app#394).
-  expect(model.home.stopped.rows.filter((each) => each.sub === ORDER).map((each) => each.name)).toEqual(["가짜 관문: 주문 여러 건 묶기", "가짜 관문: 장 밖 주문 채우기", "가짜 매매 관문(fake-gate·fake-board)을 허브로"]);
-});
-
-// lina-app#168: the hub's finished cards that share one title.
-const DEPLOY = "가짜 코어와 앱 빌드를 올리기";
-const deploy = (id: string, endedAt: number) => row(id, DEPLOY, "done", { endedAt });
-
-test("finished cards whose visible lines are equal collapse to one line with their count and the newest time; the head counts the cards (lina-app#168, #186, #225)", () => {
-  const older = [1, 2, 3, 4, 5].map((n) => deploy(`h${n}`, NOW - 2 * DAY - (n - 1) * 600));
-  const recent = [deploy("r1", NOW - 1800), deploy("r2", NOW - 600), row("r3", "가짜 다른 정리", "done", { endedAt: NOW - 900 })];
-  const model = realModel([...older, ...recent]);
-  // 완료: the seven deploys, recent and older, are one line ×7 named as each of them reads, opening the newest.
-  expect(model.home.finished.rows.map((each) => [each.id, each.repeat ?? 1])).toEqual([
-    ["r2", 7],
-    ["r3", 1],
-  ]);
-  expect(model.home.finished.rows[0]).toMatchObject({ name: DEPLOY, endedAt: NOW - 600, when: null });
-  // The head, the sidebar's 완료 and the 완료 screen count the cards these lines stand for (lina-app#179, #225).
-  expect(model.home.finished.count).toBe(8);
-  expect(model.counts.done).toBe(8);
-  expect(cardCount(doneFor(model))).toBe(8);
-  expect(doneFor(model).map((each) => [each.id, each.repeat ?? 1])).toEqual([
-    ["r2", 7],
-    ["r3", 1],
-  ]);
-  expect(model.done).toHaveLength(8);
-});
-
 // lina-app#222, #225: the round 18 titles, words made up: a goal title, a checked title, an own title and an ask with a
 // Latin word, a product name or a round label in it. Every title is drawn as stored (lina-app#394).
 test("a card's title keeps an abbreviation and Latin words in every state, as stored (lina-app#222, #394)", () => {
@@ -182,7 +135,7 @@ test("a card's title keeps an abbreviation and Latin words in every state, as st
     row("f1", "가짜 PR 검사 정리 마치기", "done", { endedAt: NOW - 600 }),
     row("k1", "fake gate S2 정리", "stopped", { ask: "가짜 PR 검사 대기", lastHeartbeatAt: NOW - 100 }),
   ]);
-  expect(model.home.active.rows.find((each) => each.id === "g1")).toMatchObject({ title: "가짜 MV 네 곡 납품", sub: "가짜 배경 견적 회신" });
+  expect(model.cards.get("g1")).toMatchObject({ title: "가짜 MV 네 곡 납품", ownName: "가짜 배경 견적 회신" });
   expect(model.cards.get("c1")?.title).toBe("가짜 허브 앱 반영 (QA 18회차 앞)");
   expect(model.cards.get("f1")?.title).toBe("가짜 PR 검사 정리 마치기");
   // Its own title names it, never its ask, though it holds Latin words (lina-app#394).
@@ -192,39 +145,11 @@ test("a card's title keeps an abbreviation and Latin words in every state, as st
   for (const card of model.cards.values()) expect(card.name, card.id).not.toBe(W.untitled);
 });
 
-test("running, stopped and planned cards never collapse, whatever their titles (lina-app#168)", () => {
-  const same = (id: string, state: CardSummary["state"]) => row(id, "가짜 같은 제목 dev 1a2b3c4d로 올리기", state, { lastHeartbeatAt: NOW - 100 });
-  const model = realModel([same("a1", "in_progress"), same("a2", "in_progress"), same("b1", "stopped"), same("b2", "stopped"), same("c1", "planned"), same("c2", "planned")]);
-  for (const group of [model.home.active, model.home.stopped, model.home.planned]) {
-    expect(group.rows, group.id).toHaveLength(2);
-    expect(group.rows.every((each) => each.repeat === undefined)).toBe(true);
-  }
-});
-
-// lina-app#168 item 2: the hub's running card names its goal by `goalTitle` only; the link is its runs' to-do, a to-do
-// of the record goal, while the record still says both are planned.
-
-
-// lina-app#170 item 2: the hub links a waiting goal's stopped cards by nothing but their `goalTitle`, the goal's title; no
-// run takes on its to-dos and its detail links no card.
-
-test("every stopped card is a row named by its title as stored, and the head counts the rows (lina-app#148, #394)", () => {
+test("every stopped card is a row named by its title as stored (lina-app#148, #394)", () => {
   const model = realModel();
-  const stoppedCards = cards.filter((each) => each.state === "stopped");
-  expect(model.home.stopped.rows).toHaveLength(stoppedCards.length);
-  expect(model.home.stopped.stopped).toBe(model.home.stopped.rows.length);
-  expect(model.counts.stopped).toBe(stoppedCards.length);
   // References and hashes stay in the title, even one that is nothing else (lina-app#394).
   expect(model.cards.get("s4")?.name).toBe("가상 빌드에 새 판(dev ed0972f8ce) 고정: 빌드 기기가 돌아오면 (lina#456·#454 뒷일)");
   expect(model.cards.get("s5")?.name).toBe("(lina#9) a1b2c3d4e5");
-});
-
-test("planned cards are their own 예정 group on the work tab, under 진행 중 (lina-app#148)", () => {
-  const model = realModel();
-  expect(model.home.planned.title).toBe(STATE_WORD.planned);
-  expect(model.home.planned.rows.map((each) => each.id).sort()).toEqual(["p1", "p2", "p3"]);
-  expect(model.home.planned.count).toBe(3);
-  expect(model.home.active.rows).toHaveLength(0);
 });
 
 test("a goal with a stopped card reads 중단됨, the same fold the work tab shows (lina-app#148)", () => {
@@ -238,54 +163,4 @@ test("a goal with a stopped card reads 중단됨, the same fold the work tab sho
   // The goal's own card list names each card apart too.
   const listed = goalCards(model, { ...detail, workCards: ["d1", "d2", "d3"] } as unknown as ItemDetail, { goals });
   expect(duplicates(listed.cards.rows)).toBe(0);
-});
-
-// The same title in two groups of the work tab (a goal's title over a stopped or planned card and over its finished
-// ones) is drawn as one line 1: the open row leads with its own name, the goal's title its line 2, as rows of one group
-// sharing a line 1 do (lina-app#242). No card leaves its group, so every head, the sidebar and the lines agree.
-test("a title one group draws is no other group's line 1: the open row leads with its own name, and every count stays its lines'", () => {
-  const model = realModel([
-    row("x1", "가짜 키 다시 받기", "stopped", { goalTitle: ORDER, lastHeartbeatAt: NOW - 100 }),
-    row("x2", "가짜 예약 화면 그리기", "planned", { goalTitle: PUSH }),
-    row("y1", "가짜 관문 문서 정리", "done", { goalTitle: ORDER, endedAt: NOW - 600 }),
-    row("y2", "가짜 관문 표 정리", "done", { goalTitle: ORDER, endedAt: NOW - 1200 }),
-    row("y3", "가짜 구독 정리", "done", { goalTitle: PUSH, endedAt: NOW - 1800 }),
-    // A finished card under a goal named as an open card is: it leads with its own name, or with none is counted grey.
-    row("y4", "가짜 키 문서 마무리", "done", { goalTitle: "가짜 키 다시 받기", endedAt: NOW - 2400 }),
-    row("y5", "가짜 예약 화면 그리기", "done", { endedAt: NOW - 3000 }),
-  ]);
-  const groups: Section<CardRow>[] = [model.home.active, model.home.stopped, model.home.planned, model.home.waiting, model.home.finished];
-  const where = new Map<string, string[]>();
-  for (const group of groups) for (const each of group.rows) where.set(each.name, [...(where.get(each.name) ?? []), group.id]);
-  expect([...where].filter(([, ids]) => new Set(ids).size > 1)).toEqual([]);
-  expect(model.home.stopped.rows.find((each) => each.id === "x1")).toMatchObject({ name: "가짜 키 다시 받기", sub: ORDER });
-  expect(model.home.planned.rows.find((each) => each.id === "x2")).toMatchObject({ name: "가짜 예약 화면 그리기", sub: PUSH });
-  expect(model.home.finished.rows.map((each) => [each.name, each.sub ?? null, each.repeat ?? 1])).toEqual([
-    [ORDER, null, 2],
-    [PUSH, "가짜 구독 정리", 1],
-    ["가짜 키 문서 마무리", "가짜 키 다시 받기", 1],
-    [W.untitledCount(1), null, 1],
-  ]);
-  expect(model.home.stopped.rows).toHaveLength(model.counts.stopped);
-  expect(model.home.finished.count).toBe(cardCount(model.home.finished.rows));
-  expect(model.counts.done).toBe(cardCount(model.home.finished.rows));
-  expect(cardCount(doneFor(model))).toBe(5);
-});
-
-// PR #260 review: an open row that leads with its own name checks it against what the other groups finally draw, so
-// promoting it never makes a new line 1 two groups share. A stopped card under a goal its finished card shares, whose
-// own name is a running card's goal, keeps the goal's title; the finished card then leads with its own name.
-test("an open row's own name is not promoted onto a line 1 another group draws", () => {
-  const model = realModel([
-    row("x1", "가상 저장소 정리", "stopped", { goalTitle: "가상 관문 정리", lastHeartbeatAt: NOW - 100 }),
-    row("x2", "가상 목록 고치기", "in_progress", { goalTitle: "가상 저장소 정리" }),
-    row("y1", "가상 관문 문서 마무리", "done", { goalTitle: "가상 관문 정리", endedAt: NOW - 600 }),
-  ]);
-  const groups: Section<CardRow>[] = [model.home.active, model.home.stopped, model.home.planned, model.home.waiting, model.home.finished];
-  const where = new Map<string, string[]>();
-  for (const group of groups) for (const each of group.rows) where.set(each.name, [...(where.get(each.name) ?? []), group.id]);
-  expect([...where].filter(([, ids]) => new Set(ids).size > 1)).toEqual([]);
-  expect(model.home.stopped.rows.find((each) => each.id === "x1")).toMatchObject({ name: "가상 관문 정리", sub: "가상 저장소 정리" });
-  expect(model.home.active.rows.find((each) => each.id === "x2")).toMatchObject({ name: "가상 저장소 정리", sub: "가상 목록 고치기" });
-  expect(model.home.finished.rows.map((each) => [each.name, each.sub ?? null])).toEqual([["가상 관문 문서 마무리", "가상 관문 정리"]]);
 });

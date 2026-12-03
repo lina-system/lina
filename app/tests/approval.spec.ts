@@ -4,7 +4,7 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 
 // lina-app#334: an approval a turn asks for is a card in the chat, and a reload shows the same conversation.
 test.use({ serviceWorkers: "block" });
-const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["settingsModels"]];
 const COMMAND = "git push --force origin feature/release-notes";
 
 /** The core as it answers a turn that asks: the history keeps the turn, and the approval is listed while it waits. */

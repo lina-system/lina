@@ -300,7 +300,7 @@ describe("the settings screen", () => {
       }
       expect([edit().textContent, edit().getAttribute("aria-pressed")]).toEqual([W.editDone, "true"]);
       expect(view.getByRole("button", { name: "문서 → model-c 삭제" })).toBeTruthy();
-      window.location.hash = "#/running";
+      window.location.hash = "#/todos";
       await waitFor(() => expect(view.queryByTestId("screen-settings")).toBeNull());
       window.location.hash = "#/settings";
       await waitFor(() => expect(view.getByTestId("screen-settings")).toBeTruthy());

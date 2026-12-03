@@ -185,7 +185,7 @@ test("an agent's edit updates the open report in place with a small mark, and it
 });
 
 test("a work card's detail shows the same card for the report that belongs to it", async () => {
-  const { view } = await open("#/cards/k-101", true);
+  const { view } = await open("#/items/k-101", true);
   const box = await waitFor(() => view.getByTestId("card-reports"));
   await waitFor(() => expect(within(box).getByTestId("report-card").textContent).toContain("차트, 흐름도, 확인 기록까지"));
 });

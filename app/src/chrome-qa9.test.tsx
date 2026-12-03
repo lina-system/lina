@@ -33,7 +33,7 @@ function wordsOf(view: ReturnType<typeof render>): string[] {
 test("a stream that connects 3 s after the first read reads 연결 중 until then, never 갱신 지연", async () => {
   vi.useFakeTimers(TIMERS);
   setWide(true);
-  window.history.replaceState(null, "", "/app/#/inbox");
+  window.history.replaceState(null, "", "/app/#/todos");
   const source = new SyntheticSource({ live: "down" });
   const view = render(<App store={new Store(source)} />);
   const words = wordsOf(view);
@@ -55,7 +55,7 @@ test("a stream that connects 3 s after the first read reads 연결 중 until the
 test("a connected stream that goes silent reads 갱신 지연 only after the settle time", async () => {
   vi.useFakeTimers(TIMERS);
   setWide(true);
-  window.history.replaceState(null, "", "/app/#/inbox");
+  window.history.replaceState(null, "", "/app/#/todos");
   const source = new SyntheticSource();
   const view = render(<App store={new Store(source)} />);
   await act(async () => {

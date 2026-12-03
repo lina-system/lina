@@ -8,7 +8,7 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 test.use({ serviceWorkers: "block" });
 /** Noon UTC, the fixed clock of the test that reads 어제 and 오늘: those days hold whenever the run starts. */
 const NOON = Date.UTC(2026, 10, 10, 12);
-const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["settingsModels"]];
 
 const LONG_REPLY = [
   "## 오늘 정리",

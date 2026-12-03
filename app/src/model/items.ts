@@ -1,4 +1,4 @@
-import type { DevicesView, DueGroups, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemRow, ItemSummary, Machine, MachinesView, MineRow, Person, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
+import type { GoalItem, GoalList, Item, ItemDetail, ItemList, ItemSummary, Person, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
 import { choiceLabel, goalAsk, openTodos, todoTitle } from "./todos";
 
 /**
@@ -14,10 +14,6 @@ export interface RecordView {
   readonly cards: WorkCardList;
   /** The open waits on the person that belong to a goal. */
   readonly inbox: WorkInbox;
-  /** The person's own to-dos: open waits with no goal. */
-  readonly mine: readonly MineRow[];
-  /** Every open row that has a due day, for dueGroups. */
-  readonly dueRows: readonly ItemRow[];
   /** The person's open to-dos, with a goal or without. */
   readonly todos: readonly TodoItem[];
   /** The agent that keeps each row, by the row's id: whose chat holds it. */
@@ -281,8 +277,6 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
         return { agent: wait.agent, askedAt: wait.since, body: title, cardId: wait.id, commentId: 0, title };
       }),
     },
-    mine: waits.filter((wait) => !wait.goal_id).map((wait): MineRow => ({ agent: wait.agent, due: wait.due, id: wait.id, title: wait.title, waiting: false })),
-    dueRows: items.filter((item) => open(item) && item.due && (item.kind !== "todo" || !item.goal_id)).map((item): ItemRow => ({ agent: agentOf(item), due: item.due, id: item.id, kind: item.kind === "goal" ? "goal" : "todo", title: item.title })),
   };
 }
 
@@ -292,19 +286,6 @@ function weekEndOf(today: string): string {
   date.setDate(date.getDate() + (7 - ((date.getDay() + 6) % 7)) - 1);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-/** The open rows' due days as the due screen's groups on the owner's calendar: overdue, today, this week (to Sunday), later. */
-export function dueGroups(rows: readonly ItemRow[], today: string): DueGroups {
-  const weekEnd = weekEndOf(today);
-  const sorted = [...rows].sort((a, b) => (a.due ?? "").localeCompare(b.due ?? ""));
-  const due = (row: ItemRow) => row.due ?? "";
-  return {
-    overdue: sorted.filter((row) => due(row) < today),
-    today: sorted.filter((row) => due(row) === today),
-    week: sorted.filter((row) => due(row) > today && due(row) <= weekEnd),
-    later: sorted.filter((row) => due(row) > weekEnd),
-  };
 }
 
 /**
@@ -328,45 +309,4 @@ export function todoList(view: RecordView | undefined, today: string, more: bool
   });
   const groups = (["today", "week", "later"] as const).map((id) => ({ id, rows: rows.filter((each) => each.group === id).map((each) => each.row) })).filter((group) => group.rows.length > 0);
   return { groups, agents: view.agentGoals ?? [], finished: { rows: view.finished ?? [], more } };
-}
-
-/**
- * The core's machines (`GET /devices`) as the status screen's rows. The record holds a machine's runners and how their
- * sign-ins stand, its room and last report: its readings and proxy are not in the contract, so those stay empty. A runner
- * whose newest sign-in did not end signed_in (none yet, failed, needs_person) needs one: its cell offers it.
- */
-export function devicesView(view: MachinesView): DevicesView {
-  return {
-    at: view.at,
-    errors: [],
-    machines: view.machines.map((machine): Machine => {
-      const ok = machine.joined && machine.seenAt !== null;
-      return {
-        cap: machine.cap,
-        cores: null,
-        cpu: null,
-        disk: null,
-        freeGb: null,
-        load: null,
-        memory: null,
-        metricsAt: null,
-        metricsWhy: null,
-        name: machine.name,
-        proxy: null,
-        reachable: machine.seenAt !== null,
-        role: "work",
-        runners: machine.runners.map(({ name, signIn, signingIn }) => {
-          const signedIn = signIn === "signed_in";
-          return { fleet: null, installed: null, name, ready: null, signIn: signedIn ? signIn : null, signingIn, type: null, why: signedIn ? null : "sign_in" };
-        }),
-        running: machine.running,
-        state: ok ? "ok" : "warn",
-        temp: null,
-        why: machine.joined ? null : "pending",
-      };
-    }),
-    monitored: [],
-    person: [],
-    version: 1,
-  };
 }

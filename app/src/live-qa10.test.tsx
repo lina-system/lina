@@ -53,7 +53,7 @@ function open(source: SyntheticSource) {
   vi.useFakeTimers(TIMERS);
   setWide(true);
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
-  window.history.replaceState(null, "", "/app/#/inbox");
+  window.history.replaceState(null, "", "/app/#/todos");
   const store = new Store(source);
   return { store, view: render(<App store={store} />) };
 }
@@ -71,7 +71,7 @@ test("one failed read on a quiet open stream counts from the same moment on ever
   await act(async () => store.refresh());
   const words = wordsOf(view);
   await step(5_000);
-  for (const hash of ["#/talk", "#/goals/G2", "#/talk/ag-1", "#/inbox"]) {
+  for (const hash of ["#/talk", "#/goals/G2", "#/talk/ag-1", "#/todos"]) {
     await go(hash);
     await step(5_000);
   }

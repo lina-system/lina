@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { ItemList } from "../api/client";
 import { W } from "../words";
 import type { RecordView } from "./items";
-import { buildModel, cardCount, type CardSummary } from "./index";
+import { buildModel, type CardSummary } from "./index";
 
 // lina-app#231, #394: a finished title is drawn exactly as the core stored it. The rows have the hub's finished row shape
 // field by field; every title is made up.
@@ -39,7 +39,7 @@ function finished(id: string, title: string, endedAt: number, extra: Partial<Hub
 const items = { version: 1, at: NOW, errors: [], owner: { id: "owner", name: "가상주인" }, agents: [{ id: "ag-a", name: "가온" }], items: [] } as unknown as ItemList;
 
 const model = (rows: readonly HubRow[]) =>
-  buildModel({ record: { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] }, mine: [], dueRows: [] } as unknown as RecordView, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
+  buildModel({ record: { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] } } as unknown as RecordView, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
 
 /** The shape, the card's own title, the title drawn, and any other row fields. */
 const WHOLE: readonly [string, string, string, Partial<HubRow>?][] = [
@@ -61,11 +61,8 @@ test("a finished title is drawn exactly as stored, refs and hashes with it (lina
   const rows = WHOLE.map(([, title, , extra], index) => finished(`w${index}`, title, NOW - (index + 1) * HOUR, extra));
   const built = model(rows);
   WHOLE.forEach(([shape, , drawn], index) => expect(built.cards.get(`w${index}`)?.title, shape).toBe(drawn));
-  // The head counts the cards (lina-app#221: one unit, cards).
-  const lines = built.home.finished.rows;
-  expect(built.home.finished.count).toBe(rows.length);
-  expect(cardCount(lines)).toBe(rows.length);
-  expect(lines.some((line) => line.name === W.untitled)).toBe(false);
+  expect(built.cards.size).toBe(rows.length);
+  for (const card of built.cards.values()) expect(card.name, card.id).not.toBe(W.untitled);
 });
 
 test("a finished title with a product name, internal text, an English phrase or no Hangul is drawn as stored (lina-app#394)", () => {
@@ -73,8 +70,5 @@ test("a finished title with a product name, internal text, an English phrase or 
   const rows = titles.map((title, index) => finished(`n${index}`, title, NOW - (index + 1) * HOUR));
   const built = model(rows);
   titles.forEach((title, index) => expect(built.cards.get(`n${index}`)?.title).toBe(title));
-  const lines = built.home.finished.rows;
-  expect(lines.map((line) => line.name)).toEqual(titles);
-  expect(cardCount(lines)).toBe(rows.length);
-  expect(built.counts.done).toBe(rows.length);
+  titles.forEach((title, index) => expect(built.cards.get(`n${index}`)?.name).toBe(title));
 });

@@ -1,4 +1,4 @@
-import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
@@ -28,12 +28,6 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
       return scene.rows.find((row) => row.id === id);
     case "agents":
       return scene.agents;
-    case "devices":
-      return scene.devices;
-    case "modelsState":
-      return scene.modelsState;
-    case "checks":
-      return scene.checks;
     case "settings":
       return settingsView(scene.settings, Math.floor(nowSeconds()));
     case "settingsHistory":
@@ -471,9 +465,6 @@ function fail(status: number, detail: string): WriteResult<never> {
   return { ok: false, status, detail };
 }
 
-/** Long enough that a click's 로그인 중 is still on screen when the click returns. */
-const SIGN_IN_HOLD_MS = 180;
-
 /**
  * Serves the synthetic scene like the core does: data on the first read of a route, then "unchanged" until a write
  * changes the scene. It keeps its own copy of the scene and applies the owner's writes to it the way the core applies
@@ -497,8 +488,6 @@ export class SyntheticSource implements Source {
   }
   private readonly connections = new Set<Connection>();
   private readonly script: StreamScript;
-  /** `&error=checks`: the hub's checks route does not answer, while every other route still does. */
-  private readonly checksError: boolean;
   private streamDown: boolean;
   /** Every connection opened and every snapshot read, for verify.mjs and the tests. */
   readonly stream: StreamConnection[] = [];
@@ -518,13 +507,9 @@ export class SyntheticSource implements Source {
   private raceNext: boolean;
   /** Every settings write this page sent, refused ones too, for verify.mjs and the tests. */
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
-  /** Restarts and sign-ins this page sent and the core took, for the tests. */
-  readonly deviceWrites: { device: string; action: "restart" | "sign-in"; service?: DeviceService; runner?: string }[] = [];
-  /** Sign-ins whose answer has not come back yet. */
-  private readonly signing = new Set<string>();
 
   /** `scene` shares another source's copy, like a second device reading the same core. */
-  constructor(options: { seed?: number; now?: number; checksError?: boolean; noRunning?: boolean; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean } = {}) {
     this.reportsDemo = options.reports ?? false;
     this.todoCards = options.todoList ?? false;
     this.cardsDemo = options.cards ?? false;
@@ -533,14 +518,11 @@ export class SyntheticSource implements Source {
     this.talkRefusal = options.talk ?? null;
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
     this.script = options.live ?? "ok";
-    this.checksError = options.checksError ?? false;
     this.streamDown = this.script === "down";
     const scene =
       options.scene ??
       generateScene(options.seed ?? SYNTHETIC_SEED, {
         now: Math.floor(options.now ?? nowSeconds()),
-        checksError: options.checksError,
-        noRunning: options.noRunning,
         manyTodos: options.manyTodos,
         delegatedTodos: options.delegatedTodos,
         manyFinished: options.manyFinished,
@@ -607,7 +589,6 @@ export class SyntheticSource implements Source {
     const at = nowSeconds();
     this.reads += 1;
     if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
-    if (this.checksError && name === "checks") return { kind: "failed", offline: false, at };
     const body = bodyOf(this.scene, name, id);
     if (body === undefined) return { kind: "missing", at };
     const key = `${name}:${id ?? ""}`;
@@ -995,28 +976,6 @@ export class SyntheticSource implements Source {
   async removePushSubscription(body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> {
     this.push.removes += 1;
     return { ok: true, data: { ok: true, removed: this.push.subscriptions.delete(body.endpoint) } };
-  }
-
-  /** Restarts a node's worker or proxy service. Nothing on the row changes; the next devices read is unchanged. */
-  async restartDevice(name: string, service: DeviceService): Promise<WriteResult<DeviceAction>> {
-    if (service !== "worker" && service !== "proxy") return fail(400, "service는 worker 또는 proxy");
-    if (!this.scene.devices.machines.some((item) => item.name === name)) return fail(404, "기기를 찾을 수 없습니다");
-    this.deviceWrites.push({ device: name, action: "restart", service });
-    return { ok: true, data: { ok: true, device: name, action: "restart", state: "restarted", reason: null } };
-  }
-
-  /** Starts sign-in and answers 202 while it is still running, as the core does. The next devices read shows nothing new. */
-  async signInDevice(name: string, runner: string): Promise<WriteResult<DeviceAction>> {
-    const machine = this.scene.devices.machines.find((item) => item.name === name);
-    if (!machine) return fail(404, "기기를 찾을 수 없습니다");
-    if (!machine.runners.some((item) => item.name === runner)) return fail(404, "실행기를 찾을 수 없습니다");
-    const key = `${name}\0${runner}`;
-    if (this.signing.has(key)) return fail(409, "로그인이 이미 진행 중입니다");
-    this.signing.add(key);
-    await new Promise((resolve) => setTimeout(resolve, SIGN_IN_HOLD_MS));
-    this.signing.delete(key);
-    this.deviceWrites.push({ device: name, action: "sign-in", runner });
-    return { ok: true, data: { ok: true, device: name, action: "sign-in", state: "started", reason: null } };
   }
 
   /** A JSON Merge Patch over the settings, refused like the core: read-only device, stale If-Match, invalid result. */

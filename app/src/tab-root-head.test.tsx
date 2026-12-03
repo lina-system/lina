@@ -25,7 +25,7 @@ test("on a phone a chat's bar has an icon named 메뉴 with no word, then the be
 });
 
 test("on a wide window a list keeps its name in the toolbar", async () => {
-  const view = await open("#/inbox", true);
+  const view = await open("#/todos", true);
   const toolbar = view.container.querySelector(".toolbar") as HTMLElement;
-  expect(within(toolbar).getByTestId("screen-title").textContent).toBe("수신함");
+  expect(within(toolbar).getByTestId("screen-title").textContent).toBe("할 일");
 });

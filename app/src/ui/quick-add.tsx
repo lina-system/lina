@@ -5,15 +5,6 @@ import { writeError } from "../screens/write-error";
 import { W } from "../words";
 import { ErrorLine, useApp } from "./parts";
 
-/** 할 일 추가 at the head of 내 할 일 (lina-app#95): opens the one-line form under the head, or closes it. */
-export function QuickAddButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  return (
-    <button type="button" class="text-button quick-add-open" aria-expanded={open} onClick={onToggle} data-testid="quick-add">
-      {W.quickAdd}
-    </button>
-  );
-}
-
 export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdded?: () => void }) {
   const { store } = useApp();
   const [text, setText] = useState("");

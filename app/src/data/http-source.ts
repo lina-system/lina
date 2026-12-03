@@ -1,4 +1,4 @@
-import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, deskFilePath, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
+import { agentTalkPath, agentTalkStopPath, answerPath, deskFilePath, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
 import { nowSeconds, type DeskFile, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
 import { pointerSize } from "../model/desk";
@@ -347,14 +347,6 @@ export class HttpSource implements Source {
     const ifMatch = this.settingsTag(revision);
     if (ifMatch === null) return Promise.resolve(NOT_THE_READ);
     return this.post(SETTINGS_ROLLBACK_PATH, undefined, { ifMatch });
-  }
-
-  restartDevice(name: string, service: DeviceService): Promise<WriteResult<DeviceAction>> {
-    return this.post(`${BOARD_BASE}/devices/${encodeURIComponent(name)}/restart`, { service });
-  }
-
-  signInDevice(name: string, runner: string): Promise<WriteResult<DeviceAction>> {
-    return this.post(`${BOARD_BASE}/devices/${encodeURIComponent(name)}/sign-in`, { runner });
   }
 
   /**
