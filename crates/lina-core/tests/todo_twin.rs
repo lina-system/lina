@@ -525,3 +525,119 @@ async fn a_decision_opened_again_as_a_judgement_is_one_that_rest_leaves_open() {
     let [(_, state, ..)] = <[_; 1]>::try_from(todos(&store).await).unwrap();
     assert_eq!(state, "open");
 }
+
+/// One goal opens the decision for two of its tasks: each task is held by a to-do that names it until the person
+/// answers, and the one answer releases both.
+#[tokio::test]
+async fn a_decision_two_tasks_of_a_goal_wait_on_holds_both_until_the_answer() {
+    let (database, store) = store("todo_twin_two_tasks").await;
+    let agent = AgentId::new("alpha");
+    let other = "Is the budget fixed?";
+    let (goal, first, second) = {
+        let (goal, _, first) = goal(&store, WHAT).await;
+        let second = store
+            .shared(async |transaction| {
+                let task = NewTask {
+                    title: "Announce the release".to_owned(),
+                    done_when: "The release is announced".to_owned(),
+                    kind: TaskKind::Other { doer: None },
+                    brief: "Announce the release on the date.".to_owned(),
+                    skills: Vec::new(),
+                    tool: Some("claude".to_owned()),
+                    after: Vec::new(),
+                };
+                let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
+                let new = NewTodo {
+                    goal: Some(goal),
+                    task: Some(task),
+                    what: other,
+                    why: "The announcement waits on it.",
+                    recommend: "Yes",
+                    material: "",
+                    awaited: None,
+                    once_key: None,
+                    options: &[],
+                    due: None,
+                    judgement: false,
+                };
+                work::todo_open(transaction, &agent, new).await?;
+                Ok(task)
+            })
+            .await
+            .unwrap();
+        (goal, first, second)
+    };
+    let mut goals = decision("2026-12-05");
+    goals["task"] = json!(2);
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                call("goal_tell", json!({"goal": goal.0.to_string()})),
+            ),
+            ("app", text("I told the goal.")),
+            ("goal", call("todo_open", goals)),
+            ("goal", text("The announcement waits on the date too.")),
+        ],
+    );
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    talk(&core, "The announcement waits on the release date as well.").await;
+    until(
+        "the goal session did not read its call's result",
+        async || asked(&magpie, "goal") == 2,
+    )
+    .await;
+    let budget: Uuid = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one("SELECT todo_id FROM work.todos WHERE what = $1", &[&other])
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    answer(&core, budget, json!({"text": "Yes."})).await;
+
+    // The answer to the other to-do is a commit the driver passes on within its gap.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for task in [first, second] {
+        let state: String = one(
+            &store,
+            "SELECT state FROM work.items WHERE item_id = $1",
+            task.0,
+        )
+        .await;
+        let runs: i64 = one(
+            &store,
+            "SELECT count(*) FROM work.runs WHERE task_id = $1",
+            task.0,
+        )
+        .await;
+        assert_eq!((state.as_str(), runs), ("waiting", 0), "{task:?}");
+    }
+
+    let todo: Uuid = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT todo_id FROM work.todos WHERE what = $1 AND task_id = $2",
+                    &[&WHAT, &first.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    answer(&core, todo, json!({"option": LATER})).await;
+    until("both tasks were not released", async || {
+        one::<i64>(
+            &store,
+            "SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id) WHERE t.goal_id = $1",
+            goal.0,
+        )
+        .await
+            == 2
+    })
+    .await;
+}
