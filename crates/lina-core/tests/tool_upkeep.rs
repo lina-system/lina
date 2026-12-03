@@ -232,3 +232,73 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_
     assert_eq!(passing["failure"], Value::Null);
     assert_eq!(tool_todos(&store).await, 0);
 }
+
+/// A shim LINA left on the PATH after the tool it starts was removed: the shell cannot find the command and ends with
+/// 127.
+const SHIM_OF_A_GONE_TOOL: &str = "#!/bin/sh\nexec \"$(dirname \"$0\")/gone/claude\" \"$@\"\n";
+
+#[tokio::test]
+async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_and_opens_nothing() {
+    let database = support::database("tool_upkeep_gone");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let token = "synthetic-token-gone";
+    let machine = shared(&store, async |transaction| {
+        let keeper = AgentId::new("alpha");
+        let valid = Duration::from_secs(600);
+        work::machine_invite(transaction, "gone", &keeper, "gone", valid).await?;
+        work::machine_join(transaction, "gone", token).await
+    })
+    .await
+    .unwrap();
+
+    let scratch = Scratch::new("gone");
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_runner::install(&bin, "claude", SHIM_OF_A_GONE_TOOL);
+    lina_runner::install(&bin, "codex", lina_runner::STAND_IN);
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &[]);
+    let _runner =
+        lina_runner::Runner::start(&scratch.0.join("machine"), &core, token, 1, &bin, &[]);
+
+    eventually(async || tools(&store, machine).await.get("codex").map(|_| ())).await;
+    polls(&store, machine, 2).await;
+    assert!(tools(&store, machine).await.get("claude").is_none());
+    let (failing, raised) = shared(&store, async |transaction| {
+        let failing: String = transaction
+            .query_one(
+                "SELECT failing::text FROM work.machines WHERE machine_id = $1",
+                &[&machine.0],
+            )
+            .await?
+            .get(0);
+        let raised: i64 = transaction
+            .query_one("SELECT count(*) FROM work.todos", &[])
+            .await?
+            .get(0);
+        Ok((failing, raised))
+    })
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&failing)
+            .unwrap()
+            .get("claude"),
+        None
+    );
+    assert_eq!(raised, 0);
+    let runners = shared(&store, async |transaction| {
+        let machines = work::machines(transaction).await?;
+        Ok(serde_json::to_value(&machines[0]).unwrap()["runners"].clone())
+    })
+    .await;
+    assert!(
+        runners
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|runner| runner["name"] != "claude"),
+        "{runners}"
+    );
+}
