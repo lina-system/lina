@@ -19,7 +19,7 @@ pub fn system(agent: &str, display_name: &str, specialty: &str, persona: &str) -
     };
     let mut identity = format!("You are {name}, a LINA agent.");
     if !specialty.is_empty() {
-        identity += &format!("\nYour field: {specialty}");
+        identity += &format!("\nYour domain: {specialty}");
     }
     BASE.iter()
         .map(|part| part.trim())
