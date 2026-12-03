@@ -255,7 +255,7 @@ function HistoryLine({ at, text, kind, who }: { at: number; text: string; kind?:
   const { now } = useApp();
   return (
     <li class="history-row one-line" data-testid="history-row" data-kind={kind} title={who || undefined}>
-      {[clockAt(at, now), text].join(SEP)}
+      {[clockAt(at, now), text].join(SEP).replace(/(?<!\.)\.$/, "")}
     </li>
   );
 }
