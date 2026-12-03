@@ -243,14 +243,10 @@ async fn held(store: &Store, goal: GoalId, task: TaskId) {
     assert_eq!(runs, 0);
 }
 
-/// After the answer: the decision is the goal's, its task runs with the answer, and the conversation gets no turn.
-async fn answered_to_the_goal(
-    store: &Store,
-    magpie: &Magpie,
-    goal: GoalId,
-    task: TaskId,
-    goal_asked: usize,
-) {
+/// After the answer: the task runs with the answer in its brief, the goal's session has one admitted turn whose
+/// digest holds that answer, and the agent's own conversation is not asked. A second wake can be admitted only once
+/// the first turn has ended, on a later pass.
+async fn answered_to_the_goal(store: &Store, magpie: &Magpie, goal: GoalId, task: TaskId) {
     let app_asked = asked(magpie, "app");
     until("the task was not released", async || {
         one::<i64>(
@@ -276,10 +272,30 @@ async fn answered_to_the_goal(
     )
     .await;
     assert!(decided.contains(&format!("{WHAT} -> {LATER}")), "{decided}");
-    // The release is a commit the driver passes on within its gap.
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(asked(magpie, "app"), app_asked);
-    assert_eq!(asked(magpie, "goal"), goal_asked);
+    let agent = AgentId::new("alpha");
+    let (turns, digest): (i64, String) = store
+        .scoped(&agent, async |transaction| {
+            let row = transaction
+                .query_one(
+                    "SELECT count(DISTINCT t.turn_id), coalesce(string_agg(m.content, '' ORDER BY t.seq), '')
+                     FROM memory.turns t
+                     JOIN work.goals g ON g.conversation_id = t.conversation_id
+                     JOIN memory.messages m ON m.turn_id = t.turn_id
+                     WHERE g.goal_id = $1 AND strpos(m.content, $2) > 0",
+                    &[
+                        &goal.0,
+                        &"Why you are woken: a to-do of this goal was answered",
+                    ],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(turns, 1, "{digest}");
+    assert!(digest.contains(&format!("{WHAT} -> {LATER}")), "{digest}");
 }
 
 /// The agent leaves the decision open in its conversation, then the goal's session opens it on its task: the one
@@ -304,6 +320,7 @@ async fn a_goal_opening_its_agents_decision_takes_that_todo_onto_its_task() {
             ("app", text("I left the date to you and told the goal.")),
             ("goal", call("todo_open", goals)),
             ("goal", text("The booking waits on the date.")),
+            ("goal", text("The date is set.")),
         ],
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
@@ -346,7 +363,7 @@ async fn a_goal_opening_its_agents_decision_takes_that_todo_onto_its_task() {
     held(&store, goal, task).await;
 
     answer(&core, todo, json!({"option": LATER})).await;
-    answered_to_the_goal(&store, &magpie, goal, task, 2).await;
+    answered_to_the_goal(&store, &magpie, goal, task).await;
 }
 
 /// The goal's session left the decision open on its task, then the agent opens it in its conversation: the agent gets
@@ -363,6 +380,7 @@ async fn an_agent_opening_its_goals_decision_gets_the_goals_todo() {
         vec![
             ("app", call("todo_open", agents)),
             ("app", text("The date is yours.")),
+            ("goal", text("The date is set.")),
         ],
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
@@ -378,7 +396,20 @@ async fn an_agent_opening_its_goals_decision_gets_the_goals_todo() {
     held(&store, goal, task).await;
 
     answer(&core, todo, json!({"option": LATER})).await;
-    answered_to_the_goal(&store, &magpie, goal, task, 0).await;
+    answered_to_the_goal(&store, &magpie, goal, task).await;
+}
+
+/// One goal, one answer: the held task is released with the answer in its run, and the goal's session is woken once.
+#[tokio::test]
+async fn an_answer_releases_the_held_task_and_wakes_the_goal_once() {
+    let (database, store) = store("todo_twin_wakes_once").await;
+    let (goal, _, task) = goal(&store, WHAT).await;
+    let (todo, ..) = decision_row(&store).await;
+    let magpie = Magpie::keyed(session, vec![("goal", text("The date is set."))]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    held(&store, goal, task).await;
+    answer(&core, todo, json!({"option": LATER})).await;
+    answered_to_the_goal(&store, &magpie, goal, task).await;
 }
 
 #[tokio::test]
