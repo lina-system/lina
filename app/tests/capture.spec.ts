@@ -32,7 +32,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "item-detail", hash: "#/items/T3" },
   {
     id: "talk-streaming",
-    hash: "#/items/T3",
+    hash: "#/goals/G4",
     clock: true,
     open: async (page) => {
       await page.clock.pauseAt(new Date(Date.now() + 60_000));
@@ -45,7 +45,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   },
   {
     id: "talk-replied",
-    hash: "#/items/T3",
+    hash: "#/goals/G4",
     open: async (page) => {
       await talk(page, "입력 폼 간격 봐 주세요");
       await expect(page.getByTestId("talk-carried")).toHaveText(/ 대화에 남음$/, { timeout: 10_000 });
@@ -54,7 +54,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   },
   {
     id: "talk-refused",
-    hash: "#/items/T3",
+    hash: "#/goals/G4",
     query: "&talk=busy",
     open: async (page) => {
       await talk(page, "입력 폼 간격 봐 주세요");

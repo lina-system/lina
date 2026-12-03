@@ -119,12 +119,12 @@ test("이 다음에 queues the message until the running turn ends", async () =>
   expect(box.getAllByTestId("talk-reply")).toHaveLength(replies + 1);
 });
 
-test("a to-do's 대화 stops the turn through the core and accepts a message during it", async () => {
+test("a goal's 대화 stops the turn through the core and accepts a message during it", async () => {
   vi.useFakeTimers(TIMERS);
   const source = new SyntheticSource();
   const stop = vi.spyOn(source, "stopAgentTalk");
   const talk = vi.spyOn(source, "talk");
-  const view = await open("#/items/T3", source);
+  const view = await open("#/goals/G4", source);
   const box = within(view.getByTestId("talk"));
   const { field, send } = fieldOf(box);
   type(field, "멈춰 주세요");
@@ -835,7 +835,7 @@ function runningItem(phase: { state: "running" | "complete" }) {
   return class extends SyntheticSource {
     override async itemTalkHistory(id: string) {
       const result = await super.itemTalkHistory(id);
-      if (result.kind !== "data" || id !== "T3") return result;
+      if (result.kind !== "data" || id !== "G4") return result;
       result.data.messages =
         phase.state === "running"
           ? [{ id: "run", role: "user", content: `${APP_FIRST_LINE}\n할 일 진행`, timestamp: 1, state: "running" }]
@@ -858,8 +858,8 @@ test("an item's history turn drops 답하는 중 when that turn ends", async () 
   vi.useFakeTimers(TIMERS);
   const phase = { state: "running" as "running" | "complete" };
   const source = new (runningItem(phase))();
-  const agent = source.scene.rows.find((row) => row.id === "T3")?.agent ?? "";
-  const view = await open("#/items/T3", source);
+  const agent = source.scene.rows.find((row) => row.id === "G4")?.agent ?? "";
+  const view = await open("#/goals/G4", source);
   const box = within(view.getByTestId("talk"));
   await flushed();
   expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
@@ -875,7 +875,7 @@ test("an item's history turn drops 답하는 중 when the stream's first tail la
   vi.useFakeTimers(TIMERS);
   const phase = { state: "running" as "running" | "complete" };
   const source = new (runningItem(phase))();
-  const view = await open("#/items/T3", source);
+  const view = await open("#/goals/G4", source);
   const box = within(view.getByTestId("talk"));
   await flushed();
   expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
@@ -890,7 +890,7 @@ test("an item's history turn drops 답하는 중 when the stream's first tail la
 test("stopping an item's history turn drops 답하는 중 while the history still says it runs", async () => {
   vi.useFakeTimers(TIMERS);
   const source = new (runningItem({ state: "running" }))();
-  const view = await open("#/items/T3", source);
+  const view = await open("#/goals/G4", source);
   const box = within(view.getByTestId("talk"));
   await flushed();
   expect(box.getByTestId("send-why").textContent).toBe("답하는 중");

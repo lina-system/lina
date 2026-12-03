@@ -1474,7 +1474,7 @@ describe("talk", () => {
         return super.talk(id, body, signal);
       }
     }
-    const view = await open("#/items/T3", { wide: true, source: new Held() });
+    const view = await open("#/goals/G4", { wide: true, source: new Held() });
     const { box, field, send } = talkParts(view);
     const why = () => box.queryByTestId("send-why")?.textContent ?? null;
     expect(field.tagName).toBe("TEXTAREA");
@@ -1497,7 +1497,7 @@ describe("talk", () => {
   test.each([
     ["replaced", "가짜 다음 질문", "가짜 다음 질문"],
     ["added to", "가짜 첫 질문\n가짜 덧붙인 줄", "가짜 덧붙인 줄"],
-  ])("text the owner %s while a to-do's talk request is held stays in the field once the reply starts (lina-app#32)", async (_how, typed, kept) => {
+  ])("text the owner %s while a goal's talk request is held stays in the field once the reply starts (lina-app#32)", async (_how, typed, kept) => {
     let answer: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => (answer = resolve));
     class Held extends SyntheticSource {
@@ -1506,7 +1506,7 @@ describe("talk", () => {
         return super.talk(id, body, signal);
       }
     }
-    const view = await open("#/items/T3", { wide: true, source: new Held() });
+    const view = await open("#/goals/G4", { wide: true, source: new Held() });
     const { box, field, send } = talkParts(view);
     type(field, "가짜 첫 질문");
     await waitFor(() => expect(send.disabled).toBe(false));
@@ -1519,12 +1519,12 @@ describe("talk", () => {
     expect(field.value).toBe(kept);
   });
 
-  test("대화 stands last in a to-do's detail; Enter sends, the reply streams with a live mark, then one line says the agent keeps it", async () => {
+  test("대화 stands last in a goal's detail; Enter sends, the reply streams with a live mark, then one line says the agent keeps it", async () => {
     vi.useFakeTimers(TIMERS);
     try {
       const source = new SyntheticSource();
-      const agent = source.scene.agents.agents.find((person) => person.id === source.scene.rows.find((row) => row.id === "T3")?.agent)?.name;
-      const view = await open("#/items/T3", { wide: true, source });
+      const agent = source.scene.agents.agents.find((person) => person.id === source.scene.rows.find((row) => row.id === "G4")?.agent)?.name;
+      const view = await open("#/goals/G4", { wide: true, source });
       const heads = [...view.container.querySelectorAll(".detail .box-head")].map((head) => head.textContent);
       expect(heads.slice(-1)).toEqual(["대화"]);
       const { box, field, send } = talkParts(view);
@@ -1567,7 +1567,7 @@ describe("talk", () => {
   test("an Enter that ends a Hangul composition does not send", async () => {
     const source = new SyntheticSource();
     const talk = vi.spyOn(source, "talk");
-    const view = await open("#/items/T3", { wide: true, source });
+    const view = await open("#/goals/G4", { wide: true, source });
     const { field } = talkParts(view);
     fireEvent.compositionStart(field);
     field.value = "안녕";
@@ -1577,7 +1577,7 @@ describe("talk", () => {
     expect(talk).not.toHaveBeenCalled();
     expect(field.value).toBe("안녕");
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(talk).toHaveBeenCalledWith("T3", { message: "안녕", after_this: false, images: [] }, expect.any(AbortSignal));
+    expect(talk).toHaveBeenCalledWith("G4", { message: "안녕", after_this: false, images: [] }, expect.any(AbortSignal));
   });
 
   test.each([

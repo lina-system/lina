@@ -21,8 +21,10 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
   - `기록`, oldest first, one line each, `<time> · <what> · <worker> · <machine>`: each run of a task (its state word, cause, result names and pull request), each linked to-do's question while open (its title) or once answered (title and answer), and the close (`완료`, or `완료 안 됨` for a dropped item). No line reads `등록`. The box is absent when nothing happened. A goal's page has no lines for its tasks' runs.
 - Time, worker and machine of a run show in `기록` only. The record holds no model, and one time per run, not its start and end.
 - A closed item has no control that reopens it.
-- Under the story, a to-do with an open decision shows the agent's name and the place to answer: its choices (the recommended one tagged `추천`), or a `답 달기` field and `보내기`. An answered one shows one box headed `질문 · 답` with the answer, then agent, `답함` and age. The question is not said again: the head and `왜` hold it.
-- A goal's page then has `내 말` (closed) and `작업` (goals.md). The page ends with `대화` (talk.md), except in 대화 on a wide window, where the agent's own window stands beside it (lina-app#153).
+- A to-do's detail has no answer field, no answer buttons and no `대화` box (lina-app#386). Its head reads the agent that keeps it, `<agent> 챙김`, and one button `<agent>와 대화 ›` (`과` after a final consonant), which opens that agent's chat at the to-do's card (`#/talk/<agent>?card=<id>`; in the 할 일 view its panel, `#/todos?chat=<agent>&card=<id>`). Beside that agent's chat at desktop width the button is not drawn. The chat's `메시지` is the one text box for talking.
+- A to-do with choices is answered on its card's tiles (item-card.md); one with a question and no choices by the next message in the keeper's chat. A to-do with no choices that waits on a decision, the person's own included, draws no state line, never `결정 필요`. Once answered, `기록` holds the question with the answer.
+- The work-only build has no chat: there a to-do's detail keeps its answer place (choices or `답 달기` and `보내기`) and its `질문 · 답` box.
+- A goal's page has its `결정 필요` box while a decision is open (goals.md), then `내 말` (closed) and `작업`. The page ends with `대화` (talk.md), except in 대화 on a wide window, where the agent's own window stands beside it (lina-app#153).
 - Times read `방금` under a minute, `n분 전` under an hour, `n시간 전` from 60 minutes and `n일 전` from a day; a `기록` time reads `14:05`, `어제 14:05` or a date with its time.
 
 ## Sub-features
@@ -32,11 +34,12 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 - `item-follows` links the earlier item
 - `item-check` links the to-do to check
 - `item-history` lists what happened, oldest first
-- `item-answer` answers an open to-do
+- `item-keeper` names the to-do's keeper and opens that agent's chat at the card
 
 ## How to get to it (user POV)
 
 - Tap the title of an item's card in 대화.
+- In the 할 일 view, `/app/#/todos?detail=<id>`.
 - Address `/app/#/items/<id>`.
 
 ## Driving it with verify.mjs
@@ -53,7 +56,9 @@ Preconditions:
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line holds `중단됨 · 응답 없음`.
 - **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; the last `기록` line is `<time> · 완료 · 지난 한 달 백업이 모두 끝까지 돌았음`; no control reopens it.
 - **Follow-up.** `#/items/k-106`: the `이어서` box reads `백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; no `기록` box is drawn.
-- **Answer.** `#/items/T2`: `왜` reads `금요일 오후가 사용량이 가장 적어요.`; choose `금요일 오후`. A box `질문 · 답` holds the answer, and after the next refresh `기록` holds the question with the answer.
+- **Keeper, no box.** `#/items/T2` (choices), `#/items/T12` (a question with none), `#/items/T3` (the person's own): each reads `<agent> 챙김` and `<agent>와 대화 ›`, holds no text field, no `대화` box and no answer place; `T3` shows its due day and no `결정 필요`; `T2`'s `왜` reads `금요일 오후가 사용량이 가장 적어요.`.
+- **To the chat.** `<agent>와 대화 ›` on `#/items/T2` opens `#/talk/ag-1?card=T2`, whose one text box is `메시지`; on `#/todos?detail=T3` it opens `#/todos?chat=ag-1&card=T3`.
+- **Answer from the chat.** `&cards=demo#/talk/ag-1`: tap the title `가족 앨범을 누구까지 볼 수 있게 할까요?`. At 1280 the detail beside the chat has no way to it and the screen one text box; at 390 choose `<agent>와 대화 ›`. Tap the tile `친구까지`, open the card's title again: `기록` holds the question with `친구까지`.
 
 ## Gotchas
 
@@ -62,4 +67,4 @@ Preconditions:
 ## Not goals
 
 - No reopening a closed item.
-- Talking with the agent is its own box, `대화` (talk.md).
+- No talking on a to-do's detail: that is the keeper's chat (talk-tab.md). A goal's `대화` box is talk.md.
