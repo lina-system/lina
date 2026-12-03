@@ -17,17 +17,49 @@ export const STATE_WORD: Record<WorkState, string> = {
  * here, shows the command alone.
  */
 export const APPROVAL_RULE: Readonly<Record<string, string>> = {
-  delete: "삭제",
-  permissions: "권한 변경",
-  disk: "디스크 쓰기",
-  sql: "데이터 삭제",
+  delete_in_root: "루트 경로 삭제",
+  recursive_delete: "폴더째 삭제",
+  world_writable: "모두에게 쓰기 권한",
+  chown_root: "소유자를 root로 변경",
+  format_filesystem: "디스크 포맷",
+  disk_copy: "디스크 복사",
+  block_device: "디스크에 직접 쓰기",
+  sql_drop: "테이블 삭제",
+  sql_delete: "데이터 전체 삭제",
+  sql_truncate: "테이블 비우기",
   system_config: "시스템 설정 변경",
-  service: "서비스 중단",
-  remote_shell: "원격 스크립트 실행",
-  secrets: "비밀 정보 접근",
-  git_rewrite: "Git 기록 변경",
-  sudo: "관리자 권한",
-  package_remove: "패키지 제거",
+  system_service: "서비스 중지",
+  kill_all: "모든 프로세스 종료",
+  force_kill: "프로세스 강제 종료",
+  kill_by_regex: "패턴으로 프로세스 종료",
+  fork_bomb: "포크 폭탄",
+  pipe_to_shell: "받은 스크립트 실행",
+  process_substitution: "받은 스크립트 실행",
+  command_substitution: "받은 명령 실행",
+  cloud_metadata: "클라우드 인증 정보 읽기",
+  obfuscated_shell: "숨긴 명령 실행",
+  secret_upload: "비밀 정보 업로드",
+  hidden_unicode: "숨은 문자",
+  overwrite_system_file: "시스템 파일 덮어쓰기",
+  overwrite_project_config: "프로젝트 설정 덮어쓰기",
+  xargs_rm: "여러 파일 삭제",
+  find_exec_rm: "찾은 파일 삭제",
+  find_dynamic: "찾기 명령의 변수 옵션",
+  find_delete: "찾은 파일 삭제",
+  dynamic_exec: "변수로 정한 프로그램 실행",
+  kill_expansion: "찾은 프로세스 종료",
+  copy_system_config: "시스템 설정에 파일 넣기",
+  sensitive_path: "인증 파일에 파일 넣기",
+  edit_sensitive: "인증 파일 수정",
+  edit_system_config: "시스템 설정 수정",
+  shell_heredoc: "셸 스크립트 실행",
+  git_reset_hard: "Git 변경 사항 버리기",
+  git_force_push: "Git 강제 푸시",
+  git_clean: "Git 추적 안 된 파일 삭제",
+  git_branch_force: "Git 브랜치 강제 삭제",
+  chmod_execute: "실행 권한 주고 실행",
+  sudo_privilege: "관리자 권한",
+  package_uninstall: "패키지 제거",
 };
 
 /** API reason codes that read as one word after the state. Other codes (gate, budget, cancelled, unknown) show none. */
@@ -45,7 +77,7 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
 };
 
 /** A task's reading by its latest run (lina-app#337, #355): the word is said alone, with no state word before it. */
-export const READING_WORD = { queued: "대기열", no_machine: "기기 없음", verifying: "검증 중" } as const;
+export const READING_WORD = { queued: "대기열", no_machine: "머신 없음", verifying: "검증 중" } as const;
 
 export const STATE_WORDS = Object.values(STATE_WORD);
 export const REASON_WORDS = [...new Set(Object.values(REASON_WORD))];
@@ -273,6 +305,8 @@ export const W = {
   /** An approval card's two options, declining first. */
   approvalReject: "거절",
   approvalApprove: "승인",
+  /** A decided approval's fold when the app was not shown its rule or command. */
+  approvalAsked: "승인 요청",
 
   talk: "대화",
   talkField: "메시지",

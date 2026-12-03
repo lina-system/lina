@@ -32,13 +32,13 @@ test("a queued run no joined machine can take reads that on its status line, and
   // #/running is the to-do list (lina-app#349). These tasks sit on the agent's list.
   const list = await open("#/agents/ag-1");
   const screen = list.getByTestId("screen-agent");
-  expect(stateOf(screen, "k-109")).toBe("기기 없음");
+  expect(stateOf(screen, "k-109")).toBe("머신 없음");
   expect(stateOf(screen, "k-110")).toBe("대기열");
   list.unmount();
 
   const card = await open("#/cards/k-109");
   const head = await waitFor(() => card.container.querySelector("article.detail [data-testid=state]"));
-  expect(head?.textContent).toBe("기기 없음");
+  expect(head?.textContent).toBe("머신 없음");
 });
 
 // lina-app#337: the core reads a task running as soon as it has any run, even one no machine took.

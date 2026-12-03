@@ -79,7 +79,7 @@ test("answered questions of the history are folded to one line in their places, 
     "talk-reply: 볼게요.",
     "talk-answered: 어느 쪽으로 할까요 · 그림",
     "talk-reply: 그림으로 갈게요.",
-    "talk-answered: recursive delete · 거절",
+    "talk-answered: 승인 요청 · 거절",
     "talk-answered: 제목은 뭐로 할까요 · 봄 소식으로 해 주세요",
   ];
   expect(conversation(first.view)).toEqual(drawn);
