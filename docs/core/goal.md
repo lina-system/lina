@@ -9,10 +9,10 @@ and `crates/lina-core/src/drive.rs` holds the rules that need no model turn.
 ## Opening a goal
 
 The agent opens a goal from its app conversation with `goal_open`. One transaction inserts the goal's conversation,
-whose system prompt is the base text, then the fixed goal section (`crates/lina-core/src/goal.md`, the same for every
-agent), then the agent's name, field and persona, the goal row, and the goal's one card in the turn's conversation
-([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the driver
-wakes its session.
+whose system prompt is the one an app conversation gets ([talk.md](talk.md#how-a-turn-is-stored)), then the fixed goal
+section (`crates/lina-core/src/goal.md`, the same for every agent), the goal row, and the goal's one card in the turn's
+conversation ([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the
+driver wakes its session.
 
 ## A turn stands alone
 
