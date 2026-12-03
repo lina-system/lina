@@ -1,0 +1,46 @@
+[
+  {
+    "slow": {
+      "chunks": [
+        "one ",
+        "two ",
+        "three ",
+        "four."
+      ],
+      "pause_ms": 60000
+    }
+  },
+  {
+    "slow": {
+      "chunks": [
+        "one ",
+        "two ",
+        "three ",
+        "four."
+      ],
+      "pause_ms": 60000
+    }
+  },
+  {
+    "slow": {
+      "chunks": [
+        "one ",
+        "two ",
+        "three ",
+        "four."
+      ],
+      "pause_ms": 60000
+    }
+  },
+  {
+    "slow": {
+      "chunks": [
+        "one ",
+        "two ",
+        "three ",
+        "four."
+      ],
+      "pause_ms": 60000
+    }
+  }
+]
