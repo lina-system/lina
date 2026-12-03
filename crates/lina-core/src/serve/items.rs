@@ -183,6 +183,12 @@ impl AnswerBody {
 }
 
 async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refusal> {
+    enum Added {
+        Item(Item),
+        UnknownAgent(AgentId),
+        NoAgent,
+    }
+
     let Json(new) = Json::<NewItem>::from_bytes(&body).unwrap_or_default();
     let text = new.text.unwrap_or_default();
     let text = text.trim();
@@ -194,13 +200,20 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
         .map(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d"))
         .transpose()
         .map_err(|_| bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
-    let agent = AgentId::new(new.agent.unwrap_or_default());
+    let named = new.agent;
     let added = app
         .services
         .store
         .shared(async |transaction| {
+            let agent = match named {
+                Some(id) => AgentId::new(id),
+                None => match work::person(transaction).await?.lina_agent {
+                    Some(id) => AgentId::new(id),
+                    None => return Ok(Added::NoAgent),
+                },
+            };
             if !work::agent_served(transaction, &agent).await? {
-                return Ok(None);
+                return Ok(Added::UnknownAgent(agent));
             }
             let new = NewTodo {
                 goal: None,
@@ -217,12 +230,18 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
             let todo = work::todo_open(transaction, &agent, new)
                 .await?
                 .expect("a to-do with no once_key always opens");
-            work::item(transaction, todo.0).await
+            Ok(match work::item(transaction, todo.0).await? {
+                Some(item) => Added::Item(item),
+                None => Added::UnknownAgent(agent),
+            })
         })
         .await
         .map_err(Refusal::store)?;
-    let item = added.ok_or_else(|| Refusal::unknown_agent(&agent))?;
-    Ok((StatusCode::CREATED, Json(item)).into_response())
+    match added {
+        Added::Item(item) => Ok((StatusCode::CREATED, Json(item)).into_response()),
+        Added::UnknownAgent(agent) => Err(Refusal::unknown_agent(&agent)),
+        Added::NoAgent => Err(bad_request("no_agent", "name an agent, or set lina_agent")),
+    }
 }
 
 async fn answer(

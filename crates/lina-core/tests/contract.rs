@@ -1864,3 +1864,50 @@ async fn a_revised_to_do_keeps_its_id_and_card_one_event_arrives_and_a_new_optio
         (200, vec![asked.0.to_string()])
     );
 }
+
+#[tokio::test]
+async fn a_to_do_added_with_no_agent_is_kept_by_lina_agent() {
+    let database = support::database("contract_lina_agent");
+    agents(&database);
+    let store = store(&database).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let todos = async || -> i64 {
+        store
+            .shared(async |transaction| {
+                let count: i64 = transaction
+                    .query_one("SELECT count(*)::bigint FROM work.todos", &[])
+                    .await?
+                    .get(0);
+                Ok(count)
+            })
+            .await
+            .unwrap()
+    };
+
+    let before = todos().await;
+    let missing = post(
+        &core,
+        "work",
+        "POST /work/items",
+        "/work/items",
+        json!({"text": "Buy milk"}),
+    )
+    .await;
+    assert_eq!(missing.status, 400, "{}", missing.body);
+    assert_eq!(missing.json()["error"]["code"], "no_agent");
+    assert_eq!(todos().await, before);
+
+    database.lina_core(&["person", "set", "--lina-agent", "beta"]);
+    let kept = post(
+        &core,
+        "work",
+        "POST /work/items",
+        "/work/items",
+        json!({"text": "Buy milk"}),
+    )
+    .await;
+    assert_eq!(kept.status, 201, "{}", kept.body);
+    assert_eq!(kept.json()["kind"], "todo");
+    assert_eq!(kept.json()["agent"], "beta");
+}
