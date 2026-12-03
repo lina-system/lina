@@ -127,6 +127,7 @@ const BLOCKED: &[&str] = &[
     "LINA_LARGE_FILES_KEY_ID",
     "LINA_LARGE_FILES_SECRET",
     "LINA_PUSH_VAPID_PRIVATE_KEY",
+    "LINA_SECRETS_TOKEN",
     "LINA_STORE_DSN",
     "LINA_STORE_OWNER_DSN",
     "LLM_MODEL",
@@ -160,6 +161,9 @@ const BLOCKED: &[&str] = &[
     "OPENROUTER_API_KEY",
     "OPENVIKING_API_KEY",
     "OPENVIKING_ENDPOINT",
+    "OP_CONNECT_HOST",
+    "OP_CONNECT_TOKEN",
+    "OP_SERVICE_ACCOUNT_TOKEN",
     "PARALLEL_API_KEY",
     "PERPLEXITY_API_KEY",
     "PORCUPINE_ACCESS_KEY",
@@ -282,4 +286,26 @@ fn completed(path: Option<&[u8]>) -> OsString {
         .filter(|entry| !entry.is_empty() && seen.insert(*entry))
         .collect();
     OsString::from_vec(entries.join(&b':'))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::scrubbed;
+
+    #[test]
+    fn a_command_sees_neither_the_secrets_token_nor_the_backends_own() {
+        let names = [
+            "HOME",
+            "LINA_SECRETS_TOKEN",
+            "OP_CONNECT_HOST",
+            "OP_CONNECT_TOKEN",
+            "OP_SERVICE_ACCOUNT_TOKEN",
+            "op_service_account_token",
+        ];
+        let vars = names.map(|name| (OsString::from(name), OsString::from("value")));
+        let kept: Vec<OsString> = scrubbed(vars).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(kept, ["HOME", "PATH"]);
+    }
 }
