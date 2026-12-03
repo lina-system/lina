@@ -7,6 +7,7 @@ mod events;
 pub mod forge;
 mod frames;
 mod goal;
+mod guidance;
 pub mod hooks;
 pub mod mcp;
 pub mod model;

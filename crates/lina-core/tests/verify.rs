@@ -23,7 +23,8 @@ use server::{Core, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
-const RUN_RESULT: &str = "result: done\ntitle: Ship\nstands: It shipped.\n\nThe notes of the run.";
+const RUN_RESULT: &str =
+    "result: done\ntitle: Ship\nstands: It shipped.\nnext: Announce it.\n\nThe notes of the run.";
 
 /// A core whose LINA home is a folder of this test.
 fn start(database: &Database, name: &str) -> (Core, PathBuf) {
@@ -292,7 +293,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
             .await
             .unwrap()
     };
-    let named = "result: done\nstands: It shipped.\nartifacts: notes.md\n\nSee the file.";
+    let named = "result: done\nstands: It shipped.\nnext: Announce it.\nartifacts: notes.md\n\nSee the file.";
 
     // A run result that names a file the run never uploaded is rejected.
     let (_, task, run) = queued(&store).await;
@@ -420,7 +421,7 @@ async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_verif
             json!({"name": "notes.md", "text": "the look-up"}),
         )]),
         Reply::Stream(
-            vec!["result: done\nstands: Looked up.\nartifacts: notes.md\n\nThe look-up is in the file.".to_owned()],
+            vec!["result: done\nstands: Looked up.\nnext: Read the notes.\nartifacts: notes.md\n\nThe look-up is in the file.".to_owned()],
             None,
         ),
     ]);
@@ -456,7 +457,7 @@ async fn a_subagent_reply_slower_than_the_lease_keeps_its_run() {
     // the next tick of 10 seconds.
     let (gate, held) = std::sync::mpsc::channel();
     let magpie = Magpie::start(vec![Reply::Gated(
-        vec!["result: done\nstands: Looked up.\n\nSlowly.".to_owned()],
+        vec!["result: done\nstands: Looked up.\nnext: Read the notes.\n\nSlowly.".to_owned()],
         held,
     )]);
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("verify-slow-reply");
