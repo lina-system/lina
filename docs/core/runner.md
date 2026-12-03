@@ -13,7 +13,8 @@ names and the time it was seen.
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
 `os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, and the marks `steady` and `fast_link`. When they
 differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices
-read follows. The devices read's `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
+read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that object, null
+before the first poll. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim. A
