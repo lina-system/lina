@@ -22,7 +22,7 @@ paths:
   /join:
     post:
       operationId: runnerJoin
-      summary: Trades a join code for the machine's token and records the machine's slots; it takes no bearer token.
+      summary: Trades a join code for the machine's token; it takes no bearer token.
       requestBody:
         required: true
         content:
@@ -189,15 +189,11 @@ components:
   schemas:
     JoinRequest:
       type: object
-      required: [code, room]
+      required: [code]
       properties:
         code:
           type: string
           description: The code of the command `lina-core machine invite` printed.
-        room:
-          type: integer
-          minimum: 0
-          description: The machine's slots.
     JoinAnswer:
       type: object
       required: [machine, token]
@@ -212,8 +208,10 @@ components:
             carries it.
     PollRequest:
       type: object
-      required: [room, tools, claims]
+      required: [room, tools, claims, facts]
       properties:
+        facts:
+          $ref: "#/components/schemas/Facts"
         room:
           type: integer
           minimum: 0
@@ -247,6 +245,38 @@ components:
           description: The runs the runner holds, each with its claim.
           items:
             $ref: "#/components/schemas/Held"
+    Facts:
+      type: object
+      description: >
+        What the machine has, sent whole with every poll. When it differs from what the core holds, the core stores it
+        and appends one `work` event of kind `machine`.
+      required: [os, arch, cpus, memory, slots, steady, fast_link]
+      properties:
+        os:
+          type: string
+          enum: [linux, macos]
+        arch:
+          type: string
+          description: The runner's build target.
+          example: x86_64
+        cpus:
+          type: integer
+          minimum: 0
+          description: Logical processors.
+        memory:
+          type: integer
+          minimum: 0
+          description: The machine's memory, in MiB.
+        slots:
+          type: integer
+          minimum: 0
+          description: The runs the machine drives at once, `--room` at join.
+        steady:
+          type: boolean
+          description: False when the machine may go away or restart without warning, `--unsteady` at join.
+        fast_link:
+          type: boolean
+          description: False when the machine's link is slow, `--slow-link` at join.
     Held:
       type: object
       required: [run, claim]
