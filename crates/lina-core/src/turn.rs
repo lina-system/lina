@@ -166,6 +166,10 @@ const ASSISTANT_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent
 const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_at = now()
     WHERE turn_id = $1 AND state IN ('queued', 'running')";
 
+/// The most of a stopped reply's text a stop stores, in bytes. Storing grows with the text, and a stop ends its turn
+/// at once however much has streamed.
+const STOPPED_KEPT: usize = 256 << 10;
+
 /// Also from `queued`: a turn stopped while it waited never started.
 const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at = now()
     WHERE turn_id = $1 AND state IN ('queued', 'running')";
@@ -1243,11 +1247,19 @@ async fn interrupt(
     open: &[(Call, &'static str)],
     streaming: Vec<Said>,
 ) -> String {
+    let mut room = STOPPED_KEPT;
+    let mut messages = Vec::new();
+    for mut said in streaming {
+        if said.content.is_empty() || room == 0 {
+            continue;
+        }
+        said.content
+            .truncate(said.content.floor_char_boundary(room));
+        room -= said.content.len();
+        messages.push(said);
+    }
     let partial = Reply {
-        messages: streaming
-            .into_iter()
-            .filter(|said| !said.content.is_empty())
-            .collect(),
+        messages,
         calls: Vec::new(),
         usage: None,
     };

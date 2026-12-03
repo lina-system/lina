@@ -152,6 +152,7 @@ a call that asked counting once the person let it run; a call that only reads, o
 gets none (see [lock.md](lock.md)). Rows the turn had already stored stay, and later requests carry them: the
 owner's message, and each finished round with its calls and results. A stop also stores what the reply that was
 still streaming had said, as the turn's last assistant message with the id its `message.started` gave, so the history
-shows what the person saw; a kill of the core stores none of it. Later requests carry that text as they carry every
+shows what the person saw, up to its first 256 KiB (`STOPPED_KEPT`), so the stop does not wait on storing a long
+reply; a kill of the core stores none of it. Later requests carry that text as they carry every
 row of an interrupted turn, so the model reads where it was cut off. The
 turn's stream ends with `run.cancelled`, naming the last message of the turn that is stored, then `done`.
