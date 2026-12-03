@@ -180,7 +180,7 @@ goal, never by id.
 | `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), and returns the tasks it added; a skill name that is not in the index, or any skill on a subagent task, is refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
-| `goal_set` | `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | stops, resumes or ends the goal |
+| `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
 | `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
 | `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent; on a goal the answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
 
