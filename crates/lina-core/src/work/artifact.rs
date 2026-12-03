@@ -1,6 +1,6 @@
 //! The files a run produced: a row of name, sha256 and size for each, written while the run runs. The bytes are staged
 //! on disk (crate::artifacts); a row means they were uploaded with that hash. Once the forge holds them (crate::forge),
-//! the row names the commit.
+//! the row names the repository and the commit.
 
 use uuid::Uuid;
 
@@ -14,9 +14,8 @@ const ADD: &str = "INSERT INTO work.artifacts (run_id, name, sha256, bytes)
     WHERE run_id = $1 AND state = 'running' AND ($2::uuid IS NULL OR claim = $2)
     ON CONFLICT (run_id, name) DO UPDATE SET sha256 = EXCLUDED.sha256, bytes = EXCLUDED.bytes";
 
-const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, g.area
+const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo
     FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
-    JOIN work.goals g USING (goal_id)
     WHERE a.run_id = $1 AND a.name = $2";
 
 const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
@@ -45,10 +44,16 @@ pub struct Artifact {
     pub sha256: Vec<u8>,
     pub bytes: i64,
     /// The forge commit that holds the file; None while it is only staged.
-    pub commit: Option<String>,
-    /// The run's goal and its area, which place the file on the forge (crate::forge).
+    pub commit: Option<Commit>,
+    /// The run's goal, whose folder holds the file (crate::forge).
     pub goal: Uuid,
-    pub area: Option<String>,
+}
+
+/// A commit of a repository of the forge.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub repo: String,
+    pub id: String,
 }
 
 /// Records the file of a running run, under `claim` when given; false when the run is not running or the claim does not
@@ -114,8 +119,10 @@ pub async fn artifact(
         .map(|row| Artifact {
             sha256: row.get(0),
             bytes: row.get(1),
-            commit: row.get(2),
+            commit: row
+                .get::<_, Option<String>>(4)
+                .zip(row.get(2))
+                .map(|(repo, id)| Commit { repo, id }),
             goal: row.get(3),
-            area: row.get(4),
         }))
 }

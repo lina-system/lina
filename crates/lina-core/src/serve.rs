@@ -3,6 +3,7 @@
 //! this file only composes them.
 
 mod artifacts;
+mod brain;
 mod cors;
 mod desk;
 mod devices;
@@ -58,7 +59,8 @@ pub use gate::Owner;
 pub struct Core {
     /// The one origin CORS answers for. None sends no CORS header.
     pub cors: Option<Origin>,
-    /// Where a proven run's files are committed; None keeps them staged in the home.
+    /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
+    /// home and indexes no page.
     pub forge: Option<Git>,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
@@ -211,6 +213,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     tokio::spawn(talk::goals(Arc::clone(&app)));
     if app.forge.is_some() {
         tokio::spawn(artifacts::committing(Arc::clone(&app)));
+        tokio::spawn(brain::indexing(Arc::clone(&app)));
     }
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services).await });

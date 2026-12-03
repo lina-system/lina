@@ -1,8 +1,9 @@
 # Refine
 
-The refine loop derives, off the turn path, what the stored rows hold for later. It has one refiner today, the
-summary refiner, which turns the older turns of a conversation into a tree of summaries that open back to their
-messages ([`open`](tools/open.md)) and that [`search`](tools/search.md) finds.
+The refine loop derives, off the turn path, what the stored rows hold for later. It has two refiners. The summary
+refiner turns the older turns of a conversation into a tree of summaries that open back to their messages
+([`open`](tools/open.md)) and that [`search`](tools/search.md) finds. The person refiner turns what the person states
+to an agent into lines on the person's page ([brain.md](brain.md#the-person-refiner)).
 
 ## The loop
 
@@ -11,11 +12,13 @@ then waits on `Services::refine`. The conversation task wakes it each time a tur
 interrupted. A wake that comes during a pass is kept, so the pass after it sees that turn. No turn waits for the
 loop, and the loop runs no part of a turn.
 
-A pass reads the agents of `work.agents` in `Store::shared`, in id order. For each agent it asks each refiner for
-inputs until the refiner has none. One input takes three steps:
+A pass reads the agents of `work.agents` in `Store::shared`, in id order. For each agent it asks the summary refiner,
+then the person refiner, for inputs until the refiner has none. One input takes three steps:
 
 1. `next` reads the input from the rows, in one `Store::scoped` transaction for the agent.
-2. `refine` does the model work while no transaction is open. The refiner decides what a failed call gives.
+2. `refine` does the model work while no transaction is open. The refiner decides what a failed call gives; when it
+   leaves the input for a later pass, that refiner is asked for no more inputs of the agent until the next wake, so a
+   call that keeps failing is not asked again in a loop.
 3. `store` writes the output, and the refiner's mark when it keeps one, in a second `Store::scoped` transaction.
 
 A refiner therefore runs with the agent's rights: it reads and writes that agent's rows only. The loop keeps no
@@ -75,7 +78,7 @@ summaries; `memory.refine_marks` has none.
 | Table | What it holds |
 | --- | --- |
 | `memory.summaries` | one summary: `summary_id`, its agent and conversation, `depth` (0 or more), `from_turn` and `to_turn` (the `memory.turns.seq` of the first and last turn it stands for), `grade`, `text` and `made_at` |
-| `memory.refine_marks` | how far a refiner got for one subject: `refiner` (its name), `subject` (a conversation, a page, or `*`) and `mark` (a turn, a message id, or a digest), one row for each refiner and subject. No refiner writes it yet |
+| `memory.refine_marks` | how far a refiner got for one subject: `refiner` (its name), `subject` (a conversation, a page, or `*`) and `mark` (a turn, a message id, or a digest), one row for each refiner and subject. The person refiner and the brain's index write it ([brain.md](brain.md)) |
 
 The messages under a summary are the rows of `memory.messages` whose turn is of the summary's conversation and has a
 `seq` from `from_turn` to `to_turn`. The store grades a summary by them, deletes it with them, and `open` renders

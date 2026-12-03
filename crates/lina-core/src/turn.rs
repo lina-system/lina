@@ -3,7 +3,7 @@
 //! turn wherever it waits and one more transaction ends it as interrupted. The turn row holds the turn's state; this
 //! module keeps none of its own.
 
-use std::error::Error as _;
+use std::error::Error;
 use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -326,11 +326,15 @@ pub fn pointed(frames: &UnboundedSender<Frame>, message: String, pointer: Pointe
 
 /// The detail of a store error goes to stderr only; tokio-postgres keeps the server's message in the source.
 pub fn report(error: &StoreError) {
-    let message = iter::successors(error.source(), |&cause| cause.source())
+    eprintln!("lina-core: {}", detail(error));
+}
+
+/// An error with every cause under it.
+pub(crate) fn detail(error: &dyn Error) -> String {
+    iter::successors(error.source(), |&cause| cause.source())
         .fold(error.to_string(), |message, cause| {
             format!("{message}: {cause}")
-        });
-    eprintln!("lina-core: {message}");
+        })
 }
 
 /// The agent row when the core serves the agent.

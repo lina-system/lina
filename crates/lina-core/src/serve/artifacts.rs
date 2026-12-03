@@ -42,10 +42,9 @@ async fn one(
     let artifact = row.ok_or_else(unknown_artifact)?;
     let bytes = match (&artifact.commit, &app.forge) {
         (Some(commit), Some(forge)) => {
-            let repo = forge::repo(artifact.area.as_deref());
             let path = forge::path(artifact.goal, &name);
             forge
-                .read(repo, Some(commit), &path)
+                .read(&commit.repo, Some(&commit.id), &path)
                 .await
                 .map_err(|error| forge_error(&error))?
         }
