@@ -6,11 +6,10 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | Table | What it holds |
 | --- | --- |
 | `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
-| `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes` |
-| `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped` |
-| `work.parts` | the conversation of an agent that takes part in another agent's goal |
+| `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
+| `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
-| `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)) |
+| `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
 | `work.todos` | one to-do, a thing an agent waits for, from the person: what, why, a recommendation, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
@@ -28,19 +27,18 @@ event has its routine's id. A change to a goal or to one of its tasks, runs or t
 
 Two views read the record; `lina_app` can select from each:
 
-- `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent
-  has the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
-  `checking`, no to-do of the goal is open and no task is ready to start. The reading is `done` or
-  `stopped` when the goal is in that state; `stuck` when the agent has the move and the goal was woken 3 times or
-  more with no change; `running` when the agent has the move; `waiting` otherwise. The detail of `running` and
-  `stuck` is what the agent has to do (`plan`, `verify: <task>` or `decide what is next`); of `waiting`, one line for
-  each pending thing; of `stopped`, the reason.
+- `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent has
+  the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
+  `checking`, no to-do of the goal is open, no planned handed task has an open linked goal and no task is ready to
+  start. The reading is `done` or `stopped` when the goal is in that state; `stuck` when the agent has the move and the
+  goal was woken 3 times or more with no change; `running` when the agent has the move; `waiting` otherwise. The detail
+  of `running` and `stuck` is what the agent has to do (`plan`, `verify: <task>` or `decide what is next`); of `waiting`,
+  one line for each pending thing; of `stopped`, the reason.
 - `work.goal_retro` gives each goal its retro lines, the person's corrections and each redo (a rejected run or a
   dropped task).
 
 `lina_app` can read, add and change these rows but not delete them. The older singular tables (`work.goal`,
-`work.run`, ...) are untouched; they go with the Python work module. `work.corrections` and `work.parts` have no
-writer yet.
+`work.run`, ...) are untouched; they go with the Python work module. `work.corrections` has no writer yet.
 
 Migration `0042_work_items.sql` adds the item read of the work view (lina#1365, design on lina#1099). Goals, tasks
 and to-dos gain `line`, the one sentence an agent writes for an item's state; goals and to-dos gain a `due` date;
@@ -71,6 +69,13 @@ that has one. Each appends one `todo` event for each to-do it ends.
   `question:` is a question nobody answered within the question limit; answering it also queues, in the same
   commit, a turn in the conversation that asked, which carries the answer
   ([questions.md](questions.md#when-nobody-answers)).
+
+Migration `0087_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
+the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
+with the line `<doer>: <title>`; a handed task is never ready. A running run with no machine, the plain subagent's,
+reads `running: <title>`. `goal_done` takes the goal's line, and for a linked goal marks its task `done` with that line.
+`plan_change` stops the linked goal of a task it drops, and `goal_stop` of a linked goal changes the first goal. `goal_stop` also stops the
+linked goals of the planned handed tasks of the goal it stops.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds two functions and changes one. `goal_decide` appends lines to
 the `decided` list of an open goal. `goal_resume` also sets `wakes` to 0, so a resumed goal has a fresh budget of

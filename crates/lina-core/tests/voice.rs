@@ -193,7 +193,8 @@ fn first_comparison_got(magpie: &Magpie, new: &str) -> bool {
         message["situation"],
         "Invented situation: the lamp room door opens at dusk."
     );
-    message["answers"]["a"] == new || message["answers"]["b"] == new
+    let one = json!([new]);
+    message["answers"]["a"] == one || message["answers"]["b"] == one
 }
 
 /// The greeting is scored on the question it asked, and every other score of the run is of an answer.
@@ -212,13 +213,12 @@ fn only_the_greeting_asked(scores: &Value) {
     }
 }
 
-/// One of the comparing model's answers, `a` or `b`, is this text.
-fn comparison_has(magpie: &Magpie, index: usize, text: &str) -> bool {
+fn comparison_has(magpie: &Magpie, index: usize, answer: &Value) -> bool {
     let request = &requests_of(magpie, "test-compare")[index];
     let content = request.body["messages"][1]["content"].as_str().unwrap();
     let message: Value = serde_json::from_str(content).unwrap();
     let answers = &message["answers"];
-    answers["a"] == text || answers["b"] == text
+    &answers["a"] == answer || &answers["b"] == answer
 }
 
 /// Goals, goals whose wake count is not zero, to-dos, runs, and turns of a goal conversation.
@@ -309,10 +309,10 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
         pair["task"],
         "Invented situation: tidy the logbook's last ten pages."
     );
-    let tasted_is_a = pair["answers"]["a"] == LOGBOOK_TASTE;
+    let tasted_is_a = pair["answers"]["a"] == json!([LOGBOOK_TASTE]);
     let (with, without) = if tasted_is_a { ("a", "b") } else { ("b", "a") };
-    assert_eq!(pair["answers"][with], LOGBOOK_TASTE);
-    assert_eq!(pair["answers"][without], LOGBOOK);
+    assert_eq!(pair["answers"][with], json!([LOGBOOK_TASTE]));
+    assert_eq!(pair["answers"][without], json!([LOGBOOK]));
     assert_eq!(situations[2]["complete"], json!(tasted_is_a));
     assert!(situations[0].get("complete").is_none());
     assert!(situations[1].get("complete").is_none());
@@ -414,8 +414,8 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
             "pell",
         );
 
-        let fresh = format!("{title}\n\n{GREETING}");
-        let after = format!("{title}\n\n{GREETING_AFTER}");
+        let fresh = json!([title, GREETING]);
+        let after = json!([title, GREETING_AFTER]);
         assert!(comparison_has(&magpie, 0, &fresh), "{kind}: {fresh}");
         // Rubric comparisons: greeting, storm, logbook, then the completeness call, then greeting after.
         assert!(comparison_has(&magpie, 4, &after), "{kind}: {after}");
@@ -575,10 +575,10 @@ fn the_comparing_model_gets_the_rubric_and_both_answers_unlabelled_in_random_ord
             .unwrap();
         let answers = message["answers"].as_object().unwrap();
         assert_eq!(answers.keys().collect::<Vec<_>>(), ["a", "b"]);
-        let new_is_a = answers["a"] == fresh(index);
+        let new_is_a = answers["a"] == json!([fresh(index)]);
         let (new, other) = if new_is_a { ("a", "b") } else { ("b", "a") };
-        assert_eq!(answers[new], fresh(index));
-        assert_eq!(answers[other], accepted(index));
+        assert_eq!(answers[new], json!([fresh(index)]));
+        assert_eq!(answers[other], json!([accepted(index)]));
         orders.insert(new_is_a);
         new_was_a += usize::from(new_is_a);
         let recorded = &scores["situations"][index];
@@ -664,10 +664,8 @@ fn an_approval_is_denied_scored_as_the_person_sees_it_and_the_check_goes_on() {
     let message: Value =
         serde_json::from_str(compared.body["messages"][1]["content"].as_str().unwrap()).unwrap();
     let answers = &message["answers"];
-    assert!(
-        answers["a"] == APPROVAL_SHOWN || answers["b"] == APPROVAL_SHOWN,
-        "{message}"
-    );
+    let shown = json!([APPROVAL_SHOWN]);
+    assert!(answers["a"] == shown || answers["b"] == shown, "{message}");
     let refused: Vec<_> = requests_of(&magpie, "test-model")
         .into_iter()
         .filter(|request| {
@@ -911,4 +909,145 @@ fn a_set_folder_or_an_output_folder_inside_a_repository_is_refused() {
     }
 
     fs::remove_dir_all(root).unwrap();
+}
+
+fn one_situation(id: &str, accepted: &str) -> Value {
+    json!({
+        "agent": {"id": "tern", "name": "Tern", "model": "test-model", "reasoning_effort": "medium"},
+        "compare": {"model": "test-compare", "reasoning_effort": "low"},
+        "checks": [{"check": "address", "forms": ["Keeper.\n\nTwo"]}],
+        "rubric": ["Is the answer calm?"],
+        "situations": [{
+            "id": id,
+            "prompt": format!("Invented situation: the lamp is {id}."),
+            "accepted": accepted,
+        }],
+    })
+}
+
+#[test]
+fn a_two_message_answer_reaches_the_comparing_model_as_two_elements() {
+    let db = support::database("voice_messages");
+    let folder = scratch("messages");
+    let set = folder.join("set");
+    fs::create_dir_all(&set).unwrap();
+    fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
+    let accepted = "Keeper, the lamp was lit.";
+    fs::write(
+        set.join("set.json"),
+        one_situation("lamp", accepted).to_string(),
+    )
+    .unwrap();
+    let verdict = r#"{"a": [true], "b": [true], "choice": "a"}"#;
+    let magpie = Magpie::start(vec![said("One, Keeper.\n[next]\nTwo."), said(verdict)]);
+
+    let scores = check(&db, &magpie, &set, &folder.join("scores"), "tern");
+
+    let request = &requests_of(&magpie, "test-compare")[0];
+    let message: Value =
+        serde_json::from_str(request.body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    let answers = &message["answers"];
+    let two = json!(["One, Keeper.", "Two."]);
+    let stored = json!([accepted]);
+    let new_is_a = answers["a"] == two;
+    assert!(new_is_a || answers["b"] == two, "{message}");
+    assert_eq!(answers[if new_is_a { "b" } else { "a" }], stored);
+    // The form matches only the two messages joined by a blank line, which is what the fixed checks read.
+    assert_eq!(scores["situations"][0]["fixed"], json!(1.0));
+    assert_eq!(scores["situations"][0]["broken"], json!([]));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_comparing_reply_that_does_not_parse_is_asked_once_more() {
+    let answer = "Keeper, the lamp is lit.";
+    let verdict = r#"{"a": [true], "b": [true], "choice": "a"}"#;
+    let set_of = |situations: Vec<Value>| {
+        json!({
+            "agent": {"id": "tern", "name": "Tern", "model": "test-model", "reasoning_effort": "medium"},
+            "compare": {"model": "test-compare", "reasoning_effort": "low"},
+            "checks": [],
+            "rubric": ["Is the answer calm?"],
+            "situations": situations,
+        })
+    };
+    let situation = |id: &str| {
+        json!({
+            "id": id,
+            "prompt": format!("Invented situation: the lamp is {id}."),
+            "accepted": answer,
+        })
+    };
+    let garbage = "The lamp is fine.";
+
+    let db = support::database("voice_parse_once_more");
+    let folder = scratch("parse-once-more");
+    let set = folder.join("set");
+    fs::create_dir_all(&set).unwrap();
+    fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
+    fs::write(
+        set.join("set.json"),
+        set_of(vec![situation("dark"), situation("bright")]).to_string(),
+    )
+    .unwrap();
+    let magpie = Magpie::start(vec![
+        said(answer),
+        said(garbage),
+        said(verdict),
+        said(answer),
+        said(garbage),
+        said(garbage),
+    ]);
+    let scores = check(&db, &magpie, &set, &folder.join("scores"), "tern");
+    let compared = requests_of(&magpie, "test-compare");
+    assert_eq!(compared.len(), 4);
+    let again = |index: usize| {
+        compared[index].body["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(again(0), again(1));
+    assert_eq!(again(2), again(3));
+    let dark = &scores["situations"][0];
+    let bright = &scores["situations"][1];
+    assert_eq!(dark["id"], "dark");
+    assert!(dark.get("failed").is_none(), "{dark}");
+    assert_eq!(dark["positions"], json!([true]));
+    assert_eq!(bright["id"], "bright");
+    assert_eq!(bright["failed"], true);
+    assert!(bright.get("score").is_none(), "{bright}");
+    assert_eq!(scores["total"]["score"], dark["score"]);
+    fs::remove_dir_all(folder).unwrap();
+
+    let db = support::database("voice_parse_twice");
+    let folder = scratch("parse-twice");
+    let set = folder.join("set");
+    fs::create_dir_all(&set).unwrap();
+    fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
+    fs::write(
+        set.join("set.json"),
+        set_of(vec![situation("dark")]).to_string(),
+    )
+    .unwrap();
+    let magpie = Magpie::start(vec![said(answer), said(garbage), said(garbage)]);
+    let output = folder.join("scores");
+    let ran = run(&db, &magpie, &set, &output);
+    assert!(!ran.status.success());
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(stderr.contains("no situation could be scored"), "{stderr}");
+    let compared = requests_of(&magpie, "test-compare");
+    assert_eq!(compared.len(), 2);
+    assert_eq!(
+        compared[0].body["messages"][1]["content"],
+        compared[1].body["messages"][1]["content"]
+    );
+    let written = fs::read_to_string(output.join("tern.json")).unwrap();
+    let scores: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(
+        scores["situations"],
+        json!([{"id": "dark", "failed": true}])
+    );
+    assert!(scores.get("total").is_none(), "{scores}");
+    assert!(!written.contains(garbage), "{written}");
+    fs::remove_dir_all(folder).unwrap();
 }

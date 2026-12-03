@@ -11,11 +11,12 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// The `verified_by` of a run the core verified itself.
 const CORE: &str = "core";
 
-/// Only while the task is planned and its goal open; the conflict on runs_one_live refuses a second live run.
+/// Only while the task is planned and its goal open, and never for a task with a doer, which its linked goal does;
+/// the conflict on runs_one_live refuses a second live run.
 const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, started_by, tool)
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM work.runs WHERE task_id = t.task_id), $3, $4, $5
     FROM work.tasks t JOIN work.goals g USING (goal_id)
-    WHERE t.task_id = $2 AND t.state = 'planned' AND g.state = 'open'
+    WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
 

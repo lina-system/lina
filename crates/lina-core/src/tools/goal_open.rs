@@ -59,7 +59,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             let Some(row) = turn::agent(transaction, &agent).await? else {
                                 return Ok(None);
                             };
-                            let id = goal::open(transaction, &agent, &row, title, direction).await?;
+                            let id = goal::open(transaction, &agent, &row, title, direction, None).await?;
                             let card = point::card(transaction, conversation, id.0).await?;
                             Ok(Some((id, card)))
                         })

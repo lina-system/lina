@@ -64,6 +64,7 @@ const MEDIA_TYPES: &[(&str, &str)] = &[
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
+        .route("/desk/accept", post(accept))
         .route("/desk/diff", get(diff))
         .route(
             "/desk/file",
@@ -105,6 +106,14 @@ fn invalid_body() -> Refusal {
         StatusCode::BAD_REQUEST,
         "invalid_body",
         "the body must be {repo, path, commit}",
+    )
+}
+
+fn invalid_accept() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_body",
+        "the body must be {repo, path}",
     )
 }
 
@@ -365,16 +374,51 @@ fn once_each(ids: impl Iterator<Item = Uuid>) -> Vec<Uuid> {
     seen
 }
 
+/// The goal and name of a run's file at `path`: it is at `<goal>/<name>` (forge::path), and no run wrote a path of
+/// another shape.
+fn run_file(path: &str) -> Option<(Uuid, &str)> {
+    path.split_once('/')
+        .and_then(|(goal, name)| Some((Uuid::parse_str(goal).ok()?, name)))
+        .filter(|(goal, name)| forge::path(*goal, name) == path)
+}
+
 /// Reads only the store, so it answers with no forge.
 async fn lookup(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
     let path = file_path(query(&uri, "path"))?;
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
-    // A run's file is at `<goal>/<name>` (forge::path); no run wrote a path of another shape.
-    let run_file = path
-        .split_once('/')
-        .and_then(|(goal, name)| Some((Uuid::parse_str(goal).ok()?, name)))
-        .filter(|(goal, name)| forge::path(*goal, name) == path);
-    let touches = match run_file {
+    looked_up(&app, repo, path).await
+}
+
+/// The contract's `DeskAccept`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Accept {
+    repo: String,
+    path: String,
+}
+
+/// The person takes the runs' file at the path: from now on the lookup says it is final. It answers the lookup.
+async fn accept(
+    State(app): State<Arc<App>>,
+    _device: Device,
+    body: Bytes,
+) -> Result<Json<Value>, Refusal> {
+    let Json(accept) = Json::<Accept>::from_bytes(&body).map_err(|_| invalid_accept())?;
+    let path = file_path(Some(accept.path))?;
+    let repo = desk_repo(&app, Some(accept.repo)).await?;
+    if let Some((goal, name)) = run_file(&path) {
+        app.services
+            .store
+            .shared(async |transaction| work::artifact_accept(transaction, &repo, goal, name).await)
+            .await
+            .map_err(Refusal::store)?;
+    }
+    looked_up(&app, repo, path).await
+}
+
+/// The contract's `ArtifactLookup` of a file.
+async fn looked_up(app: &App, repo: String, path: String) -> Result<Json<Value>, Refusal> {
+    let touches = match run_file(&path) {
         Some((goal, name)) => app
             .services
             .store

@@ -17,9 +17,12 @@ skill user-only: no role starts it, so no agent is offered it.
 `disable-model-invocation: true`, the mark the work-instruction skill set uses, reads as `roles: []`. A skill the role may not start still hides a lower tier's
 skill of its name.
 
-The system prompt does not list skills, so it stays as the conversation was created. When a turn starts, the core stores
+The system prompt does not list skills, so it stays as the conversation was created. When an app turn starts, the core stores
 one user row (`native` `{"skills": true}`) that lists, as `- name: description` with the description on one line and cut
 to 60 characters, every skill the agent's role may start that no earlier such row of the conversation listed; the first
 turn lists them all, and a skill added mid-conversation is told once, on the next turn. Every later request carries the
-row as stored, and the history leaves it out. A turn of a goal's conversation stands alone and is
-offered no skill tool, so it gets no such row ([goal.md](../goal.md)).
+row as stored, and the history leaves it out. A goal turn stands alone and is offered `skills_list` so it can name
+skills on a task, not `skill_view`, so it gets no such row ([goal.md](../goal.md)). A goal turn's list is not that
+index. It is the library `LINA_HOME/skills` only, each skill named by its folder, the name the claim looks up, with
+the description collapsed to one line. A profile skill is not in it, and a frontmatter `name` that differs from the
+folder is not the name it shows. A subagent task cannot name skills, because that worker does not load them.
