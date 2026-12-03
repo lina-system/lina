@@ -6,7 +6,7 @@ use crate::support;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
-use super::{Frame, alpha, data, events, history, post, said, turns};
+use super::{Frame, alpha, base, data, events, history, opening, post, said, turns};
 
 #[tokio::test]
 async fn a_posted_message_runs_one_turn_and_is_kept() {
@@ -292,6 +292,29 @@ async fn a_second_agent_is_a_row() {
     let contents: Vec<Value> = said(&alpha).into_iter().map(|said| said.2).collect();
     assert_eq!(contents.len(), 2);
     assert_eq!(contents[1], "Alpha here.");
+}
+
+/// A new conversation's prompt is LINA's base texts, then who the agent is, then its persona, and it carries the rule
+/// that a line of only [next] starts the next message (lina#1511).
+#[tokio::test]
+async fn a_new_conversation_starts_with_the_base_texts() {
+    let database = support::database("talk_base_texts");
+    alpha(&database);
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hi.".into()], None)]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Hello.").await;
+
+    let requests = magpie.requests();
+    let system = requests[0].body["messages"][0]["content"].as_str().unwrap();
+    let rest = system
+        .strip_prefix(&base())
+        .unwrap_or_else(|| panic!("{:?} does not start with the base texts", opening(system)));
+    assert_eq!(
+        rest,
+        "\n\nYou are Alpha, a LINA agent.\nYour field: Keeps the calendar.\n\nAlpha answers warmly."
+    );
+    assert!(system.contains("[next]"), "{:?}", opening(system));
 }
 
 /// Magpie got `count` requests, each with the key, the conversation and the agent's effort.
