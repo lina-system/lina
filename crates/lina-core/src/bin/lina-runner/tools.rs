@@ -45,7 +45,9 @@ pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "codex",
         binary: "codex",
-        args: &["exec", "--full-auto", "--skip-git-repo-check", "-"],
+        // From `codex exec --help` of codex-cli 0.172.0, which no longer takes --full-auto: exec never asks, and the
+        // workspace-write sandbox lets commands write only inside the folder.
+        args: &["exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"],
         brief: Brief::Stdin,
         continued: &[],
         skills: Some(".agents/skills"),
