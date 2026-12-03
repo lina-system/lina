@@ -1,20 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { chromium, expect, test, type Page } from "@playwright/test";
-import { TALK_FRAME_MS } from "../src/data/synthetic-source";
 
 // Every screen on the synthetic scene, at 1280 (light and dark) and 390. The app is served under /app/
 // like the core serves it (lina-system/lina#168).
 const APP = "/app/?source=synthetic";
 
-async function talk(page: Page, message: string): Promise<void> {
-  const box = page.getByTestId("talk");
-  await box.getByRole("textbox", { name: "메시지" }).fill(message);
-  await box.getByRole("textbox", { name: "메시지" }).press("Enter");
-}
-
-// `clock`: the page's timers run only when the capture says, so a streaming reply is caught between two frames.
 // `line`: the freshness line the screen is ready at (empty once the change stream is open, lina-app#187).
-const SCREENS: readonly { id: string; hash: string; query?: string; line?: string; wideOnly?: boolean; phoneOnly?: boolean; clock?: boolean; open?: (page: Page) => Promise<void> }[] = [
+const SCREENS: readonly { id: string; hash: string; query?: string; line?: string; wideOnly?: boolean; phoneOnly?: boolean; open?: (page: Page) => Promise<void> }[] = [
   { id: "menu", hash: "#/talk/ag-1", phoneOnly: true, open: async (page) => void (await page.getByRole("button", { name: "메뉴" }).click()) },
   // `#/talk` opens the first agent's chat; one agent's window with its card, and 오늘.
   { id: "talk-agents", hash: "#/talk" },
@@ -30,38 +22,6 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "goal-detail", hash: "#/goals/G2" },
   { id: "goal-done", hash: "#/goals/G4" },
   { id: "item-detail", hash: "#/items/T3" },
-  {
-    id: "talk-streaming",
-    hash: "#/goals/G4",
-    clock: true,
-    open: async (page) => {
-      await page.clock.pauseAt(new Date(Date.now() + 60_000));
-      await talk(page, "입력 폼 간격 봐 주세요");
-      await page.clock.runFor(TALK_FRAME_MS * 5);
-      await expect(page.getByTestId("talk-live")).toBeAttached();
-      await expect(page.getByTestId("talk-reply")).toContainText("입력 폼 간격부터");
-      await page.getByTestId("talk").scrollIntoViewIfNeeded();
-    },
-  },
-  {
-    id: "talk-replied",
-    hash: "#/goals/G4",
-    open: async (page) => {
-      await talk(page, "입력 폼 간격 봐 주세요");
-      await expect(page.getByTestId("talk-carried")).toHaveText(/ 대화에 남음$/, { timeout: 10_000 });
-      await expect(page.getByTestId("talk-live")).toHaveCount(0);
-    },
-  },
-  {
-    id: "talk-refused",
-    hash: "#/goals/G4",
-    query: "&talk=busy",
-    open: async (page) => {
-      await talk(page, "입력 폼 간격 봐 주세요");
-      await expect(page.getByTestId("talk").getByTestId("write-error")).toHaveText("에이전트가 바쁨");
-      await expect(page.getByTestId("talk").getByRole("textbox", { name: "메시지" })).toHaveValue("입력 폼 간격 봐 주세요");
-    },
-  },
   { id: "item-decision", hash: "#/items/T2" },
   { id: "goal-decision", hash: "#/goals/G3" },
   { id: "card-question", hash: "#/cards/k-102-ask" },
@@ -111,7 +71,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
       // A decision opens in the detail frame at once (lina-app#142), its question and its answer field there.
       const rows = page.getByRole("list", { name: "결정 필요" }).locator(".decision-row > a");
       await rows.filter({ hasText: "배포를 금요일" }).click();
-      await expect(page.getByTestId("detail-frame").getByRole("button", { name: /추천$/ })).toBeVisible();
+      await expect(page.getByTestId("detail-frame").getByRole("button", { name: "금요일 오후" })).toBeVisible();
       // On a phone the frame is a sheet over the list: it closes before the next row.
       if ((page.viewportSize()?.width ?? 0) < 900) await page.getByTestId("frame-close").click();
       await rows.filter({ hasText: "복구 연습" }).click();
@@ -123,7 +83,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
     hash: "#/inbox",
     open: async (page) => {
       await page.getByRole("list", { name: "결정 필요" }).locator(".decision-row > a").first().click();
-      await page.getByTestId("detail-frame").getByRole("button", { name: /추천$/ }).click();
+      await page.getByTestId("detail-frame").getByRole("button", { name: "금요일 오후" }).click();
       await expect(page.getByTestId("toast")).toHaveText(/^답함/);
     },
   },
@@ -151,7 +111,6 @@ for (const screen of SCREENS) {
   test(`capture ${screen.id}`, async ({ page }, testInfo) => {
     const phone = testInfo.project.name === "phone";
     test.skip(Boolean(screen.wideOnly && phone) || Boolean(screen.phoneOnly && !phone), "not drawn at this width");
-    if (screen.clock) await page.clock.install();
     await page.goto(`${APP}${screen.query ?? ""}${screen.hash}`);
     await expect(page.getByTestId("freshness-line")).toHaveText(screen.line ?? "");
     // A card with no checked title has a detail head without a title (lina#151).

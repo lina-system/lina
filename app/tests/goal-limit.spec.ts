@@ -109,9 +109,9 @@ test("a stopped goal's to-do reads the app's words, then the agent's sentence, a
   const cardPage = page.getByTestId("screen-card");
   await expect(cardPage.locator(".detail-title")).toHaveText(SENTENCE);
   const choices = cardPage.getByTestId("decision-answer").locator(".choice");
-  await expect(choices).toHaveText([/^계속하기\s*추천$/, "그만두기"]);
-  await expect(choices.nth(0)).toHaveAttribute("aria-label", "계속하기 · 추천");
-  await expect(choices.nth(1)).toHaveAttribute("aria-label", "그만두기");
+  await expect(choices).toHaveText(["계속하기", "그만두기"]);
+  await expect(choices.nth(0)).toHaveClass(/is-filled/);
+  await expect(choices.nth(1)).not.toHaveClass(/is-filled/);
   seen("card page", await cardPage.innerText());
   const cardNames = await page.locator("[aria-label]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
   seen("card page labels", cardNames.join(" | "));

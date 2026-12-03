@@ -1679,10 +1679,6 @@ button:disabled {
   font-size: 13px;
 }
 
-.talk-carried {
-  margin: 0 4px;
-}
-
 /* While the agent writes, three dots in its bubble; they hold still when motion is reduced. */
 .talk-typing {
   display: flex;

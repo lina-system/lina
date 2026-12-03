@@ -119,34 +119,6 @@ test("이 다음에 queues the message until the running turn ends", async () =>
   expect(box.getAllByTestId("talk-reply")).toHaveLength(replies + 1);
 });
 
-test("a goal's 대화 stops the turn through the core and accepts a message during it", async () => {
-  vi.useFakeTimers(TIMERS);
-  const source = new SyntheticSource();
-  const stop = vi.spyOn(source, "stopAgentTalk");
-  const talk = vi.spyOn(source, "talk");
-  const view = await open("#/goals/G4", source);
-  const box = within(view.getByTestId("talk"));
-  const { field, send } = fieldOf(box);
-  type(field, "멈춰 주세요");
-  fireEvent.click(send);
-  await live(box);
-  type(field, "이어서");
-  fireEvent.click(send);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(0);
-  });
-  expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["멈춰 주세요", "이어서"]);
-  expect(box.queryByTestId("write-error")).toBeNull();
-  expect(talk.mock.calls.at(-1)?.[1]).toMatchObject({ message: "이어서", after_this: false });
-  fireEvent.click(box.getByRole("button", { name: "중단" }));
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(TALK_FRAME_MS);
-  });
-  expect(stop).toHaveBeenCalledWith(source.scene.agents.agents[0].id);
-  expect(box.getAllByTestId("talk-stopped-turn").length).toBeGreaterThan(0);
-  expect(box.queryByTestId("write-error")).toBeNull();
-});
-
 // lina-app#317. The core's two steer shapes, scripted as frames: a reply that is already final opens the next turn, and a steer during a tool call is taken before that turn's answer.
 
 function gate() {
@@ -827,75 +799,4 @@ test("a steer after a reload keeps 답하는 중 while the history's turn still 
   await waitFor(() => expect(box.getAllByTestId("talk-mine").some((row) => row.textContent?.includes("방향을 바꿔"))).toBe(true));
   expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
   expect(box.getByTestId("talk-stop")).toBeTruthy();
-});
-
-// A to-do opened while its history has a running turn. The flight drops when that turn ends, and when a stop lands.
-
-function runningItem(phase: { state: "running" | "complete" }) {
-  return class extends SyntheticSource {
-    override async itemTalkHistory(id: string) {
-      const result = await super.itemTalkHistory(id);
-      if (result.kind !== "data" || id !== "G4") return result;
-      result.data.messages =
-        phase.state === "running"
-          ? [{ id: "run", role: "user", content: `${APP_FIRST_LINE}\n할 일 진행`, timestamp: 1, state: "running" }]
-          : [
-              { id: "run", role: "user", content: `${APP_FIRST_LINE}\n할 일 진행`, timestamp: 1, state: "complete" },
-              { id: "reply", role: "assistant", content: "끝났습니다", timestamp: 2 },
-            ];
-      return result;
-    }
-  };
-}
-
-async function flushed() {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(0);
-  });
-}
-
-test("an item's history turn drops 답하는 중 when that turn ends", async () => {
-  vi.useFakeTimers(TIMERS);
-  const phase = { state: "running" as "running" | "complete" };
-  const source = new (runningItem(phase))();
-  const agent = source.scene.rows.find((row) => row.id === "G4")?.agent ?? "";
-  const view = await open("#/goals/G4", source);
-  const box = within(view.getByTestId("talk"));
-  await flushed();
-  expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
-  phase.state = "complete";
-  view.store.talkChanged([agent]);
-  for (let i = 0; i < 5 && box.queryByTestId("send-why"); i++) await flushed();
-  expect(box.queryByTestId("send-why")).toBeNull();
-  expect(box.queryByTestId("talk-stop")).toBeNull();
-  expect(box.getByText("끝났습니다")).toBeTruthy();
-});
-
-test("an item's history turn drops 답하는 중 when the stream's first tail lands after it ended", async () => {
-  vi.useFakeTimers(TIMERS);
-  const phase = { state: "running" as "running" | "complete" };
-  const source = new (runningItem(phase))();
-  const view = await open("#/goals/G4", source);
-  const box = within(view.getByTestId("talk"));
-  await flushed();
-  expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
-  phase.state = "complete";
-  view.store.talkTailed();
-  for (let i = 0; i < 5 && box.queryByTestId("send-why"); i++) await flushed();
-  expect(box.queryByTestId("send-why")).toBeNull();
-  expect(box.queryByTestId("talk-stop")).toBeNull();
-  expect(box.getByText("끝났습니다")).toBeTruthy();
-});
-
-test("stopping an item's history turn drops 답하는 중 while the history still says it runs", async () => {
-  vi.useFakeTimers(TIMERS);
-  const source = new (runningItem({ state: "running" }))();
-  const view = await open("#/goals/G4", source);
-  const box = within(view.getByTestId("talk"));
-  await flushed();
-  expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
-  fireEvent.click(box.getByRole("button", { name: "중단" }));
-  await flushed();
-  expect(box.queryByTestId("send-why")).toBeNull();
-  expect(box.queryByTestId("talk-stop")).toBeNull();
 });

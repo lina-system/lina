@@ -4,7 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AgentTalkEvent, RouteName } from "./api/client";
 import { App } from "./app";
-import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS } from "./data/synthetic-source";
+import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import type { ReadResult, Source } from "./data/source";
 import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "./data/live";
 import { Store } from "./data/store";
@@ -363,9 +363,13 @@ describe("answers", () => {
       fireEvent.click(row);
       // The decision opens in the frame at once, with its answers there.
       await waitFor(() => expect(decisionShown(view.getByTestId("detail-frame"))).toContain("배포를 금요일 오후에 할지 결정 필요"));
-      await waitFor(() => expect(view.getByRole("button", { name: "금요일 오후 · 추천" })).toBeTruthy());
+      await waitFor(() => expect(view.getByRole("button", { name: "금요일 오후" })).toBeTruthy());
       expect(view.getByRole("button", { name: "월요일 오전" })).toBeTruthy();
-      fireEvent.click(view.getByRole("button", { name: "금요일 오후 · 추천" }));
+      const choices = within(view.getByTestId("detail-frame")).getAllByRole("button", { name: /금요일 오후|월요일 오전/ });
+      expect(choices.map((choice) => choice.textContent)).toEqual(["금요일 오후", "월요일 오전"]);
+      expect(choices[0].classList.contains("is-filled")).toBe(true);
+      expect(choices[1].classList.contains("is-filled")).toBe(false);
+      fireEvent.click(view.getByRole("button", { name: "금요일 오후" }));
       expect(view.getByTestId("toast").textContent).toBe("답함되돌리기");
       expect(view.queryByRole("link", { name: /배포를 금요일/ })).toBeNull();
       expect(view.getByTestId("detail-frame").querySelector("[data-testid=decision]")).toBeNull();
@@ -1451,148 +1455,6 @@ describe("agent talk", () => {
     expect(view.queryByRole("textbox", { name: "메시지" })).toBeNull();
     expect(view.queryByRole("button", { name: "보내기" })).toBeNull();
     expect(screenText(view.container)).not.toContain("ag-zz9");
-  });
-});
-
-describe("talk", () => {
-  function talkParts(view: ReturnType<typeof render>) {
-    const box = within(view.getByTestId("talk"));
-    return { box, field: box.getByRole("textbox", { name: "메시지" }) as HTMLInputElement, send: box.getByRole("button", { name: "보내기" }) as HTMLButtonElement };
-  }
-
-  function type(field: HTMLInputElement, text: string) {
-    field.value = text;
-    fireEvent.input(field);
-  }
-
-  test("보내기 under a to-do's 대화 is a dim icon while it is off, and says why in 댓글's words (lina-app#187, #200; lina-app#158)", async () => {
-    let answer: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => (answer = resolve));
-    class Held extends SyntheticSource {
-      override async talk(id: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
-        await gate;
-        return super.talk(id, body, signal);
-      }
-    }
-    const view = await open("#/goals/G4", { wide: true, source: new Held() });
-    const { box, field, send } = talkParts(view);
-    const why = () => box.queryByTestId("send-why")?.textContent ?? null;
-    expect(field.tagName).toBe("TEXTAREA");
-    expect(send.disabled).toBe(true);
-    // An empty field says nothing in the chat (the owner took 글 입력 대기 out); 댓글 keeps its own line.
-    expect(why()).toBeNull();
-    type(field, "가짜 질문 하나");
-    await waitFor(() => expect(send.disabled).toBe(false));
-    expect(why()).toBeNull();
-    fireEvent.click(send);
-    await waitFor(() => expect(send.disabled).toBe(true));
-    expect(why()).toBe("보내는 중");
-    answer();
-    await waitFor(() => expect(box.getByTestId("talk-live")).toBeTruthy());
-    expect(why()).toBe("답하는 중");
-  });
-
-  // lina-app#32: the field cleared when the reply began, so what the owner typed while the request was out was lost.
-  // Only the sent message leaves the field.
-  test.each([
-    ["replaced", "가짜 다음 질문", "가짜 다음 질문"],
-    ["added to", "가짜 첫 질문\n가짜 덧붙인 줄", "가짜 덧붙인 줄"],
-  ])("text the owner %s while a goal's talk request is held stays in the field once the reply starts (lina-app#32)", async (_how, typed, kept) => {
-    let answer: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => (answer = resolve));
-    class Held extends SyntheticSource {
-      override async talk(id: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
-        await gate;
-        return super.talk(id, body, signal);
-      }
-    }
-    const view = await open("#/goals/G4", { wide: true, source: new Held() });
-    const { box, field, send } = talkParts(view);
-    type(field, "가짜 첫 질문");
-    await waitFor(() => expect(send.disabled).toBe(false));
-    fireEvent.click(send);
-    await waitFor(() => expect(send.disabled).toBe(true));
-    type(field, typed);
-    answer();
-    await waitFor(() => expect(box.getByTestId("talk-live")).toBeTruthy());
-    expect(box.getByTestId("talk-mine").textContent).toBe("가짜 첫 질문");
-    expect(field.value).toBe(kept);
-  });
-
-  test("대화 stands last in a goal's detail; Enter sends, the reply streams with a live mark, then one line says the agent keeps it", async () => {
-    vi.useFakeTimers(TIMERS);
-    try {
-      const source = new SyntheticSource();
-      const agent = source.scene.agents.agents.find((person) => person.id === source.scene.rows.find((row) => row.id === "G4")?.agent)?.name;
-      const view = await open("#/goals/G4", { wide: true, source });
-      const heads = [...view.container.querySelectorAll(".detail .box-head")].map((head) => head.textContent);
-      expect(heads.slice(-1)).toEqual(["대화"]);
-      const { box, field, send } = talkParts(view);
-      expect(send.disabled).toBe(true);
-      type(field, "입력 폼 간격 봐 주세요");
-      fireEvent.keyDown(field, { key: "Enter" });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      expect(box.getByTestId("talk-mine").textContent).toBe("입력 폼 간격 봐 주세요");
-      expect(field.value).toBe("");
-      expect(send.disabled).toBe(true);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 5);
-      });
-      const reply = box.getByTestId("talk-reply");
-      expect(reply.querySelector(".talk-bubble")?.textContent).toBe(`${TALK_REPLY_DELTAS[0]}${TALK_REPLY_DELTAS[1]}`);
-      expect(box.getByTestId("talk-live")).toBeTruthy();
-      expect(reply.closest("[data-testid=talk-group]")?.querySelector(".mark")?.textContent).toBe(Array.from(agent ?? "")[0]);
-      expect(box.queryByTestId("talk-carried")).toBeNull();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 10);
-      });
-      expect(reply.querySelector(".talk-bubble")?.textContent).toBe(TALK_REPLY_DELTAS.join(""));
-      expect(box.queryByTestId("talk-live")).toBeNull();
-      expect(box.getAllByTestId("talk-carried").map((line) => line.textContent)).toEqual([`${agent} 대화에 남음`]);
-      expect(view.queryByTestId("write-error")).toBeNull();
-      type(field, "고마워요");
-      fireEvent.click(send);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      expect(box.queryByTestId("talk-carried")).toBeNull();
-      expect(box.getAllByTestId("talk-mine")).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("an Enter that ends a Hangul composition does not send", async () => {
-    const source = new SyntheticSource();
-    const talk = vi.spyOn(source, "talk");
-    const view = await open("#/goals/G4", { wide: true, source });
-    const { field } = talkParts(view);
-    fireEvent.compositionStart(field);
-    field.value = "안녕";
-    fireEvent.keyDown(field, { key: "Enter", keyCode: 229, isComposing: true });
-    fireEvent.compositionEnd(field, { data: "안녕" });
-    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
-    expect(talk).not.toHaveBeenCalled();
-    expect(field.value).toBe("안녕");
-    fireEvent.keyDown(field, { key: "Enter" });
-    expect(talk).toHaveBeenCalledWith("G4", { message: "안녕", after_this: false, images: [] }, expect.any(AbortSignal));
-  });
-
-  test.each([
-    ["busy", "에이전트가 바쁨"],
-    ["down", "에이전트 연결 안 됨"],
-    ["none", "맡은 에이전트 없음"],
-  ] as const)("a %s refusal shows one line and keeps the message in the field", async (talk, line) => {
-    const view = await open("#/goals/G2", { wide: true, source: new SyntheticSource({ talk }) });
-    const { box, field, send } = talkParts(view);
-    type(field, "오늘 어디까지 했어요?");
-    fireEvent.click(send);
-    await waitFor(() => expect(box.getByTestId("write-error").textContent).toBe(line));
-    expect(field.value).toBe("오늘 어디까지 했어요?");
-    expect(send.disabled).toBe(false);
-    expect(box.queryByTestId("talk-mine")).toBeNull();
   });
 });
 
