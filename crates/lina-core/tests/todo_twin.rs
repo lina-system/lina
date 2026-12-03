@@ -1,17 +1,20 @@
-//! The same decision opened twice is one to-do (lina#1589). Opened by an agent and by a session of one of its goals, in
-//! either order, it is the goal's: the goal waits on the person, its task is held, and the answer goes to the goal
-//! alone. Two tasks of one goal that wait on it have a to-do each, each ended by its own answer. An agent's to-do of no
-//! goal and a goal's, both already open, end together on an answer to either, each opener told as for its own.
+//! The same decision named twice is one to-do for the person (lina#1645). An agent that already keeps an open to-do with
+//! a decision's choices is told of it and opens nothing until the call says `same_as` that to-do or `different`; the
+//! title does not decide. Said the same by its conversation and a session of its goal, in either order, it is the
+//! goal's one to-do with one card: the goal waits on the person and the answer goes to the goal alone, and the
+//! conversation's next step is told the answer. Said the same of another goal or task, it is a row of its own linked to
+//! the first, and the answer to either ends both.
 
 use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, NewTodo, Reading, TaskId, TaskKind};
+use lina_core::work::{self, GoalId, NewTask, NewTodo, Reading, Same, TaskId, TaskKind};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -23,6 +26,8 @@ const WHAT: &str = "싱글 발매일을 12월 11일과 12월 18일 중에서 정
 const EARLIER: &str = "12월 11일";
 const LATER: &str = "12월 18일";
 const GOAL: &str = "발매 마감 일정 조사";
+/// The same decision under another title.
+const RETITLED: &str = "발매일 확정하기: 11일 아니면 18일";
 
 /// The goal session's requests offer `plan`; every other request is the conversation's.
 fn session(request: &Request) -> &'static str {
@@ -44,9 +49,80 @@ fn text(words: &str) -> Reply {
     Reply::Stream(vec![words.to_owned()], None)
 }
 
-fn decision(due: &str) -> Value {
-    json!({"what": WHAT, "why": "The release plan waits on it.", "recommend": "12월 11일",
+fn decision(what: &str, due: &str) -> Value {
+    json!({"what": what, "why": "The release plan waits on it.", "recommend": "12월 11일",
            "options": ["12월 11일", LATER], "due": due})
+}
+
+/// The model of both sessions: each takes its replies in order. A `todo_open` result that holds the call back is
+/// answered with `retry`, the same call said to be `same_as` the to-do it was told of.
+fn scripted(app: Vec<Reply>, goal: Vec<Reply>, retry: Value) -> Magpie {
+    let (mut app, mut goal) = (VecDeque::from(app), VecDeque::from(goal));
+    Magpie::answering(move |request| {
+        if let Some(todo) = held_by(request) {
+            let mut retry = retry.clone();
+            retry["same_as"] = json!(todo);
+            return call("todo_open", retry);
+        }
+        let queue = if session(request) == "goal" {
+            &mut goal
+        } else {
+            &mut app
+        };
+        queue.pop_front().unwrap_or_else(|| text("Noted."))
+    })
+}
+
+/// The to-do the request's last message, a tool result, says is already kept.
+fn held_by(request: &Request) -> Option<Uuid> {
+    let result: Value = serde_json::from_str(last(request)["content"].as_str()?).ok()?;
+    result["held"][0]["todo"].as_str()?.parse().ok()
+}
+
+/// The last message of the `n`th request of a session, a tool result, as JSON.
+fn result_of(magpie: &Magpie, of: &str, n: usize) -> Value {
+    let requests: Vec<Request> = magpie
+        .requests()
+        .into_iter()
+        .filter(|request| session(request) == of)
+        .collect();
+    serde_json::from_str(last(&requests[n])["content"].as_str().unwrap()).unwrap()
+}
+
+/// How many cards the person's chat holds for the to-do.
+async fn cards(store: &Store, todo: Uuid) -> i64 {
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM memory.messages WHERE native->'ref'->>'id' = $1::uuid::text",
+                    &[&todo],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap()
+}
+
+/// The conversation's latest request carries a note that says the person answered the decision.
+fn told_the_answer(magpie: &Magpie) {
+    let requests = magpie.requests();
+    let request = requests
+        .iter()
+        .rfind(|request| session(request) == "app")
+        .unwrap();
+    let words = format!("{WHAT} -> {LATER}");
+    let messages = request.body["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| {
+            let content = message["content"].as_str().unwrap_or_default();
+            message["role"] == "user"
+                && content.contains("The person answered:")
+                && content.contains(&words)
+        }),
+        "{messages:?}"
+    );
 }
 
 fn last(request: &Request) -> &Value {
@@ -87,12 +163,10 @@ async fn todos(store: &Store) -> Vec<(Uuid, String, Option<String>, Option<Uuid>
         .unwrap()
 }
 
-/// alpha's open goal in a conversation of kind goal, with one planned task, and a to-do on that task when `held` names
-/// one, so the driver queues no run before the test's opens.
-async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
-    let agent = AgentId::new("alpha");
-    let conversation: Uuid = store
-        .scoped(&agent, async |transaction| {
+/// A conversation of kind goal for alpha.
+async fn goal_conversation(store: &Store, agent: &AgentId) -> Uuid {
+    store
+        .scoped(agent, async |transaction| {
             Ok(transaction
                 .query_one(
                     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
@@ -104,7 +178,14 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
                 .get(0))
         })
         .await
-        .unwrap();
+        .unwrap()
+}
+
+/// alpha's open goal in a conversation of kind goal, with one planned task, and a to-do on that task when `held` names
+/// one, so the driver queues no run before the test's opens.
+async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
+    let agent = AgentId::new("alpha");
+    let conversation = goal_conversation(store, &agent).await;
     let options = [EARLIER.to_owned(), LATER.to_owned()];
     store
         .shared(async |transaction| {
@@ -214,7 +295,7 @@ async fn decision_row(store: &Store) -> (Uuid, Option<Uuid>, Option<Uuid>, bool)
 }
 
 /// The goal reads waiting on the person for the decision, its task waits on it and has no run.
-async fn held(store: &Store, goal: GoalId, task: TaskId) {
+async fn held_on_the_person(store: &Store, goal: GoalId, task: TaskId) {
     let line = format!("person: {WHAT}");
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {
@@ -300,30 +381,30 @@ async fn answered_to_the_goal(store: &Store, magpie: &Magpie, goal: GoalId, task
     assert!(digest.contains(&format!("{WHAT} -> {LATER}")), "{digest}");
 }
 
-/// The agent leaves the decision open in its conversation, then the goal's session opens it on its task: the one
-/// to-do becomes the goal's, on the task, and stays the judgement the agent made it.
+/// The agent leaves the decision open in its conversation, then the goal's session opens it on its task under another
+/// title: told of the agent's to-do, it says same_as, and the one to-do becomes the goal's, on the task, with one card.
+/// The answer wakes the goal once, and the conversation's next step is told it.
 #[tokio::test]
-async fn a_goal_opening_its_agents_decision_takes_that_todo_onto_its_task() {
+async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card() {
     let (database, store) = store("todo_twin_goal_second").await;
     let other = "Is the budget fixed?";
     let (goal, _, task) = goal(&store, other).await;
-    let mut agents = decision("2026-12-04");
+    let mut agents = decision(WHAT, "2026-12-04");
     agents["judgement"] = json!(true);
-    let mut goals = decision("2026-12-05");
+    let mut goals = decision(RETITLED, "2026-12-05");
     goals["task"] = json!(1);
-    let magpie = Magpie::keyed(
-        session,
+    let magpie = scripted(
         vec![
-            ("app", call("todo_open", agents)),
-            (
-                "app",
-                call("goal_tell", json!({"goal": goal.0.to_string()})),
-            ),
-            ("app", text("I left the date to you and told the goal.")),
-            ("goal", call("todo_open", goals)),
-            ("goal", text("The booking waits on the date.")),
-            ("goal", text("The date is set.")),
+            call("todo_open", agents),
+            call("goal_tell", json!({"goal": goal.0.to_string()})),
+            text("I left the date to you and told the goal."),
         ],
+        vec![
+            call("todo_open", goals.clone()),
+            text("The booking waits on the date."),
+            text("The date is set."),
+        ],
+        goals,
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(
@@ -332,8 +413,8 @@ async fn a_goal_opening_its_agents_decision_takes_that_todo_onto_its_task() {
     )
     .await;
     until(
-        "the goal session did not read its call's result",
-        async || asked(&magpie, "goal") == 2,
+        "the goal session did not read its retry's result",
+        async || asked(&magpie, "goal") == 3,
     )
     .await;
 
@@ -342,16 +423,15 @@ async fn a_goal_opening_its_agents_decision_takes_that_todo_onto_its_task() {
         (on_goal, on_task, judgement),
         (Some(goal.0), Some(task.0), true)
     );
-    let result = last(
-        magpie
-            .requests()
-            .iter()
-            .rfind(|request| session(request) == "goal")
-            .unwrap(),
-    )
-    .clone();
-    let result: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
-    assert_eq!(result, json!({"todo": todo}));
+    // The budget to-do and the one decision.
+    assert_eq!(todos(&store).await.len(), 2);
+    assert_eq!(cards(&store, todo).await, 1);
+    let held = result_of(&magpie, "goal", 1);
+    assert_eq!(
+        held["held"],
+        json!([{"todo": todo, "what": WHAT, "where": "your conversation"}])
+    );
+    assert_eq!(result_of(&magpie, "goal", 2), json!({"todo": todo}));
     let budget: Uuid = store
         .shared(async |transaction| {
             Ok(transaction
@@ -362,28 +442,31 @@ async fn a_goal_opening_its_agents_decision_takes_that_todo_onto_its_task() {
         .await
         .unwrap();
     answer(&core, budget, json!({"text": "Yes."})).await;
-    held(&store, goal, task).await;
+    held_on_the_person(&store, goal, task).await;
 
     answer(&core, todo, json!({"option": LATER})).await;
     answered_to_the_goal(&store, &magpie, goal, task).await;
+    talk(&core, "What did I decide?").await;
+    told_the_answer(&magpie);
 }
 
-/// The goal's session left the decision open on its task, then the agent opens it in its conversation: the agent gets
-/// the goal's to-do, unchanged but for the judgement it marks.
+/// The goal's session left the decision open on its task, then the agent opens it in its conversation under another
+/// title: told of the goal's to-do, it says same_as, and gets that to-do, unchanged but for the judgement it marks,
+/// with no card of its own.
 #[tokio::test]
-async fn an_agent_opening_its_goals_decision_gets_the_goals_todo() {
+async fn an_agent_naming_its_goals_decision_the_same_gets_the_goals_one_card() {
     let (database, store) = store("todo_twin_agent_second").await;
     let (goal, _, task) = goal(&store, WHAT).await;
     let (todo, ..) = decision_row(&store).await;
-    let mut agents = decision("2026-12-04");
+    let mut agents = decision(RETITLED, "2026-12-04");
     agents["judgement"] = json!(true);
-    let magpie = Magpie::keyed(
-        session,
+    let magpie = scripted(
         vec![
-            ("app", call("todo_open", agents)),
-            ("app", text("The date is yours.")),
-            ("goal", text("The date is set.")),
+            call("todo_open", agents.clone()),
+            text("The date is yours."),
         ],
+        vec![text("The date is set.")],
+        agents,
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "Leave the release date to me.").await;
@@ -392,13 +475,22 @@ async fn an_agent_opening_its_goals_decision_gets_the_goals_todo() {
         decision_row(&store).await,
         (todo, Some(goal.0), Some(task.0), true)
     );
-    let result = last(&magpie.requests()[1]).clone();
-    let result: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
-    assert_eq!(result, json!({"todo": todo}));
-    held(&store, goal, task).await;
+    assert_eq!(todos(&store).await.len(), 1);
+    // The goal's to-do was set up with no card, and the agent's merged call makes none.
+    assert_eq!(cards(&store, todo).await, 0);
+    let held = result_of(&magpie, "app", 1);
+    let place = format!("goal \"{GOAL}\" ({}), task 1", goal.0);
+    assert_eq!(
+        held["held"],
+        json!([{"todo": todo, "what": WHAT, "where": place}])
+    );
+    assert_eq!(result_of(&magpie, "app", 2), json!({"todo": todo}));
+    held_on_the_person(&store, goal, task).await;
 
     answer(&core, todo, json!({"option": LATER})).await;
     answered_to_the_goal(&store, &magpie, goal, task).await;
+    talk(&core, "What did I decide?").await;
+    told_the_answer(&magpie);
 }
 
 /// One goal, one answer: the held task is released with the answer in its run, and the goal's session is woken once.
@@ -409,137 +501,142 @@ async fn an_answer_releases_the_held_task_and_wakes_the_goal_once() {
     let (todo, ..) = decision_row(&store).await;
     let magpie = Magpie::keyed(session, vec![("goal", text("The date is set."))]);
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
-    held(&store, goal, task).await;
+    held_on_the_person(&store, goal, task).await;
     answer(&core, todo, json!({"option": LATER})).await;
     answered_to_the_goal(&store, &magpie, goal, task).await;
 }
 
+/// Two decisions with the same choices that the agent says are different are two to-dos, each with its card.
 #[tokio::test]
-async fn an_answer_to_one_of_two_same_decisions_ends_both_and_tells_each_opener() {
+async fn decisions_the_agent_says_are_different_are_two_todos() {
+    let (database, store) = store("todo_twin_different").await;
+    let mut other = decision(RETITLED, "2026-12-05");
+    other["different"] = json!(true);
+    let magpie = Magpie::start(vec![
+        call("todo_open", decision(WHAT, "2026-12-04")),
+        call("todo_open", other),
+        text("Two dates to pick."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    talk(&core, "Leave both release dates to me.").await;
+
+    let todos = todos(&store).await;
+    assert_eq!(todos.len(), 2);
+    for (todo, state, ..) in &todos {
+        assert_eq!(state, "open");
+        assert_eq!(cards(&store, *todo).await, 1);
+        let same_as: Option<Uuid> = one(
+            &store,
+            "SELECT same_as FROM work.todos WHERE todo_id = $1",
+            *todo,
+        )
+        .await;
+        assert_eq!(same_as, None);
+    }
+}
+
+/// Two goals of one agent name the decision the same: two rows, the later pointing at the first, and the answer to
+/// either ends both and is each goal's decision.
+#[tokio::test]
+async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
     let (database, store) = store("todo_twin_answer").await;
     let agent = AgentId::new("alpha");
-    let conversation: Uuid = store
-        .scoped(&agent, async |transaction| {
-            Ok(transaction
-                .query_one(
-                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-                     VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.')
-                     RETURNING conversation_id",
-                    &[],
-                )
-                .await?
-                .get(0))
-        })
-        .await
-        .unwrap();
-    let options = ["12월 11일".to_owned(), LATER.to_owned()];
-    let (goal, goals) = store
+    let options = [EARLIER.to_owned(), LATER.to_owned()];
+    let (first_conversation, second_conversation) = (
+        goal_conversation(&store, &agent).await,
+        goal_conversation(&store, &agent).await,
+    );
+    let (goals, first, second) = store
         .shared(async |transaction| {
-            let goal = work::goal_open(
-                transaction,
-                &agent,
-                conversation,
-                "발매 마감 일정 조사",
-                "",
-                None,
-            )
-            .await?;
-            let mut opened = Vec::new();
-            for goal in [None, Some(goal)] {
-                let new = NewTodo {
-                    goal,
-                    task: None,
-                    what: WHAT,
-                    why: "The release plan waits on it.",
-                    recommend: "12월 11일",
-                    material: "",
-                    awaited: None,
-                    once_key: None,
-                    options: &options,
-                    due: None,
-                    judgement: false,
-                };
-                opened.push(work::todo_open(transaction, &agent, new).await?.unwrap());
+            let mut goals = Vec::new();
+            for (title, conversation) in [
+                (GOAL, first_conversation),
+                ("발매 홍보 일정 조사", second_conversation),
+            ] {
+                goals.push(
+                    work::goal_open(transaction, &agent, conversation, title, "", None).await?,
+                );
             }
-            Ok((goal, opened[1]))
+            let new = |goal: GoalId, what| NewTodo {
+                goal: Some(goal),
+                task: None,
+                what,
+                why: "The release plan waits on it.",
+                recommend: EARLIER,
+                material: "",
+                awaited: None,
+                once_key: None,
+                options: &options,
+                due: None,
+                judgement: false,
+            };
+            let first = work::todo_open(transaction, &agent, new(goals[0], WHAT))
+                .await?
+                .unwrap();
+            let Same::Opened(second) =
+                work::todo_same(transaction, &agent, first, new(goals[1], RETITLED)).await?
+            else {
+                panic!("a to-do of another goal opens its own row");
+            };
+            Ok((goals, first, second))
         })
         .await
         .unwrap();
-    let magpie = Magpie::start(vec![text("The 18th it is.")]);
+    let linked: Option<Uuid> = one(
+        &store,
+        "SELECT same_as FROM work.todos WHERE todo_id = $1",
+        second.0,
+    )
+    .await;
+    assert_eq!(linked, Some(first.0));
+    let magpie = Magpie::start(Vec::new());
     let core = Core::start(&database, &magpie);
 
-    let api = core.agents.strip_suffix("/agents").unwrap();
-    let response = reqwest::Client::new()
-        .post(format!("{api}/work/items/{}/answer", goals.0))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"option": LATER}))
-        .send()
-        .await
-        .unwrap();
+    answer(&core, second.0, json!({"option": LATER})).await;
 
-    assert_eq!(response.status(), StatusCode::OK);
     let todos = todos(&store).await;
     assert_eq!(todos.len(), 2);
     for (_, state, answer, _) in &todos {
         assert_eq!((state.as_str(), answer.as_deref()), ("done", Some(LATER)));
     }
-    let decided: Vec<(String, Option<Uuid>)> = store
+    let mut decided: Vec<(Uuid, String, Uuid)> = store
         .shared(async |transaction| {
             let rows = transaction
-                .query(
-                    "SELECT sentence, todo_id FROM work.decisions WHERE goal_id = $1",
-                    &[&goal.0],
-                )
+                .query("SELECT goal_id, sentence, todo_id FROM work.decisions", &[])
                 .await?;
-            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+            Ok(rows
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2)))
+                .collect())
         })
         .await
         .unwrap();
-    assert_eq!(decided, vec![(format!("{WHAT} -> {LATER}"), Some(goals.0))]);
-    until("the agent was not told", async || {
-        magpie.requests().len() == 1
-    })
-    .await;
-    let words = format!("My answer to \"{WHAT}\": {LATER}");
-    let sent = magpie.requests()[0].body["messages"].clone();
-    assert!(
-        sent.as_array()
-            .unwrap()
-            .iter()
-            .any(|message| message["role"] == "user"
-                && message["content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains(&words)),
-        "{sent}"
-    );
+    decided.sort();
+    let mut expected = vec![
+        (goals[0].0, format!("{WHAT} -> {LATER}"), first.0),
+        (goals[1].0, format!("{RETITLED} -> {LATER}"), second.0),
+    ];
+    expected.sort();
+    assert_eq!(decided, expected);
 }
 
+/// An answer to a decision opened again as a judgement is one that `rest` leaves open.
 #[tokio::test]
-async fn a_decision_opened_again_as_a_judgement_is_one_that_rest_leaves_open() {
+async fn a_decision_named_again_as_a_judgement_is_one_that_rest_leaves_open() {
     let (database, store) = store("todo_twin_judgement").await;
-    let mut judged = decision("2026-12-05");
+    let mut judged = decision(RETITLED, "2026-12-05");
     judged["judgement"] = json!(true);
-    let magpie = Magpie::start(vec![
-        call("todo_open", decision("2026-12-04")),
-        call("todo_open", judged),
-        text("The date is yours."),
-    ]);
-    let core = Core::start(&database, &magpie);
-    let response = reqwest::Client::new()
-        .post(format!("{}/alpha/talk", core.agents))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"message": "Leave the release date to me."}))
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        response
-            .text()
-            .await
-            .unwrap()
-            .contains("event: run.completed")
+    let magpie = scripted(
+        vec![
+            call("todo_open", decision(WHAT, "2026-12-04")),
+            call("todo_open", judged.clone()),
+            text("The date is yours."),
+        ],
+        Vec::new(),
+        judged,
     );
+    let core = Core::start(&database, &magpie);
+    talk(&core, "Leave the release date to me.").await;
     let [(todo, ..)] = <[_; 1]>::try_from(todos(&store).await).unwrap();
 
     let api = core.agents.strip_suffix("/agents").unwrap();
@@ -558,9 +655,10 @@ async fn a_decision_opened_again_as_a_judgement_is_one_that_rest_leaves_open() {
     assert_eq!(state, "open");
 }
 
-/// One goal opens the decision for two of its tasks: two to-dos, and each task waits for its own answer.
+/// One goal says the decision the same for two of its tasks: a to-do for each task, the second pointing at the first,
+/// each task waits, and the answer to either releases both.
 #[tokio::test]
-async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task() {
+async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_one_answer() {
     let (database, store) = store("todo_twin_two_tasks").await;
     let agent = AgentId::new("alpha");
     let other = "Is the budget fixed?";
@@ -598,25 +696,24 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task() {
             .unwrap();
         (goal, first, second)
     };
-    let mut goals = decision("2026-12-05");
+    let mut goals = decision(RETITLED, "2026-12-05");
     goals["task"] = json!(2);
-    let magpie = Magpie::keyed(
-        session,
+    let magpie = scripted(
         vec![
-            (
-                "app",
-                call("goal_tell", json!({"goal": goal.0.to_string()})),
-            ),
-            ("app", text("I told the goal.")),
-            ("goal", call("todo_open", goals)),
-            ("goal", text("The announcement waits on the date too.")),
+            call("goal_tell", json!({"goal": goal.0.to_string()})),
+            text("I told the goal."),
         ],
+        vec![
+            call("todo_open", goals.clone()),
+            text("The announcement waits on the date too."),
+        ],
+        goals,
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "The announcement waits on the release date as well.").await;
     until(
-        "the goal session did not read its call's result",
-        async || asked(&magpie, "goal") == 2,
+        "the goal session did not read its retry's result",
+        async || asked(&magpie, "goal") == 3,
     )
     .await;
     let budget: Uuid = store
@@ -648,49 +745,47 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task() {
         assert_eq!((state.as_str(), runs), ("waiting", 0), "{task:?}");
     }
 
-    let rows: Vec<(Uuid, Uuid)> = store
+    let rows: Vec<(Uuid, Uuid, Option<Uuid>)> = store
         .shared(async |transaction| {
             let rows = transaction
                 .query(
-                    "SELECT todo_id, task_id FROM work.todos WHERE what = $1 ORDER BY created_at, todo_id",
-                    &[&WHAT],
+                    "SELECT todo_id, task_id, same_as FROM work.todos
+                     WHERE cardinality(options) > 0 ORDER BY created_at, todo_id",
+                    &[],
                 )
                 .await?;
-            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+            Ok(rows
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2)))
+                .collect())
         })
         .await
         .unwrap();
     assert_eq!(
-        rows.iter().map(|row| row.1).collect::<Vec<_>>(),
-        vec![first.0, second.0]
+        rows.iter().map(|row| (row.1, row.2)).collect::<Vec<_>>(),
+        vec![(first.0, None), (second.0, Some(rows[0].0))]
     );
-    let runs = async |task: TaskId| -> i64 {
-        one(
-            &store,
-            "SELECT count(*) FROM work.runs WHERE task_id = $1",
-            task.0,
-        )
-        .await
-    };
 
     answer(&core, rows[0].0, json!({"option": LATER})).await;
-    until("the first task was not released", async || {
-        runs(first).await == 1
-    })
-    .await;
-    // The release is a commit the driver passes on within its gap.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let state: String = one(
-        &store,
-        "SELECT state FROM work.todos WHERE todo_id = $1",
-        rows[1].0,
-    )
-    .await;
-    assert_eq!((state.as_str(), runs(second).await), ("open", 0));
-
-    answer(&core, rows[1].0, json!({"option": LATER})).await;
-    until("the second task was not released", async || {
-        runs(second).await == 1
-    })
-    .await;
+    for task in [first, second] {
+        until("a task was not released", async || {
+            one::<i64>(
+                &store,
+                "SELECT count(*) FROM work.runs WHERE task_id = $1",
+                task.0,
+            )
+            .await
+                == 1
+        })
+        .await;
+    }
+    for (todo, ..) in &rows {
+        let state: String = one(
+            &store,
+            "SELECT state FROM work.todos WHERE todo_id = $1",
+            *todo,
+        )
+        .await;
+        assert_eq!(state, "done");
+    }
 }
