@@ -15,7 +15,8 @@ import { W } from "./words";
  * underline-style headings and footnotes. A nested list item is drawn as an item of the same list.
  *
  * A mark with no end yet is text, so a reply that streams in shows `**굵` and a code fence with no closing line as
- * written until the closing mark arrives.
+ * written until the closing mark arrives. A closing fence with text on its line still closes the block, and that text
+ * is drawn after the block.
  *
  * A report (lina-app#114) reads the same markdown with `doc` rules: headings at their levels, images, report blocks in
  * fences, and tables whose number columns align right and whose rows can fold into cards (src/report/body.tsx).
@@ -93,7 +94,8 @@ function isTableStart(lines: readonly string[], at: number): boolean {
   return lines[at].includes("|") && next !== undefined && next.includes("|") && TABLE_RULE.test(next) && next.includes("-");
 }
 
-function blocks(lines: readonly string[], doc?: DocRules): VNode[] {
+function blocks(input: readonly string[], doc?: DocRules): VNode[] {
+  const lines = input.slice();
   const out: VNode[] = [];
   const inline = (text: string) => inlineOf(text, doc);
   let at = 0;
@@ -107,24 +109,33 @@ function blocks(lines: readonly string[], doc?: DocRules): VNode[] {
     const fence = FENCE.exec(line);
     if (fence) {
       const mark = fence[1];
-      const end = lines.findIndex((each, index) => index > at && new RegExp(`^ {0,3}${mark[0] === "`" ? "`" : "~"}{${mark.length},}\\s*$`).test(each));
+      const close = new RegExp(`^ {0,3}${mark[0] === "`" ? "`" : "~"}{${mark.length},}\\s*(.*)$`);
+      let end = -1;
+      let after = "";
+      for (let index = at + 1; index < lines.length; index++) {
+        const match = close.exec(lines[index]);
+        if (!match) continue;
+        end = index;
+        after = match[1].trim();
+        break;
+      }
       if (end < 0) {
         // No closing line yet: the rest is text as written until it comes.
         out.push(<p key={key}>{breaks(lines.slice(at).map((each) => [each]))}</p>);
         break;
       }
-      const drawn = doc?.fence(fence[2].trim(), lines.slice(at + 1, end), key);
-      if (drawn) {
-        out.push(drawn);
-        at = end + 1;
-        continue;
+      const body = lines.slice(at + 1, end);
+      const drawn = doc?.fence(fence[2].trim(), body, key);
+      if (drawn) out.push(drawn);
+      else {
+        out.push(
+          <pre key={key} class="md-code">
+            <code>{body.join("\n")}</code>
+          </pre>,
+        );
       }
-      out.push(
-        <pre key={key} class="md-code">
-          <code>{lines.slice(at + 1, end).join("\n")}</code>
-        </pre>,
-      );
-      at = end + 1;
+      if (after) lines[end] = after;
+      at = after ? end : end + 1;
       continue;
     }
     const heading = HEADING.exec(line);
