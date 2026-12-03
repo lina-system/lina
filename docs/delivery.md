@@ -23,7 +23,7 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
    | LINA Helper (macOS) | Swift and native checks passed; skipped (green) when `helper/` did not change |
    | Codex review | Codex's newest review of this head left no P0/P1 finding; a clean second review of the same head (`@codex review`) clears an earlier one's findings |
    | Linked issue | the body closes an open issue of this repository (the branch number among them), or `no-issue` |
-   | dev green | the latest `dev` push CI passed; or this is a `dev-red-fix` pull request on whose head at least one check red on `dev` passes (skipped is not passing) and nothing new is red; or the owner approved (step 7) |
+   | dev green | the latest `dev` push CI passed; or this is a `dev-red-fix` pull request on whose head at least one check red on `dev` passes (skipped is not passing) and nothing new is red; or the owner approved (step 7). A dev push run that is being re-run is not green until that attempt ends, whatever its earlier attempt said, and a first attempt that is still running is skipped as before |
 
    Details: [ci.md](ci.md). Codex follows `## Code Review Rules` in [AGENTS.md](../AGENTS.md).
 

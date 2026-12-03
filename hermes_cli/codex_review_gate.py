@@ -20,6 +20,8 @@ Behavior tests: tests/ci/test_codex_review_gate.py. Workflow: .github/workflows/
 - failure otherwise, including a pull request opened without an issue.
 
 ``dev green``: only the pull request that fixes a red ``dev`` may merge while ``dev`` is red.
+A dev push run that is being re-run is not green until that attempt ends, whatever its earlier
+attempt said, and a first attempt that is still running is skipped as before.
 
 - success: the latest completed push CI run on ``dev`` passed; or the pull request carries the
   ``dev-red-fix`` label, at least one of that run's red jobs passes on its head (skipped is not
@@ -204,7 +206,7 @@ def linked_issue_status(repo: str, branch: str, closing: list[dict[str, Any]],
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str],
                      labels: frozenset[str], head_checks: list[dict[str, Any]],
                      owner_approved: bool = False) -> Status:
-    """``dev_run``: the latest completed push CI run on dev (``conclusion``, ``head_sha``);
+    """``dev_run``: the push CI run on dev that decides this status (``conclusion``, ``head_sha``);
     ``dev_red``: its red job names; ``head_checks``: the head's check runs (``name``,
     ``status``, ``conclusion``); ``owner_approved``: an admin set ``dev-red-approved``."""
     if dev_run is None:
@@ -315,10 +317,11 @@ def post_status(repo: str, sha: str, context: str, status: Status, target_url: s
 
 
 def pick_dev_run(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The newest finished push run on dev that has a verdict. A run cancelled because a newer push
-    took its place in the concurrency group, or skipped, says nothing about dev. A run still going
-    is not waited on: the merge queue tests dev with the pull request before anything merges."""
+    """The newest push run on dev that decides ``dev green``. ``runs`` is newest first."""
     for run in runs:
+        attempt = int(run.get("run_attempt") or 1)
+        if run.get("status") != "completed" and attempt > 1:
+            return run
         if run.get("status") == "completed" and run.get("conclusion") not in ("cancelled", "skipped"):
             return run
     return None
@@ -326,10 +329,15 @@ def pick_dev_run(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 def latest_dev_run(repo: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
     run = pick_dev_run(gh_json(f"repos/{repo}/actions/workflows/ci.yml/runs"
-                               "?branch=dev&event=push&status=completed&per_page=20")["workflow_runs"])
+                               "?branch=dev&event=push&per_page=20")["workflow_runs"])
     if run is None:
         return None, frozenset()
-    out = _gh("api", "--paginate", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100",
+    attempt = int(run.get("run_attempt") or 1)
+    if run.get("status") != "completed" and attempt > 1:
+        jobs = f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt - 1}/jobs"
+    else:
+        jobs = f"repos/{repo}/actions/runs/{run['id']}/jobs"
+    out = _gh("api", "--paginate", f"{jobs}?per_page=100",
               "--jq", ".jobs[] | select(.conclusion != null) | [.name, .conclusion] | @tsv")
     red = {name for name, _, conclusion in (line.partition("\t") for line in out.splitlines())
            if conclusion in RED}

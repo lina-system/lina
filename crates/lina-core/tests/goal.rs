@@ -22,7 +22,7 @@ use lina_core::work::{
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use server::{Core, TOKEN};
+use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
@@ -513,7 +513,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
             ("goal", text("Nothing to plan yet.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     talk(&core, "Find me five office chair vendors.").await;
     until("the goal session was not woken", async || {
         asked(&magpie, "goal").len() == 1
@@ -566,7 +566,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
             ("goal", text("Two tasks are planned.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let frames = talk(&core, "Find me five office chair vendors with prices.").await;
 
     let goals: Vec<(Uuid, Uuid, String)> = store
@@ -746,7 +746,7 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
             ("goal", text("The goal is done.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     let first = runner.take().await;
@@ -773,7 +773,7 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         .await
         .unwrap();
     assert!(ended);
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     until("the rejected run was not followed up", async || {
         runs(&store, task).await.len() == 2
     })
@@ -906,7 +906,7 @@ async fn a_follow_up_keeps_the_brief_the_session_revised() {
             ("goal", text("The task runs on the 2024 list.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
 
     // The first run is blocked, so the core leaves it and the session sends it back with a new brief.
@@ -974,7 +974,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
             ("goal", text("The goal is done.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     let queued = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
 
@@ -1085,7 +1085,7 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     };
     let (goal, _, tasks) = goal(&store, "Ship the chair list", vec![task("Ship it", code)]).await;
     let magpie = Magpie::keyed(session, Vec::new());
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     let first = runner.take().await;
     let report = json!({"cause": "exit", "exit_code": 0, "result": null, "head": "0123abcd"});
@@ -1135,7 +1135,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
     let what = "Which vendor list should the run use?";
     let answer = "Use last year's list in the shared folder.";
     let magpie = Magpie::keyed(session, Vec::new());
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     let first = runner.take().await;
     let todo = store
@@ -1151,6 +1151,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
                 once_key: None,
                 options: &[],
                 due: None,
+                judgement: false,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
         })
@@ -1209,7 +1210,7 @@ async fn a_usage_limit_leaves_the_goal_waiting_until_the_reset() {
         .collect();
     let (goal, _, _) = goal(&store, "Equip the office", tasks).await;
     let magpie = Magpie::keyed(session, Vec::new());
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     // Three runs live at once in one goal, so the fourth task waits.
     let started = reads(
@@ -1285,7 +1286,7 @@ async fn a_retry_waits_for_room_under_the_live_limit() {
             ("goal", text("Task 1 is rejected.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     reads(
         &store,
@@ -1387,7 +1388,7 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
             ("goal", text("The goal is done.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     let queued = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     let run = runner.take().await;
@@ -1488,6 +1489,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
                 once_key: Some("limit"),
                 options: &[],
                 due: None,
+                judgement: false,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
         })
@@ -1501,7 +1503,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
             ("goal", text("It goes on.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Stopped, &[why]).await;
 
     let answered = reqwest::Client::new()
@@ -1545,6 +1547,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
                     once_key: Some(key),
                     options: &[],
                     due: None,
+                    judgement: false,
                 };
                 opened.push(work::todo_open(transaction, &AgentId::new("alpha"), new).await?);
             }
@@ -1567,7 +1570,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
             ("goal", text("The city is set; the goal stays stopped.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Stopped, &[why]).await;
     talk(&core, "The budget is 500 euros.").await;
 
@@ -1643,7 +1646,7 @@ async fn a_choice_the_session_records_through_plan_is_the_agents_and_needs_a_tie
             ("goal", text("Stopped.")),
         ],
     );
-    let _core = Core::start(&database, &magpie);
+    let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Stopped, &["enough"]).await;
 
     let requests = asked(&magpie, "goal");
@@ -1684,7 +1687,7 @@ async fn the_persons_words_reach_an_existing_goal() {
             ("goal", text("Delivery times go into the next brief.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let queued = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     talk(&core, words).await;
 
@@ -1745,7 +1748,7 @@ async fn a_failed_wake_keeps_the_persons_words_for_the_next() {
             ("goal", text("Delivery times go into the next brief.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     talk(&core, words).await;
 
@@ -1793,7 +1796,7 @@ async fn words_wake_a_failing_goal_three_times_then_wait_for_the_next() {
         ("goal", text("Both go into the next brief.")),
     ]);
     let magpie = Magpie::keyed(session, replies);
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     talk(&core, delivery).await;
 
@@ -1867,7 +1870,7 @@ async fn a_stopped_goal_turn_leaves_the_persons_words_to_the_next() {
             ("goal", text("Both go into the next brief.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     talk(&core, delivery).await;
     until("the goal session was not woken", async || {
@@ -1927,7 +1930,7 @@ async fn a_conversation_step_carries_one_note_on_its_goals() {
             ("app", text("You are welcome.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let queued = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     talk(&core, "How is the chair goal going?").await;
     talk(&core, "Thanks.").await;
@@ -1989,7 +1992,7 @@ async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
             ("app", text("I told the goal.")),
         ],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     until("the goal session was not woken", async || {
         asked(&magpie, "goal").len() == 1
     })

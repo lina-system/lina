@@ -5,6 +5,7 @@ Regression for #180: a pull request that merges during the ``--all`` sweep gets 
 Regression for #1314: a clean second review of the same head clears the first review's P1.
 Regression for #1347: a P1 that Codex writes into the review body, not an inline comment, fails the gate.
 Regression for #1532: a green dev push refreshes a merge-queue ``dev green`` that is still pending.
+Regression for #1572: a failed dev push that is being re-run stays red, and a first attempt still running does not.
 """
 
 import importlib.util
@@ -248,6 +249,81 @@ def test_dev_state_skips_runs_cancelled_by_a_newer_push():
     assert gate.pick_dev_run(runs)["head_sha"] == "a" * 40
     assert gate.pick_dev_run([_run("cancelled"), _run("failure", sha="f" * 40)])["conclusion"] == "failure"
     assert gate.pick_dev_run([_run("cancelled"), _run("skipped")]) is None
+
+
+def test_a_failed_dev_push_being_rerun_stays_red_and_a_first_attempt_does_not(monkeypatch):
+    green = _run("success", sha="2" * 40)
+    green["id"] = 4
+    rerun = {"id": 5, "status": "in_progress", "conclusion": None, "run_attempt": 2,
+             "head_sha": "6" * 40}
+    fresh = {"id": 6, "status": "in_progress", "conclusion": None, "run_attempt": 1,
+             "head_sha": "1" * 40}
+    rows: list[dict[str, Any]] = []
+
+    def fake_json(path: str):
+        if "workflows/ci.yml/runs" not in path:
+            raise AssertionError(path)
+        found = rows
+        if "status=completed" in path:
+            found = [run for run in rows if run.get("status") == "completed"]
+        return {"workflow_runs": found}
+
+    def fake_gh(*args: str) -> str:
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "/attempts/1/jobs" in path:
+            return "Python tests (macOS)\tfailure\n"
+        if "/jobs?" in path:
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "gh_json", fake_json)
+    monkeypatch.setattr(gate, "_gh", fake_gh)
+
+    rows[:] = [rerun, green]
+    run, red = gate.latest_dev_run(REPO)
+    status = gate.dev_green_status(run, red, frozenset(), [])
+    assert run["id"] == rerun["id"]
+    assert status.state == "pending"
+    assert red == frozenset({"Python tests (macOS)"})
+    assert "Python tests (macOS)" in status.description
+
+    rows[:] = [fresh, green]
+    run, _red = gate.latest_dev_run(REPO)
+    assert run["head_sha"] == green["head_sha"]
+    assert gate.dev_green_status(run, _red, frozenset(), []).state == "success"
+
+
+def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
+    older = _run("success", sha="2" * 40)
+    older["id"] = 4
+    rerun = {"id": 8, "status": "in_progress", "conclusion": None, "run_attempt": 2,
+             "head_sha": "a" * 40}
+    rows = [rerun, older]
+
+    def fake_json(path: str):
+        if "workflows/ci.yml/runs" not in path:
+            raise AssertionError(path)
+        found = rows
+        if "status=completed" in path:
+            found = [run for run in rows if run.get("status") == "completed"]
+        return {"workflow_runs": found}
+
+    def fake_gh(*args: str) -> str:
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "/attempts/1/jobs" in path:
+            return "Lint\tsuccess\n"
+        if "/jobs?" in path:
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "gh_json", fake_json)
+    monkeypatch.setattr(gate, "_gh", fake_gh)
+    run, red = gate.latest_dev_run(REPO)
+    assert run["id"] == rerun["id"]
+    assert red == frozenset()
+    assert gate.dev_green_status(run, red, frozenset(), []).state == "pending"
+    fix = gate.dev_green_status(run, red, frozenset({"dev-red-fix"}), [_check("Lint")])
+    assert fix.state == "failure"
 
 
 @pytest.mark.parametrize("state,merged", [

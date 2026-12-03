@@ -429,6 +429,7 @@ async fn ask(
         once_key: None,
         options: &options,
         due: None,
+        judgement: false,
     };
     store
         .shared(async |transaction| work::todo_open(transaction, &AgentId::new(keeper), new).await)
@@ -1396,6 +1397,7 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
         once_key: None,
         options: &[],
         due: None,
+        judgement: false,
     };
     let asked = store
         .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
@@ -1877,6 +1879,91 @@ async fn a_to_do_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as
     assert_eq!(
         (again.status, again.json()["error"]["code"].clone()),
         (409, json!("not_open"))
+    );
+}
+
+#[tokio::test]
+async fn a_to_do_the_agent_opens_as_a_judgement_reads_as_one_and_the_person_s_own_does_not() {
+    let database = support::database("contract_write_judgement");
+    agents(&database);
+    let arguments = json!({"what": "Pay the deposit?", "why": "The hall waits on it.", "recommend": "Pay it.",
+        "judgement": true});
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![("call_todo".into(), "todo_open".into(), arguments)]),
+        Reply::Stream(vec!["Asked.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    talk(&core, "alpha", "Book the hall.").await;
+    let added = add(&core, "Buy milk").await;
+
+    assert_eq!(added["todo"]["judgement"], false);
+    let listed = get(
+        &core,
+        "work",
+        "GET /work/items",
+        "/work/items?on_person=true",
+    )
+    .await
+    .json();
+    let opened = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["title"] == "Pay the deposit?")
+        .unwrap();
+    let id = opened["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(item(&core, id).await["todo"]["judgement"], true);
+}
+
+#[tokio::test]
+async fn rest_never_ends_a_judgement_and_the_person_s_answer_to_one_is_a_tier_3_decision() {
+    let database = support::database("contract_write_judgement_rest");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let new = NewTodo {
+        goal: Some(goal),
+        task: None,
+        what: "Pay the deposit?",
+        why: "",
+        recommend: "Pay",
+        material: "",
+        awaited: None,
+        once_key: None,
+        options: &[],
+        due: None,
+        judgement: true,
+    };
+    let deposit = store
+        .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
+        .await
+        .unwrap()
+        .unwrap();
+    let colours = ask(&store, "alpha", Some(goal), "Which colour?", "", &[], "Red").await;
+    let sizes = ask(&store, "alpha", Some(goal), "Which size?", "", &[], "Large").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let refused = answer(&core, deposit.0, json!({"rest": "as_recommended"})).await;
+    assert_eq!(
+        (refused.status, refused.json()["error"]["code"].clone()),
+        (400, json!("judgement"))
+    );
+    assert_eq!(item(&core, deposit.0).await["state"], "waiting");
+
+    let rest = answer(&core, colours.0, json!({"rest": "as_recommended"})).await;
+    assert_eq!(
+        (rest.status, answered(&rest)),
+        (200, vec![colours.0.to_string(), sizes.0.to_string()])
+    );
+    assert_eq!(item(&core, deposit.0).await["state"], "waiting");
+
+    let own = answer(&core, deposit.0, json!({"text": "Hold it."})).await;
+    assert_eq!(own.status, 200, "{}", own.body);
+    assert_eq!(
+        item(&core, goal.0).await["goal"]["decisions"][2],
+        json!({"sentence": "Pay the deposit? -> Hold it.", "origin": "person", "tier": 3})
     );
 }
 
