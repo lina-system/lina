@@ -252,9 +252,6 @@ def test_dev_state_skips_runs_cancelled_by_a_newer_push():
 
 
 def test_a_failed_dev_push_being_rerun_stays_red_and_a_first_attempt_does_not(monkeypatch):
-    """A failed dev push that is re-run is in progress again (``run_attempt`` > 1) and is not in
-    the completed list, so the gate used to read the older green run and open the queue.
-    A first attempt still running is not a verdict. Regression for #1572."""
     green = _run("success", sha="2" * 40)
     green["id"] = 4
     rerun = {"id": 5, "status": "in_progress", "conclusion": None, "run_attempt": 2,
