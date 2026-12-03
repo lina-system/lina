@@ -10,6 +10,7 @@ Migration `0034_core_turns.sql` adds `memory.conversations`, `memory.turns` and 
 
 Every statement of a talk request runs in `Store::scoped` for the agent in the path, so a turn sees only that
 agent's rows.
+`--cors-origin <origin>` answers CORS for the talk route ([`lina-core serve`](README.md#lina-core-serve)).
 
 ## How a turn is stored
 
