@@ -608,7 +608,7 @@ export class Store {
   itemDetail(id: string): ItemDetail | undefined {
     const item = this.get("item", id);
     if (!item) return undefined;
-    const detail = itemDetail(item);
+    const detail = itemDetail(item, this.shown.record?.goals.goals.find((each) => each.id === item.goal_id)?.title);
     // A goal's cards are the tasks the record lists under it.
     const goal = this.shown.record?.goals.goals.find((each) => each.id === id);
     return goal ? { ...detail, workCards: goal.workCards.map((card) => card.id) } : detail;
