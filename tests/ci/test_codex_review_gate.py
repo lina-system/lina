@@ -6,6 +6,7 @@ Regression for #1314: a clean second review of the same head clears the first re
 Regression for #1347: a P1 that Codex writes into the review body, not an inline comment, fails the gate.
 Regression for #1532: a green dev push refreshes a merge-queue ``dev green`` that is still pending.
 Regression for #1572: a failed dev push that is being re-run stays red, and a first attempt still running does not.
+Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
 """
 
 import importlib.util
@@ -407,3 +408,53 @@ def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys)
     assert lines == [
         f"#10 dev green @ {pending[:7]}: success - dev push CI is green at {dev_sha[:7]}",
     ]
+
+
+def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
+    """The dev green status posted on a commit is the run read at the write, not an earlier one.
+
+    Regression for #1677. A merge-queue run that read a green dev push, then wrote after another
+    run had already posted the newer red push, left the entry green. The first read here is that
+    green push. Every later read is the red one.
+    """
+    green = "b507bc1" + "a" * 33
+    red = "091b026" + "b" * 33
+    queue = "c" * 40
+    readings = [
+        ({"conclusion": "success", "head_sha": green}, frozenset()),
+        ({"conclusion": "failure", "head_sha": red}, frozenset({"Lint"})),
+    ]
+    posted: list[tuple[str, ...]] = []
+    pull = {"number": 1677, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "fix/1677-gate-older-reading-wins"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/1677"}
+
+    def latest(_repo: str):
+        return readings.pop(0) if len(readings) > 1 else readings[0]
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            posted.append(args)
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "nodes": []}}}}})
+        path = next((arg for arg in args if arg.startswith("repos/")), "")
+        if path == f"repos/{REPO}/pulls/1677":
+            return json.dumps(pull)
+        if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/1677/") or path.startswith(
+                f"repos/{REPO}/issues/1677/"):
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "latest_dev_run", latest)
+    monkeypatch.setattr(gate, "_gh", fake_gh)
+    ref = f"gh-readonly-queue/dev/pr-1677-{queue[:8]}"
+    assert gate.main(["--repo", REPO, "--merge-group", ref, "--sha", queue]) == 0
+    dev_posts = [args for args in posted if "context=dev green" in args]
+    assert dev_posts == [(
+        "api", "-X", "POST", f"repos/{REPO}/statuses/{queue}",
+        "-f", "state=pending", "-f", "context=dev green",
+        "-f", f"description=dev is red at {red[:7]} (Lint); only a 'dev-red-fix' PR merges",
+        "-f", f"target_url={pull['html_url']}",
+    )]
