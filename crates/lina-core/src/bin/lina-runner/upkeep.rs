@@ -275,14 +275,15 @@ async fn update(name: &str, binary: &Path) {
     }
 }
 
-/// The tool's version. Err(None) when the tool is not on the machine: its binary is gone, or `--version` ends with 127,
-/// the shell's code for a command it cannot find, which a shim left on the PATH gives once what it starts is removed.
+/// The tool's version. Err(None) when the tool is not on the machine: its binary is gone, or `--version` ends with one
+/// of the shell's codes for a command it cannot run, which a shim left on the PATH gives once what it starts is
+/// removed: 127 on Linux, and 126 from the bash of macOS, whose `exec` of a missing file says it cannot execute it.
 async fn version(binary: &Path) -> Result<String, Option<Failure>> {
     if !binary.exists() {
         return Err(None);
     }
     let output = run(binary, VERSION, VERSION_LIMIT).await.map_err(Some)?;
-    if output.status.code() == Some(127) {
+    if matches!(output.status.code(), Some(126 | 127)) {
         return Err(None);
     }
     if !output.status.success() {
