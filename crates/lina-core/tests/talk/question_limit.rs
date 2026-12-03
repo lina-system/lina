@@ -154,6 +154,22 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
 }
 
 #[tokio::test]
+async fn a_judgement_question_left_unanswered_becomes_a_todo_that_is_a_judgement() {
+    let database = support::database("question_limit_judgement");
+    alpha(&database);
+    let magpie = Magpie::start(vec![Reply::Calls(vec![(
+        "call_clarify".into(),
+        "clarify".into(),
+        json!({"question": "Pay the deposit?", "judgement": true}),
+    )])]);
+    let core = Core::start_with_args(&database, &magpie, &LIMIT);
+
+    let (_, todo) = left_unanswered(&core).await;
+
+    assert_eq!(todo["todo"]["judgement"], true);
+}
+
+#[tokio::test]
 async fn answering_the_todo_as_recommended_starts_a_turn_that_carries_the_recommendation() {
     let database = support::database("question_limit_answer");
     alpha(&database);

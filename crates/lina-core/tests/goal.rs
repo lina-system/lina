@@ -1151,6 +1151,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
                 once_key: None,
                 options: &[],
                 due: None,
+                judgement: false,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
         })
@@ -1488,6 +1489,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
                 once_key: Some("limit"),
                 options: &[],
                 due: None,
+                judgement: false,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
         })
@@ -1545,6 +1547,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
                     once_key: Some(key),
                     options: &[],
                     due: None,
+                    judgement: false,
                 };
                 opened.push(work::todo_open(transaction, &AgentId::new("alpha"), new).await?);
             }

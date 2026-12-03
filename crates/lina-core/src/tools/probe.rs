@@ -70,6 +70,7 @@ fn ask(args: &Value) -> Option<Question> {
         question,
         choices,
         recommend: None,
+        judgement: false,
         secret: false,
     })
 }

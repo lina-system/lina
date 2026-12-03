@@ -9,9 +9,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
 /// second open to-do with its key.
 const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
-                                           awaited, once_key, options, due)
+                                           awaited, once_key, options, due, judgement)
     VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9, $10,
-            $11, $12::text::date)
+            $11, $12::text::date, $13)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
@@ -25,7 +25,7 @@ const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING
 const CLOSE: &str =
     "UPDATE work.todos SET state = 'done', answer = $2, ended_by = $3, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
-    RETURNING goal_id, what";
+    RETURNING goal_id, what, judgement";
 
 const REVISE: &str =
     "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
@@ -33,13 +33,14 @@ const REVISE: &str =
     WHERE todo_id = $1
     RETURNING goal_id";
 
-const STATE: &str = "SELECT state, options, recommend, goal_id FROM work.todos WHERE todo_id = $1";
+const STATE: &str =
+    "SELECT state, options, recommend, goal_id, judgement FROM work.todos WHERE todo_id = $1";
 
 const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM work.items WHERE item_id = $1)";
 
-/// The other open to-dos of a goal that carry a recommendation, oldest first.
+/// The other open to-dos of a goal that carry a recommendation and are no judgements, oldest first.
 const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
-    WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> ''
+    WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
     ORDER BY created_at, todo_id";
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +58,8 @@ pub struct NewTodo<'a> {
     /// The answers the agent offers; empty for a plain to-do. `recommend` must be one of them when both are set.
     pub options: &'a [String],
     pub due: Option<NaiveDate>,
+    /// A decision on the person's ground, which only their own answer to it ends: `Answer::Rest` does not.
+    pub judgement: bool,
 }
 
 /// What an agent asks again when the person pushed back: the question, the answers it offers and its recommendation.
@@ -89,6 +92,8 @@ pub enum Answered {
     NotAnOption,
     /// `Rest` on a to-do with no recommendation.
     NoRecommendation,
+    /// `Rest` on a judgement.
+    Judgement,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +150,7 @@ pub async fn todo_open(
                 &new.once_key,
                 &new.options,
                 &new.due.map(|due| due.to_string()),
+                &new.judgement,
             ],
         )
         .await?
@@ -204,7 +210,7 @@ pub async fn todo_close(
             let decision = Decision {
                 sentence: &sentence,
                 origin,
-                tier: None,
+                tier: row.get::<_, bool>(2).then_some(3),
                 todo: Some(todo),
                 message,
             };
@@ -247,6 +253,7 @@ pub async fn todo_revise(
 
 /// Ends the open to-do with the person's answer, each to-do it ends as the person's. `Rest` also ends every other open
 /// to-do of the goal that has a recommendation, each with its own, so the answer to one to-do can release others.
+/// A judgement is neither answered by `Rest` nor ended with the rest.
 pub async fn todo_answer(
     transaction: &Transaction<'_>,
     todo: TodoId,
@@ -269,6 +276,7 @@ pub async fn todo_answer(
         Answer::Option(option) if !options.iter().any(|offered| offered == option) => {
             return Ok(Answered::NotAnOption);
         }
+        Answer::Rest if row.get(4) => return Ok(Answered::Judgement),
         Answer::Rest if recommend.is_empty() => return Ok(Answered::NoRecommendation),
         Answer::Option(words) | Answer::Text(words) => words,
         Answer::Rest => recommend,

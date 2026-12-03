@@ -466,6 +466,7 @@ async fn ask(
         once_key: Some(asked.key),
         options: asked.options,
         due: None,
+        judgement: false,
     };
     let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {
         return Ok(None);
