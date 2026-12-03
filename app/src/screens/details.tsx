@@ -7,6 +7,7 @@ import { cardNow, chatHolding, doneFor, storedTitle, goalCards, goalState, itemC
 import { foldReason, wholeText } from "../model/fold";
 import { plainText } from "../model/plain";
 import { stopReason } from "../model/stop-reason";
+import { stopResult } from "../model/items";
 import { answerOf } from "../model/timeline";
 import { choiceLabel } from "../model/todos";
 import type { CardKind } from "../model/kind";
@@ -16,7 +17,7 @@ import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf, typ
 import { ago, clockAt, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progress, StateTime, cardTime, stateWords, useApp } from "../ui/parts";
-import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, W, stateLabel, todoWord } from "../words";
+import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, STOP_WORD, W, stateLabel, todoWord } from "../words";
 import { FoldLine, SendButton } from "./comments";
 import { FinishedLine } from "./lists";
 import { ItemHistory, Talk } from "./talk";
@@ -273,11 +274,11 @@ function useItemLine(detail: ItemDetail): ItemLine {
 }
 
 /** A goal's or to-do's state line with its time: its state words, 지남 when it is overdue (itemWords, lina-app#221). */
-function ItemState({ line, time }: { line: ItemLine; time: string }) {
+function ItemState({ line, time, none = false }: { line: ItemLine; time: string; none?: boolean }) {
   return (
     <span class="sub">
       <span class="state" data-state={line.state} data-testid="state">
-        {itemWords(line)}
+        {none ? [itemWords(line), STOP_WORD.none].join(SEP) : itemWords(line)}
       </span>
       {time ? <span class="time">{`${SEP}${time}`}</span> : null}
     </span>
@@ -287,8 +288,12 @@ function ItemState({ line, time }: { line: ItemLine; time: string }) {
 /** The head's state line, a goal's question, its due date and the agent it was handed to. */
 function DoneHead({ detail }: { detail: ItemDetail }) {
   const answering = useAnswering();
-  const { model, now } = useApp();
+  const { model, now, store } = useApp();
   const line = useItemLine(detail);
+  // A stopped task's result from its runs, under its state; 이유 없음 only when it has none (lina-app#406).
+  const item = store.get("item", detail.id);
+  const stopped = item?.kind === "task" && line.state === "stopped" && !line.reason;
+  const result = stopped ? stopResult(item) : null;
   // An answered decision no longer waits on the owner: the head reads 답함 and when, until the item moves on (lina-app#153).
   // So does one whose answer waits for its toast (lina-app#166).
   const answered = (detail.decision?.answered || (detail.decision && answering(`decide:${detail.id}`))) && detail.state !== "done";
@@ -309,9 +314,10 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
             {answer ? <span class="time">{`${SEP}${ago(now - answer.at)}`}</span> : null}
           </span>
         ) : decision ? (
-          <ItemState line={line} time={itemTime(line, now)} />
+          <ItemState line={line} time={itemTime(line, now)} none={stopped && !result} />
         ) : null}
       </div>
+      {result ? <WholeReason text={result} /> : null}
       {/* The one sentence the agent wrote for the goal's state (lina-app#337). */}
       {detail.kind === "goal" && detail.why ? (
         <span class="sub" data-testid="goal-line">

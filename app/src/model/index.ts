@@ -622,6 +622,11 @@ export function buildModel(input: ModelInput, now: number): Model {
   const stopWithReason = (stop: NonNullable<CardRow["stop"]>, reason: string | null, whole: ReturnType<typeof stopReasonText>): NonNullable<CardRow["stop"]> => {
     if (reason === null && whole === null) return stop;
     const short = reason === null ? null : cutAtWord(reason.replace(CUT_END, ""), ROW_REASON_MAX);
+    // A stop with no reason word says its result instead of 이유 없음: on the row after 중단됨, in the detail under it (lina-app#406).
+    if (stop.words === STOP_WORD.none) {
+      const text = whole?.text ?? reason ?? "";
+      return { ...stop, words: short ?? cutAtWord(text, ROW_REASON_MAX), reason: { lead: "", text, folded: whole?.folded ?? false } };
+    }
     const words = [stop.words, short].filter(Boolean).join(SEP);
     const detail = whole && whole.text !== short ? whole : reason !== null && short !== reason ? { text: reason, folded: false } : null;
     return detail ? { ...stop, words, reason: { lead: stop.words, ...detail } } : { ...stop, words };
