@@ -1993,8 +1993,8 @@ button:disabled {
 .stack .talk-jump {
   width: 44px;
   height: 44px;
-  /* Sit in the gap above the field, not on a card's title (lina-app#372). */
-  margin-top: 0;
+  /* Just above the field, so its middle is the button and it is not on a card's title (lina-app#372). */
+  margin-top: -20px;
   margin-right: 8px;
 }
 
