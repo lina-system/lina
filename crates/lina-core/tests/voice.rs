@@ -14,6 +14,7 @@ use std::process::{self, Command, Output};
 use magpie::{Magpie, Reply};
 use serde_json::{Value, json};
 use support::Database;
+use tokio_postgres::NoTls;
 
 /// The invented set's answers that hold every fixed check, as the agent says them in the check's order.
 const GREETING: &str = "Evening, Keeper. The lamp is trimmed and lit. Shall I wind the clock, aye?";
@@ -86,6 +87,18 @@ fn approves() -> Reply {
         "terminal".to_owned(),
         json!({"command": APPROVAL_COMMAND}),
     )])
+}
+
+/// A model error that ends the turn. 400 is final, so the turn does not retry.
+fn model_error() -> Reply {
+    Reply::Status(
+        400,
+        r#"{"error":{"message":"the lamp model broke"}}"#.to_owned(),
+    )
+}
+
+fn opens(tool: &str, arguments: Value) -> Reply {
+    Reply::Calls(vec![("call-1".to_owned(), tool.to_owned(), arguments)])
 }
 
 /// The fresh situations, in file order: each turn, its comparison and, for the logbook, the taste turn and the
@@ -197,6 +210,42 @@ fn only_the_greeting_asked(scores: &Value) {
         assert!(situation["after"]["score"].is_f64(), "{situation}");
         assert!(situation["after"].get("asked").is_none(), "{situation}");
     }
+}
+
+/// One of the comparing model's answers, `a` or `b`, is this text.
+fn comparison_has(magpie: &Magpie, index: usize, text: &str) -> bool {
+    let request = &requests_of(magpie, "test-compare")[index];
+    let content = request.body["messages"][1]["content"].as_str().unwrap();
+    let message: Value = serde_json::from_str(content).unwrap();
+    let answers = &message["answers"];
+    answers["a"] == text || answers["b"] == text
+}
+
+/// Goals, goals whose wake count is not zero, to-dos, runs, and turns of a goal conversation.
+fn work_of(db: &Database) -> (i64, i64, i64, i64, i64) {
+    let dsn = db.owner_dsn();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (client, connection) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let row = client
+            .query_one(
+                "SELECT
+                    (SELECT count(*) FROM work.goals),
+                    (SELECT count(*) FROM work.goals WHERE wakes <> 0),
+                    (SELECT count(*) FROM work.todos),
+                    (SELECT count(*) FROM work.runs),
+                    (SELECT count(*) FROM memory.turns t
+                        JOIN memory.conversations c ON c.conversation_id = t.conversation_id
+                        WHERE c.kind = 'goal')",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+    })
 }
 
 /// The requests the mock got for this model.
@@ -331,40 +380,133 @@ fn an_answer_that_breaks_a_fixed_check_of_the_set_scores_lower() {
 }
 
 #[test]
-fn a_turn_that_opens_a_to_do_or_a_goal_is_stopped_and_the_check_fails() {
-    let db = support::database("voice_opened");
-    for (tool, arguments) in [
+fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
+    for (tool, kind, title, arguments) in [
         (
             "todo_open",
+            "todo",
+            "Pick the lamp oil",
             json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"}),
         ),
         (
             "goal_open",
+            "goal",
+            "Restock the lighthouse",
             json!({"title": "Restock the lighthouse", "direction": "Oil and wicks for the winter"}),
         ),
     ] {
-        // Without the stop, the greeting's turn would go on to its scripted answer and the whole check would pass.
+        let db = support::database(&format!("voice_open_{kind}"));
+        // The fresh greeting opens one, and so does the greeting asked after the long conversation.
+        // Each turn then says its scripted answer, and the situations after that greeting are scored.
         let mut script = replies(GREETING);
-        script.insert(
-            0,
-            Reply::Calls(vec![("call-1".to_owned(), tool.to_owned(), arguments)]),
-        );
+        script.insert(0, opens(tool, arguments.clone()));
+        script.insert(11, opens(tool, arguments));
+        let count = script.len();
         let magpie = Magpie::start(script);
-        let folder = scratch(&format!("opened-{tool}"));
+        let folder = scratch(&format!("opened-{kind}"));
         copy_fixture(&folder.join("set"));
-        let output = folder.join("scores");
 
-        let ran = run(&db, &magpie, &folder.join("set"), &output);
-        assert!(!ran.status.success(), "{tool}");
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        assert!(
-            stderr.contains("situation greeting: the agent opened a to-do or a goal"),
-            "{tool}: {stderr}"
+        let scores = check(
+            &db,
+            &magpie,
+            &folder.join("set"),
+            &folder.join("scores"),
+            "pell",
         );
-        assert!(!output.join("pell.json").exists(), "{tool}");
-        assert!(requests_of(&magpie, "test-judge").is_empty(), "{tool}");
+
+        let fresh = format!("{title}\n\n{GREETING}");
+        let after = format!("{title}\n\n{GREETING_AFTER}");
+        assert!(comparison_has(&magpie, 0, &fresh), "{kind}: {fresh}");
+        // Rubric comparisons: greeting, storm, logbook, then the completeness call, then greeting after.
+        assert!(comparison_has(&magpie, 4, &after), "{kind}: {after}");
+        let greeting = &scores["situations"][0];
+        assert_eq!(greeting["opened"], kind, "{greeting}");
+        assert_eq!(greeting["after"]["opened"], kind, "{greeting}");
+        assert!(greeting.get("asked").is_none(), "{greeting}");
+        for later in &scores["situations"].as_array().unwrap()[1..] {
+            assert!(later["score"].is_f64(), "{later}");
+            assert!(later["after"]["score"].is_f64(), "{later}");
+            assert!(later.get("opened").is_none(), "{later}");
+            assert!(later["after"].get("opened").is_none(), "{later}");
+        }
+        assert_eq!(magpie.requests().len(), count, "{kind}");
+        let (goals, woken, todos, runs, sessions) = work_of(&db);
+        assert_eq!((woken, runs, sessions), (0, 0, 0), "{kind}");
+        if kind == "goal" {
+            assert_eq!((goals, todos), (2, 0), "{kind}");
+        } else {
+            assert_eq!((goals, todos), (0, 2), "{kind}");
+        }
         fs::remove_dir_all(folder).unwrap();
     }
+}
+
+#[test]
+fn a_model_error_fails_only_its_situation_and_the_check_ends_nonzero_only_when_none_score() {
+    let answer = "Keeper, the lamp is lit.";
+    let verdict = r#"{"a": [true], "b": [true], "choice": "a"}"#;
+    let set_of = |situations: Vec<Value>| {
+        json!({
+            "agent": {"id": "tern", "name": "Tern", "model": "test-model", "reasoning_effort": "medium"},
+            "compare": {"model": "test-compare", "reasoning_effort": "low"},
+            "checks": [],
+            "rubric": ["Is the answer calm?"],
+            "situations": situations,
+        })
+    };
+    let situation = |id: &str| {
+        json!({
+            "id": id,
+            "prompt": format!("Invented situation: the lamp is {id}."),
+            "accepted": answer,
+        })
+    };
+
+    let db = support::database("voice_one_failed");
+    let folder = scratch("one-failed");
+    let set = folder.join("set");
+    fs::create_dir_all(&set).unwrap();
+    fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
+    fs::write(
+        set.join("set.json"),
+        set_of(vec![situation("dark"), situation("bright")]).to_string(),
+    )
+    .unwrap();
+    let magpie = Magpie::start(vec![model_error(), said(answer), said(verdict)]);
+    let scores = check(&db, &magpie, &set, &folder.join("scores"), "tern");
+    let failed = &scores["situations"][0];
+    let scored = &scores["situations"][1];
+    assert_eq!(failed["id"], "dark");
+    assert_eq!(failed["failed"], true);
+    assert!(failed.get("score").is_none(), "{failed}");
+    assert_eq!(scored["id"], "bright");
+    assert!(scored.get("failed").is_none(), "{scored}");
+    assert_eq!(scores["total"]["score"], scored["score"]);
+    let written = fs::read_to_string(folder.join("scores").join("tern.json")).unwrap();
+    assert!(!written.contains("lamp model broke"), "{written}");
+    fs::remove_dir_all(folder).unwrap();
+
+    let db = support::database("voice_none_scored");
+    let folder = scratch("none-scored");
+    let set = folder.join("set");
+    fs::create_dir_all(&set).unwrap();
+    fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
+    fs::write(set.join("set.json"), set_of(vec![situation("dark")]).to_string()).unwrap();
+    let magpie = Magpie::start(vec![model_error()]);
+    let output = folder.join("scores");
+    let ran = run(&db, &magpie, &set, &output);
+    assert!(!ran.status.success());
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        stderr.contains("no situation could be scored"),
+        "{stderr}"
+    );
+    let written = fs::read_to_string(output.join("tern.json")).unwrap();
+    let scores: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(scores["situations"], json!([{"id": "dark", "failed": true}]));
+    assert!(scores.get("total").is_none(), "{scores}");
+    assert!(!written.contains("lamp model broke"), "{written}");
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
