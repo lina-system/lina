@@ -117,7 +117,15 @@ pub enum Bucket {
     Brain,
 }
 
-/// `<S3 endpoint url>/<bucket>` of `--large-files`.
+/// Who is handed an address: a work machine is signed for `--large-files`, the app for `--large-files-app`, which names
+/// the same bucket as the app reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    Machine,
+    App,
+}
+
+/// `<S3 endpoint url>/<bucket>` of `--large-files` or `--large-files-app`.
 #[derive(Clone, Debug)]
 pub struct Address {
     endpoint: Url,
@@ -163,6 +171,7 @@ struct Key {
 /// The core's client of the store.
 pub struct LargeFiles {
     address: Address,
+    app: Address,
     key: Key,
     client: Client,
 }
@@ -211,12 +220,20 @@ impl From<reqwest::Error> for LargeFilesError {
 }
 
 impl LargeFiles {
-    pub fn new(address: Address, region: &str, key_id: String, secret: String) -> Self {
+    /// Without an app's address the app is given the first.
+    pub fn new(
+        address: Address,
+        app: Option<Address>,
+        region: &str,
+        key_id: String,
+        secret: String,
+    ) -> Self {
         let client = Client::builder()
             .timeout(CALL_LIMIT)
             .build()
             .expect("a client with a time limit builds");
         Self {
+            app: app.unwrap_or_else(|| address.clone()),
             address,
             key: Key {
                 id: key_id,
@@ -235,13 +252,21 @@ impl LargeFiles {
         }
     }
 
+    /// The address signed for whoever is handed it; the core's own calls go to the first.
+    fn reached(&self, to: For) -> &Address {
+        match to {
+            For::Machine => &self.address,
+            For::App => &self.app,
+        }
+    }
+
     /// A signed GET of the object. Signs without asking the store.
-    pub fn download(&self, bucket: Bucket, sha256: &Sha256) -> Download {
+    pub fn download(&self, to: For, bucket: Bucket, sha256: &Sha256) -> Download {
         let now = now();
         Download {
             url: self.sign(
                 "GET",
-                self.address.object(bucket, &sha256.to_string()),
+                self.reached(to).object(bucket, &sha256.to_string()),
                 &[],
                 now,
             ),
@@ -251,12 +276,12 @@ impl LargeFiles {
 
     /// A signed PUT whose signed headers carry `x-amz-checksum-sha256` (base64 of the digest) and `content-type`, so
     /// the store refuses other bytes and serves these typed.
-    pub fn upload(&self, bucket: Bucket, sha256: &Sha256, content_type: &str) -> Upload {
+    pub fn upload(&self, to: For, bucket: Bucket, sha256: &Sha256, content_type: &str) -> Upload {
         let now = now();
         let checksum = STANDARD.encode(sha256.0);
         let url = self.sign(
             "PUT",
-            self.address.object(bucket, &sha256.to_string()),
+            self.reached(to).object(bucket, &sha256.to_string()),
             &[
                 ("content-type", content_type),
                 ("x-amz-checksum-sha256", &checksum),
