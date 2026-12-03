@@ -14,8 +14,8 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, events, frames, gone, owner, post, read, read_within, results, send, states,
-    stop, turns, workdir,
+    alpha, client, data, events, frames, gone, owner, post, read, read_within, results, send,
+    states, stop, turns, workdir,
 };
 
 /// A fresh, empty folder of this test under the target's temporary directory.
@@ -95,7 +95,24 @@ async fn decided(name: &str, decision: &str) -> (bool, String, Value) {
     let mut stream = send(&core, "alpha", "Clean up.").await;
     let mut body = String::new();
 
-    read(&mut stream, &mut body, Some("event: approval.request")).await;
+    read(&mut stream, &mut body, Some("event: approval.request\n")).await;
+    // Earlier frames already end in a blank line, so wait for the blank line that closes this frame.
+    let at = body.rfind("event: approval.request\n").unwrap();
+    let deadline = Instant::now() + super::WAIT;
+    while !body[at..].contains("\n\n") {
+        assert!(
+            super::more(
+                &mut stream,
+                &mut body,
+                deadline,
+                "the approval.request frame"
+            )
+            .await,
+            "the stream ended inside approval.request"
+        );
+    }
+    let end = at + body[at..].find("\n\n").unwrap() + 2;
+    let on_stream = data(&frames(&body[..end]), "approval.request")[0].clone();
 
     assert!(in_scratch(&home, "log").is_none_or(|log| !log.exists()));
     let listed: Value = client()
@@ -109,6 +126,11 @@ async fn decided(name: &str, decision: &str) -> (bool, String, Value) {
         .unwrap();
     let approval = &listed["approvals"][0];
     assert_eq!(approval["target"], command);
+    assert_eq!(approval["action_summary"], on_stream["action_summary"]);
+    assert!(!approval["action_summary"].as_str().unwrap().is_empty());
+    assert_eq!(on_stream["code"], "recursive_delete");
+    assert_eq!(approval["code"], "recursive_delete");
+    assert_eq!(on_stream["code"], approval["code"]);
     let id = approval["request_id"].as_str().unwrap();
     let answered = client()
         .post(format!("{api}/approvals/{id}"))

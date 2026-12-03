@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_postgres::types::{Json, ToSql};
 
 use crate::ask::todo::{APPROVE, REJECT, Todo};
-use crate::ask::{Question, Verdict};
+use crate::ask::{ApprovalAsk, Question, Verdict};
 use crate::frames::{Frame, ToolCall};
 use crate::hooks::{At, Hooks};
 use crate::model::{Call, with_images};
@@ -429,9 +429,23 @@ impl Round {
             }
             *open = vec![(call.clone(), WITHDRAWN)];
             let answered = match &question {
-                Question::Approval { target, summary } => {
+                Question::Approval {
+                    target,
+                    summary,
+                    code,
+                } => {
                     let verdict = questions
-                        .approval(turn, &call.name, arguments, target, summary, frames)
+                        .approval(
+                            turn,
+                            &call.name,
+                            arguments,
+                            ApprovalAsk {
+                                target,
+                                summary,
+                                code: *code,
+                            },
+                            frames,
+                        )
                         .await;
                     if asks && let Some(verdict) = &verdict {
                         let words = match verdict {
