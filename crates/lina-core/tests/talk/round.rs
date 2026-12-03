@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::magpie::{Magpie, Reply};
+use crate::magpie::{Magpie, Reply, Request};
 use crate::server::{Core, TOKEN};
 use crate::support;
 use lina_core::store::{AgentId, Store};
@@ -19,6 +19,8 @@ use super::{
 const OFFERED: &[&str] = &[
     "checklist",
     "clarify",
+    "goal_open",
+    "goal_tell",
     "open",
     "patch",
     "read_file",
@@ -29,8 +31,19 @@ const OFFERED: &[&str] = &[
     "skill_view",
     "skills_list",
     "terminal",
+    "todo_close",
+    "todo_open",
     "write_file",
 ];
+
+/// A turn's request offers tools; the refine loop's summary request offers none.
+fn asker(request: &Request) -> &'static str {
+    if request.body.get("tools").is_some() {
+        "turn"
+    } else {
+        "refine"
+    }
+}
 
 #[tokio::test]
 async fn a_read_file_call_is_stored_then_read_then_answered() {
@@ -519,21 +532,37 @@ async fn the_results_of_a_round_stay_under_its_budget() {
         .expect("the note names the saved file");
     assert!(Path::new(path).starts_with(&home), "{path}");
 
-    // The model pages the saved file with read_file, near its end.
+    // The model pages the saved file with read_file, near its end. The first turn is now due for a summary, and the
+    // refine loop may ask for it before the turn's own requests, so each has its own replies.
     drop(core);
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![(
-            "call_page".to_owned(),
-            "read_file".to_owned(),
-            json!({"path": path, "offset": 990, "limit": 20}),
-        )]),
-        Reply::Stream(vec!["Paged.".into()], None),
-    ]);
+    let magpie = Magpie::keyed(
+        asker,
+        vec![
+            (
+                "turn",
+                Reply::Calls(vec![(
+                    "call_page".to_owned(),
+                    "read_file".to_owned(),
+                    json!({"path": path, "offset": 990, "limit": 20}),
+                )]),
+            ),
+            ("turn", Reply::Stream(vec!["Paged.".into()], None)),
+            (
+                "refine",
+                Reply::Stream(vec!["Three files read.".into()], None),
+            ),
+        ],
+    );
     let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
 
     post(&core, "alpha", "Read the end of it.").await;
 
-    let (_, page) = crate::results(&magpie.requests()[1].body)
+    let asked: Vec<Request> = magpie
+        .requests()
+        .into_iter()
+        .filter(|request| asker(request) == "turn")
+        .collect();
+    let (_, page) = crate::results(&asked[1].body)
         .into_iter()
         .find(|(call, _)| call == "call_page")
         .unwrap();
