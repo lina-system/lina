@@ -332,8 +332,11 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     assert_eq!(run, ["subagent proven core"]);
     let woken = &asked(&magpie, "alpha")[2];
     let digest = content(&woken.body["messages"][1]);
+    // What beta ended with reaches alpha.
     assert!(
-        digest.contains("[done] done when: vendors.md lists five vendors; handed to beta"),
+        digest.contains(&format!(
+            "[done] done when: vendors.md lists five vendors; handed to beta: {line}"
+        )),
         "{digest}"
     );
     assert!(

@@ -44,7 +44,7 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
 
 /// The digest's read of the tasks in plan order, each with its runs in order.
 const TASKS: &str = "SELECT t.n, t.title, i.state, t.done_when, t.after,
-        r.attempt, r.state, r.judged_by, r.cause, r.memo, t.doer
+        r.attempt, r.state, r.judged_by, r.cause, r.memo, t.doer, t.line
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
     WHERE t.goal_id = $1
     ORDER BY t.n, r.attempt";
@@ -476,6 +476,10 @@ fn plan(rows: &[Row]) -> Vec<String> {
             let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
             if let Some(doer) = row.get::<_, Option<&str>>(10) {
                 line += &format!("; handed to {doer}");
+                let ended: &str = row.get(11);
+                if !ended.is_empty() {
+                    line += &format!(": {ended}");
+                }
             }
             if !after.is_empty() {
                 let after: Vec<String> = after.iter().map(i32::to_string).collect();

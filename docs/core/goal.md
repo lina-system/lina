@@ -114,7 +114,7 @@ that is not code is a task with tool `subagent` ([judge.md](judge.md#the-plain-s
 - The handed task never gets a run. While it is planned, the first goal reads `waiting` with the line
   `<doer>: <title>`, and the digest says `handed to <doer>`.
 - When the linked goal is done, the same commit makes the task done with the linked goal's line. The first goal's agent
-  then has the move, so rule 6 wakes it.
+  then has the move, so rule 6 wakes it, and its digest shows that line after `handed to <doer>`.
 - Dropping the handed task stops the linked goal with the drop's reason, in the same commit.
 
 The core writes no words about the handoff. The first goal's session says it in its own reply. Each agent's turns stay
