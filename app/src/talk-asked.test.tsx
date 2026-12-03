@@ -181,3 +181,50 @@ test("a live question answered by a tap folds in place, and the history draws th
   const reloaded = await open(fresh);
   expect(conversation(reloaded.view)).toEqual(whole);
 });
+
+test("a reply after a typed answer is drawn when a read already holds the turn's first message", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let answered = false;
+  history(source, () => (answered ? [said("u-ask", "user", "골라 주세요"), said("a-1", "assistant", "볼게요."), asked("call-1", "clarify", "어느 쪽으로 할까요?", [], null, "제목으로")] : []));
+  let call = 0;
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => {
+    call += 1;
+    if (call === 1) {
+      return {
+        ok: true as const,
+        events: (async function* () {
+          yield { event: "talk.started", data: { agent: "ag-1", session_id: "app-ag-1", message_id: "u-ask" } } as AgentTalkEvent;
+          yield { event: "message.started", data: { ...session, message: { id: "a-1", role: "assistant" } } } as AgentTalkEvent;
+          yield { event: "assistant.completed", data: { ...session, message_id: "a-1", content: "볼게요." } } as AgentTalkEvent;
+          yield { event: "clarify.request", data: { ...session, request_id: "req-1", question: "어느 쪽으로 할까요?", choices: [] } } as AgentTalkEvent;
+          await gate;
+          yield { event: "message.started", data: { ...session, message: { id: "a-2", role: "assistant" } } } as AgentTalkEvent;
+          yield { event: "assistant.completed", data: { ...session, message_id: "a-2", content: "제목으로 갈게요." } } as AgentTalkEvent;
+          yield { event: "done", data: session } as AgentTalkEvent;
+        })(),
+      };
+    }
+    answered = true;
+    return {
+      ok: true as const,
+      events: (async function* () {
+        yield { event: "talk.started", data: { agent: "ag-1", session_id: "app-ag-1", delivery: "answered" } } as AgentTalkEvent;
+        yield { event: "done", data: session } as AgentTalkEvent;
+      })(),
+    };
+  });
+  const { view, box } = await open(source);
+  send(box, "골라 주세요");
+  await flush();
+  expect(box.getByTestId("talk-question")).toBeTruthy();
+  send(box, "제목으로");
+  await flush();
+  await flush();
+  release();
+  await flush();
+  await flush();
+  expect(conversation(view)).toEqual(["talk-mine: 골라 주세요", "talk-reply: 볼게요.", "talk-answered: 어느 쪽으로 할까요 · 제목으로", "talk-reply: 제목으로 갈게요."]);
+});
