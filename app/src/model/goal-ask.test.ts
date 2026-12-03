@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { GoalItem, Item, TodoItem } from "../api/client";
 import { cardOf } from "./card";
-import { itemDetail, recordView, todoList } from "./items";
+import { itemDetail, recordView, todoList, workCardDetail } from "./items";
 import { story } from "./story";
 
 // lina-app#388: a to-do the core raises about a goal (lina#1510) carries the goal's state as its title and codes as its
@@ -93,6 +93,10 @@ test("its row in the 할 일 view, its detail and the record's lists show no cod
     for (const question of view.inbox.questions) expect(codes.has(question.title)).toBe(false);
     const detail = itemDetail(open, goal.title);
     expect(codes.has(detail.title)).toBe(false);
+    const page = workCardDetail(ask(sent, { line: "멈췄어요." }), goal.title, 0);
+    expect(page.title).toBe("멈췄어요.");
+    expect(page.now).toBeNull();
+    expect(codes.has(workCardDetail(open, goal.title, 0).plain.title ?? "")).toBe(false);
     const done = ask(sent, {}, sent.recommend);
     expect(itemDetail(done, goal.title).comments.every((comment) => !codes.has(comment.text))).toBe(true);
     expect(recordView([goal, done], [], 0).finished.every((each) => !codes.has(each.title))).toBe(true);

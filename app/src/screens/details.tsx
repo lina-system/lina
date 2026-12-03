@@ -221,6 +221,7 @@ function AnsweredDecision({ detail, sent = null }: { detail: ItemDetail; sent?: 
 function ItemDecision({ detail }: { detail: ItemDetail }) {
   const { store } = useApp();
   const item = store.get("item", detail.id);
+  const labelOf = (choice: string) => (item ? choiceLabel(item, choice) : choice);
   const answering = useAnswering();
   const key = `decide:${detail.id}`;
   const [sent, setSent] = useState<string | null>(null);
@@ -228,7 +229,7 @@ function ItemDecision({ detail }: { detail: ItemDetail }) {
   if (!detail.decision) return null;
   // While the answer waits for its toast, the answer just sent stands where the box stood; 되돌리기
   // brings the box back with the answer in its field (lina-app#166).
-  if (answering(key)) return <AnsweredDecision detail={detail} sent={sent} />;
+  if (answering(key)) return <AnsweredDecision detail={detail} sent={sent === null ? null : labelOf(sent)} />;
   const waiting = detail.children.filter((child) => child.reason === "blocked_by_item").map((child) => child.title);
   return (
     <>
@@ -238,7 +239,7 @@ function ItemDecision({ detail }: { detail: ItemDetail }) {
           {W.waitingOn(waiting.join(", "))}
         </p>
       ) : null}
-      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: detail.id }} label={W.answerField} choices={detail.decision.choices} labelOf={(choice) => (item ? choiceLabel(item, choice) : choice)} recommended={detail.decision.recommended} draft={sent} onSend={setSent} testid="decision-answer" />
+      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: detail.id }} label={W.answerField} choices={detail.decision.choices} labelOf={labelOf} recommended={detail.decision.recommended} draft={sent} onSend={setSent} testid="decision-answer" />
     </>
   );
 }
@@ -746,7 +747,7 @@ export function CardScreen({ id }: { id: string }) {
       {questions.map((question) => (
         <Fragment key={question.commentId}>
           <DecisionBox text={plainText(question.body)} agent={question.agent} at={question.askedAt} />
-          {readOnly ? null : <AnswerPlace key={question.commentId} answerKey={`question:${id}:${question.commentId}`} target={{ kind: "card", id }} label={W.answerField} choices={wait?.options ?? []} recommended={wait?.recommend || null} testid="decision-answer" />}
+          {readOnly ? null : <AnswerPlace key={question.commentId} answerKey={`question:${id}:${question.commentId}`} target={{ kind: "card", id }} label={W.answerField} choices={wait?.options ?? []} labelOf={(choice) => (item ? choiceLabel(item, choice) : choice)} recommended={wait?.recommend || null} testid="decision-answer" />}
         </Fragment>
       ))}
       {nowLine ? (

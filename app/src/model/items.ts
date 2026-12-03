@@ -118,13 +118,16 @@ function readingOf(item: Item): { state: WorkState; reason: string | null } {
 const open = (item: Item) => item.state !== "done" && item.state !== "dropped";
 const agentOf = (item: Item) => item.doer ?? item.agent;
 /** The one line a stopped or waiting row says: what it waits for or why it stopped, else the agent's sentence. */
-const askOf = (item: Item) => item.detail[0] ?? (item.line || null);
+const askOf = (item: Item, line: string) => item.detail[0] ?? (line || null);
 
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
 export function workCard(item: Item, goalTitle: string | null, at: number): WorkCardSummary {
   const { state, reason } = readingOf(item);
   const ended = state === "done";
-  const ask = askOf(item);
+  // A goal's to-do from the core: its sentence is its title, so it is no line of its own.
+  const line = goalAsk(item) ? "" : item.line;
+  const title = todoTitle(item, goalTitle ?? undefined);
+  const ask = askOf(item, line);
   return {
     agent: agentOf(item),
     ...(state === "stopped" || state === "waiting" ? { ask } : {}),
@@ -134,11 +137,11 @@ export function workCard(item: Item, goalTitle: string | null, at: number): Work
     ...(ended ? { endedAt: item.since } : {}),
     goalTitle,
     id: item.id,
-    now: ended ? null : item.line || null,
-    plain: { title: item.title, now: ended ? null : item.line || null, result: ended ? item.line || null : null },
+    now: ended ? null : line || null,
+    plain: { title, now: ended ? null : line || null, result: ended ? line || null : null },
     reason: item.state === "stuck" ? "failed" : reason,
     state,
-    title: item.title,
+    title,
     todoProgress: { done: 0, total: 0 },
     ...(item.on_person ? { waitingOn: "owner" } : {}),
   };

@@ -80,11 +80,45 @@ test("a stopped goal's to-do reads the app's words, then the agent's sentence, a
   await title.click();
   const detail = page.getByTestId("screen-item");
   await expect(detail.locator(".detail-title")).toHaveText(`${TITLE} › ${SENTENCE}`);
-  const choices = detail.getByTestId("decision-answer").locator(".choice");
-  await expect(choices).toHaveText([/^계속하기/, /^그만두기/]);
+  // No choices and no talk box: its keeper, and the way to the chat unless that chat is beside it (lina-app#386).
+  await expect(detail.getByTestId("item-keeper")).toHaveText("mock 챙김");
+  const way = detail.getByTestId("item-chat");
+  const beside = test.info().project.name === "wide";
+  await expect(way).toHaveCount(beside ? 0 : 1);
+  if (!beside) await expect(way).toHaveText("mock와 대화 ›");
+  await expect(page.getByTestId("decision-answer")).toHaveCount(0);
+  await expect(detail.locator(".choice")).toHaveCount(0);
+  await expect(detail.getByTestId("talk")).toHaveCount(0);
   seen("detail", await detail.innerText());
   await noCodes(detail);
   await shot(page, "detail");
+  // The labelled pane or sheet that holds the detail is named without a code either.
+  const region = page.locator("[aria-label]").filter({ has: detail });
+  await expect(region).not.toHaveCount(0);
+  const names = await region.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label") ?? ""));
+  seen("detail region", names.join(" | "));
+  for (const name of names) expect.soft(name).not.toMatch(CODES);
+
+  // Its card page, opened by its row in 수신함.
+  await page.goto("/app/#/talk/mock");
+  const id = await card.getAttribute("data-item");
+  expect(id).toBeTruthy();
+  await page.goto("/app/#/inbox");
+  await page.locator(`a[href="#/cards/${id}"]`).click();
+  await expect(page).toHaveURL(new RegExp(`#/cards/${id}$`));
+  const cardPage = page.getByTestId("screen-card");
+  await expect(cardPage.locator(".detail-title")).toHaveText(SENTENCE);
+  const choices = cardPage.getByTestId("decision-answer").locator(".choice");
+  await expect(choices).toHaveText([/^계속하기\s*추천$/, "그만두기"]);
+  await expect(choices.nth(0)).toHaveAttribute("aria-label", "계속하기 · 추천");
+  await expect(choices.nth(1)).toHaveAttribute("aria-label", "그만두기");
+  seen("card page", await cardPage.innerText());
+  const cardNames = await page.locator("[aria-label]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
+  seen("card page labels", cardNames.join(" | "));
+  await noCodes(page.locator("body"));
+  // The sheet rises and the row's selection fades in: take the picture once both have settled.
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((each) => each.effect?.getTiming().iterations !== Infinity).map((each) => each.finished.catch(() => null))));
+  await shot(page, "card-page");
 
   // The tap sends the code.
   await page.goto("/app/#/talk/mock");
