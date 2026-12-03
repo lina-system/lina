@@ -22,7 +22,7 @@ use crate::folder::{Checkout, Folder, SetUp, note};
 use crate::large::{self, Large, LargeError};
 use crate::limit;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Report};
-use crate::tools::{Brief, Tool};
+use crate::tools::{Brief, Mode, Tool};
 
 /// How long a tool has between TERM and KILL.
 const GRACE: Duration = Duration::from_secs(5);
@@ -211,9 +211,9 @@ fn failed(cause: Cause) -> Report {
 async fn start(
     folder: &Folder,
     given: &Given,
-    tool: Option<(&'static Tool, PathBuf)>,
+    tool: Option<(&'static Tool, PathBuf, Mode)>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
-    let (tool, binary) =
+    let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool).await?;
     let log_from = folder.log.metadata()?.len();
@@ -222,7 +222,7 @@ async fn start(
         Brief::After(_) => Stdio::null(),
     };
     let child = Command::new(binary)
-        .args(tool.args(&prepared.brief, prepared.continued))
+        .args(tool.args(mode, &prepared.brief, prepared.continued))
         .current_dir(&folder.work)
         .process_group(0)
         .stdin(stdin)
@@ -313,7 +313,7 @@ pub async fn drive(
     core: &Core,
     folder: &Path,
     given: Given,
-    tool: Option<(&'static Tool, PathBuf)>,
+    tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {

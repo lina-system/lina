@@ -63,8 +63,8 @@ const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
 /// What a work machine has, sent whole with every poll (docs/design/work-machines.md). The runner reads `os`,
-/// `arch`, `cpus` and `memory` from the system at start, and `permissions` from the screen driver before every poll.
-/// The person sets the last three at join.
+/// `arch`, `cpus` and `memory` from the system at start, `permissions` from the screen driver before every poll, and
+/// `unconfined` from its tools' proofs. The person sets the last three at join.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Facts {
     pub os: Os,
@@ -77,6 +77,10 @@ pub struct Facts {
     /// Absent on a poll means none. A runner still sends the list before every poll.
     #[serde(default)]
     pub permissions: Permissions,
+    /// The tools that run without their sandbox, which the machine cannot start; only on a machine joined with
+    /// `--unconfined`. Absent means none: every tool runs confined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfined: Vec<String>,
     /// The runs the machine drives at once.
     pub slots: u32,
     /// False when the machine may go away or restart without warning.

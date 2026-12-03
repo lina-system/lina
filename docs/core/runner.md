@@ -14,10 +14,11 @@ Each poll also carries `facts`, what the machine has ([work-machines.md](../desi
 `os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`, and
 `permissions`. `permissions` names `screen_recording` and `accessibility` only when the screen driver says the grant
 holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or any operating system
-but macOS, leaves the list empty. The runner does not read these grants from its own process. When `facts` differ
-from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices read
-follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that object, null
-before the first poll. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
+but macOS, leaves the list empty. The runner does not read these grants from its own process. `unconfined` names the
+tools the machine runs without their sandbox (see the tools below), and is absent when every tool runs confined. When
+`facts` differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so
+the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that
+object, null before the first poll, and `unconfined`, empty then and whenever no tool runs unconfined. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim. A
@@ -71,8 +72,20 @@ A runner that cannot reach the core lets the tool finish and keeps the result in
 upload, then the end report, until the core answers.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
-`state.json` in the folder (`core`, `token`, `room`, `steady` and `fast_link`), polls at a third of the lease, and drives each run with a
-coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
+`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link` and `unconfined`), polls at a third of the lease, and drives each run with a
+coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only.
+
+The tool table (`tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
+2026.12.02, and agy 1.5.23 (lina#1636). Each tool runs without prompts. codex runs in its `workspace-write` sandbox,
+cursor-agent with `--sandbox enabled`, and agy in `--mode auto` with `--sandbox`; each sandbox holds the tool's shell
+to the task's folder. A machine that cannot start the sandbox of cursor-agent or agy (a kernel that refuses
+unprivileged user namespaces, for example) is found by the tool's proof: the tool's own error says so, the proof fails
+with that line as its reason, and the tool takes no run. Only a machine whose `state.json` has `"unconfined": true`
+proves such a tool again without its sandbox (cursor-agent `--force --sandbox disabled`, agy with
+`{"toolPermission":"always-proceed"}` for that session alone), runs it so, and names it in `facts.unconfined`. The
+runner changes no settings file of a tool.
+
+Each run delivers its own end report
 beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
 429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
@@ -89,12 +102,14 @@ path. On `202` it sends `PUT <url>` with exactly the answer's headers and the fi
 cannot be reached or answers another server error, the runner waits and starts the file again, as for any upload.
 Any other answer, and a PUT the store does not take, is a failed upload, logged and not sent again.
 
-`lina-runner join <url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]` is the one command on a new
-machine. It trades the code for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by
+`lina-runner join <url> <code> [--room <n>] [--unsteady] [--slow-link] [--unconfined] [--folder <path>]` is the one
+command on a new machine. It trades the code for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by
 default, and goes on as `lina-runner run` on that folder in the foreground. The machine drives 2 runs at once unless
 `--room` says otherwise. `--unsteady` says the machine may go away or restart without warning, and `--slow-link` that
-its link is slow; both are kept in `state.json`, and a `state.json` without them reads as neither. The runner reads
+its link is slow. `--unconfined` lets a tool whose sandbox the machine cannot start run without it. All three are kept
+in `state.json`, and a `state.json` without them reads as none. The runner reads
 `os`, `arch`, `cpus` and `memory` from the system at start, and asks the screen driver for `permissions` before every
-poll. To change a set value, edit `state.json` and start the runner again.
+poll. To change a set value, edit `state.json` and start the runner again. A machine already joined is set to
+unconfined the same way, with `"unconfined": true` in its `state.json` and a restart of its runner, with no second join.
 A machine whose slots are all taken asks for no run, and a machine whose runner is stopped asks for nothing, so
 neither is offered one. After a restart, `lina-runner run ~/.lina-runner` picks up where it was.

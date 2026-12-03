@@ -57,6 +57,7 @@ async fn a_queued_run_reads_no_machine_until_a_machine_that_can_take_it_joins() 
                 cpus: 32,
                 memory: 128_000,
                 permissions: work::Permissions::default(),
+                unconfined: Vec::new(),
                 slots: 1,
                 steady: true,
                 fast_link: true,

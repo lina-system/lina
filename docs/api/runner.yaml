@@ -413,6 +413,13 @@ components:
           items:
             type: string
             enum: [screen_recording, accessibility]
+        unconfined:
+          type: array
+          description: >
+            The tools that passed their proof without their sandbox, which this machine cannot start. Only a runner
+            whose state.json sets `unconfined` (`lina-runner join --unconfined`) runs a tool so. Absent means none.
+          items:
+            type: string
         slots:
           type: integer
           minimum: 0
