@@ -1719,6 +1719,11 @@ describe("a stopped run's result in a task's log (lina-app#406)", () => {
     expect(view.container.querySelector(".detail-head")?.textContent).not.toContain("이유 없음");
   });
 
+  test("a failed stop with a result keeps 실패 before it", async () => {
+    const view = await open("#/cards/T11", { wide: true });
+    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨 · 실패 · 두 색인 구조의 속도를 비교하지 못했어요");
+  });
+
   test("a stopped run with no cause and no result reads 이유 없음", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const task = source.scene.rows.find((row) => row.id === "k-103");
