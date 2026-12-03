@@ -35,10 +35,13 @@ queue waits on them for good. ``--merge-group`` judges the pull request the queu
 (``gh-readonly-queue/dev/pr-<n>-<sha>``) exactly as on its head and sets the same verdicts on
 the queue commit.
 
-``--all`` lists open pull requests into ``dev`` and judges each one afterwards. A pull request
-that is no longer open at judging time (``state != "open"`` or ``merged``) is skipped: one line
-is printed and nothing is posted. A merge that lands mid-sweep has just closed its issue, and a
-red ``Linked issue #n is closed`` on that head would be stale.
+``--all`` lists open pull requests into ``dev`` and judges each one afterwards. When the
+latest dev push run is green, it also sets ``dev green`` on each merge-queue head commit
+into ``dev`` whose newest ``dev green`` is pending. An entry already success or failure is
+left as it is, and this pass does not post the other two statuses on a queue commit. A pull
+request that is no longer open at judging time (``state != "open"`` or ``merged``) is
+skipped: one line is printed and nothing is posted. A merge that lands mid-sweep has just
+closed its issue, and a red ``Linked issue #n is closed`` on that head would be stale.
 
     python3 scripts/ci/codex_review_gate.py --repo owner/name (--pr 123 | --all) [--dry-run]
     python3 scripts/ci/codex_review_gate.py --repo owner/name --merge-group <head_ref> --sha <sha>
@@ -260,6 +263,42 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 """
 
+_QUEUE_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue(branch: "dev") {
+      entries(first: 100) {
+        nodes {
+          pullRequest { number }
+          headCommit { oid }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def queue_entries(repo: str) -> list[tuple[int, str]]:
+    """Merge-queue entries into ``dev``: pull request number and head commit.
+
+    ``mergeQueue`` is null when the branch has no queue. A head commit is null until
+    GitHub has built the queue commit, and there is nothing to post on yet.
+    """
+    owner, name = repo.split("/", 1)
+    data = json.loads(_gh("api", "graphql", "-f", f"query={_QUEUE_QUERY}",
+                          "-f", f"owner={owner}", "-f", f"name={name}"))
+    queue = data["data"]["repository"]["mergeQueue"]
+    if queue is None:
+        return []
+    entries: list[tuple[int, str]] = []
+    for node in queue["entries"]["nodes"]:
+        commit = node["headCommit"]
+        if commit is None:
+            continue
+        entries.append((int(node["pullRequest"]["number"]), commit["oid"]))
+    return entries
+
 
 def closing_references(repo: str, pr: int) -> list[dict[str, Any]]:
     owner, name = repo.split("/", 1)
@@ -308,10 +347,29 @@ def owner_approved(repo: str, pr: int) -> bool:
     return permission == "admin"
 
 
+def newest_status_state(repo: str, sha: str, context: str) -> str | None:
+    """The newest state of ``context`` on ``sha``. The statuses API returns newest first."""
+    for item in gh_list(f"repos/{repo}/commits/{sha}/statuses?per_page=100"):
+        if item.get("context") == context:
+            return item.get("state")
+    return None
+
+
 def head_check_runs(repo: str, sha: str) -> list[dict[str, Any]]:
     out = _gh("api", "--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
               "--jq", ".check_runs[] | {name, status, conclusion}")
     return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def refresh_pending_queue_dev_green(repo: str, dev_run: dict[str, Any], dry_run: bool,
+                                    target_url: str) -> None:
+    status = dev_green_status(dev_run, frozenset(), frozenset(), [])
+    for number, sha in queue_entries(repo):
+        if newest_status_state(repo, sha, DEV_CONTEXT) != "pending":
+            continue
+        print(f"#{number} {DEV_CONTEXT} @ {sha[:7]}: {status.state} - {status.description}")
+        if not dry_run:
+            post_status(repo, sha, DEV_CONTEXT, status, target_url)
 
 
 def judge(
@@ -345,7 +403,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", required=True)
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--pr", type=int)
-    which.add_argument("--all", action="store_true", help="Every open pull request into dev.")
+    which.add_argument("--all", action="store_true",
+                       help="Open pull requests into dev, and pending queue dev green when dev is green.")
     which.add_argument("--merge-group", metavar="HEAD_REF", help="A merge queue ref; needs --sha.")
     parser.add_argument("--sha", help="The merge queue commit to set the statuses on.")
     parser.add_argument("--target-url", default="")
@@ -371,6 +430,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"#{number} {context} @ {target_sha[:7]}: {status.state} - {status.description}")
             if not args.dry_run:
                 post_status(args.repo, target_sha, context, status, args.target_url or pull["html_url"])
+    run, _red = dev
+    if args.all and run is not None and run.get("conclusion") == "success":
+        refresh_pending_queue_dev_green(args.repo, run, args.dry_run, args.target_url)
     return 0
 
 
