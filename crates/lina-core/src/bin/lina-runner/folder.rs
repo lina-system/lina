@@ -132,6 +132,24 @@ async fn read(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Keeps work/large/, the links of fetched files, out of git, so a link to this machine's files/ is never committed.
+fn exclude_large(work: &Path) -> io::Result<()> {
+    let exclude = work.join(".git/info/exclude");
+    let text = match fs::read_to_string(&exclude) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    if text.lines().any(|line| line == "/large/") {
+        return Ok(());
+    }
+    fs::create_dir_all(work.join(".git/info"))?;
+    let mut file = OpenOptions::new().create(true).append(true).open(exclude)?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        file.write_all(b"\n")?;
+    }
+    file.write_all(b"/large/\n")
+}
+
 impl Folder {
     /// Blocks while a sweep is under way. One that saw the task idle has ended when this returns, with the folder
     /// made anew if it removed it, and every later one sees the task running.
@@ -202,6 +220,8 @@ impl Folder {
                         .await?;
                     fs::rename(&partial, &self.work)?;
                 }
+                // Also for a clone an older runner made, whose exclude file lacks the line.
+                exclude_large(&self.work)?;
                 Some(checkout)
             }
         };
@@ -257,7 +277,7 @@ impl Checkout {
             .create(true)
             .append(true)
             .open(info.join("exclude"))?
-            .write_all(b"RESULT.md\nout/\n/large/\n")?;
+            .write_all(b"RESULT.md\nout/\n")?;
         Ok(())
     }
 
@@ -294,5 +314,41 @@ impl Checkout {
     pub async fn pushed(&self) -> Option<String> {
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         read(&self.work, &["rev-parse", "--verify", "--quiet", &pushed]).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+
+    use super::*;
+
+    #[test]
+    fn a_clone_an_older_runner_made_keeps_large_out_of_git() {
+        let work = std::env::temp_dir().join(format!("lina-runner-exclude-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&work)
+                .args(args)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        // What an older runner wrote, with no line for large/.
+        fs::write(work.join(".git/info/exclude"), "RESULT.md\nout/\n").unwrap();
+        fs::create_dir_all(work.join("large")).unwrap();
+        symlink("/elsewhere/files/clip", work.join("large/clip.mp4")).unwrap();
+        assert!(git(&["status", "--porcelain"]).contains("large/"));
+
+        exclude_large(&work).unwrap();
+        exclude_large(&work).unwrap();
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        let exclude = fs::read_to_string(work.join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.matches("/large/").count(), 1);
+        fs::remove_dir_all(&work).unwrap();
     }
 }

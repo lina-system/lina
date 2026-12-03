@@ -105,7 +105,7 @@ names that command with the runner's own path and the run's `--disk`. The argume
 an object's sha256. The bytes are kept as `files/<sha256>` with mode 0444. When that file is not there, the runner asks
 `GET /large-files/{sha256}`, fetches the signed address and refuses bytes with another sha256. It then links the file
 into `work/large/` under the pointer's path relative to `work/`, or under the sha256. The checkout excludes `/large/`,
-the clone's own top folder, from git, as it does `out/`.
+the clone's own top folder, from git, as it does `out/`; each run adds the line to a clone an older runner made.
 
 `--disk <GiB>`, a positive whole number and 50 by default, limits `tasks/` and `files/` of the runner's folder together,
 by the files' apparent lengths. `join` takes no `--disk`. `run` measures before each poll that has room for a run, and
