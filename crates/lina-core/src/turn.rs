@@ -110,8 +110,8 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
 /// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
 /// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
-/// the model only and stay out.
-const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
+/// the model only and stay out. The owner's message carries the state of its turn.
+const HISTORY: &str = "SELECT uid, role, content, ts, pointer, CASE WHEN role = 'user' THEN state END AS state FROM (
         SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
             extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
             coalesce(messages.native ? 'note', false) AS note,
@@ -217,6 +217,7 @@ pub struct Turn {
 }
 
 /// One message of the reply, with the uid it got when its first text arrived.
+#[derive(Clone)]
 struct Said {
     uid: String,
     content: String,
@@ -289,6 +290,9 @@ pub(crate) struct Entry {
     timestamp: f64,
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pointer: Option<Pointer>,
+    /// On the owner's message only: the state of the turn it opened or steered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
 }
 
 pub fn uid(agent: &AgentId) -> String {
@@ -635,6 +639,8 @@ pub async fn run(
 ) {
     // The calls of the round that runs now whose results are not stored yet, each with the result a stop stores for it.
     let mut open = Vec::new();
+    // What the model's last reply said so far, which a stop stores.
+    let mut streaming = Vec::new();
     let ended = tokio::select! {
         biased;
         () = stop => None,
@@ -646,13 +652,21 @@ pub async fn run(
                 },
             );
             let context = start(services, &turn).await?;
-            let answer = answer(services, &context, &turn, &frames, &mut open).await?;
+            let answer = answer(
+                services,
+                &context,
+                &turn,
+                &frames,
+                &mut open,
+                &mut streaming,
+            )
+            .await?;
             Ok::<_, String>((answer, context))
         } => Some(ended),
     };
     let failure = match ended {
         None => {
-            let last = interrupt(&services.store, &turn, &open).await;
+            let last = interrupt(&services.store, &turn, &open, streaming).await;
             send(&frames, Frame::RunCancelled { message_id: last });
             send(&frames, Frame::Done);
             return;
@@ -736,6 +750,7 @@ async fn answer(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     open: &mut Vec<(Call, &'static str)>,
+    streaming: &mut Vec<Said>,
 ) -> Result<Answer, String> {
     let at = context.at(turn);
     match services.hooks.pre_llm_call(&at, &turn.content).await {
@@ -790,7 +805,17 @@ async fn answer(
                     .map_err(stored)?;
             }
         }
-        let mut reply = match call(services, context, &prompt, &round.tools, turn, frames).await {
+        let mut reply = match call(
+            services,
+            context,
+            &prompt,
+            &round.tools,
+            turn,
+            frames,
+            streaming,
+        )
+        .await
+        {
             Ok(reply) => reply,
             Err(ModelError::TooLong { message }) if compresses && !refused => {
                 refused = true;
@@ -962,7 +987,8 @@ async fn request(store: &Store, turn: &Turn, kind: Kind) -> Result<Prompt, Store
         .await
 }
 
-/// Calls the model with the request and streams the reply's messages as they arrive.
+/// Calls the model with the request and streams the reply's messages as they arrive, keeping them in `said` until the
+/// next call, so a stop that drops the turn mid-stream still has them.
 async fn call(
     services: &Services,
     context: &Context,
@@ -970,6 +996,7 @@ async fn call(
     tools: &Tools,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
+    said: &mut Vec<Said>,
 ) -> Result<Reply, ModelError> {
     let conversation = turn.conversation.to_string();
     let request = Request {
@@ -982,7 +1009,7 @@ async fn call(
     };
     let (text, mut deltas) = mpsc::channel(32);
     let mut splitter = Splitter::default();
-    let mut said = Vec::new();
+    said.clear();
     // A retry means no text reached the channel, so the splitter and `said` start clean.
     let attempts = async move {
         let mut waits = WAITS.iter();
@@ -999,16 +1026,16 @@ async fn call(
     let (completion, ()) = tokio::join!(attempts, async {
         while let Some(delta) = deltas.recv().await {
             for piece in splitter.push(&delta) {
-                take(&mut said, piece, &turn.agent, frames);
+                take(said, piece, &turn.agent, frames);
             }
         }
     });
     let completion = completion?;
     for piece in splitter.finish(!completion.calls.is_empty()) {
-        take(&mut said, piece, &turn.agent, frames);
+        take(said, piece, &turn.agent, frames);
     }
     Ok(Reply {
-        messages: said,
+        messages: said.clone(),
         calls: completion.calls,
         usage: completion.usage,
     })
@@ -1178,14 +1205,28 @@ async fn fail(store: &Store, turn: &Turn, message: &str) {
 }
 
 /// Ends a stopped turn as interrupted and returns its last message that is stored. Its rows stay, `open` gets
-/// their results (crate::round), and the reply that was streaming is not stored. A turn that already ended
-/// another way keeps its state. A store error, or a turn with no message the history shows, leaves its opening
-/// message as the last.
-async fn interrupt(store: &Store, turn: &Turn, open: &[(Call, &'static str)]) -> String {
+/// their results (crate::round), and what the reply that was `streaming` said so far is stored after them; its
+/// messages a round already stored stay as they are. A turn that already ended another way keeps its state. A store
+/// error, or a turn with no message the history shows, leaves its opening message as the last.
+async fn interrupt(
+    store: &Store,
+    turn: &Turn,
+    open: &[(Call, &'static str)],
+    streaming: Vec<Said>,
+) -> String {
+    let partial = Reply {
+        messages: streaming
+            .into_iter()
+            .filter(|said| !said.content.is_empty())
+            .collect(),
+        calls: Vec::new(),
+        usage: None,
+    };
     let interrupted = store
         .scoped(&turn.agent, async |transaction| {
             if transaction.execute(INTERRUPT, &[&turn.id]).await? == 1 {
                 round::interrupted(transaction, turn, open).await?;
+                insert_reply(transaction, turn, &partial).await?;
                 events::append(transaction, &turn.agent).await?;
             }
             Ok(transaction
@@ -1268,6 +1309,7 @@ pub(crate) async fn entries(
             pointer: row
                 .get::<_, Option<Json<Pointer>>>("pointer")
                 .map(|Json(pointer)| pointer),
+            state: row.get("state"),
         })
         .collect())
 }
