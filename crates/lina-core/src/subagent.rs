@@ -240,5 +240,8 @@ async fn save(services: &Services, claimed: &Claimed, call: &Call) -> Result<Str
         Ok(false) => "the run is no longer running".to_owned(),
         Err(KeepError::Store(error)) => return Err(error),
         Err(KeepError::Io(error)) => format!("the file could not be saved: {error}"),
+        Err(KeepError::Pointer) => {
+            "the text is a large-file pointer, which only the core writes".to_owned()
+        }
     })
 }

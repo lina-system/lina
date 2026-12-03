@@ -11,9 +11,13 @@ trades it for the machine token and nothing else. A code that is unknown, used o
 names and the time it was seen.
 
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
-`os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, and the marks `steady` and `fast_link`. When they
-differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices
-read follows. The devices read's `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
+`os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`, and
+`permissions`. `permissions` names `screen_recording` and `accessibility` only when the screen driver says the grant
+holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or any operating system
+but macOS, leaves the list empty. The runner does not read these grants from its own process. When `facts` differ
+from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices read
+follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that object, null
+before the first poll. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim. A
@@ -22,6 +26,13 @@ read follows. The devices read's `cap` and the `no_machine` rule read `slots` th
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
   before that time and with cause `usage limit`, and it is not verified ([goal.md](goal.md#a-usage-limit)).
+- `POST /runs/{run}/large-artifacts/{name}` records a file over 8 MiB of a `running` run under its claim, with the
+  file's sha256 and size. It answers `202` with a signed PUT of the large-file store when the store does not hold the
+  object, and `204` once it does and the row is written ([verify.md](verify.md#files)).
+- `GET /large-files/{sha256}` answers a signed GET of that object in the store's first bucket, for one hour. It needs
+  no claim, since a download changes no run.
+
+On a core with no large-file store both answer `503 large_files_off`.
 
 The core's skills folder is `<LINA home>/skills`, at any depth, one folder per skill, named after it and holding
 `SKILL.md`; the skills it calls are the list `metadata.hermes.related_skills` of that file's frontmatter. The claim's
@@ -70,12 +81,20 @@ else one hour from now. With `limit_until` set, the runner uploads no file. The 
 later only on the files it uploads then. A later run of a task in a folder the machine already has
 first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
 
+The runner chooses how to send each file of the result by its size. A file of 8 MiB or less goes by
+`PUT /runs/{run}/artifacts/{name}`, as before. For a larger one it hashes the file as it reads it and asks the large
+path. On `202` it sends `PUT <url>` with exactly the answer's headers and the file as a streamed body with its
+`Content-Length`, with no time limit on the whole request, then asks again, and a `202` then is a failed upload. On
+`503 large_files_off` to the first ask the core has no store, and the file goes by the old path. While the core
+cannot be reached or answers another server error, the runner waits and starts the file again, as for any upload.
+Any other answer, and a PUT the store does not take, is a failed upload, logged and not sent again.
+
 `lina-runner join <url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]` is the one command on a new
 machine. It trades the code for the token, writes `state.json` with mode 0600 into the folder, `~/.lina-runner` by
 default, and goes on as `lina-runner run` on that folder in the foreground. The machine drives 2 runs at once unless
 `--room` says otherwise. `--unsteady` says the machine may go away or restart without warning, and `--slow-link` that
 its link is slow; both are kept in `state.json`, and a `state.json` without them reads as neither. The runner reads
-`os`, `arch`, `cpus` and `memory` from the system at start; to change a set value, edit `state.json` and start the
-runner again.
+`os`, `arch`, `cpus` and `memory` from the system at start, and asks the screen driver for `permissions` before every
+poll. To change a set value, edit `state.json` and start the runner again.
 A machine whose slots are all taken asks for no run, and a machine whose runner is stopped asks for nothing, so
 neither is offered one. After a restart, `lina-runner run ~/.lina-runner` picks up where it was.

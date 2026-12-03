@@ -144,6 +144,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
         .shared(async |transaction| {
             let kept = work::machine_invite(transaction, "box", &alpha, "code-1", lease).await?;
             let gone = work::machine_invite(transaction, "gone", &alpha, "code-2", lease).await?;
+            work::machine_invite(transaction, "quiet", &alpha, "code-3", lease).await?;
             work::machine_join(transaction, "code-1", "token-1").await?;
             Ok((kept, gone))
         })
@@ -152,14 +153,22 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
     store
         .shared(async |transaction| {
             work::machine_remove(transaction, gone).await?;
-            // No core function sets a machine's capacity or runners before lina#1107, so the test writes them.
-            transaction
-                .execute(
-                    "UPDATE work.machines SET facts = '{\"slots\": 2}', seen_at = now(),
-                        tools = '{\"codex\": {}, \"claude\": {}}' WHERE machine_id = $1",
-                    &[&box_machine.0],
-                )
-                .await?;
+            work::machine_seen(
+                transaction,
+                box_machine,
+                &["codex".to_owned(), "claude".to_owned()],
+                &work::Facts {
+                    os: work::Os::Linux,
+                    arch: "x86_64".to_owned(),
+                    cpus: 32,
+                    memory: 128_000,
+                    permissions: work::Permissions::default(),
+                    slots: 2,
+                    steady: false,
+                    fast_link: false,
+                },
+            )
+            .await?;
             Ok(())
         })
         .await
@@ -188,14 +197,25 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
 
     assert_eq!(read.status, 200);
     let machines = read.json()["machines"].clone();
-    let [machine] = machines.as_array().unwrap().as_slice() else {
-        panic!("one machine expected: {machines}");
-    };
-    assert_eq!(machine["name"], "box");
+    let listed = machines.as_array().unwrap();
+    assert_eq!(listed.len(), 2, "{machines}");
+    let machine = listed.iter().find(|row| row["name"] == "box").unwrap();
+    let quiet = listed.iter().find(|row| row["name"] == "quiet").unwrap();
     assert_eq!(machine["keeper"], "alpha");
     assert_eq!(machine["joined"], true);
     assert_eq!(machine["cap"], 2);
     assert_eq!(machine["running"], 1);
+    assert_eq!(machine["os"], "linux");
+    assert_eq!(machine["arch"], "x86_64");
+    assert_eq!(machine["cpus"], 32);
+    assert_eq!(machine["memory"], 128_000);
+    assert_eq!(machine["steady"], false);
+    assert_eq!(machine["fastLink"], false);
+    assert_eq!(quiet["joined"], false);
+    assert_eq!(quiet["cap"], 0);
+    for field in ["os", "arch", "cpus", "memory", "steady", "fastLink"] {
+        assert_eq!(quiet[field], Value::Null, "{field}");
+    }
     assert_eq!(
         machine["runners"],
         json!([
