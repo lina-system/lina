@@ -18,6 +18,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use lina_core::run_result::RunResult;
 
 use crate::PAUSE;
+use crate::disk;
 use crate::folder::{Checkout, Folder, SetUp, note};
 use crate::large::{self, Large, LargeError};
 use crate::limit;
@@ -211,6 +212,7 @@ fn failed(cause: Cause) -> Report {
 }
 
 async fn start(
+    runner: &Path,
     folder: &Folder,
     given: &Given,
     tool: Option<(&'static Tool, PathBuf)>,
@@ -218,6 +220,10 @@ async fn start(
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
+    let runner = runner.to_owned();
+    tokio::task::spawn_blocking(move || disk::wait(&runner))
+        .await
+        .map_err(io::Error::other)??;
     let prepared = folder.prepare(given, tool, disk).await?;
     let log_from = folder.log.metadata()?.len();
     let stdin = match tool.brief {
@@ -314,13 +320,13 @@ async fn watch(
 /// reported. The stop and the wall time also end a set-up that is under way, such as a clone that stalls.
 pub async fn drive(
     core: &Core,
-    folder: &Path,
+    runner: &Path,
     given: Given,
     tool: Option<(&'static Tool, PathBuf)>,
     limits: Limits,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
-    let folder = match Folder::open(folder, given.task) {
+    let folder = match Folder::open(runner, given.task) {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("lina-runner: run {}: {error}", given.run);
@@ -336,7 +342,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        started = start(&folder, &given, tool, limits.disk) => started,
+        started = start(runner, &folder, &given, tool, limits.disk) => started,
     };
     match started {
         Ok((tool, checkout)) => {

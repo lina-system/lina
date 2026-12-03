@@ -27,6 +27,12 @@ pub fn gate(folder: &Path) -> io::Result<File> {
     File::open(tasks)
 }
 
+/// Blocks until no one holds the [`gate`]. A run calls it after it locked its log.txt: a sweep that may have seen the
+/// task idle, and so kept nothing it links, has ended by then, and every later sweep sees it running.
+pub fn wait(folder: &Path) -> io::Result<()> {
+    gate(folder)?.lock()
+}
+
 /// The bytes of a `--disk` of this many GiB.
 pub fn bytes(gib: u64) -> u64 {
     gib.saturating_mul(1 << 30)
@@ -172,6 +178,8 @@ mod tests {
     use std::env;
     use std::os::unix::fs::symlink;
     use std::process;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::thread;
 
     use super::*;
 
@@ -214,6 +222,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_wait_returns_only_once_the_gate_is_released() {
+        let machine = Machine::new("wait");
+        let held = gate(&machine.0).unwrap();
+        held.lock().unwrap();
+        let (done, returned) = mpsc::channel();
+        let folder = machine.0.clone();
+        let waiter = thread::spawn(move || done.send(wait(&folder)).unwrap());
+
+        let short = Duration::from_millis(100);
+        let early = returned.recv_timeout(short);
+        assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
+        // Not by a drop: a git that another test is starting may hold a copy of the handle for a moment.
+        held.unlock().unwrap();
+        let late = returned.recv_timeout(Duration::from_secs(10));
+        late.unwrap().unwrap();
+        waiter.join().unwrap();
     }
 
     #[test]
