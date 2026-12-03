@@ -18,6 +18,8 @@ mod settings;
 mod settings_check;
 mod todo;
 
+pub(crate) use read::no_machine;
+
 use uuid::Uuid;
 
 use crate::events;
