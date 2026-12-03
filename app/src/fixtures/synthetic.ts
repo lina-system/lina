@@ -110,6 +110,8 @@ export interface Scene {
   /** The work record: every row, open and closed, in the order the core lists them. The synthetic source writes into it. */
   readonly rows: Item[];
   readonly agents: Routes["agents"];
+  /** The machines 설정 lists as joined (lina-app#408). */
+  readonly devices: Routes["devices"];
   readonly settings: SettingsScene;
   /** Reports by id (lina#263): none unless `&reports=demo` adds the synthetic ones (src/fixtures/reports.ts). */
   readonly reports: Record<string, SceneReport>;
@@ -324,8 +326,24 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     }
   }
 
+  // Work machines the record holds: one needs nothing, one is busy, one has not reported for hours, then the file machine.
+  const filesName = MACHINE_NAMES.find((name) => !machines.includes(name)) ?? MACHINE_NAMES[0];
+  // Every runner signed in, but the one named in `needs`, whose last sign-in ended needing the person.
+  const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, runners: string[], needs: string | null = null) => ({ name, keeper, joined: seenAt !== null, seenAt, cap, running, runners: runners.map((runner) => ({ name: runner, signIn: runner === needs ? "needs_person" : "signed_in", signingIn: false })) });
+  const devices: Scene["devices"] = {
+    version: 1,
+    at: now,
+    machines: [
+      machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
+      machineRow(machines[1], agentId(1), now - 25, 4, 1, ["글결", "탐색"], "탐색"),
+      machineRow(machines[2], agentId(1), now - 3 * HOUR, 2, 0, ["글결", "탐색"]),
+      machineRow(filesName, agentId(2), now - 15, 2, 0, ["보관"]),
+    ],
+  };
+
   return {
     now,
+    devices,
     rows,
     agents: { agents },
     settings: { ...settingsScene(now, options.settings ?? null), linaAgent: agents[0].id, personName: OWNER.name, personPicture: true },

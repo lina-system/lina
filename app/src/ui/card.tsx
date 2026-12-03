@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect } from "preact/hooks";
 import type { Approval, ApprovalDecision, Item } from "../api/client";
 import { cardOf, type Card } from "../model/card";
 import { approvalLabel, approvalTitle } from "../model/todos";
@@ -116,20 +116,12 @@ export function ItemCard({ id }: { id: string }) {
 
 /**
  * A pending approval as a question's card (lina-app#334): the command whole, under its rule's label when there is one,
- * and two options, declining first, neither recommended. The core's refusal goes to the window (`onError`): the read
- * that follows may take the card away.
+ * and two options, declining first, neither recommended. The decision goes to the chat (`onDecide`), which folds the card
+ * at once and sends it (lina-app#409).
  */
-export function ApprovalCard({ approval, onError }: { approval: Approval; onError: (line: string | null) => void }) {
-  const { model, store } = useApp();
-  const [busy, setBusy] = useState(false);
+export function ApprovalCard({ approval, onDecide }: { approval: Approval; onDecide: (decision: ApprovalDecision["decision"]) => void }) {
+  const { model } = useApp();
   const label = approvalLabel(approval);
-  const decide = async (decision: ApprovalDecision["decision"]) => {
-    setBusy(true);
-    onError(null);
-    const result = await store.resolveApproval(approval, decision);
-    setBusy(false);
-    if (!result.ok) onError(result.detail ?? (result.status === 0 ? W.offline : W.saveFailed));
-  };
   return (
     <div class="item-card is-question is-approval" data-testid="approval-card" data-item={approval.request_id}>
       <div class="item-card-row">
@@ -144,10 +136,10 @@ export function ApprovalCard({ approval, onError }: { approval: Approval; onErro
         </span>
       </div>
       <div class="item-card-tiles" role="group" aria-label={approvalTitle(approval)}>
-        <button type="button" class="item-card-tile" disabled={busy} onClick={() => void decide("reject")}>
+        <button type="button" class="item-card-tile" onClick={() => onDecide("reject")}>
           {W.approvalReject}
         </button>
-        <button type="button" class="item-card-tile" disabled={busy} onClick={() => void decide("approve")}>
+        <button type="button" class="item-card-tile" onClick={() => onDecide("approve")}>
           {W.approvalApprove}
         </button>
       </div>

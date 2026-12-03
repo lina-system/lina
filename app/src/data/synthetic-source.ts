@@ -34,6 +34,8 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
       return historyView(scene.settings, Number(id ?? SETTINGS_HISTORY.recent), Math.floor(nowSeconds()));
     case "settingsModels":
       return modelsView(scene.settings, Math.floor(nowSeconds()));
+    case "devices":
+      return scene.devices;
     case "report": {
       const [report, version] = (id ?? "").split("@");
       const found = scene.reports[report];

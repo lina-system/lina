@@ -51,7 +51,7 @@ function pageHref(page: string): string {
 
 /**
  * The title of a list the settings push, for the page itself and for the phone's back control. A runner reads as
- * its model when the settings are at hand, else as `실행기`: never by its key.
+ * its model when the settings are at hand, else as `작업 모델`: never by its key.
  */
 export function settingTitle(page: string, settings?: Settings): string {
   const [kind, name, field] = page.split("/");
@@ -65,9 +65,9 @@ export function settingTitle(page: string, settings?: Settings): string {
       if (field === "effort") return W.effort;
       if (field === "access") return W.access;
       if (field === "fallback") return W.fallbackModel;
-      return name && settings ? runnerName(name, settings) : W.runners;
+      return name && settings ? runnerName(name, settings) : W.workModels;
     case "device":
-      return name ?? W.devices;
+      return name ?? W.machine;
     case "rule-new":
       return W.ruleAdd;
     case "models":
@@ -286,7 +286,7 @@ function DefaultsGroup() {
 function RunnersGroup() {
   const { edits, settings, models, locked } = useSettings();
   return (
-    <Group title={W.runners} testid="settings-runners">
+    <Group title={W.workModels} testid="settings-runners">
       {runnerTable(settings).map(([name, runner]) => (
         <LinkSwitchRow
           key={name}
@@ -373,17 +373,17 @@ function DeviceRowView({ row }: { row: DeviceRow }) {
 }
 
 function DevicesGroup() {
-  const { settings } = useSettings();
-  const rows = devicesOf(settings);
+  const { settings, store } = useSettings();
+  const rows = devicesOf(settings, store.get("devices"));
   const groups = [
-    { title: W.workDevices, rows: rows.filter((row) => row.role === "work"), testid: "devices-work" },
-    { title: W.fileDevices, rows: rows.filter((row) => row.role === "files"), testid: "devices-files" },
+    { title: W.workMachines, rows: rows.filter((row) => row.role === "work"), testid: "devices-work" },
+    { title: W.fileMachines, rows: rows.filter((row) => row.role === "files"), testid: "devices-files" },
     { title: W.myDevices, rows: rows.filter((row) => row.role === "person"), testid: "devices-mine" },
   ].filter((group) => group.rows.length);
   return (
     <section class="settings-group" data-testid="settings-devices">
       <h2 class="section-head settings-head">
-        <span>{W.devices}</span>
+        <span>{W.machine}</span>
       </h2>
       {groups.length ? (
         groups.map((group) => (
@@ -397,7 +397,7 @@ function DevicesGroup() {
           </div>
         ))
       ) : (
-        <ul class="rows" aria-label={W.devices}>
+        <ul class="rows" aria-label={W.machine}>
           <PlainRow title={W.empty} />
         </ul>
       )}
@@ -655,8 +655,8 @@ function FallbackPicker() {
 }
 
 function DevicePage({ name }: { name: string }) {
-  const { edits, settings, locked } = useSettings();
-  const row = devicesOf(settings).find((each) => each.name === name);
+  const { edits, settings, store, locked } = useSettings();
+  const row = devicesOf(settings, store.get("devices")).find((each) => each.name === name);
   if (!row) return <p class="empty">{W.notFound}</p>;
   if (row.role === "person")
     return (
@@ -672,13 +672,13 @@ function DevicePage({ name }: { name: string }) {
       <Group label={name}>
         <SwitchRow title={W.turnOn} label={`${name} ${W.turnOn}`} on={device.off !== true} disabled={locked} onChange={(on) => save("off", { off: on ? null : true })} error={edits.error(key("off"))} />
       </Group>
-      <Group label={W.devices}>
+      <Group label={W.machine}>
         {row.role === "work" ? <StepperRow title={W.bidCap} value={bidCap(device)} disabled={locked} onChange={(cap) => save("cap", { cap })} error={edits.error(key("cap"))} /> : null}
         <StepperRow title={W.namedCap} value={namedCap(device)} disabled={locked} onChange={(cap) => save("named_cap", { named_cap: cap })} error={edits.error(key("named_cap"))} />
       </Group>
       <Group label={W.repoWork}>
         <SwitchRow title={W.repoWork} on={device.no_repo !== true} disabled={locked} onChange={(on) => save("no_repo", { no_repo: on ? null : true })} error={edits.error(key("no_repo"))} />
-        <SwitchRow title={W.fastDevice} on={device.fast === true} disabled={locked} onChange={(on) => save("fast", { fast: on ? true : null })} error={edits.error(key("fast"))} />
+        <SwitchRow title={W.fastMachine} on={device.fast === true} disabled={locked} onChange={(on) => save("fast", { fast: on ? true : null })} error={edits.error(key("fast"))} />
       </Group>
     </>
   );
@@ -711,7 +711,7 @@ function RuleNewPage() {
           ))}
         </div>
       </section>
-      <Group title={W.runners}>
+      <Group title={W.workModels}>
         {runnerTable(settings).map(([name]) => (
           <ChoiceRow key={name} title={runnerName(name, settings)} chosen={runner === name} disabled={locked} onChoose={() => setRunner(name)} />
         ))}

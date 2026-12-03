@@ -38,7 +38,7 @@ export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
 
 /** Store routes a work-only install must never read: settings, reports and the desk. */
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["settings", "settingsHistory", "settingsModels", "report", "reports", "desk"]);
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk"]);
 
 /**
  * The settings' OCX model list changes slowly: read on the same refresh trigger, at most once a minute. A work-only build

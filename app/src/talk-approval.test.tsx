@@ -1,6 +1,6 @@
 import { act, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
-import type { AgentTalkEvent } from "./api/client";
+import type { AgentTalkEvent, AgentTalkHistory } from "./api/client";
 import { App } from "./app";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -119,4 +119,71 @@ test("the pending approval stands in the to-do list and opens the chat", async (
   fireEvent.click(today.getByText("rm -r build"));
   await flush();
   expect(window.location.hash).toContain("card=ap-1");
+});
+
+// lina-app#409. A tap on 거절 or 승인 turns the card into its fold at once, before the turn ends.
+const DECISIONS = [
+  { tap: "거절", decision: "reject", mark: "is-question" },
+  { tap: "승인", decision: "approve", mark: "is-done" },
+] as const;
+
+/** The core takes the decision: the read that follows no longer holds the approval. */
+function resolves(source: SyntheticSource) {
+  const read = source.read.bind(source);
+  const resolve = vi.fn(async () => {
+    vi.spyOn(source, "read").mockImplementation((async (name: string, id?: string) => (name === "approvals" ? { kind: "data", data: { approvals: [], biometric: false }, at: 2 } : read(name as "items", id))) as typeof source.read);
+    return { ok: true as const, data: { request_id: "ap-1", state: "approved" } };
+  });
+  Object.assign(source, { resolveApproval: resolve });
+  return resolve;
+}
+
+function expectFold(view: Awaited<ReturnType<typeof open>>, answer: string, mark: string) {
+  const box = within(view.getByTestId("agent-talk"));
+  expect(box.queryByTestId("approval-card")).toBeNull();
+  const folded = box.getByTestId("talk-answered");
+  expect(folded.textContent).toBe(`rm -r build · ${answer}`);
+  expect(folded.querySelector(".item-card-mark")?.className).toBe(`item-card-mark ${mark}`);
+}
+
+test.each(DECISIONS)("a turn's approval card folds at once on $tap, while the turn still runs", async ({ tap, decision, mark }) => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({
+    ok: true as const,
+    events: (async function* () {
+      yield { event: "talk.started", data: { agent: "ag-1", session_id: "app-ag-1" } } as AgentTalkEvent;
+      yield { event: "approval.request", data: { ...session, ...APPROVAL } } as unknown as AgentTalkEvent;
+      await new Promise(() => {});
+    })(),
+  }));
+  const resolve = resolves(source);
+  const view = await open(source);
+  const box = within(view.getByTestId("agent-talk"));
+  const field = box.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement;
+  field.value = "지워 주세요";
+  fireEvent.input(field);
+  fireEvent.click(box.getByRole("button", { name: "보내기" }));
+  await flush();
+  const options = expectCard(view);
+  fireEvent.click(options.find((option) => option.textContent === tap)!);
+  await flush();
+  expect(resolve).toHaveBeenCalledWith("ap-1", { content_version: "v1", decision });
+  expectFold(view, tap, mark);
+});
+
+test.each(DECISIONS)("a pending approval of a fresh page folds at once on $tap", async ({ tap, decision, mark }) => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  pending(source);
+  const row: AgentTalkHistory["messages"][number] = { id: "call-ap-1", role: "approval", content: "recursive delete", target: "rm -r build", timestamp: 1, question: { options: ["approve", "reject"], recommend: null, state: "open", answer: null, answered_by: null, answered_at: null } };
+  const read = source.agentTalkHistory.bind(source);
+  vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => (agent === "ag-1" ? { kind: "data", data: { agent, session_id: "app-ag-1", messages: [structuredClone(row)] }, at: 1 } : read(agent)));
+  const resolve = resolves(source);
+  const view = await open(source);
+  const options = expectCard(view);
+  fireEvent.click(options.find((option) => option.textContent === tap)!);
+  await flush();
+  expect(resolve).toHaveBeenCalledWith("ap-1", { content_version: "v1", decision });
+  expectFold(view, tap, mark);
 });
