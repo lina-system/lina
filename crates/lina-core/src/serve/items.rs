@@ -1,6 +1,7 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
 //! on every event gets a 304 when nothing it shows changed; and its two writes, adding an item and answering a to-do,
-//! which for a question that became the person's to-do (crate::ask::todo) also starts the turn that carries the answer.
+//! which for a question that became the person's to-do (crate::ask::todo) or a to-do an agent opened outside a goal
+//! also starts the turn that carries the answer.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
@@ -23,7 +24,7 @@ use super::{App, Refusal, query, talk};
 use crate::ask::todo::{APPROVE, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
-use crate::work::{self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, Raised, TodoId};
+use crate::work::{self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, TodoId, Told};
 
 /// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
@@ -264,16 +265,19 @@ async fn answer(
     })?;
     let answer = body.answer();
     let todo = TodoId(id);
-    let raised = app
+    let told = app
         .services
         .store
-        .shared(async |transaction| work::todo_raised(transaction, todo).await)
+        .shared(async |transaction| work::todo_told(transaction, todo).await)
         .await
         .map_err(Refusal::store)?;
-    if let Some((raised, key)) =
-        raised.and_then(|raised| Key::parse(&raised.once_key).map(|key| (raised, key)))
-    {
-        return answer_todo(&app, todo, answer, raised, key).await;
+    // A once_key that names no question is the core's own raise, which no agent waits on.
+    let told = told.and_then(|told| match told.once_key.as_deref().map(Key::parse) {
+        None => Some((told, None)),
+        Some(key) => key.map(|key| (told, Some(key))),
+    });
+    if let Some((told, key)) = told {
+        return answer_todo(&app, todo, answer, told, key).await;
     }
     let answered = app
         .services
@@ -320,17 +324,18 @@ async fn done(
     Ok(Json(item).into_response())
 }
 
-/// Answers a question that became the person's to-do. The answer and a new turn of the owner's that carries it are one
-/// commit, and the turn joins its conversation's queue as a talk turn does; with the keeper no longer served, the
-/// answer starts no turn. An approval given here lets the call it was asked for run once without asking again.
+/// Answers a question that became the person's to-do, in the conversation its key names, or a to-do the keeper opened,
+/// in the keeper's conversation. The answer and a new turn of the owner's that carries it are one commit, and the turn
+/// joins its conversation's queue as a talk turn does; with the keeper no longer served, the answer starts no turn. An
+/// approval given here lets the call it was asked for run once without asking again.
 async fn answer_todo(
     app: &Arc<App>,
     todo: TodoId,
     answer: Answer<'_>,
-    raised: Raised,
-    key: Key,
+    told: Told,
+    key: Option<Key>,
 ) -> Result<Response, Refusal> {
-    let keeper = &raised.keeper;
+    let keeper = &told.keeper;
     let mut waiting = app.waiting.lock().await;
     let answered = app
         .services
@@ -344,16 +349,19 @@ async fn answer_todo(
             let said = match answer {
                 Answer::Option(said) | Answer::Text(said) => said,
                 // Rest ended the to-do, so it has a recommendation.
-                Answer::Rest => &raised.recommend,
+                Answer::Rest => &told.recommend,
             };
-            let words = format!("My answer to \"{}\": {said}", raised.what);
+            let words = format!("My answer to \"{}\": {said}", told.what);
             let turn = match row {
                 Some(row) => Some(
                     turn::queue(
                         transaction,
                         keeper,
                         &row,
-                        key.conversation,
+                        match &key {
+                            Some(key) => key.conversation,
+                            None => turn::app_conversation(transaction, keeper, &row).await?,
+                        },
                         Uuid::new_v4(),
                         Opener::Owner,
                         &words,
@@ -368,10 +376,12 @@ async fn answer_todo(
         .await
         .map_err(Refusal::store)?;
     let (items, turn) = answered?;
-    if let (Kind::Approval, Answer::Option(APPROVE)) = (key.kind, answer) {
+    if let (Some(key), Answer::Option(APPROVE)) = (key, answer)
+        && key.kind == Kind::Approval
+    {
         app.services
             .questions
-            .grant(key.conversation, key.content_version, raised.what);
+            .grant(key.conversation, key.content_version, told.what);
     }
     if let Some(turn) = turn {
         // An answer has no client to read the turn's frames.

@@ -41,8 +41,8 @@ pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };
 pub use read::{
-    Agent, Filter, Item, Machine, Person, Raised, Reading, Stand, agent_served, agents, item,
-    items, machines, person, stand, todo_raised, todos_raised,
+    Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
+    machines, person, stand, todo_told, todos_raised,
 };
 pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
 pub use run::{
