@@ -21,6 +21,7 @@ use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
+use lina_core::work::secrets::{Account, Secret};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -38,7 +39,7 @@ const USAGE: &str = "usage: lina-core migrate
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
-                       [--safe-mode on|off] [--tailscale <command>] [--ticket-life <seconds>]
+                       [--safe-mode on|off] [--secrets <vault>] [--tailscale <command>] [--ticket-life <seconds>]
                        [--tool-limit <seconds>] [--web-seed on|off]
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
@@ -151,6 +152,8 @@ struct ServeFlags<'a> {
     question_limit: Duration,
     /// Whether the core runs no shell hook and sends no webhook.
     safe_mode: bool,
+    /// The install's one vault.
+    secrets: Option<&'a str>,
     ticket_life: Duration,
     tool_limit: Duration,
     /// Whether a home without an mcp.json is given the default web servers.
@@ -192,6 +195,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     };
     let mut question_limit = DEFAULT_QUESTION_LIMIT;
     let mut safe_mode = false;
+    let mut secrets = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
     let mut web_seed = true;
@@ -229,6 +233,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 question_limit = Duration::from_secs(seconds);
             }
             "--safe-mode" => safe_mode = switch(value)?,
+            "--secrets" => secrets = Some(value),
             "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
@@ -255,10 +260,25 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         owner,
         question_limit,
         safe_mode,
+        secrets,
         ticket_life,
         tool_limit,
         web_seed,
     })
+}
+
+/// Secrets are on with both the vault and its token. Without one, the line that says which.
+fn account(vault: Option<&str>, token: Option<String>) -> Result<Account, &'static str> {
+    match (vault, token.filter(|token| !token.is_empty())) {
+        (None, _) => Err("lina-core: no --secrets: every secrets operation answers secrets_off"),
+        (Some(_), None) => {
+            Err("lina-core: no LINA_SECRETS_TOKEN: every secrets operation answers secrets_off")
+        }
+        (Some(vault), Some(token)) => Ok(Account {
+            vault: vault.to_owned(),
+            token: Secret::from(token),
+        }),
+    }
 }
 
 /// A shut-down core ends every terminal command with its process group: they are its children, and a default
@@ -293,6 +313,9 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
+    let secrets = account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok())
+        .inspect_err(|line| eprintln!("{line}"))
+        .ok();
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;
@@ -322,6 +345,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         model,
         owner: flags.owner,
         question_limit: flags.question_limit,
+        secrets,
         servers,
         store,
         ticket_life: flags.ticket_life,
@@ -393,5 +417,32 @@ async fn main() -> ExitCode {
             eprintln!("lina-core: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::account;
+
+    #[test]
+    fn secrets_are_on_only_with_the_vault_and_its_token() {
+        let off =
+            |line: &str| format!("lina-core: {line}: every secrets operation answers secrets_off");
+        let token = || Some("a-token".to_owned());
+        assert_eq!(
+            account(None, token()).err(),
+            Some(off("no --secrets").as_str())
+        );
+        assert_eq!(
+            account(None, None).err(),
+            Some(off("no --secrets").as_str())
+        );
+        let no_token = off("no LINA_SECRETS_TOKEN");
+        assert_eq!(account(Some("vault"), None).err(), Some(no_token.as_str()));
+        assert_eq!(
+            account(Some("vault"), Some(String::new())).err(),
+            Some(no_token.as_str())
+        );
+        assert_eq!(account(Some("vault"), token()).unwrap().vault, "vault");
     }
 }

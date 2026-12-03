@@ -159,8 +159,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
             "done_when": "RESULT.md names vendors.md",
             "kind": "other",
             "brief": "Collect five vendors.",
-            "skills": [SKILL],
-            "tool": "claude"
+            "skills": [SKILL]
         }]
     });
     let plan_unknown = json!({
@@ -169,8 +168,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
             "done_when": "RESULT.md names method.md",
             "kind": "other",
             "brief": "Invent one.",
-            "skills": ["fancy-name"],
-            "tool": "claude"
+            "skills": ["fancy-name"]
         }]
     });
     let plan_subagent = json!({

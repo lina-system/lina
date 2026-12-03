@@ -15,6 +15,7 @@ mod read;
 mod routine;
 mod run;
 mod secret_use;
+pub mod secrets;
 mod settings;
 mod settings_check;
 mod todo;
@@ -61,8 +62,8 @@ pub use settings::{
     settings_write,
 };
 pub use todo::{
-    Answer, Answered, EndedBy, NewTodo, Revision, todo_answer, todo_close, todo_line, todo_open,
-    todo_revise, todo_twin,
+    Answer, Answered, EndedBy, NewTodo, Reopened, Revision, todo_answer, todo_close, todo_line,
+    todo_open, todo_reopen, todo_revise, todo_twin,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

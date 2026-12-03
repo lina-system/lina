@@ -1,0 +1,125 @@
+//! The agent that watches all goals (lina#1416): the person's `lina_agent` is told every agent's goals in its
+//! conversation's note, each with its keeper, and the stuck ones at its end, while it reads nothing of another agent's
+//! conversations.
+
+use lina_mock_magpie as magpie;
+mod server;
+mod support;
+
+use lina_core::store::{AgentId, Store};
+use lina_core::work::{self, GoalId};
+use magpie::{Magpie, Reply, Request};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use server::{Core, TOKEN};
+use uuid::Uuid;
+
+/// A word only a message of beta's own conversations carries.
+const PRIVATE: &str = "zanzibar-lantern-7731";
+
+/// The messages of a request after its system prompt.
+fn messages(request: &Request) -> Vec<Value> {
+    request.body["messages"].as_array().unwrap()[1..].to_vec()
+}
+
+fn content(message: &Value) -> &str {
+    message["content"].as_str().unwrap_or_default()
+}
+
+/// One step of the person's talk with alpha.
+async fn talk(core: &Core, message: &str) {
+    let response = reqwest::Client::new()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": message}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("event: run.completed"), "{body}");
+}
+
+/// beta's open goal, whose conversation holds a message with the private word, woken three times in a row with nothing
+/// changed, so it reads stuck.
+async fn stuck_goal(store: &Store) -> GoalId {
+    let agent = AgentId::new("beta");
+    let conversation: Uuid = store
+        .scoped(&agent, async |transaction| {
+            let conversation: Uuid = transaction
+                .query_one(
+                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES (gen_random_uuid(), 'beta', 'goal', 'You drive one goal of beta.')
+                     RETURNING conversation_id",
+                    &[],
+                )
+                .await?
+                .get(0);
+            transaction
+                .execute(
+                    "INSERT INTO memory.messages (uid, source, agent_id, conversation_id, role, speaker, scope,
+                                                  content, content_sha256, ts)
+                     VALUES ('beta:private', 'agent', 'beta', $1, 'user', 'owner', 'agent', $2, 'x', now())",
+                    &[&conversation.to_string(), &format!("The code word is {PRIVATE}.")],
+                )
+                .await?;
+            Ok(conversation)
+        })
+        .await
+        .unwrap();
+    store
+        .shared(async |transaction| {
+            let goal = work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                "Renew the lease",
+                "do it well",
+                None,
+            )
+            .await?;
+            for _ in 0..3 {
+                assert!(work::goal_wake(transaction, goal).await?);
+            }
+            Ok(goal)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_watcher_is_told_every_stuck_goal_and_reads_no_conversation_of_another_agent() {
+    let database = support::database("goal_watch");
+    for agent in ["alpha", "beta"] {
+        database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    database.lina_core(&["agent", "set", "beta", "--display-name", "Beta Keeper"]);
+    database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let goal = stuck_goal(&store).await;
+    let magpie = Magpie::start(vec![Reply::Stream(
+        vec!["Renew the lease is stuck.".to_owned()],
+        None,
+    )]);
+    let core = Core::start(&database, &magpie);
+
+    talk(&core, "What is stuck now?").await;
+
+    let [first] = <[Request; 1]>::try_from(magpie.requests()).unwrap();
+    let steps = messages(&first);
+    let note = content(steps.last().unwrap());
+    assert!(note.starts_with("[LINA note]"), "{note}");
+    let line = format!("Renew the lease (goal {}, kept by Beta Keeper)", goal.0);
+    assert!(
+        note.contains(&format!(
+            "Goals of every agent changed since your last step:\n- {line}: stuck"
+        )),
+        "{note}"
+    );
+    assert!(note.ends_with(&format!("Stuck now: {line}.")), "{note}");
+    // Beta's own conversations stay its own.
+    assert!(
+        !first.body.to_string().contains(PRIVATE),
+        "the request carries beta's message"
+    );
+}
