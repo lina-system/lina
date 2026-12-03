@@ -103,13 +103,18 @@ async fn queued_task(store: &Store, kind: TaskKind, skills: &[&str]) -> (TaskId,
     .await
 }
 
+/// What a scripted machine says it has.
+fn facts() -> Value {
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "slots": 1, "steady": true, "fast_link": true})
+}
+
 /// A joined machine's token.
 async fn machine(store: &Store, name: &str) -> String {
     let token = format!("synthetic-token-{name}");
     shared(store, async |transaction| {
         let keeper = AgentId::new("alpha");
         work::machine_invite(transaction, name, &keeper, name, Duration::from_secs(600)).await?;
-        work::machine_join(transaction, name, &token, 1).await
+        work::machine_join(transaction, name, &token).await
     })
     .await;
     token
@@ -246,7 +251,7 @@ async fn every_tool_is_given_the_same_version_of_a_skill() {
     let client = reqwest::Client::new();
     let poll = async |token: &str, tool: &str| -> Value {
         let url = format!("{}/api/lina/runner/poll", lina_runner::base(&core));
-        let body = json!({"room": 1, "tools": [tool], "claims": []});
+        let body = json!({"room": 1, "tools": [tool], "claims": [], "facts": facts()});
         let response = client.post(url).bearer_auth(token).json(&body);
         let mut answer: Value = response.send().await.unwrap().json().await.unwrap();
         assert_eq!(answer["run"]["tool"], tool, "{answer}");

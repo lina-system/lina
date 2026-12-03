@@ -46,7 +46,7 @@ macro_rules! item_select {
                                         SELECT 1 FROM work.machines able
                                         WHERE able.removed_at IS NULL
                                           AND able.token_sha256 IS NOT NULL
-                                          AND able.room > (
+                                          AND coalesce((able.facts->>'slots')::int, 0) > (
                                               SELECT count(*) FROM work.runs taken
                                               WHERE taken.machine_id = able.machine_id
                                                 AND taken.state = 'running')
@@ -115,7 +115,8 @@ const AGENT_SERVED: &str = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1
 /// contract's `{name, signIn, signingIn}`: whether a sign-in ask for it is open, and the state the newest ended one
 /// ended with. A `tools` that is not an object is no list of runners.
 const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
-        floor(extract(epoch FROM m.seen_at))::bigint, m.room,
+        floor(extract(epoch FROM m.seen_at))::bigint,
+        coalesce((m.facts->>'slots')::int, 0),
         (SELECT count(*) FROM work.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
             SELECT coalesce(json_agg(json_build_object(

@@ -28,8 +28,6 @@ use crate::{guidance, subagent, verify};
 #[derive(Deserialize)]
 struct Join {
     code: String,
-    /// The machine's slots.
-    room: u32,
 }
 
 #[derive(Serialize)]
@@ -45,6 +43,8 @@ struct Poll {
     /// The tools that passed their proof run.
     tools: Vec<String>,
     claims: Vec<Held>,
+    /// What the machine has, sent whole.
+    facts: work::Facts,
     /// The tools that failed it. They take no runs, and an older runner sends none.
     #[serde(default)]
     failing: Vec<Failing>,
@@ -244,9 +244,7 @@ async fn join(
     let machine = app
         .services
         .store
-        .shared(async |transaction| {
-            work::machine_join(transaction, &join.code, &token, join.room).await
-        })
+        .shared(async |transaction| work::machine_join(transaction, &join.code, &token).await)
         .await
         .map_err(Refusal::store)?
         .ok_or_else(bad_code)?;
@@ -269,7 +267,7 @@ async fn poll(
             let Some(machine) = work::machine_by_token(transaction, token).await? else {
                 return Ok(None);
             };
-            work::machine_seen(transaction, machine, &poll.tools).await?;
+            work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
             let failing: Vec<_> = poll
                 .failing
                 .iter()
