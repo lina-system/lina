@@ -122,7 +122,13 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                                        AND a.ended_at IS NULL))
                 ORDER BY k), '[]')
             FROM jsonb_object_keys(m.tools) AS k)
-        ELSE '[]' END
+        ELSE '[]' END,
+        m.facts->>'os',
+        m.facts->>'arch',
+        (m.facts->>'cpus')::int,
+        (m.facts->>'memory')::bigint,
+        (m.facts->>'steady')::boolean,
+        (m.facts->>'fast_link')::boolean
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
@@ -180,6 +186,15 @@ pub struct Machine {
     pub running: i64,
     /// Its runners by name, each `{name, signIn, signingIn}`, built by the SELECT.
     pub runners: serde_json::Value,
+    /// From the last poll. Null when that key is absent, which is before the first poll.
+    pub os: Option<String>,
+    pub arch: Option<String>,
+    pub cpus: Option<i32>,
+    /// In MiB.
+    pub memory: Option<i64>,
+    pub steady: Option<bool>,
+    #[serde(rename = "fastLink")]
+    pub fast_link: Option<bool>,
 }
 
 /// A to-do raised with a once_key, or one an agent opened outside a goal: who keeps it, what it asks and its key.
@@ -312,6 +327,12 @@ pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, Sto
             cap: row.get(4),
             running: row.get(5),
             runners: row.get(6),
+            os: row.get(7),
+            arch: row.get(8),
+            cpus: row.get(9),
+            memory: row.get(10),
+            steady: row.get(11),
+            fast_link: row.get(12),
         })
         .collect())
 }
