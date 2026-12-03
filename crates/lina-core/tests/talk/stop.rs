@@ -17,8 +17,8 @@ use crate::support::Database;
 use serde_json::{Value, json};
 
 use super::{
-    alpha, data, events, frames, gone, held, history, hold, log, owner, pid, post, read, results,
-    send, states, stop, stored, turns, workdir,
+    Frame, alpha, data, events, frames, gone, held, history, hold, log, owner, pid, post, read,
+    results, send, states, stop, stored, turns, workdir,
 };
 
 #[tokio::test]
@@ -54,16 +54,19 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
         ]
     );
     assert_eq!(events(&second), ["talk.started", "run.cancelled", "done"]);
-    for stream in [&first, &second] {
-        assert_eq!(
-            data(stream, "run.cancelled")[0]["message_id"],
-            stream[0].data["message_id"]
-        );
-    }
+    assert_eq!(
+        data(&first, "run.cancelled")[0]["message_id"],
+        data(&first, "message.started")[0]["message"]["id"]
+    );
+    assert_eq!(
+        data(&second, "run.cancelled")[0]["message_id"],
+        second[0].data["message_id"]
+    );
     let (turns, messages) = stored(&database).await;
     assert_eq!(turns, ["interrupted", "interrupted"]);
     let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
-    assert_eq!(roles, ["user", "user"]);
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    assert_eq!(messages[1].1, streamed(&first));
 
     let third = post(&core, "alpha", "Third.").await;
 
@@ -71,14 +74,68 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
         data(&third, "assistant.completed")[0]["content"],
         "A whole answer."
     );
-    let owner: Vec<Value> = messages
+    let carried: Vec<Value> = messages
         .iter()
-        .map(|message| json!({"role": "user", "content": message.1}))
+        .map(|message| json!({"role": message.0, "content": message.1}))
         .chain(iter::once(third[1].data["user_message"].clone()))
         .collect();
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[1].body["messages"].as_array().unwrap()[1..], owner);
+    assert_eq!(sent[1].body["messages"].as_array().unwrap()[1..], carried);
+}
+
+/// What the deltas of a stream said, in order.
+fn streamed(frames: &[Frame]) -> String {
+    data(frames, "assistant.delta")
+        .iter()
+        .map(|delta| delta["delta"].as_str().unwrap())
+        .collect()
+}
+
+/// The owner's message and its turn's state, then the message the agent said after it, as the history gives them.
+fn last_turn(history: &Value) -> (Value, Value) {
+    let messages = history["messages"].as_array().unwrap();
+    let owner = messages
+        .iter()
+        .rposition(|message| message["role"] == "user")
+        .unwrap();
+    (
+        json!([messages[owner]["content"], messages[owner]["state"]]),
+        messages.get(owner + 1).map_or(Value::Null, |reply| {
+            json!([reply["id"], reply["role"], reply["content"]])
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_reload_shows_a_running_turn_and_then_its_stop_and_partial_reply() {
+    let database = support::database("talk_stop_history");
+    alpha(&database);
+    let magpie = Magpie::start(vec![Reply::Hold(vec![
+        "stop01 ".into(),
+        "stop02 ".into(),
+        "stop03".into(),
+    ])]);
+    let core = Core::start(&database, &magpie);
+    let mut stream = send(&core, "alpha", "Count.").await;
+    let mut body = String::new();
+    read(&mut stream, &mut body, Some("stop03")).await;
+    let content = stored(&database).await.1[0].1.clone();
+
+    let (owner, reply) = last_turn(&history(&core, "alpha").await);
+    assert_eq!(owner, json!([content, "running"]));
+    assert_eq!(reply, Value::Null);
+
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    read(&mut stream, &mut body, None).await;
+    let frames = frames(&body);
+    let id = &data(&frames, "message.started")[0]["message"]["id"];
+    assert_eq!(data(&frames, "run.cancelled")[0]["message_id"], *id);
+    for _ in 0..2 {
+        let (owner, reply) = last_turn(&history(&core, "alpha").await);
+        assert_eq!(owner, json!([content, "interrupted"]));
+        assert_eq!(reply, json!([id, "assistant", "stop01 stop02 stop03"]));
+    }
 }
 
 /// A stop without the token, or with a wrong one, is refused.
@@ -186,11 +243,14 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
         );
         assert_eq!(
             data(&first, "run.cancelled")[0]["message_id"],
-            first[0].data["message_id"]
+            data(&first, "message.started")[0]["message"]["id"]
         );
         assert_eq!(turns(&database).await, ["interrupted"]);
         core
     };
+    // A stop keeps what the cut answer said; a kill leaves the core no time to.
+    let partial =
+        (!kill).then(|| json!({"role": "assistant", "content": streamed(&frames(&body))}));
 
     let second = post(&core, "alpha", "Second.").await;
 
@@ -218,6 +278,7 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
         json!({"role": "tool", "tool_call_id": "call_probe", "content": r#"{"ran":true}"#})
     );
     let mut carried = sent[1].clone();
+    carried.extend(partial);
     carried.push(second[1].data["user_message"].clone());
     assert_eq!(sent[2], carried);
     assert_eq!(runs(&log), 1);
@@ -462,7 +523,11 @@ async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
     // The insert of the final answer waits on an advisory lock this test holds, the turn already marked complete in the
     // same transaction.
     let owner = owner(&database).await;
-    hold(&owner, "NEW.role = 'assistant'").await;
+    hold(
+        &owner,
+        "NEW.role = 'assistant' AND (SELECT state FROM memory.turns WHERE turn_id = NEW.turn_id) = 'complete'",
+    )
+    .await;
     let mut first = send(&core, "alpha", "First.").await;
     held(&owner).await;
 
@@ -487,7 +552,7 @@ async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
     );
     assert_eq!(
         data(&first, "run.cancelled")[0]["message_id"],
-        first[0].data["message_id"]
+        data(&first, "message.started")[0]["message"]["id"]
     );
     owner
         .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
@@ -502,13 +567,15 @@ async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
     let (turns, messages) = stored(&database).await;
     assert_eq!(turns, ["interrupted", "complete"]);
     let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
-    assert_eq!(roles, ["user", "user", "assistant"]);
+    assert_eq!(roles, ["user", "assistant", "user", "assistant"]);
+    assert_eq!(messages[1].1, "A first answer.");
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
     assert_eq!(
         sent[1].body["messages"].as_array().unwrap()[1..],
         [
             json!({"role": "user", "content": messages[0].1}),
+            json!({"role": "assistant", "content": "A first answer."}),
             second[1].data["user_message"].clone(),
         ]
     );
