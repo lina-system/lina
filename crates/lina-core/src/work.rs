@@ -59,8 +59,8 @@ pub use settings::{
     settings_write,
 };
 pub use todo::{
-    Answer, Answered, EndedBy, NewTodo, Revision, todo_answer, todo_close, todo_line, todo_open,
-    todo_revise, todo_twin,
+    Answer, Answered, EndedBy, Held, NewTodo, Revision, Same, todo_answer, todo_close, todo_held,
+    todo_line, todo_open, todo_revise, todo_same,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
