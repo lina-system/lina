@@ -555,7 +555,7 @@ async fn the_person_marking_a_goal_done_accepts_its_files_and_a_goal_its_agent_e
     let (task, run) = ran(&store, by_agent, "album", &written).await;
     verified(&store, task, run).await;
     store
-        .shared(async |transaction| work::goal_done(transaction, by_agent, &[], &[]).await)
+        .shared(async |transaction| work::goal_done(transaction, by_agent, None, &[], &[]).await)
         .await
         .unwrap();
     let (task, run) = ran(&store, by_person, "album", &written).await;
