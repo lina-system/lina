@@ -14,7 +14,8 @@ Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.
 Three rules hold through the whole document:
 
 - **One place for each fact.** A machine's facts are one object, sent whole with every poll. A task's needs are one
-  column, written when the task is planned. The match reads those two and nothing else.
+  column, joined when the task is planned and again when its skills change. The match reads those two and nothing
+  else.
 - **The machine counts what is free, the core chooses the run.** The runner already counts its free slots, and the
   core trusts the number. Free GPUs work the same way.
 - **A batch GPU run is a run whose task needs a GPU.** No second kind of run, no second queue.
@@ -86,7 +87,7 @@ the person sees of a run that waits for a fact is `no_machine` ([What a task nee
 
 ## What a task needs
 
-A task's needs are one object in a new column, `work.tasks.needs`, empty by default.
+A task's needs are one object of three keys, each of which may be left out.
 
 ```yaml
 needs:
@@ -112,24 +113,43 @@ These three are the first cut. Processors and memory are reported and shown, and
 - **The agent that plans the task** says what this one task needs, as `needs` on a task of the `plan` tool. "Build
   it on macOS" is `os: macos`.
 
-The core joins them when the task is planned and writes the result on the task: the tool's row, the frontmatter of the
-task's skills and of the skills those call, and the agent's own. The strictest wins: the largest `gpu_memory`, every
-permission, and one `os`. Two sources that name different `os` values refuse the plan, and so does a need or a value
-the core does not know; the refusal names the source. A task the core or an agent does itself (`tool: subagent`, or a
-doer) takes no needs, and `plan` refuses them, as it refuses skills on a subagent's task.
+The core joins them when the task is planned: the tool's row, the frontmatter of the task's skills and of the skills
+those call, and the agent's own. The strictest wins: the largest `gpu_memory`, every permission, and one `os`. Two
+sources that name different `os` values refuse the plan, and so does a need or a value the core does not know; the
+refusal names the source. A task the core or an agent does itself (`tool: subagent`, or a doer) takes no needs, and
+`plan` refuses them, as it refuses skills on a subagent's task.
 
-A task keeps the needs it was planned with, and a skill may change while the run waits. The claim gathers the skills'
-files as they are then ([runner.md](../core/runner.md)), so it reads their needs again there. When a skill it gives
-now needs more than the task's needs hold, the run ends `unverified` with cause `skills: ...`, which names the skill
-and the need, and waits for the goal's agent, as a run whose skill is missing does today. So a run never starts a
-skill on a machine the skill's needs rule out, or without the GPU it needs.
+Three writers and one join is the reason. The agent cannot be trusted to copy a program's memory need from a skill it
+may not have read, and a skill cannot know that one task must run on macOS.
 
-One column is the reason. The agent cannot be trusted to copy a program's memory need from a skill it may not have
-read, and a skill cannot know that one task must run on macOS. With one column the match and the reading both read
-one place.
+**One column.** The task keeps its needs in one new column, `work.tasks.needs`, empty by default. It holds two things:
+`own`, the agent's own needs as planned, and `joined`, the result of the join, with `skills`, the version of the
+core's skills folder the join read. That is the one version a claim's answer already carries. The match and the
+`no_machine` reading read `joined` and nothing else, so both read one place. `own` is kept apart inside the column
+because it is the one source of the join that is written nowhere else: the tool's row and the skills can be read
+again, and what the agent asked for cannot be taken back out of a joined result.
 
-**The match.** `run_claim` keeps its conditions and adds the needs of the run's task, read against the `facts` of the
-same poll: `os` equal, every permission held, and for `gpu_memory` a free GPU that fits.
+```json
+{
+  "own": {"os": "macos"},
+  "joined": {"os": "macos", "gpu_memory": 24000, "permissions": ["screen_recording"]},
+  "skills": "5d0c1f6a9b3e7284"
+}
+```
+
+**A skill that changes while a run waits.** A skill that gains a need is an ordinary edit, and the core follows it by
+itself. Before a queued run is matched, the core compares the version of its skills folder with `skills` on the run's
+task. When they differ, it joins the task's needs again, from `own`, the tool's row and the skills as they are now:
+the same join, with the same refusals. It writes the new `joined` and the new version on the task, and matches on
+that. So the run waits for a machine that fits, or reads `no_machine`. No run ends and no agent is woken for it. A run
+is claimed only on needs joined at the version of the skills' files it is given.
+
+Only a join that is refused then ends the run: two sources that now name different `os` values, or a need or a value
+the core does not know. The queued run ends `unverified` with cause `skills: ...`, which names the skill and the need,
+and waits for the goal's agent, as a run whose skill is missing does today.
+
+**The match.** `run_claim` keeps its conditions and adds the `joined` needs of the run's task, read against the
+`facts` of the same poll: `os` equal, every permission held, and for `gpu_memory` a free GPU that fits.
 
 **A run no joined machine can take.** It stays queued. Nothing ends it, shrinks its need or hands it to a machine
 that lacks it. The `no_machine` field of the item read ([`work-client.yaml`](../api/work-client.yaml), lina#1556) is
@@ -257,8 +277,8 @@ Each is one pull request and changes `docs/core` and the contract it touches in 
 | 2 | `feat(runner): a machine reports the permissions granted on it` | `permissions`, read before every poll; the two macOS grants | S | 1 |
 | 3 | `feat(runner): a machine reports the GPUs it offers` | `gpus` with their memory, read before every poll; `--gpu` and `--gpu-slots` at join | M | 1 |
 | 4 | `feat(board): the devices read shows a machine's facts` | the new fields of `GET /api/lina/devices`, all but `busy` | S | 1 |
-| 5 | `feat(work): a task says what it needs` | `work.tasks.needs`; `needs` on `plan` with its refusals; `os` and `permissions` matched in `run_claim` and in `no_machine` | M | 1 |
-| 6 | `feat(skills): a skill says what it needs` | `needs:` in a skill's frontmatter, joined into the task's needs when it is planned; a run whose skills need more at the claim ends `unverified` | S | 5 |
+| 5 | `feat(work): a task says what it needs` | `work.tasks.needs` with `own` and `joined`; `needs` on `plan` with its refusals; `os` and `permissions` matched in `run_claim` and in `no_machine` | M | 1 |
+| 6 | `feat(skills): a skill says what it needs` | `needs:` in a skill's frontmatter, joined into the task's needs when it is planned; the skills folder's version kept beside `joined`; a queued run whose version differs is joined again before the match, and ends `unverified` only when that join is refused | M | 5 |
 | 7 | `feat(work): a batch run waits for a GPU` | `gpu_memory` matched; `free_gpus`, `work.runs.gpu`, `Given.gpu`; the slots a batch run holds; a GPU free only when its processes are gone; `busy` in the devices read | M | 3, 5 |
 | 8 | `feat(runner): a tool row with needs and its own proof` | the tool table read by the core; a row's needs joined into the task's; such a tool taken only by name; its own proof, holding a GPU | M | 7 |
 | 9 | `feat(runner): the first GPU tool` | one outside program gets its row and its proof job | S | 8 |
