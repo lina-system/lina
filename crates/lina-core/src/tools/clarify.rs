@@ -19,7 +19,7 @@ pub fn register(tools: &mut Tools) {
 fn entry() -> Entry {
     Entry {
         description: format!(
-            "Ask the user a question when you need a decision or feedback, one question per call. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Set `recommend` to one of the choices when you have real ground for it, and leave it out when you do not. Options go ONLY in `choices`, never enumerated inside the question text. The user may answer in their own words. Result: {{question, answer}}. Prefer deciding low-stakes questions yourself."
+            "Ask the user a question when you need a decision or feedback, one question per call. This opens the question card, the only way to ask the user anything: never ask in your reply text, and never list options there. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Set `recommend` to one of the choices when you have real ground for it, and leave it out when you do not. Options go ONLY in `choices`, never enumerated inside the question text. The user may answer in their own words. Result: {{question, answer}}. Prefer deciding low-stakes questions yourself."
         ),
         parameters: json!({
             "type": "object",
