@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import preact from "@preact/preset-vite";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Connect, type Plugin } from "vite";
 import { stampManifest } from "./scripts/stamp-manifest.ts";
 import { readVersion } from "./scripts/version.ts";
 
@@ -17,6 +18,22 @@ const WORK_ONLY = process.env.VITE_LINA_MODE === "work";
 const CORE = process.env.LINA_CORE_URL || "http://localhost:8642";
 const PROXY = { "/api/lina": { target: CORE, changeOrigin: true, ws: true } };
 const APP_NAME = WORK_ONLY ? "LINA 작업" : "LINA";
+const PERSON_AVATAR = readFileSync(new URL("./src/fixtures/person.png", import.meta.url));
+
+/** The synthetic preview has no core. Serve the fixture picture only for a synthetic page, before the proxy. */
+function syntheticAvatar(middlewares: Connect.Server): void {
+  middlewares.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    const url = req.url?.split("?")[0];
+    const referer = req.headers.referer;
+    const fromSynthetic = (Array.isArray(referer) ? referer.join(" ") : (referer ?? "")).includes("source=synthetic");
+    if (req.method !== "GET" || url !== "/api/lina/person/avatar" || !fromSynthetic) {
+      next();
+      return;
+    }
+    res.setHeader("Content-Type", "image/png");
+    res.end(PERSON_AVATAR);
+  });
+}
 
 /** Stamps the work-only install name into index.html and the web manifest. The default build leaves both as "LINA". */
 function linaModePlugin(): Plugin {
@@ -53,7 +70,19 @@ function linaModePlugin(): Plugin {
 
 export default defineConfig({
   base: BASE,
-  plugins: [preact(), linaModePlugin()],
+  plugins: [
+    preact(),
+    linaModePlugin(),
+    {
+      name: "synthetic-person-avatar",
+      configureServer(server) {
+        syntheticAvatar(server.middlewares);
+      },
+      configurePreviewServer(server) {
+        syntheticAvatar(server.middlewares);
+      },
+    },
+  ],
   server: { proxy: PROXY },
   preview: { proxy: PROXY },
   define: {

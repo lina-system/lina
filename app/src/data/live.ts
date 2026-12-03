@@ -132,9 +132,10 @@ export class Live {
       this.reconnectIfTaken();
     });
     if (this.store.restored !== null) {
-      // The kept copy is on screen: nothing is read before the stream says what changed since its cursor.
+      // The lists wait for the stream. Settings are not in the copy, and the open chat waits on that read.
       this.cursor = this.store.restored;
       if (this.host.document.visibilityState !== "hidden") this.connect();
+      void this.store.invalidate([["settings"]]);
     } else {
       void this.store.refresh();
       // The stream draws nothing on the first screen: it opens once the first refresh has landed (lina-app#186).

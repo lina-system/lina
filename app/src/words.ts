@@ -277,7 +277,6 @@ export const W = {
   cardGoals: (n: number) => `에이전트 · 목표 ${n}`,
 
   tabWork: "작업",
-  /** The person, in the sidebar's footer: the contract carries no name for them. */
   me: "나",
   desk: "데스크",
   /** The one line of a screen that is not built yet (the Desk). */

@@ -110,8 +110,8 @@ test("a page with a kept copy draws it before any read, reads nothing before its
   expect(page.drawn).toEqual({ version: 1, items: true });
   expect(atStream).toEqual([0]);
   expect(source.stream[0]).toMatchObject({ since: cursor, first: "missed", missed: 1 });
-  // The work event names the open and final items; the item's detail was never read, so it is not read now.
-  expect(names.filter((name) => !slowNames.includes(name))).toEqual(["items", "items:final:50"]);
+  // Settings are not in the copy. The work event names the open and final items; the item's detail was never read, so it is not read now.
+  expect(names.filter((name) => !slowNames.includes(name))).toEqual(["settings", "items", "items:final:50"]);
   expect(names.filter((name) => slowNames.includes(name))).toEqual(slowNames);
   expect(page.store.catchingUp).toBe(false);
   expect(kept(storage).cursor).not.toBe(cursor);
@@ -139,7 +139,7 @@ test("a kept cursor the stream no longer keeps gets one resync, which reads ever
   expect(page.drawn.items).toBe(true);
   expect(atStream).toEqual([0]);
   expect(source.stream[0].first).toBe("resync");
-  expect(names.slice(0, 3)).toEqual(LISTS);
+  expect(names.slice(0, 4)).toEqual(["settings", ...LISTS]);
   expect(page.store.catchingUp).toBe(false);
   page.stop();
 });

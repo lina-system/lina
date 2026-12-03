@@ -104,6 +104,9 @@ export interface SettingsScene {
   readonly models: SettingsModel[];
   /** `&settings=ocx-down`: OCX does not answer, and the models are the last good list, read at this time. */
   readonly ocxReadAt: number | null;
+  readonly frontAgent?: string;
+  readonly personName?: string;
+  readonly personPicture?: boolean;
 }
 
 export interface Scene {
@@ -363,7 +366,16 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
         ],
       };
 
-  return { now, rows, agents: { agents }, devices, modelsState, checks, settings: settingsScene(now, options.settings ?? null), reports: {} };
+  return {
+    now,
+    rows,
+    agents: { agents },
+    devices,
+    modelsState,
+    checks,
+    settings: { ...settingsScene(now, options.settings ?? null), frontAgent: agents[0].id, personName: OWNER.name, personPicture: true },
+    reports: {},
+  };
 }
 
 /** A work node as the settings keep it: the defaults the core fills in, then what the node names. */

@@ -39,6 +39,7 @@ export function agentName(model: Model, id: string | null | undefined): string {
 
 /** Agents whose picture failed to load in this page: their marks stay the letter circle and do not ask again. */
 const failedPictures = new Set<string>();
+let personPictureFailed = false;
 
 /**
  * An agent's mark: the coloured circle with its first letter, and its picture over it when the people list says it has
@@ -70,17 +71,39 @@ export function AgentMark({ id }: { id: string | null | undefined }) {
   );
 }
 
-/**
- * The person's own face and name: a letter mark that is no agent's. The contract carries no name for the person; a
- * later field replaces the word here.
- */
 export function PersonFace() {
+  const { store } = useApp();
+  const [, failed] = useState(0);
+  const settings = store.get("settings");
+  const name = settings?.person_name;
+  if (!name) {
+    return (
+      <div class="person-face" data-testid="person">
+        <span class="mark mark-person" aria-hidden="true">
+          {Array.from(W.me)[0]}
+        </span>
+        <span class="one-line">{W.me}</span>
+      </div>
+    );
+  }
+  const picture = settings.person_picture === true && !personPictureFailed;
   return (
     <div class="person-face" data-testid="person">
-      <span class="mark mark-person" aria-hidden="true">
-        {Array.from(W.me)[0]}
-      </span>
-      <span class="one-line">{W.me}</span>
+      {picture ? (
+        <span class="mark mark-person" aria-hidden="true">
+          <img
+            class="mark-picture"
+            src={`${BOARD_BASE}/person/avatar`}
+            alt=""
+            decoding="async"
+            onError={() => {
+              personPictureFailed = true;
+              failed((count) => count + 1);
+            }}
+          />
+        </span>
+      ) : null}
+      <span class="one-line">{name}</span>
     </div>
   );
 }

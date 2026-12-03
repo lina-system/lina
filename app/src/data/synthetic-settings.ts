@@ -18,7 +18,18 @@ export function revisionOf(scene: SettingsScene): SettingsRevision {
 
 export function settingsView(scene: SettingsScene, at: number): SettingsView {
   const settings = currentSettings(scene);
-  return { version: 1, at, errors: [], revision: revisionOf(scene), settings, warnings: validate(settings), writable: scene.writable };
+  return {
+    version: 1,
+    at,
+    errors: [],
+    revision: revisionOf(scene),
+    settings,
+    warnings: validate(settings),
+    writable: scene.writable,
+    ...(scene.frontAgent !== undefined ? { front_agent: scene.frontAgent } : {}),
+    ...(scene.personName !== undefined ? { person_name: scene.personName } : {}),
+    ...(scene.personPicture ? { person_picture: true as const } : {}),
+  };
 }
 
 export function historyView(scene: SettingsScene, limit: number, at: number): SettingsHistory {

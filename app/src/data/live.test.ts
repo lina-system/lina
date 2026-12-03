@@ -333,7 +333,7 @@ describe("the settings", () => {
     stop();
   });
 
-  test("shown again, a page that read the settings reads them again; one that never did reads nothing more", async () => {
+  test("shown again reads the settings with the lists, once, including when the settings screen is open", async () => {
     const source = new SyntheticSource();
     const store = new Store(source);
     const page = tab();
@@ -343,7 +343,7 @@ describe("the settings", () => {
     page.show("hidden");
     page.show("visible");
     await settle();
-    expect(read.mock.calls.filter(([name]) => name === "settings")).toHaveLength(0);
+    expect(read.mock.calls.filter(([name]) => name === "settings")).toHaveLength(1);
     store.want([["settings"]]);
     await settle();
     read.mockClear();
