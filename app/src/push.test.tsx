@@ -38,7 +38,7 @@ function setWide() {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
 }
 
-async function openBell(source: SyntheticSource, host: PushHost, hash = "#/inbox") {
+async function openBell(source: SyntheticSource, host: PushHost, hash = "#/todos") {
   setWide();
   window.history.replaceState(null, "", `/app/${hash}`);
   const view = render(<App store={new Store(source)} pushHost={host} />);
@@ -183,18 +183,18 @@ describe("notifications on this device", () => {
   test("a notification chosen while the app is open takes the window to the chat that holds the card", async () => {
     const device = browser();
     const source = new SyntheticSource();
-    await openBell(source, device.host, "#/due");
+    await openBell(source, device.host, "#/todos");
     const chatOf = (id: string) => {
       const row = source.scene.rows.find((each) => each.id === id)!;
       return `#/talk/${row.kind === "todo" ? row.agent : (row.doer ?? row.agent)}`;
     };
     for (const [request, hash] of [
-      [{ kind: "ask", target: "T2", hash: "#/inbox", tag: "ask:T2:1" }, chatOf("T2")],
+      [{ kind: "ask", target: "T2", hash: "#/todos", tag: "ask:T2:1" }, chatOf("T2")],
       [{ kind: "reply", target: "T11", hash: "#/items/T11", tag: "reply:T11:n1" }, chatOf("T11")],
       [{ kind: "reply", target: "G2", hash: "#/items/G2", tag: "reply:G2:n1" }, chatOf("G2")],
-      [{ kind: "blocked", target: "k-101", hash: "#/cards/k-101", tag: "blocked:k-101" }, chatOf("k-101")],
-      [{ kind: "question", target: "k-102-ask", hash: "#/cards/k-102-ask", tag: "question:k-102-ask:7" }, chatOf("k-102-ask")],
-      [{ kind: "ask", target: "gone", hash: "#/inbox", tag: "ask:gone:1" }, `#/talk/${source.scene.agents.agents[0].id}`],
+      [{ kind: "blocked", target: "k-101", hash: "#/items/k-101", tag: "blocked:k-101" }, chatOf("k-101")],
+      [{ kind: "question", target: "k-102-ask", hash: "#/items/k-102-ask", tag: "question:k-102-ask:7" }, chatOf("k-102-ask")],
+      [{ kind: "ask", target: "gone", hash: "#/todos", tag: "ask:gone:1" }, `#/talk/${source.scene.agents.agents[0].id}`],
     ] as const) {
       await act(async () => device.open(request));
       expect(window.location.hash).toBe(hash);

@@ -127,7 +127,7 @@ test("after the core refused the credential for good nothing is read again", asy
 
 test("at 390 a stream that opens 2 s after the first read draws no band over the rows; one still not open after the settle time reads 연결 중", async () => {
   setWide(false);
-  window.history.replaceState(null, "", "/app/#/running");
+  window.history.replaceState(null, "", "/app/#/todos");
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), live: "down" });
   const view = render(<App store={new Store(source)} />);
   const band = () => (view.getByTestId("freshness").hasAttribute("data-quiet") ? "" : view.getByTestId("freshness").textContent);
@@ -154,7 +154,7 @@ test("at 390 a stream that opens 2 s after the first read draws no band over the
 for (const wide of [false, true]) {
   test(`at ${wide ? 1280 : 390} a failed open fills the work list without input once the core answers`, async () => {
     setWide(wide);
-    window.history.replaceState(null, "", "/app/#/running");
+    window.history.replaceState(null, "", "/app/#/todos");
     const core = flakyCore();
     const view = render(<App store={new Store(core.source)} />);
     await act(async () => {
@@ -170,7 +170,7 @@ for (const wide of [false, true]) {
 
   test(`at ${wide ? 1280 : 390} a screen whose reads all failed says 읽기 실패 with 다시 시도 alone, and draws no list as empty`, async () => {
     setWide(wide);
-    window.history.replaceState(null, "", "/app/#/running");
+    window.history.replaceState(null, "", "/app/#/todos");
     const core = flakyCore();
     const view = render(<App store={new Store(core.source)} />);
     await act(async () => {

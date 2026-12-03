@@ -4,7 +4,7 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 
 // lina-app#335: an answered question stays in the chat, folded to one line with its answer, live and after a reload.
 test.use({ serviceWorkers: "block" });
-const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["settingsModels"]];
 const QUESTION = "배포는 언제 할까요?";
 const CHOICES = ["금요일 오후", "월요일 오전"];
 const RECOMMEND = "월요일 오전";

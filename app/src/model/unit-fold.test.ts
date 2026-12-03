@@ -1,7 +1,5 @@
 import { expect, test } from "vitest";
-import type { RunRecord } from "../api/client";
 import { stopReasonText } from ".";
-import { commentHistory, timelineBlocks } from "./timeline";
 
 // lina-app#241: one rule for every text a bot writes. A text is a unit: it is drawn as its own line whole, or it folds
 // and the fold holds it, whole, to be opened. Never a part of it. Invented texts of the shapes the hub's long card holds
@@ -36,56 +34,12 @@ function texts(count: number): string[] {
   });
 }
 
-const TEXTS = [...texts(400), ...WHOLE, ...LIST, ...QUOTED, ...CUT, ...LATIN, "진행 중"];
-const STATE = new Set(["진행 중"]);
+const TEXTS = [...texts(400), ...WHOLE, ...LIST, ...QUOTED, ...CUT, ...LATIN];
 
 /** What no drawn line holds, read off the line itself: a Latin letter, a slash, the hub's cut, an opening inside a sentence or an end before its verb. */
 function drawable(line: string): boolean {
   return !/[A-Za-z/…]/.test(line) && !/^[.,:;~)\]]/.test(line) && !/(?:을|를|에서|으로)$/.test(line.trim());
 }
-
-test("a bot's comment is drawn whole or folds into a line that holds it whole", () => {
-  const comments = TEXTS.map((body, index) => ({ id: String(index), at: 1000 + index * 60, author: "ag-2", body }));
-  const lines = commentHistory(comments);
-  const reachable: string[] = [];
-  for (const line of lines) {
-    if (line.text === null) reachable.push(...line.held.map((held) => held.body));
-    else {
-      expect(line.text === line.body.trim() || STATE.has(line.text)).toBe(true);
-      expect(drawable(line.text)).toBe(true);
-      reachable.push(line.body);
-    }
-  }
-  for (const body of TEXTS) expect(reachable).toContain(body);
-});
-
-test("a record's said row is drawn whole or folds into its round's folded line, never a fragment or joined events", () => {
-  // Ended rounds, one said row and one report line each, and the going round with every text as a said row.
-  const ended: RunRecord["rounds"] = TEXTS.map((text, index) => ({ run: index + 1, startedAt: 1000 + index * 600, endedAt: 1300 + index * 600, endKnown: true, startUnknown: false, result: text, verdict: "accepted", stopped: false, rows: [{ at: 1200 + index * 600, kind: "said", text, count: 1 }] }));
-  const start = 1000 + TEXTS.length * 600;
-  const going: RunRecord["rounds"][number] = { run: TEXTS.length + 1, startedAt: start, endedAt: null, endKnown: false, startUnknown: false, result: null, verdict: null, stopped: false, rows: TEXTS.map((text, index) => ({ at: start + 1 + index, kind: "said", text, count: 1 })) };
-  const record: RunRecord = { id: "r1", at: 0, cardId: "k-1", model: null, settingsRevision: null, rounds: [going, ...ended.reverse()], comments: [], errors: [] } as RunRecord;
-  const blocks = timelineBlocks([{ id: "r1", record }], () => true, start + TEXTS.length + 10);
-  // A round's head reads its report line whole or one whole sentence of it (criterion 2), an English tool name in it read as a word.
-  const sentences = new Set(TEXTS.flatMap((text) => [text.trim(), ...text.split(/(?<=[^\d\s][.!?。])\s+|\n/).map((piece) => piece.trim().replace(/^(?:[-*•]|\(?\d{1,2}[.)])\s+/, ""))]));
-  for (const block of blocks)
-    if (block.type === "round" && block.result) {
-      expect(sentences.has(block.result), block.result).toBe(true);
-      expect(drawable(block.result.replace(/[A-Za-z]+/g, "낱말")), block.result).toBe(true);
-    }
-  const reachable: string[] = [];
-  for (const block of blocks) {
-    for (const row of block.rows) {
-      if (row.text === null) reachable.push(row.source ?? "");
-      else {
-        expect(row.text).toBe(row.source?.trim());
-        expect(drawable(row.text)).toBe(true);
-        reachable.push(row.source ?? "");
-      }
-    }
-  }
-  for (const text of TEXTS) expect(reachable).toContain(text);
-});
 
 test("a stop reason is never cut: whole, or one folded line that opens to all of it", () => {
   for (const text of TEXTS) {

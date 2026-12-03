@@ -1,7 +1,7 @@
 import type { WriteResult } from "../data/source";
 import { W } from "../words";
 
-export type WriteKind = "comment" | "answer" | "device";
+export type WriteKind = "comment" | "answer";
 
 /**
  * A text the writing guide refuses (lina-app#183). `lina work` ends that refusal with `Guide: <path> · work fields
@@ -50,31 +50,10 @@ const CONFLICT: Partial<Record<WriteKind, string>> = {
   answer: W.errNoDecision,
 };
 
-/** A device write's refusal, by status. The core's detail is English and is never shown. 429 here is too many writes. */
-function deviceRefusal(status: number): string {
-  switch (status) {
-    case 403:
-      return W.settingsReadOnly;
-    case 429:
-      return W.errTooMany;
-    case 404:
-      return W.deviceMissing;
-    case 409:
-      return W.deviceBusy;
-    case 501:
-      return W.deviceUnsupported;
-    case 502:
-      return W.deviceRefused;
-    default:
-      return W.writeFailed;
-  }
-}
-
 /** A text over the route's limit: a comment takes 2000 characters, a new to-do 25 (lina-app#154). The line names the core's number. */
 const TEXT_LIMIT = /^text must be 1-(\d+) characters after trimming$/;
 
 export function writeError(kind: WriteKind, result: Extract<WriteResult<unknown>, { ok: false }>): string {
-  if (kind === "device") return deviceRefusal(result.status);
   if (result.status === 429) return W.errTooMany;
   const limit = TEXT_LIMIT.exec(result.detail ?? "");
   if (limit) return W.errTextMax(Number(limit[1]));

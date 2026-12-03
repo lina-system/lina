@@ -64,5 +64,5 @@ Preconditions:
 ## Not goals
 
 - No history of earlier app conversations (the core has no read route for it).
-- No talking from a work card or a run; only goals.
+- No talking from a to-do or a run; only goals.
 - No approval prompts and no tool progress on screen.

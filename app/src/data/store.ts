@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { FINAL_LIMIT, finalItems, type Approval, type ApprovalDecision, type ApprovalResolved, type ItemDetail, type RouteName, type Routes, type WorkCardDetail } from "../api/client";
 import { WORK_ONLY } from "../mode";
 import type { ModelInput } from "../model";
-import { devicesView, itemDetail, recordView, workCardDetail, type RecordView } from "../model/items";
+import { itemDetail, recordView, workCardDetail, type RecordView } from "../model/items";
 import { nowSeconds, type Source, type WriteResult } from "./source";
 import type { StoredCopy, StoredRoute, StoredSnapshot } from "./stored";
 
@@ -37,18 +37,15 @@ export type LiveState = "connecting" | "open" | "down";
  */
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
 
-/** Store routes a work-only install must never read: machines, status, settings and reports. */
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "modelsState", "checks", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk"]);
+/** Store routes a work-only install must never read: settings, reports and the desk. */
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk"]);
 
 /**
- * Machines, OCX's models and links, the hub's own checks and the settings' OCX model list change slowly: read on the same
- * refresh trigger, at most once a minute. A work-only build reads none of them.
+ * The settings' OCX model list changes slowly: read on the same refresh trigger, at most once a minute. A work-only build
+ * reads none of it.
  */
-export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
+export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
 export const SLOW_REFRESH_S = 60;
-
-/** How many finished cards the work tab shows before its fold. */
-export const FINISHED_SHOWN = 5;
 
 export interface StoreOptions {
   /**
@@ -599,11 +596,6 @@ export class Store {
     return this.shown.record;
   }
 
-  /** A work card's page: one task read from the item route, through the adapter. */
-  cardDetail(id: string): WorkCardDetail | undefined {
-    return this.shown.cardDetails[id];
-  }
-
   /** A goal's or a person's to-do's page: one row read from the item route, through the adapter. */
   itemDetail(id: string): ItemDetail | undefined {
     const item = this.get("item", id);
@@ -628,7 +620,6 @@ export class Store {
       const goal = item.goal_id ? record?.goals.goals.find((each) => each.id === item.goal_id) : undefined;
       cardDetails[item.id] = workCardDetail(item, goal?.title ?? null, entry.receivedAt ?? at);
     }
-    const devices = this.get("devices");
     const failed: string[] = [];
     for (const [key, entry] of this.entries) {
       if (entry.status !== "failed") continue;
@@ -638,9 +629,6 @@ export class Store {
     return {
       record,
       cardsAt: at,
-      devices: devices ? devicesView(devices) : undefined,
-      modelsState: this.get("modelsState"),
-      checks: this.get("checks"),
       cardDetails,
       failed: this.offline ? [] : failed,
       // A full page may not be the last: older final rows may remain (lina-app#295).

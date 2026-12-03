@@ -95,13 +95,6 @@ test("a goal's and a task's stored title is drawn as stored, before and after a 
       await reads(`${state} task row`, goal.getByTestId("row").locator(".title"), each.title);
     });
 
-    // The task's card page, by its row in the goal's detail.
-    await goal.getByTestId("row").locator("a").click();
-    const taskPage = page.getByTestId("screen-card");
-    await twice(page, `task-page-${n}`, async (state) => {
-      await reads(`${state} head`, taskPage.locator(".detail-title"), each.title);
-    });
-
     // The task's and the to-do's detail head: the goal's title, then their own.
     const item = page.getByTestId("screen-item");
     await open(each.task);
