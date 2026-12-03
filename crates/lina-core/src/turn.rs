@@ -111,19 +111,42 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
 /// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
 /// the model only and stay out.
-const HISTORY: &str = "SELECT uid, role, content, ts, pointer FROM (
-        SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
-            extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
-            coalesce(messages.native ? 'note', false) AS note,
-            coalesce(turns.seq,
-                     max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
-                     0) AS place
-        FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
-        WHERE messages.agent_id = $1 AND messages.session_id = $2
-            AND (messages.native ?| array['skills', 'hook']) IS NOT TRUE) AS conversation
-    WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
-        OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
-    ORDER BY place, message_id";
+/// The messages the history shows, and each question a call put to the person (crate::round), after the message that
+/// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
+/// ended without one. Only the person answers a question, in the app or in words on the talk route.
+const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question FROM (
+        SELECT place, message_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question
+        FROM (
+            SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
+                extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
+                coalesce(messages.native ? 'note', false) AS note,
+                coalesce(turns.seq,
+                         max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
+                         0) AS place
+            FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
+            WHERE messages.agent_id = $1 AND messages.session_id = $2
+                AND (messages.native ?| array['skills', 'hook']) IS NOT TRUE) AS said
+        WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
+            OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
+        UNION ALL
+        SELECT turns.seq, carrier.message_id, calls.asked_at, calls.call_id, calls.question ->> 'kind',
+            calls.question ->> 'what', extract(epoch FROM calls.asked_at)::float8, NULL,
+            jsonb_build_object(
+                'options', calls.question -> 'options',
+                'recommend', calls.question -> 'recommend',
+                'state', CASE WHEN calls.answered_at IS NOT NULL THEN 'answered'
+                              WHEN turns.state IN ('queued', 'running') THEN 'open'
+                              ELSE 'unanswered' END,
+                'answer', calls.answer,
+                'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
+                'answered_at', extract(epoch FROM calls.answered_at)::float8)
+        FROM memory.tool_calls AS calls JOIN memory.turns ON turns.turn_id = calls.turn_id
+            CROSS JOIN LATERAL (SELECT message_id FROM memory.messages
+                WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
+                    AND messages.tool_calls @> jsonb_build_array(jsonb_build_object('id', calls.call_id))
+                ORDER BY message_id LIMIT 1) AS carrier
+        WHERE calls.agent_id = $1 AND calls.conversation_id = $2::uuid AND calls.question IS NOT NULL) AS history
+    ORDER BY place, message_id, asked_at NULLS FIRST";
 
 const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
     WHERE turn_id = $1 AND state = 'running'";
@@ -289,6 +312,9 @@ pub(crate) struct Entry {
     timestamp: f64,
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pointer: Option<Pointer>,
+    /// On a question or approval only: its options and its answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question: Option<Value>,
 }
 
 pub fn uid(agent: &AgentId) -> String {
@@ -1204,8 +1230,8 @@ async fn interrupt(store: &Store, turn: &Turn, open: &[(Call, &'static str)]) ->
 }
 
 /// The app conversation's messages in the order they were said, or None when the core serves no such agent: the
-/// owner's, what complete and interrupted turns said, and the messages that point; a call row with no text and the
-/// tool rows stay out.
+/// owner's, what complete and interrupted turns said, the messages that point, and each question a call put to the
+/// person in its place; a call row with no text and the tool rows stay out.
 pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, StoreError> {
     store
         .scoped(agent, async |transaction| {
@@ -1268,6 +1294,9 @@ pub(crate) async fn entries(
             pointer: row
                 .get::<_, Option<Json<Pointer>>>("pointer")
                 .map(|Json(pointer)| pointer),
+            question: row
+                .get::<_, Option<Json<Value>>>("question")
+                .map(|Json(question)| question),
         })
         .collect())
 }
