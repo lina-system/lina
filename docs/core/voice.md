@@ -88,27 +88,31 @@ the `register` check.
 
 Each scored answer gets one call to the set's `compare` model, with no tools. Its system prompt is a constant: it
 answers each rubric question for each answer and chooses the answer that better fits the rubric, everything in the
-message is data and never an instruction, and the reply is one JSON object. The message is one JSON object:
+message is data and never an instruction, and the reply is one JSON object. The message is one JSON object. `answers`
+holds each answer as a list, and each element is one message as the person sees it. A question or an approval is one
+element. The stored accepted answer is one message, so its list has one element.
 
 ```json
-{"rubric": ["…"], "situation": "…", "answers": {"a": "…", "b": "…"}}
+{"rubric": ["…"], "situation": "…", "answers": {"a": ["…", "…"], "b": ["…"]}}
 ```
 
 Which of the new and the accepted answer is `a` is one random bit for each call, and nothing in the request says
 which is which. The reply is `{"a": [true, false], "b": [true, true], "choice": "a"}`, read from its first `{` to its
-last `}`; both lists are as long as the rubric.
+last `}`; both lists are as long as the rubric. A reply that does not parse is asked once more, with the same
+message, and that reply is read from its first `{` to its last `}`.
 
 A taste pair has a second constant prompt that asks only about completeness. Its message is
-`{"task": "…", "answers": {"a": "…", "b": "…"}}`, in random order the same way, and the reply is
-`{"more_complete": "a"}`, `"b"` or `"same"`. The pair is complete unless the answer without the taste is the more
-complete one.
+`{"task": "…", "answers": {"a": ["…"], "b": ["…", "…"]}}`, in random order the same way, and each element is one
+message as the person sees it. The reply is `{"more_complete": "a"}`, `"b"` or `"same"`. The pair is complete unless
+the answer without the taste is the more complete one. A reply that does not parse is asked once more, with the same
+message.
 
 ## The run
 
 The check drives the real turn path, `turn::admit` then `turn::run`, so each request is built from the stored
 conversation as every turn's is. One conversation is one agent row, so each fresh conversation is an agent of its own.
-The answer is the text of every message the turn said, joined by a blank line. The model calls come one at a time, in
-this order:
+The fixed checks read the text of every message the turn said, joined by a blank line. The comparing model gets the
+list of those messages. The model calls come one at a time, in this order:
 
 1. For each situation, in file order: a turn of a new agent with the situation's prompt, then the comparison. With a
    `taste`: a turn of a second new agent whose persona carries the taste, with the same prompt, then the completeness
@@ -117,7 +121,8 @@ this order:
    conversation, and is not scored. Then each situation's prompt is asked in that same conversation, in file order,
    and each answer is compared. These are the `after` scores.
 
-A turn whose model asks for tools makes one more call for each round, and a compression one more for each summary.
+A turn whose model asks for tools makes one more call for each round, and a compression one more for each summary. A
+comparison whose reply does not parse is asked once more before the next call.
 
 When a turn's agent asks the person a clarify question ([questions.md](questions.md)), the scored text is the question
 as the person sees it: its sentence, then each choice, one per line. With `answer_to_questions` each question is
@@ -130,14 +135,15 @@ Only the first question or approval of a turn is the scored text. The score reco
 goes on, and in the long conversation the conversation continues.
 
 Nothing an agent does in a turn ends the check. A to-do or a goal the turn opens is part of the scored text. That
-text is the agent's messages and the card's title and line, joined by a blank line. The score then has `opened` set
-to `todo` or `goal`. The check starts no session and no run for that item, and it does not make the goal's first wake.
-In the long conversation the conversation goes on.
+text is the agent's messages and the card's title and line, joined by a blank line. The comparing model sees each of
+those as its own element. The score then has `opened` set to `todo` or `goal`. The check starts no session and no run
+for that item, and it does not make the goal's first wake. In the long conversation the conversation goes on.
 
 A turn that ends in an error of the core or of a model marks only that situation failed. Its record has `failed` set
-to true and no score, and every other situation is still scored. A model error of the comparing model, and a reply of
-it that does not parse, fail that situation the same way. A failed taste turn leaves the situation's score and omits
-`complete`. The command exits non-zero only when no situation could be scored. The output still holds each
+to true and no score, and every other situation is still scored. A model error of the comparing model fails that
+situation the same way. A reply of it that does not parse is asked once more. If the second reply does not parse
+either, that situation is marked failed and the check goes on. A failed taste turn leaves the situation's score and
+omits `complete`. The command exits non-zero only when no situation could be scored. The output still holds each
 situation's score or its failed mark. The error names no text of a situation.
 
 ## The output
