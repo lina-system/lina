@@ -573,3 +573,164 @@ test("a second steer during a handed-off answer leaves that answer in its bubble
   expect(next).toBeGreaterThan(texts.indexOf("다시"));
   expect(box.queryByTestId("talk-live")).toBeNull();
 });
+
+test("a second question in the same turn keeps the first answer, tapped or typed", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  const first = gate();
+  const second = gate();
+  vi.spyOn(source, "answerClarify").mockImplementation(async (id) => ({ ok: true, data: { request_id: id, resolved: 1 as const } }));
+  let call = 0;
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => {
+    call += 1;
+    if (call === 1) {
+      return {
+        ok: true as const,
+        events: (async function* () {
+          yield started("u-ask");
+          yield frame("run.started", session);
+          yield frame("message.started", { ...session, message: { id: "a-1", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-1", delta: "볼게요. " });
+          yield frame("clarify.request", QUESTION);
+          await first.promise;
+          yield frame("message.started", { ...session, message: { id: "a-2", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-2", delta: "다음은요. " });
+          yield frame("clarify.request", { ...session, request_id: "req-2", question: "크기는요?", choices: ["크게", "작게"], recommend: "작게" });
+          await second.promise;
+          yield frame("message.started", { ...session, message: { id: "a-3", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-3", delta: "작게 갈게요." });
+          yield frame("assistant.completed", { ...session, message_id: "a-3", content: "작게 갈게요." });
+          yield frame("done", session);
+        })(),
+      };
+    }
+    return {
+      ok: true as const,
+      events: (async function* () {
+        yield frame("talk.started", { agent: "ag-1", session_id: session.session_id, delivery: "answered" });
+        yield frame("done", session);
+      })(),
+    };
+  });
+  const view = await open("#/talk/ag-1", source);
+  const box = within(view.getByTestId("agent-talk"));
+  const { field, send } = fieldOf(box);
+  type(field, "골라 주세요");
+  fireEvent.click(send);
+  await flush();
+  fireEvent.click(within(box.getByTestId("talk-question")).getAllByRole("button")[1]);
+  await flush();
+  first.open();
+  await flush();
+  const ask = box.getByTestId("talk-question");
+  expect(ask.textContent).toContain("크기는요?");
+  const picture = [...box.getAllByTestId("talk-mine")].find((mine) => mine.textContent === "그림");
+  expect(picture).toBeTruthy();
+  expect(picture!.compareDocumentPosition(ask) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  type(field, "작게 부탁");
+  fireEvent.click(send);
+  await flush();
+  second.open();
+  await flush();
+  const texts = bubbleText(view.getByTestId("agent-talk"));
+  const at = (part: string) => texts.findIndex((text) => text.includes(part));
+  expect(at("그림")).toBeGreaterThan(at("볼게요"));
+  expect(at("다음은요")).toBeGreaterThan(at("그림"));
+  expect(at("작게 부탁")).toBeGreaterThan(at("다음은요"));
+  expect(at("작게 갈게요.")).toBeGreaterThan(at("작게 부탁"));
+});
+
+test("a live question after an assistant bubble keeps the reader at the bottom", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  const shown = gate();
+  const release = gate();
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({
+    ok: true as const,
+    events: (async function* () {
+      yield started("u-ask");
+      yield frame("run.started", session);
+      yield frame("message.started", { ...session, message: { id: "a-ask", role: "assistant" } });
+      yield frame("assistant.delta", { ...session, message_id: "a-ask", delta: "볼게요. " });
+      await shown.promise;
+      yield frame("clarify.request", QUESTION);
+      await release.promise;
+      yield frame("done", session);
+    })(),
+  }));
+  const view = await open("#/talk/ag-1", source);
+  const box = within(view.getByTestId("agent-talk"));
+  const { field, send } = fieldOf(box);
+  type(field, "골라 주세요");
+  fireEvent.click(send);
+  await flush();
+  expect(bubbleText(view.getByTestId("agent-talk")).some((text) => text.includes("볼게요"))).toBe(true);
+  const turns = view.getByTestId("agent-talk").querySelector(".agent-talk-turns") as HTMLElement;
+  let top = 0;
+  const height = () => (document.querySelector("[data-testid=talk-question]") ? 2400 : 2000);
+  const viewHeight = 500;
+  turns.style.overflowY = "auto";
+  Object.defineProperty(turns, "scrollHeight", { configurable: true, get: height });
+  Object.defineProperty(turns, "clientHeight", { configurable: true, get: () => viewHeight });
+  Object.defineProperty(turns, "scrollTop", {
+    configurable: true,
+    get: () => top,
+    set: (value: number) => {
+      top = Math.max(0, Math.min(value, height() - viewHeight));
+    },
+  });
+  turns.scrollTop = height() - viewHeight;
+  fireEvent.scroll(turns);
+  shown.open();
+  await flush();
+  expect(box.getByTestId("talk-question").textContent).toContain("어느 쪽으로 할까요?");
+  expect(top).toBe(height() - viewHeight);
+});
+
+test("a send the core takes as an ordinary turn stays visible with its reply", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  const release = gate();
+  let call = 0;
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => {
+    call += 1;
+    if (call === 1) {
+      return {
+        ok: true as const,
+        events: (async function* () {
+          yield started("u-ask");
+          yield frame("run.started", session);
+          yield frame("message.started", { ...session, message: { id: "a-ask", role: "assistant" } });
+          yield frame("assistant.delta", { ...session, message_id: "a-ask", delta: "볼게요. " });
+          yield frame("clarify.request", QUESTION);
+          await release.promise;
+          yield frame("done", session);
+        })(),
+      };
+    }
+    return {
+      ok: true as const,
+      events: (async function* () {
+        yield started("u-next");
+        yield frame("run.started", session);
+        yield frame("message.started", { ...session, message: { id: "a-next", role: "assistant" } });
+        yield frame("assistant.delta", { ...session, message_id: "a-next", delta: "이어서 해요." });
+        yield frame("assistant.completed", { ...session, message_id: "a-next", content: "이어서 해요." });
+        yield frame("done", session);
+      })(),
+    };
+  });
+  const view = await open("#/talk/ag-1", source);
+  const box = within(view.getByTestId("agent-talk"));
+  const { field, send } = fieldOf(box);
+  type(field, "골라 주세요");
+  fireEvent.click(send);
+  await flush();
+  expect(box.getByTestId("talk-question")).toBeTruthy();
+  type(field, "다른 이야기");
+  fireEvent.click(send);
+  await flush();
+  const texts = bubbleText(view.getByTestId("agent-talk"));
+  expect(texts.filter((text) => text.includes("다른 이야기"))).toHaveLength(1);
+  expect(texts.some((text) => text.includes("이어서 해요."))).toBe(true);
+});

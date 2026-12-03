@@ -35,6 +35,11 @@ interface LiveQuestion {
   readonly recommend?: string;
 }
 
+interface TalkAnswer {
+  readonly before: number;
+  readonly text: string;
+}
+
 function orderedChoices(choices: readonly string[], recommend: string | undefined): readonly string[] {
   if (recommend === undefined || !choices.includes(recommend)) return choices;
   return [recommend, ...choices.filter((choice) => choice !== recommend)];
@@ -363,7 +368,7 @@ function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine
   const { model, now } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
-  const seen = useRef<{ count: number; lastMine: string | null }>({ count: 0, lastMine: null });
+  const seen = useRef<{ count: number; lastMine: string | null; question: string | null }>({ count: 0, lastMine: null, question: null });
   const [away, setAway] = useState(false);
   const [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || agent || "";
@@ -395,13 +400,15 @@ function Thread({ lines, agent, after, mark, ask }: { lines: readonly ThreadLine
   // though nothing new was sent, and that must not pull a window read up back down.
   let lastMine: string | null = null;
   for (const line of lines) if (line.mine && line.state !== "kept") lastMine = line.key;
+  const questionKey = ask?.question.requestId ?? null;
   useLayoutEffect(() => {
     const before = seen.current;
-    seen.current = { count: lines.length, lastMine };
+    const questionArrived = questionKey !== null && questionKey !== before.question;
+    seen.current = { count: lines.length, lastMine, question: questionKey };
     if (!lines.length) return;
     if (atEnd.current || before.count === 0 || (lastMine !== null && lastMine !== before.lastMine)) toEnd();
-    else if (lines.length > before.count) setUnseen((count) => count + lines.length - before.count);
-  }, [lines.length, last?.key, last?.text, lastMine]);
+    else if (lines.length > before.count || questionArrived) setUnseen((count) => count + lines.length - before.count + (questionArrived ? 1 : 0));
+  }, [lines.length, last?.key, last?.text, lastMine, questionKey]);
 
   // After the move to the end above: the card the window opens at, once, when its message is drawn.
   const marked = useRef<string | null>(null);
@@ -916,8 +923,7 @@ export interface Sent {
    */
   replyTaken?: boolean;
   question?: LiveQuestion | null;
-  given?: string | null;
-  replyFrom?: number | null;
+  answers?: readonly TalkAnswer[];
   absorbed?: boolean;
 }
 
@@ -980,9 +986,16 @@ function sentLines(turn: Sent): ThreadLine[] {
   if (turn.absorbed) return [];
   const mine: ThreadLine = { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" ? "sending" : turn.state === "stopped" ? "stopped" : "done" };
   if (turn.state === "sending") return [mine];
-  const split = turn.replyFrom ?? turn.bubbles.length;
-  const answer: ThreadLine[] = turn.given ? [{ key: `${turn.key}-answer`, mine: true, text: turn.given, at: turn.replyAt, state: "done" }] : [];
-  return [mine, ...turn.bubbles.slice(0, split).map((bubble, index) => bubbleLine(turn, bubble, index)), ...answer, ...turn.bubbles.slice(split).map((bubble, index) => bubbleLine(turn, bubble, split + index))];
+  const lines: ThreadLine[] = [mine];
+  let from = 0;
+  for (const [index, answer] of (turn.answers ?? []).entries()) {
+    const at = Math.min(answer.before, turn.bubbles.length);
+    for (let cursor = from; cursor < at; cursor += 1) lines.push(bubbleLine(turn, turn.bubbles[cursor], cursor));
+    lines.push({ key: `${turn.key}-answer-${index}`, mine: true, text: answer.text, at: turn.replyAt, state: "done" });
+    from = at;
+  }
+  for (let cursor = from; cursor < turn.bubbles.length; cursor += 1) lines.push(bubbleLine(turn, turn.bubbles[cursor], cursor));
+  return lines;
 }
 
 function questionAnchor(turn: Sent): string {
@@ -1074,7 +1087,7 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     // A taken steer leaves the running turn with no bubble of its own. The history holds that message and nothing after it.
     const covered = assistants >= turn.bubbles.length && (turn.bubbles.length > 0 || (assistants === 0 && turn.replyTaken === true));
     // An answer the history does not store stays on the page until the window is left (lina-app#319).
-    if (settled && covered && !turn.given) confirmed.push(turn);
+    if (settled && covered && !turn.answers?.length) confirmed.push(turn);
     else {
       for (const index of held) left.add(index);
       holds.set(turn, held);
@@ -1241,13 +1254,14 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     // `withTurns` finds.
     const box = boxNow;
     const sentAt = Date.now() / 1000;
-    const turn: Sent = { key: `t${++sentKeys}`, message, bubbles: [], state: "sending", id: null, after: box.last, prior: box.turns.at(-1)?.id ?? null, base: box.known, from: null, at: sentAt, replyAt: sentAt, told: false, question: null, given: null, replyFrom: null, absorbed: false };
+    const turn: Sent = { key: `t${++sentKeys}`, message, bubbles: [], state: "sending", id: null, after: box.last, prior: box.turns.at(-1)?.id ?? null, base: box.known, from: null, at: sentAt, replyAt: sentAt, told: false, question: null, absorbed: false };
     const asking = box.turns.find((other) => other.question);
     const pendingQuestion = asking?.question ?? null;
+    let placed: TalkAnswer | null = null;
     if (asking && pendingQuestion) {
       asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
-      asking.replyFrom = asking.bubbles.length;
-      asking.given = message;
+      placed = { before: asking.bubbles.length, text: message };
+      asking.answers = [...(asking.answers ?? []), placed];
       asking.question = null;
       turn.absorbed = true;
     }
@@ -1258,9 +1272,8 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     const result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
     if (!result.ok) {
       box.turns.splice(box.turns.indexOf(turn), 1);
-      if (asking && pendingQuestion) {
-        asking.given = null;
-        asking.replyFrom = null;
+      if (asking && pendingQuestion && placed) {
+        asking.answers = (asking.answers ?? []).filter((answer) => answer !== placed);
         asking.question = pendingQuestion;
         if (asking.state === "streaming" && !asking.bubbles.some((bubble) => bubble.open)) asking.bubbles = [...asking.bubbles, OPEN_BUBBLE];
       }
@@ -1293,6 +1306,10 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
           case "talk.started":
             turn.id = event.data.message_id ?? turn.id;
             delivery = deliveryOf(event);
+            if (turn.absorbed && delivery !== "answered") {
+              turn.absorbed = false;
+              if (asking && placed) asking.answers = (asking.answers ?? []).filter((answer) => answer !== placed);
+            }
             // An answer to the open question (lina-app#293) has no reply of its own: the question's card folds instead.
             if (delivery === "steered" || delivery === "answered") {
               turn.state = "done";
@@ -1426,14 +1443,13 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
     const pending = askingTurn.question;
     if (!pending) return;
     askingTurn.bubbles = askingTurn.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
-    askingTurn.replyFrom = askingTurn.bubbles.length;
-    askingTurn.given = choice;
+    const placed: TalkAnswer = { before: askingTurn.bubbles.length, text: choice };
+    askingTurn.answers = [...(askingTurn.answers ?? []), placed];
     askingTurn.question = null;
     box.window?.redraw();
     const result = await store.source.answerClarify(pending.requestId, choice);
     if (result.ok) return;
-    askingTurn.given = null;
-    askingTurn.replyFrom = null;
+    askingTurn.answers = (askingTurn.answers ?? []).filter((answer) => answer !== placed);
     askingTurn.question = pending;
     if (askingTurn.state === "streaming" && !askingTurn.bubbles.some((bubble) => bubble.open)) askingTurn.bubbles = [...askingTurn.bubbles, OPEN_BUBBLE];
     box.window?.failed(result.detail ?? W.talkFailed);
