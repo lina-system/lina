@@ -1,7 +1,7 @@
 //! todo_open: a to-do on the person, kept by this agent and recorded only with its reason and a recommendation. In a
 //! goal's conversation it names the goal, and the task when one is given. Its card goes to the person's chat either
 //! way, in the same commit, and streams with the turn when the turn is in that chat. A decision the agent already left
-//! open on the person is not opened again: the call is answered with that to-do's id.
+//! open on the person is not opened again: the call is answered with that to-do's id, and a judgement call makes it one.
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -144,8 +144,14 @@ async fn open(
         },
         _ => None,
     };
-    if let Some(twin) =
-        work::todo_twin(transaction, agent, &arguments.what, &arguments.options).await?
+    if let Some(twin) = work::todo_twin(
+        transaction,
+        agent,
+        &arguments.what,
+        &arguments.options,
+        arguments.judgement,
+    )
+    .await?
     {
         return Ok((json!({"todo": twin.0}), None));
     }

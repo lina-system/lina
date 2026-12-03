@@ -45,10 +45,13 @@ const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
 
 /// Two open to-dos are the same decision when one agent keeps both, outside any `once_key`, and they ask the same `what`
 /// with the same options.
-const TWIN: &str = "SELECT todo_id FROM work.todos
+const TWIN: &str = "SELECT todo_id, judgement FROM work.todos
     WHERE keeper = $1 AND what = $2 AND options = $3 AND cardinality(options) > 0 AND once_key IS NULL
         AND state = 'open'
     ORDER BY created_at, todo_id LIMIT 1";
+
+/// A twin opened again as a judgement becomes one, so `rest` no longer ends it.
+const JUDGED: &str = "UPDATE work.todos SET judgement = true WHERE todo_id = $1";
 
 /// The other open to-dos that are the same decision as this one, judgements left out when $2 is true.
 const TWINS: &str =
@@ -184,18 +187,28 @@ pub async fn todo_open(
     Ok(Some(todo))
 }
 
-/// The open to-do of `keeper` that is the same decision as `what` with these options, if one is.
+/// The open to-do of `keeper` that is the same decision as `what` with these options, if one is. Asked again as a
+/// `judgement`, it becomes one.
 pub async fn todo_twin(
     transaction: &Transaction<'_>,
     keeper: &AgentId,
     what: &str,
     options: &[String],
+    judgement: bool,
 ) -> Result<Option<TodoId>, StoreError> {
     lock(transaction).await?;
-    let row = transaction
+    let Some(row) = transaction
         .query_opt(TWIN, &[&keeper.as_str(), &what, &options])
-        .await?;
-    Ok(row.map(|row| TodoId(row.get(0))))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let twin = TodoId(row.get(0));
+    if judgement && !row.get::<_, bool>(1) {
+        transaction.execute(JUDGED, &[&twin.0]).await?;
+        event(transaction, Kind::Todo, twin.0).await?;
+    }
+    Ok(Some(twin))
 }
 
 /// Writes the sentence of a to-do the core raised, without marking the goal changed. False when no to-do has the id.
