@@ -15,7 +15,8 @@ const PERSON_TODOS: &str =
         created_at
     FROM work.person_todos";
 
-/// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model.
+/// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model. A
+/// goal counts its tasks done of those not dropped, so a proven task moves the goal's item and writes no message.
 macro_rules! item_select {
     () => {
         "SELECT json_build_object(

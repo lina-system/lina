@@ -71,3 +71,9 @@ that has one. Each appends one `todo` event for each to-do it ends.
   `question:` is a question nobody answered within the question limit; answering it also queues, in the same
   commit, a turn in the conversation that asked, which carries the answer
   ([questions.md](questions.md#when-nobody-answers)).
+
+The goal session (lina#1080, [goal.md](goal.md)) adds two functions and changes one. `goal_decide` appends lines to
+the `decided` list of an open goal. `goal_resume` also sets `wakes` to 0, so a resumed goal has a fresh budget of
+wakes. `run_limited` moves a `running` run back to `queued` under its claim, with no claim or lease, `not_before` the
+time its tool's usage limit resets and cause `usage limit`: the same row waits for the reset, and no new attempt is
+made.

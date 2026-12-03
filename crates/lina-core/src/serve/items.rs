@@ -43,7 +43,7 @@ fn invalid_filter() -> Refusal {
     )
 }
 
-fn unknown_item() -> Refusal {
+pub(super) fn unknown_item() -> Refusal {
     Refusal::new(
         StatusCode::NOT_FOUND,
         "unknown_item",
