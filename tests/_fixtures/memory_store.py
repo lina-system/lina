@@ -15,6 +15,7 @@ be had, except under ``CI=true``, where that is a failure.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shutil
@@ -38,6 +39,18 @@ _FAST = ("-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_com
          "-c", "max_connections=1000")
 UNAVAILABLE_ENV = "LINA_TEST_PG_UNAVAILABLE"
 CLUSTER_ENV = "LINA_TEST_PG_DSN"
+# A folder is ``lina-test-pg-<pid>-<token>``. The pid is the test process that started it.
+_LOCAL_PREFIX = "lina-test-pg-"
+# pg_ctl on macOS refuses an empty locale. The watchdog sets this when the parent has neither LANG nor LC_ALL.
+_POSTGRES_LOCALE = "en_US.UTF-8"
+# The runner kills any leftover whose environment contains the attempt's temp root. The watchdog
+# must not carry that path, or the kill lands before it can stop the server.
+_WATCHDOG_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "LD_LIBRARY_PATH",
+                 "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH")
+# Held so the cleanup pipe stays open until this process dies. A kill closes it, and the child stops the server.
+_local_watchdogs: list[subprocess.Popen] = []
+# Folders this process started and has not stopped. A later start must not reap them.
+_live_local_roots: set[str] = set()
 
 
 class ClusterUnavailable(RuntimeError):
@@ -142,6 +155,78 @@ def _run_or_explain(argv: list[str], root: Path) -> None:
         raise ClusterUnavailable(f"{Path(argv[0]).name} failed ({done.returncode}): {detail[-600:]}")
 
 
+def _owner_pid(name: str) -> Optional[int]:
+    """The test-process pid in a ``lina-test-pg-<pid>-<token>`` folder name, or None when it has none."""
+    rest = name.removeprefix(_LOCAL_PREFIX)
+    if rest == name or "-" not in rest:
+        return None
+    pid_text, token = rest.split("-", 1)
+    if not pid_text.isdigit() or not token:
+        return None
+    return int(pid_text)
+
+
+def _owner_is_dead(pid: int) -> bool:
+    """True only when the pid is gone. A permission error means it still exists."""
+    if pid <= 0 or pid > 2**31 - 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    except OSError as exc:
+        return exc.errno == errno.ESRCH
+    return False
+
+
+def _reap_dead_locals(pg_ctl: str) -> None:
+    """Stop servers and remove folders a dead test process left. A live pid is left alone.
+
+    A folder named with this process's pid is a pid reused from a dead run, unless this process
+    still holds that server.
+    """
+    me = os.getpid()
+    for path in Path(tempfile.gettempdir()).glob(f"{_LOCAL_PREFIX}*"):
+        if not path.is_dir():
+            continue
+        pid = _owner_pid(path.name)
+        if pid is None or str(path) in _live_local_roots or (pid != me and not _owner_is_dead(pid)):
+            continue
+        subprocess.run([pg_ctl, "-D", str(path / "data"), "-m", "immediate", "stop"],
+                       capture_output=True, timeout=60, check=False)
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _watchdog_env() -> dict[str, str]:
+    env = {key: os.environ[key] for key in _WATCHDOG_ENV if os.environ.get(key)}
+    env.setdefault("PATH", "/usr/bin:/bin")
+    if "LC_ALL" not in env and "LANG" not in env:
+        env["LC_ALL"] = env["LANG"] = _POSTGRES_LOCALE
+    return env
+
+
+def _arm_watchdog(pg_ctl: str, root: Path) -> Optional[subprocess.Popen]:
+    """A child outside this process's group. The pipe closes when we die, and it then stops the server.
+
+    A kill of the test's process group does not reach it, so the server still goes away.
+    """
+    if os.name != "posix":
+        return None
+    script = 'cat >/dev/null; "$1" -D "$2/data" -m immediate stop; rm -rf "$2"'
+    return subprocess.Popen(
+        ["/bin/sh", "-c", script, "sh", pg_ctl, str(root)],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, env=_watchdog_env(),
+    )
+
+
+def _release_watchdog(watchdog: Optional[subprocess.Popen]) -> None:
+    if watchdog is not None and watchdog.stdin is not None:
+        watchdog.stdin.close()
+
+
 def _start_local(reasons: list[str]) -> Optional[Cluster]:
     initdb, pg_ctl, pg_config = _which("initdb"), _which("pg_ctl"), _which("pg_config")
     if not (initdb and pg_ctl and pg_config):
@@ -152,17 +237,27 @@ def _start_local(reasons: list[str]) -> Optional[Cluster]:
         reasons.append(f"Postgres at {initdb} is missing pgvector: {pg_config} --sharedir "
                        f"reported {sharedir!r}, but {control} was not found")
         return None
-    root = Path(tempfile.mkdtemp(prefix="lina-test-pg-"))
+    _reap_dead_locals(pg_ctl)
+    root = Path(tempfile.mkdtemp(prefix=f"{_LOCAL_PREFIX}{os.getpid()}-"))
     data = root / "data"
-    _run_or_explain([initdb, "-D", str(data), "-U", "lina", "--auth=trust", "-E", "UTF8", "--no-instructions"], root)
-    port = _free_port()
-    options = " ".join([f"-p {port}", "-c listen_addresses=127.0.0.1", f"-k {root}", *(" ".join(_FAST[i:i + 2])
-                                                                                      for i in range(0, len(_FAST), 2))])
-    _run_or_explain([pg_ctl, "-D", str(data), "-o", options, "-l", str(root / "log"), "-w", "start"], root)
+    watchdog = _arm_watchdog(pg_ctl, root)
+    try:
+        _run_or_explain([initdb, "-D", str(data), "-U", "lina", "--auth=trust", "-E", "UTF8", "--no-instructions"], root)
+        port = _free_port()
+        options = " ".join([f"-p {port}", "-c listen_addresses=127.0.0.1", f"-k {root}", *(" ".join(_FAST[i:i + 2])
+                                                                                          for i in range(0, len(_FAST), 2))])
+        _run_or_explain([pg_ctl, "-D", str(data), "-o", options, "-l", str(root / "log"), "-w", "start"], root)
+    except BaseException:
+        _release_watchdog(watchdog)
+        raise
+    if watchdog is not None:
+        _local_watchdogs.append(watchdog)
+    _live_local_roots.add(str(root))
 
     def stop() -> None:
         subprocess.run([pg_ctl, "-D", str(data), "-m", "immediate", "stop"], capture_output=True, timeout=60, check=False)
         shutil.rmtree(root, ignore_errors=True)
+        _live_local_roots.discard(str(root))
     return Cluster(f"host=127.0.0.1 port={port} user=lina dbname=postgres", f"initdb ({initdb})", stop)
 
 
