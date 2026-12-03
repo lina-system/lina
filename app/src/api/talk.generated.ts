@@ -80,16 +80,41 @@ export interface components {
         AgentTalkHistory: {
             agent: string;
             messages: {
-                /** @description As stored; the owner's turns start with the app's first line. Empty for a card. */
+                /** @description As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the question's words. On `approval`, its `action_summary`, masked as the app was shown it. */
                 content: string;
-                /** @description The message's id, the same on every read; the app compares ids only for equality. The core answers the stored row's `uid`. The relay works it out from the role, the content and how many earlier messages of the conversation have the same role and content. The `talk` change event (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`. */
+                /** @description The message's id, the same on every read; the app compares ids only for equality. The core answers the stored row's `uid`. The relay works it out from the role, the content and how many earlier messages of the conversation have the same role and content. The `talk` change event (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`. On a `clarify` or `approval` entry it is the id of the call that asked. */
                 id: string;
+                /** @description On `clarify` and `approval` entries only. */
+                question?: {
+                    /** @description The chosen option or the person's typed words. On an approval, `approve`, `reject` or those words. Null until answered, and null on an answered question whose answer is not stored, as a skill variable's. */
+                    answer: string | null;
+                    /** @description The Unix time of the answer. Null until answered. */
+                    answered_at: number | null;
+                    /**
+                     * @description Only the person answers. Null until answered.
+                     * @enum {string|null}
+                     */
+                    answered_by: "person" | null;
+                    /** @description The choices offered; empty for a free-form question. `approve` and `reject` on an approval. */
+                    options: string[];
+                    /** @description The recommended choice, when the call named one. Null on an approval. */
+                    recommend: string | null;
+                    /**
+                     * @description `answered` once the person answered. `open` while it has no answer and its turn is queued or running. `unanswered` once the turn ended without one: the wait ran out, or the turn was stopped or failed.
+                     * @enum {string}
+                     */
+                    state: "open" | "answered" | "unanswered";
+                };
                 ref?: components["schemas"]["MessageRef"];
-                /** @enum {string} */
-                role: "user" | "assistant";
+                /**
+                 * @description `clarify` and `approval` are from the core only: a question a call put to the person. It comes after the assistant message that carries the call.
+                 * @enum {string}
+                 */
+                role: "user" | "assistant" | "clarify" | "approval";
+                /** @description On `clarify` and `approval`, the Unix time the person was asked. */
                 timestamp: number | null;
             }[];
-            /** @description The agent's app conversation; null before its first turn. */
+            /** @description The agent's app conversation, or on an item's talk the conversation of the item's goal; null before its first turn. */
             session_id: string | null;
         };
         AgentTalkStartedEvent: {
