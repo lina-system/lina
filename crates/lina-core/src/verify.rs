@@ -1,17 +1,17 @@
-//! The core judges a finished run (build 5 design on lina#1146). A run of a task of another kind than code that ended
-//! is judged by its result and its uploaded files. A proven run makes its task done and writes no message: the goal's
+//! The core verifies a finished run (build 5 design on lina#1146). A run of a task of another kind than code that ended
+//! is verified by its result and its uploaded files. A proven run makes its task done and writes no message: the goal's
 //! item shows it. There is no queue to lose: a run still `checking` is the work left, so a crash leaves the run to the
 //! next pass, and the state guard of the change makes a repeated pass change nothing.
 
 use tokio_postgres::Row;
 
-use crate::memo::{Memo, Outcome};
+use crate::run_result::{Outcome, RunResult};
 use crate::store::{Store, StoreError};
 use crate::turn;
 use crate::work::{self, Check, RunId, TaskKind};
 
-/// What `judge` reads of a run that is `checking`.
-const RUN: &str = "SELECT t.kind, r.memo,
+/// What `one` reads of a run that is `checking`.
+const RUN: &str = "SELECT t.kind, r.result,
         ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), r.cause
     FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'checking'";
@@ -36,40 +36,50 @@ impl Found {
     }
 }
 
-/// The core's check of an ended run from how it ended, its memo text and the names it uploaded; None for a task of code,
-/// which is judged by its forge. The hash of an upload is checked when it arrives, so a name here was uploaded with its
-/// hash. A cause starts with the end's own (exit, timeout, stopped), which the judgement would otherwise replace.
+/// The core's check of an ended run from how it ended, its run result text and the names it uploaded; None for a task of
+/// code, which its forge checks, unless its run says it is blocked: a run that stopped for an approval left nothing for
+/// a forge to check, and only the goal session can ask the person. The hash of an upload is checked when it arrives,
+/// so a name here was uploaded with its hash. A cause starts with the end's own (exit, timeout, stopped), which the
+/// verification would otherwise replace.
 pub fn check(
     kind: &TaskKind,
     ended: &str,
-    memo: Option<&str>,
+    text: Option<&str>,
     uploaded: &[String],
 ) -> Option<Found> {
-    if matches!(kind, TaskKind::Code { .. }) {
-        return None;
-    }
-    let Some(memo) = memo.and_then(Memo::parse) else {
-        return Some(Found::Unverified(format!(
-            "{ended}: RESULT.md is missing or does not parse"
-        )));
-    };
-    if memo.result == Outcome::Blocked {
+    let run_result = text.and_then(RunResult::parse);
+    if run_result
+        .as_ref()
+        .is_some_and(|run_result| run_result.result == Outcome::Blocked)
+    {
         return Some(Found::Unverified(format!(
             "{ended}: the run says it is blocked"
         )));
     }
+    if matches!(kind, TaskKind::Code { .. }) {
+        return None;
+    }
+    let Some(run_result) = run_result else {
+        return Some(Found::Unverified(format!(
+            "{ended}: RESULT.md is missing or does not parse"
+        )));
+    };
     Some(
-        match memo.artifacts.iter().find(|name| !uploaded.contains(name)) {
+        match run_result
+            .artifacts
+            .iter()
+            .find(|name| !uploaded.contains(name))
+        {
             Some(name) => Found::Rejected(format!("{ended}: {name} was not uploaded")),
             None => Found::Proven,
         },
     )
 }
 
-/// What the judgement reads of a run.
+/// What the verification reads of a run.
 struct Read {
     kind: TaskKind,
-    memo: Option<String>,
+    text: Option<String>,
     uploaded: Vec<String>,
     ended: String,
 }
@@ -85,16 +95,16 @@ impl From<&Row> for Read {
         };
         Read {
             kind,
-            memo: row.get(1),
+            text: row.get(1),
             uploaded: row.get(2),
             ended: row.get(3),
         }
     }
 }
 
-/// Judges one run that is `checking`: applies the check and changes the run by it. A task of code, or a run another
-/// pass judged first, changes nothing.
-pub async fn judge(store: &Store, run: RunId) -> Result<(), StoreError> {
+/// Verifies one run that is `checking`: applies the check and changes the run by it. A task of code, or a run another
+/// pass verified first, changes nothing.
+pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
     store
         .shared(async |transaction| {
             let Some(read) = transaction.query_opt(RUN, &[&run.0]).await? else {
@@ -104,7 +114,7 @@ pub async fn judge(store: &Store, run: RunId) -> Result<(), StoreError> {
             let found = check(
                 &read.kind,
                 &read.ended,
-                read.memo.as_deref(),
+                read.text.as_deref(),
                 &read.uploaded,
             );
             if let Some(found) = found {
@@ -115,7 +125,7 @@ pub async fn judge(store: &Store, run: RunId) -> Result<(), StoreError> {
         .await
 }
 
-/// Judges every run that is `checking`. An error is reported and the pass moves on: the run stays `checking`, so the
+/// Verifies every run that is `checking`. An error is reported and the pass moves on: the run stays `checking`, so the
 /// next pass tries its change again.
 pub async fn drive(store: &Store) {
     let runs = store
@@ -131,7 +141,7 @@ pub async fn drive(store: &Store) {
     match runs {
         Ok(runs) => {
             for run in runs {
-                if let Err(error) = judge(store, run).await {
+                if let Err(error) = one(store, run).await {
                     turn::report(&error);
                 }
             }

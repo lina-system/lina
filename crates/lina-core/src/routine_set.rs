@@ -1,14 +1,14 @@
 use std::time::SystemTime;
 
-use lina_core::schedule;
+use lina_core::routine;
 use lina_core::store::{AgentId, Store};
-use lina_core::work::ScheduleChange;
+use lina_core::work::RoutineChange;
 
 use crate::{Error, required};
 
-/// The fields `schedule set` was given; a field not given keeps its stored value.
-fn parse<'a>(flags: &[&'a str]) -> Result<ScheduleChange<'a>, Error> {
-    let mut change = ScheduleChange::default();
+/// The fields `routine set` was given; a field not given keeps its stored value.
+fn parse<'a>(flags: &[&'a str]) -> Result<RoutineChange<'a>, Error> {
+    let mut change = RoutineChange::default();
     for pair in flags.chunks(2) {
         let &[flag, value] = pair else {
             return Err(Error::Usage);
@@ -30,6 +30,6 @@ pub async fn set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Error> {
     let change = parse(flags)?;
     let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
     let now = SystemTime::now().into();
-    schedule::set(&store, &AgentId::new(agent), name, change, now).await??;
+    routine::set(&store, &AgentId::new(agent), name, change, now).await??;
     Ok(())
 }

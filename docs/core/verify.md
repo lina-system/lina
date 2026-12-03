@@ -1,21 +1,24 @@
-# Judging a run
+# Verifying a run
 
-The core judges each run that ended (`checking`) and writes no message. There is no outbox, no cursor and no second
-queue: a run still `checking` is the work left. A crash leaves the run `checking`, and the next pass judges it again.
+The core verifies each run that ended (`checking`) and writes no message. There is no outbox, no cursor and no second
+queue: a run still `checking` is the work left. A crash leaves the run `checking`, and the next pass verifies it again.
 The state guard of `run_check` makes a repeated pass change nothing.
 
-`judge::drive` judges every `checking` run when the core starts and then every 10 seconds. The runner's end route
-also judges its run at once, so its task does not wait for the tick.
+`verify::drive` verifies every `checking` run when the core starts and then every 10 seconds. The runner's end route
+also verifies its run at once, so its task does not wait for the tick.
 
-## The memo
+## The run result
 
-A run leaves `RESULT.md` (`crate::memo`): header lines of `key: value` up to the first blank line, then free text.
-`result` is required and is `done` or `blocked`; `title`, `stands`, `next` and `artifacts` (a comma list of file
-names) are optional.
+A run leaves `RESULT.md` (`crate::run_result`): header lines of `key: value` up to the first blank line, then free text.
+`result` (`done` or `blocked`), `stands` and `next` are required; `title` and `artifacts` (a comma list of file names)
+are optional. A `RESULT.md` without one of the three does not parse: a result that does not say where the work stands
+and what is next gives the goal session nothing to plan from.
 
 ## The check
 
-A task of kind code is not judged here; it waits for the forge check of a later change. A task of another kind:
+A task of kind code is not verified here; it waits for the forge check of a later change. The one exception is a run
+of any kind whose `RESULT.md` says `result: blocked`: it becomes `unverified`, so a run that stopped for an approval
+reaches the goal session. A task of another kind:
 
 | The run left | It becomes |
 |---|---|
@@ -24,7 +27,7 @@ A task of kind code is not judged here; it waits for the forge check of a later 
 | `result: done`, and a named file was not uploaded | `rejected` |
 | `result: done`, and every named file was uploaded | `proven`, its task `done` |
 
-The judgement's cause starts with the end's own cause (`exit`, `timeout`, `stopped`), for example
+The verification's cause starts with the end's own cause (`exit`, `timeout`, `stopped`), for example
 `timeout: RESULT.md is missing or does not parse`. The core never takes `done` as success without the files.
 
 A proven run writes no message. `run_check` makes its task `done` and touches the goal in the same transaction, so the
@@ -84,5 +87,5 @@ repositories.
 
 A run whose tool is `subagent` is never offered to a machine. The core starts it (`work::run_start`) with the model of
 the goal's agent and the run's brief, and offers the model one tool, `artifact`, which keeps a text file of the run. The
-model's last reply is the run's result, and the run is judged like any other. A run that ends with a model error, or
+model's last reply is the run's result, and the run is verified like any other. A run that ends with a model error, or
 that still asks for tools after 8 replies, has no result and is `unverified`.

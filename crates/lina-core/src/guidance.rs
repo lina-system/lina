@@ -1,0 +1,48 @@
+//! The rules a run reads at the end of its brief, by the kind of its task. The goal session writes what the task is;
+//! these rows say how a run of that kind leaves its work, so that the core's check can read it. A run gets the rows
+//! of its task's kind and no other.
+
+/// The kind of task a row is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Task {
+    Code,
+    Other,
+}
+
+/// Each row with the kind of task it is for; None is every kind.
+const ROWS: &[(Option<Task>, &str)] = &[
+    (None, "Work only in the folder you start in."),
+    (
+        Some(Task::Code),
+        "Commit your work on the branch you start on. Do not push and open no pull request: the runner pushes the \
+         branch.",
+    ),
+    (
+        None,
+        "When you stop, write RESULT.md in the folder you started in: lines of `key: value`, a blank line, then free \
+         text. `result` is `done`, or `blocked` when you cannot finish. `stands` is one line on where the work stands \
+         against the task. `next` is one line on the next step. A result without one of the three is read as no result.",
+    ),
+    (
+        Some(Task::Other),
+        "Name each file you made for the person in `artifacts`, a comma list of paths in this folder such as \
+         `out/report.md`. A file it names that is not there fails the run.",
+    ),
+    (
+        None,
+        "A skill's own stop for approval is a stop, not a choice to make and pass. End the run there with `result: \
+         blocked` and the proposal as the free text. When this brief names the approval, go on from the next step.",
+    ),
+];
+
+/// What the brief of a run of this kind of task ends with.
+pub(crate) fn rules(task: Task) -> String {
+    let mut rules = String::from("\n\nRules of this run:");
+    for (kind, row) in ROWS {
+        if kind.is_none_or(|kind| kind == task) {
+            rules += "\n- ";
+            rules += row;
+        }
+    }
+    rules
+}

@@ -9,10 +9,10 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::artifacts::{self, KeepError};
-use crate::judge;
 use crate::model::{Call, Message, Model, Request};
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Services};
+use crate::verify;
 use crate::work::{self, Claimed, End};
 
 const AGENT: &str =
@@ -23,10 +23,10 @@ const REPLIES: usize = 8;
 
 const SYSTEM: &str = "You are a plain subagent of LINA, started for one short look-up. Do the task you are given with \
 what you know and the tools you have. When you are done, reply with the result of your run as your final reply and \
-nothing else: header lines of `key: value`, then a blank line, then the notes as free text. The keys are `result` \
-(required: `done`, or `blocked` when you cannot finish), `title`, `stands` (one line saying what now stands), `next`, \
-and `artifacts` (a comma list of the files you made). Save each file you name under `artifacts` with the `artifact` \
-tool before you reply.";
+nothing else: header lines of `key: value`, then a blank line, then the notes as free text. `result` (`done`, or \
+`blocked` when you cannot finish), `stands` (one line on where the work stands against the task) and `next` (one line \
+on the next step) are required. `title` and `artifacts` (a comma list of the files you made) are optional. Save each \
+file you name under `artifacts` with the `artifact` tool before you reply.";
 
 /// What the `artifact` tool takes.
 #[derive(Deserialize)]
@@ -67,19 +67,19 @@ pub async fn claim(store: &Store, lease: Duration) -> Vec<Claimed> {
     })
 }
 
-/// Runs one claimed run to its end and judges it. A store error is reported and leaves the run to its lease: the
+/// Runs one claimed run to its end and verifies it. A store error is reported and leaves the run to its lease: the
 /// lost-machine rule queues it again.
 pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     let run = claimed.run;
-    let memo = match converse(services, &claimed, lease).await {
-        Ok(Some(memo)) => memo,
+    let result = match converse(services, &claimed, lease).await {
+        Ok(Some(result)) => result,
         Ok(None) => return,
         Err(error) => return turn::report(&error),
     };
     let end = End {
         cause: "exit",
-        exit_code: Some(i32::from(memo.is_none())),
-        memo: memo.as_deref(),
+        exit_code: Some(i32::from(result.is_none())),
+        result: result.as_deref(),
         head: None,
     };
     let ended = services
@@ -88,7 +88,7 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
         .await;
     match ended {
         Ok(true) => {
-            if let Err(error) = judge::judge(&services.store, run).await {
+            if let Err(error) = verify::one(&services.store, run).await {
                 turn::report(&error);
             }
         }
@@ -97,7 +97,7 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     }
 }
 
-/// The model's replies: Some(Some(memo)) when it ended with its result, Some(None) when the model failed or never
+/// The model's replies: Some(Some(result)) when it ended with its result, Some(None) when the model failed or never
 /// stopped asking for tools, and None when the claim no longer holds the run.
 async fn converse(
     services: &Services,
