@@ -168,7 +168,7 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
         let keeper = AgentId::new("alpha");
         let hour = Duration::from_secs(600);
         work::machine_invite(transaction, "upkeep", &keeper, "upkeep", hour).await?;
-        work::machine_join(transaction, "upkeep", token, 2).await
+        work::machine_join(transaction, "upkeep", token).await
     })
     .await
     .unwrap();

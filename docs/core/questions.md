@@ -82,16 +82,18 @@ In the transaction that stores the round's results, the question becomes the per
 `work.todos` ([work.md](work.md)) with no goal and no task, kept by the agent whose turn asked. A clarify question
 keeps its words, its choices and its `recommend` as the to-do's recommendation, and one marked `judgement` becomes a
 judgement; an approval keeps its `action_summary`, masked as the app was shown it, with the options `approve` and
-`reject`, and no recommendation, and is no judgement. Its
+`reject`, and no recommendation, and is a judgement: what it asks cannot be undone or reaches outside, so it is the
+person's ground. The daily ceiling on to-dos, when it is built, does not hold an approval back. Its
 `once_key` is `question:<conversation>:<approval|clarify>:<content_version>`, so the same call left unanswered twice
 in one conversation is one open to-do.
 
 - An answer on `POST /api/lina/work/items/{id}/answer`, an option, free text or `rest: as_recommended` (the
   recommendation as the answer; refused on a judgement), ends the to-do as the person's and, in the same commit, queues
   a new turn of the owner's in that conversation whose message is
-  `My answer to "<question>": <answer>`. The turn runs as a talk turn does, behind any turn of the conversation, and
-  no client reads its stream. When the agent that kept the to-do is no longer served, the answer ends the to-do and
-  starts no turn.
+  `My answer to "<question>": <answer>`, a blank line and `That answer ended the to-do; it needs no closing.`, stored
+  with `native.answers`, the to-do's item id, so the history marks it ([talk.md](talk.md)). The turn runs as a talk
+  turn does, behind any turn of the conversation, and no client reads its stream. When the agent that kept the to-do is
+  no longer served, the answer ends the to-do and starts no turn.
 - `approve` on an approval's to-do also lets that call, same name and same arguments in that conversation, run once
   without asking again, so the model's repeat of it runs. The approval is for the summary the to-do showed: a call
   whose summary has changed since, as a write that would now overwrite a file it was to create, asks again. It is

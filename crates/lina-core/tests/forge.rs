@@ -137,7 +137,7 @@ async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store,
         let goal =
             work::goal_open(transaction, &owner, conversation, "write", "do it", area).await?;
         work::machine_invite(transaction, "box", &owner, "box", Duration::from_secs(600)).await?;
-        let machine = work::machine_join(transaction, "box", "synthetic-token-box", 1)
+        let machine = work::machine_join(transaction, "box", "synthetic-token-box")
             .await?
             .unwrap();
         Ok((goal, machine))

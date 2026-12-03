@@ -10,7 +10,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
-| `work.todos` | one to-do, a thing an agent waits for, from the person: what, why, a recommendation, whether it is a judgement, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
+| `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation, whether it is a judgement, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.decisions` | one decision of a goal: one sentence, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
@@ -76,7 +76,7 @@ Who is told of the person's answer, by the kind of to-do:
 | To-do | How the record tells it | Told |
 |---|---|---|
 | a goal's, opened by its agent or raised by the core | a goal | the goal's session, which the driver wakes ([goal.md](goal.md)) |
-| a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` ([questions.md](questions.md#when-nobody-answers)) |
+| a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `That answer ended the to-do; it needs no closing.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
 | one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, a recommendation | the keeper: the same turn, in the keeper's conversation with the person |
 | one the person added | no goal, no `once_key`, no recommendation | nobody |
 | a machine tool's failed proof run | `once_key` starts with `tool:` | nobody; the core ends it when the tool passes |
@@ -101,14 +101,19 @@ yet.
 Migration `0094_todo_judgement.sql` adds `work.todos.judgement` (lina#1537), false for the rows that were there. A
 judgement is a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing
 is. The agent says so when it opens the to-do with `todo_open`, or when it asks a `clarify` question that becomes one
-([questions.md](questions.md#when-nobody-answers)). A to-do the core raises on its own, one the person adds and an
-approval's are no judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for
-a judgement has tier 3.
+([questions.md](questions.md#when-nobody-answers)). An approval's to-do is always a judgement: it asks for what
+cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own and one the person adds are no
+judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
+tier 3. The daily ceiling on to-dos, when it is built, does not hold an approval back.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one
 writer. When the new title differs, it inserts the old title as the next `n`, sets the goal's title, and appends one
 `goal` event. The same title again writes nothing.
+
+Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
+`work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one
+`machine` event when they differ from the stored ones. A machine reads as 0 slots until its next poll.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
