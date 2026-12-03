@@ -23,6 +23,8 @@ export interface TalkBubble {
   readonly id: string | null;
   readonly text: string;
   readonly open: boolean;
+  /** A card this turn opened (`message.started` with `ref`). The line draws that card. */
+  readonly ref?: MessageRef;
 }
 
 /** The empty bubble a turn shows as soon as it streams, before the first frame, as a one-message turn does today. */
@@ -74,8 +76,10 @@ function bubbleAt(bubbles: readonly TalkBubble[], messageId: string): number {
 export function applyAssistantFrame(bubbles: readonly TalkBubble[], event: TalkEvent | AgentTalkEvent): readonly TalkBubble[] {
   if (event.event === "message.started") {
     const id = event.data.message.id;
-    if (bubbles.length === 1 && bubbles[0].id === null && bubbles[0].text === "") return [{ id, text: "", open: true }];
-    return [...bubbles, { id, text: "", open: true }];
+    const ref = event.data.message.ref;
+    const opened: TalkBubble = { id, text: "", open: true, ...(ref ? { ref } : {}) };
+    if (bubbles.length === 1 && bubbles[0].id === null && bubbles[0].text === "") return [opened];
+    return [...bubbles, opened];
   }
   if (event.event !== "assistant.delta" && event.event !== "assistant.completed") return bubbles;
   const index = bubbleAt(bubbles, event.data.message_id);
@@ -87,6 +91,11 @@ export function applyAssistantFrame(bubbles: readonly TalkBubble[], event: TalkE
 
 function bubblesDone(bubbles: readonly TalkBubble[]): boolean {
   return bubbles.length > 0 && bubbles.every((bubble) => !bubble.open);
+}
+
+/** The reply is finished when every bubble is closed and one of them is the text, not only a card the turn opened. */
+function replySettled(bubbles: readonly TalkBubble[]): boolean {
+  return bubblesDone(bubbles) && bubbles.some((bubble) => !bubble.ref);
 }
 
 /** A bubble still taking deltas types. A closed one is done, unless the turn broke off or the owner stopped it. */
@@ -822,6 +831,8 @@ function lastLineOf(history: AgentTalkHistory, brokenOff: readonly string[] = []
   for (let at = history.messages.length - 1; at >= 0; at -= 1) {
     const message = history.messages[at];
     if (message.ref && !message.content.trim()) continue;
+    // An approval is the card. Its history row is the danger class, not the last line (lina-app#334).
+    if (approvalRow(message)) continue;
     if (message.role !== "user") return plainLine(referencesAsSummaries(message.content));
     if (brokenOff.includes(ownText(message.content))) return firstLine(ownText(message.content));
   }
@@ -930,9 +941,16 @@ export function TalkPreview({ agent }: { agent: string }) {
   );
 }
 
+/** A history row of an approval. The card is drawn from the approvals list; the row's words are the danger class (lina-app#334). */
+function approvalRow(message: { readonly role: string }): boolean {
+  return message.role === "approval";
+}
+
 /** The earlier turns the core's history holds, as lines. */
 function keptLines(history: AgentTalkHistory): ThreadLine[] {
-  return history.messages.map((message, index) => ({ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}) }));
+  return history.messages.flatMap((message, index) =>
+    approvalRow(message) ? [] : [{ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : message.content, at: message.timestamp, state: "kept" as const, ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}) }],
+  );
 }
 
 /** One turn sent from an agent's window. It lives outside the window, so leaving the window neither cancels nor drops it (lina-app#127). */
@@ -1038,6 +1056,7 @@ function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
     text: bubble.text,
     at: turn.replyAt,
     state: shownState(bubble.open, turn.state),
+    ...(bubble.ref ? { ref: bubble.ref } : {}),
   };
 }
 
@@ -1064,17 +1083,22 @@ function questionAnchor(turn: Sent): string {
 
 /**
  * The assistant lines that follow `from`, stopping at the next message of the owner or one another turn holds. A card
- * message belongs to no turn: it is passed over and stays where the history has it (lina-app#293).
+ * the turn did not open stays where the history has it (lina-app#293). A card this turn opened, the line whose id is
+ * one of `opened`, is part of the run, so it counts with the reply and is not drawn again under it (lina-app#352).
  */
-function assistantRun(kept: readonly ThreadLine[], from: number, used: ReadonlySet<number>): number[] {
+function assistantRun(kept: readonly ThreadLine[], from: number, used: ReadonlySet<number>, opened: ReadonlySet<string>): number[] {
   const indexes: number[] = [];
   for (let index = from; index < kept.length; index += 1) {
     const line = kept[index];
     if (line.mine || used.has(index)) break;
-    if (line.ref) continue;
+    if (line.ref && (line.id === undefined || !opened.has(line.id))) continue;
     indexes.push(index);
   }
   return indexes;
+}
+
+function openedIds(turn: Sent): ReadonlySet<string> {
+  return new Set(turn.bubbles.flatMap((bubble) => (bubble.id ? [bubble.id] : [])));
 }
 
 /**
@@ -1089,14 +1113,14 @@ function holdOf(kept: readonly ThreadLine[], read: number, turn: Sent, used: Rea
   if (turn.id !== null && kept.some((line) => line.id !== undefined)) {
     const own = kept.findIndex((line, index) => line.id === turn.id && !used.has(index));
     if (own < 0) return null;
-    return [own, ...assistantRun(kept, own + 1, used)];
+    return [own, ...assistantRun(kept, own + 1, used, openedIds(turn))];
   }
   for (let own = kept.length - 1; own >= (turn.base ?? 0); own -= 1) {
     const line = kept[own];
     if (used.has(own) || !line.mine || line.text !== turn.message) continue;
     const answer = kept[own + 1];
     if (answer && !answer.mine && used.has(own + 1)) continue;
-    return [own, ...assistantRun(kept, own + 1, used)];
+    return [own, ...assistantRun(kept, own + 1, used, openedIds(turn))];
   }
   return null;
 }
@@ -1445,7 +1469,7 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
                 if (owner.state !== "stopped") owner.state = "streaming";
                 owner.bubbles = applyAssistantFrame(owner.bubbles, event);
                 owner.replyAt = Date.now() / 1000;
-                if (event.event === "assistant.completed" && bubblesDone(owner.bubbles)) {
+                if (event.event === "assistant.completed" && replySettled(owner.bubbles)) {
                   owner.state = "done";
                   settle(box, owner);
                   keepLastLine(store.source, agent, plainLine(referencesAsSummaries(owner.bubbles.at(-1)?.text ?? "")));
@@ -1456,7 +1480,7 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
             openReply();
             turn.bubbles = applyAssistantFrame(turn.bubbles, event);
             turn.replyAt = Date.now() / 1000;
-            if (event.event === "assistant.completed" && bubblesDone(turn.bubbles)) {
+            if (event.event === "assistant.completed" && replySettled(turn.bubbles)) {
               turn.state = "done";
               settle(box, turn);
               keepLastLine(store.source, agent, plainLine(referencesAsSummaries(turn.bubbles.at(-1)?.text ?? "")));
@@ -1502,16 +1526,23 @@ export function AgentTalk({ agent, card, children }: { agent: string; card?: str
       if (turn.state === "streaming" || turn.state === "sending") turn.state = "done";
       const owner = liveOwner.get(turn);
       if (owner && (failed || owner.state === "streaming")) {
-        owner.state = "failed";
-        owner.error = turn.error ?? owner.error;
+        // A card's own completion does not settle the turn. A stream that ends with that card closed still finished.
+        if (!failed && bubblesDone(owner.bubbles)) owner.state = "done";
+        else {
+          owner.state = "failed";
+          owner.error = turn.error ?? owner.error;
+        }
         owner.bubbles = owner.bubbles.map((bubble) => ({ ...bubble, open: false }));
         settle(box, owner);
       } else box.window?.redraw();
     } else if (turn.state === "streaming" || turn.state === "sending") {
-      turn.state = "failed";
+      if (!failed && bubblesDone(turn.bubbles)) turn.state = "done";
+      else {
+        turn.state = "failed";
+        // The row's 답하는 중 goes; the owner's message is the last one.
+        keepLastLine(store.source, agent, firstLine(message));
+      }
       settle(box, turn);
-      // The row's 답하는 중 goes; the owner's message is the last one.
-      keepLastLine(store.source, agent, firstLine(message));
     } else if (failed) box.window?.failed(turn.error);
     else box.window?.redraw();
   };
