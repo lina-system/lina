@@ -439,6 +439,7 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
         cors: None,
         forge: None,
         goal_driver: true,
+        hold: Duration::from_secs(1800),
         home,
         hooks,
         lease: Duration::from_secs(90),
