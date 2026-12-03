@@ -623,7 +623,7 @@ export function buildModel(input: ModelInput, now: number): Model {
     if (reason === null && whole === null) return stop;
     const short = reason === null ? null : cutAtWord(reason.replace(CUT_END, ""), ROW_REASON_MAX);
     // A stop with no reason word says its result instead of 이유 없음: on the row after 중단됨, in the detail under it (lina-app#406).
-    if (!stop.known) {
+    if (stop.words === STOP_WORD.none) {
       const text = whole?.text ?? reason ?? "";
       return { ...stop, words: short ?? cutAtWord(text, ROW_REASON_MAX), reason: { lead: "", text, folded: whole?.folded ?? false } };
     }
