@@ -46,6 +46,7 @@ use crate::large_files::LargeFiles;
 use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
+use crate::removal;
 use crate::steer::Steers;
 use crate::store::{AgentId, Store, StoreError};
 use crate::tools::Shells;
@@ -163,6 +164,13 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    // A crash can leave a forge call's clone behind, and no call is running yet.
+    if let Some(forge) = &core.forge
+        && let Err(error) = tokio::fs::remove_dir_all(&forge.scratch).await
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("lina-core: emptying {}: {error}", forge.scratch.display());
+    }
     let cors = core.cors;
     let goal_driver = core.goal_driver;
     let vapid = push::Vapid::from_env();
@@ -242,6 +250,12 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services).await });
+    let removing = Arc::clone(&app);
+    tokio::spawn(async move {
+        let services = &removing.services;
+        let (forge, large_files) = (removing.forge.as_ref(), removing.large_files.as_ref());
+        removal::daily(&services.store, &services.home, forge, large_files).await;
+    });
     tokio::spawn(talk::routines(app));
     // The gate checks the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();

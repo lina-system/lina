@@ -188,6 +188,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "507":
+          description: >
+            `staging_full`: the files the core has staged and this one would pass 4 GiB in all. Nothing is staged. The
+            core is full until the forge takes its files, so the upload is sent again later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /runs/{run}/large-artifacts/{name}:
     post:
       operationId: runnerLargeArtifact

@@ -48,7 +48,10 @@ reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it 
 `--tailscale <command>` (default `tailscale`) name the devices the app's writes are taken from; without them nobody
 writes through the app ([settings.md](settings.md)). The flag `--forge <git url with {repo}>` names the forge that
 holds the runs' files and the Desk ([verify.md](verify.md#files), [desk.md](desk.md)); without it the files of a run
-stay staged and every Desk path but the lookup answers `502 forge_error`.
+stay staged and every Desk path but the lookup answers `502 forge_error`. Each forge call clones into a folder of its
+own under `LINA_HOME/forge/`, and the core empties that folder when it starts, since a crash can leave a clone behind.
+Once a day the core removes from the buckets and from staging what nothing names, and from `tool-results/` and
+`scratch/` each entry 30 days after its last write ([verify.md](verify.md#files)).
 The flag `--large-files <S3 endpoint url>/<bucket>` names the large-file store, where each file over 8 MiB of a run
 goes under its sha256 instead of through the core ([verify.md](verify.md#files)); a url with no bucket prints the
 usage. The bucket of that name with `-brain` added is the second bucket, for the objects of the `brain` repository; a
