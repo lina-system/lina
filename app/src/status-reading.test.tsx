@@ -12,6 +12,11 @@ async function open(hash: string) {
   return view;
 }
 
+function stateOf(screen: Element, id: string): string {
+  const link = screen.querySelector(`[data-testid=row] a[href="#/cards/${id}"]`);
+  return link?.querySelector("[data-testid=state]")?.textContent ?? "";
+}
+
 /** A card's row in a screen: its state line, and the kind its icon draws, or null with no icon. */
 function row(screen: Element, id: string) {
   const link = screen.querySelector(`[data-testid=row] a[href="#/cards/${id}"]`)!;
@@ -20,6 +25,20 @@ function row(screen: Element, id: string) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+// lina-app#355: the status line reads the core's item field. A queued run a machine can take still reads 대기열.
+test("a queued run no joined machine can take reads that on its status line, and one a machine can take reads 대기열", async () => {
+  // #/running is the to-do list (lina-app#349). These tasks sit on the agent's list.
+  const list = await open("#/agents/ag-1");
+  const screen = list.getByTestId("screen-agent");
+  expect(stateOf(screen, "k-109")).toBe("기기 없음");
+  expect(stateOf(screen, "k-110")).toBe("대기열");
+  list.unmount();
+
+  const card = await open("#/cards/k-109");
+  const head = await waitFor(() => card.container.querySelector("article.detail [data-testid=state]"));
+  expect(head?.textContent).toBe("기기 없음");
 });
 
 // lina-app#337: the core reads a task running as soon as it has any run, even one no machine took.

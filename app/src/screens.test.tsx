@@ -81,10 +81,11 @@ afterEach(() => {
 // The shared term table, written out here so a change to src/words.ts cannot widen it unnoticed.
 const STATES = ["예정", "진행 중", "대기", "중단됨", "완료"];
 const REASONS = ["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락"];
-// A wait's word stands for 대기 on a waiting record, and follows another state's word (lina-app#174).
+// A wait's word stands for 대기 on a waiting record, and follows another state's word (lina-app#174). What the person has
+// to do reads 결정 필요, never a wait (lina-app#337). An approval reads 승인 필요.
 const WAITS = ["결정 필요", "승인 필요", "다른 일 대기"];
-// A task read by its latest run says one word alone (lina-app#337).
-const READINGS = ["대기열", "검증 중"];
+// A task read by its latest run says one word alone (lina-app#337, #355).
+const READINGS = ["대기열", "기기 없음", "검증 중"];
 // Latin words the term table allows on screen: the app name, CPU and the services' display names.
 const LATIN_WORDS = ["LINA", "CPU", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
 // A goal or to-do past its due date says 지남 after its state's words, or alone instead of 예정 (lina-app#221, #225).
