@@ -222,7 +222,7 @@ async fn a_called_skill_comes_along_and_a_missing_one_stops_the_run() {
 
     let cause = reaches(&store, missing, "unverified").await;
     assert!(cause.contains("nope"), "{cause}");
-    // The tool ran and left no RESULT.md, which is why the core cannot judge this one.
+    // The tool ran and left no RESULT.md, which is why the core cannot verify this one.
     reaches(&store, run, "unverified").await;
     let tasks = folder.join("tasks");
     let rendered = tasks.join(format!("{}/work/.claude/skills", task.0));
