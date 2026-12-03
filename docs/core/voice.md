@@ -76,7 +76,7 @@ index (lina#1465), the check appends it to the persona after a blank line.
 |---|---|---|
 | `address` | `forms`: strings | the answer contains one of the forms |
 | `register` | `sentence`: `statement` or `question`; `endings`: strings | every sentence of that kind ends with one of the endings |
-| `language` | `letters`: a regex character class | more than half of the answer's alphabetic characters match it |
+| `language` | `letters`: a regex character class | a class of one script names that language. Latin is English, Hangul is Korean, Cyrillic is Russian, and kana is Japanese. Codes, names and quotations are set aside first, so `API 개선 완료` holds a Hangul class and a Spanish sentence does not hold a Latin class. Any other class holds when more than half of the remaining letters match it |
 | `never` | `patterns`: regexes | none of them matches the answer |
 
 Sentences split at `.`, `?`, `!`, `…` and line ends; a run of marks and the quotes right after it stay with their
