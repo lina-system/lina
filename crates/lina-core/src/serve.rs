@@ -49,7 +49,7 @@ use crate::tools::Shells;
 
 /// Ends every running terminal command with its group; `main` calls it as the core shuts down.
 pub use crate::tools::end_terminals;
-use crate::turn::{self, Services};
+use crate::turn::{self, Running, Services};
 
 pub use cors::Origin;
 pub use gate::Owner;
@@ -168,6 +168,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             model: core.model,
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
+            running: Running::default(),
             servers: core.servers,
             shells: Shells::default(),
             steers: Steers::default(),

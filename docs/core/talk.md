@@ -37,7 +37,11 @@ core wrote for the model alone, a goal's digest or a note (`native.note`, [goal.
 question a call put to the person, with its answer, after the message that carries the call
 ([questions.md](questions.md#in-the-history)). Each of the owner's messages carries `state`, the state of the turn it
 opened or steered, so a client that reads the history again draws a turn that waits, runs or was stopped as it drew
-it live.
+it live. While a turn is running, `reply` lists the assistant messages it has said that `messages` does not show
+yet. The stored rows of that turn that have text come first, then what it has streamed since and not stored. Each
+entry has `id` and `content`. The `id` is the one `message.started` gave, and that same id is in `messages` once the
+turn is stored as `complete` or `interrupted`. `reply` is absent when `messages` already shows everything the turn
+has said, and after the turn ends. A kill of the core stores none of the stream.
 
 `POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
 goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app

@@ -1,12 +1,13 @@
 //! One turn: admit, call, then commit or fail, each step one scoped transaction, none open while the model answers or
 //! a tool runs. A reply that asks for tools is a round (crate::round), and the model is called again. A stop drops the
-//! turn wherever it waits and one more transaction ends it as interrupted. The turn row holds the turn's state; this
-//! module keeps none of its own.
+//! turn wherever it waits and one more transaction ends it as interrupted. The turn row holds the committed state.
+//! What a running turn has said and not stored is [`Running`], on [`Services`], and a restart forgets it.
 
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::iter;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -151,6 +152,17 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state F
         WHERE calls.agent_id = $1 AND calls.conversation_id = $2::uuid AND calls.question IS NOT NULL) AS history
     ORDER BY place, message_id, asked_at NULLS FIRST";
 
+/// Assistant text of the conversation's running turn. [`HISTORY`] hides it until the turn ends.
+const RUNNING_REPLY: &str = "SELECT messages.uid, messages.content
+    FROM memory.messages
+    JOIN memory.turns ON turns.turn_id = messages.turn_id
+    WHERE messages.session_id = $1
+        AND messages.role = 'assistant'
+        AND messages.content <> ''
+        AND turns.state = 'running'
+        AND (messages.native ?| array['skills', 'hook', 'note']) IS NOT TRUE
+    ORDER BY messages.message_id";
+
 const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
     WHERE turn_id = $1 AND state = 'running'";
 
@@ -205,6 +217,8 @@ pub struct Services {
     pub questions: Arc<Questions>,
     /// Wakes the refine loop (crate::refine) when a turn ends; nothing waits for what it does.
     pub refine: Notify,
+    /// The unstored reply of each conversation's running turn. This process's memory, as the steers are.
+    pub running: Running,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
@@ -251,6 +265,65 @@ pub struct Turn {
 struct Said {
     uid: String,
     content: String,
+}
+
+/// What each running turn has said and not stored, keyed by conversation. One turn runs per conversation. A restart
+/// forgets it, as it forgets a steer, and a kill of the core stores none of a stream.
+#[derive(Default)]
+pub struct Running {
+    messages: Mutex<HashMap<Uuid, Vec<Said>>>,
+}
+
+impl Running {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, Vec<Said>>> {
+        self.messages.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn clear(&self, conversation: Uuid) {
+        self.lock().remove(&conversation);
+    }
+
+    fn snapshot(&self, conversation: Uuid) -> Vec<Said> {
+        self.lock().get(&conversation).cloned().unwrap_or_default()
+    }
+
+    fn apply(&self, conversation: Uuid, piece: Piece, agent: &AgentId) -> Frame {
+        let mut messages = self.lock();
+        let said = messages.entry(conversation).or_default();
+        match piece {
+            Piece::Start => {
+                let id = uid(agent);
+                said.push(Said {
+                    uid: id.clone(),
+                    content: String::new(),
+                });
+                Frame::MessageStarted { id, pointer: None }
+            }
+            Piece::Text(delta) => {
+                let message = said
+                    .last_mut()
+                    .expect("the splitter starts a message before its text");
+                message.content.push_str(&delta);
+                Frame::AssistantDelta {
+                    message_id: message.uid.clone(),
+                    delta,
+                }
+            }
+        }
+    }
+}
+
+/// Clears the conversation's unstored reply when dropped. [`run`] holds it across the `select`, so a stop can store
+/// the text before the drop.
+struct Unstored<'a> {
+    running: &'a Running,
+    conversation: Uuid,
+}
+
+impl Drop for Unstored<'_> {
+    fn drop(&mut self) {
+        self.running.clear(self.conversation);
+    }
 }
 
 /// One reply of the model: the messages it said, the tool calls it ended with, and its usage.
@@ -305,11 +378,21 @@ struct Answer {
     usage: Option<Value>,
 }
 
+/// One assistant message a running turn has said that [`History`]'s `messages` do not show yet.
+#[derive(Serialize)]
+struct Draft {
+    id: String,
+    content: String,
+}
+
 #[derive(Serialize)]
 pub struct History {
     agent: String,
     session_id: Option<String>,
     messages: Vec<Entry>,
+    /// Absent when the running turn has said nothing `messages` does not already show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply: Option<Vec<Draft>>,
 }
 
 #[derive(Serialize)]
@@ -672,8 +755,11 @@ pub async fn run(
 ) {
     // The calls of the round that runs now whose results are not stored yet, each with the result a stop stores for it.
     let mut open = Vec::new();
-    // What the model's last reply said so far, which a stop stores.
-    let mut streaming = Vec::new();
+    // Outlives the select, so a stop still has the stream to store before this drop clears it.
+    let _unstored = Unstored {
+        running: &services.running,
+        conversation: turn.conversation,
+    };
     let ended = tokio::select! {
         biased;
         () = stop => None,
@@ -685,20 +771,13 @@ pub async fn run(
                 },
             );
             let context = start(services, &turn).await?;
-            let answer = answer(
-                services,
-                &context,
-                &turn,
-                &frames,
-                &mut open,
-                &mut streaming,
-            )
-            .await?;
+            let answer = answer(services, &context, &turn, &frames, &mut open).await?;
             Ok::<_, String>((answer, context))
         } => Some(ended),
     };
     let failure = match ended {
         None => {
+            let streaming = services.running.snapshot(turn.conversation);
             let last = interrupt(&services.store, &turn, &open, streaming).await;
             send(&frames, Frame::RunCancelled { message_id: last });
             send(&frames, Frame::Done);
@@ -735,7 +814,11 @@ pub async fn run(
                 .await;
             return;
         }
-        Some(Err(failure)) => failure,
+        Some(Err(failure)) => {
+            // A failed turn stores none of the stream, so a reload must not keep showing it.
+            services.running.clear(turn.conversation);
+            failure
+        }
     };
     fail(&services.store, &turn, &failure).await;
     send(&frames, Frame::Error { message: failure });
@@ -783,7 +866,6 @@ async fn answer(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     open: &mut Vec<(Call, &'static str)>,
-    streaming: &mut Vec<Said>,
 ) -> Result<Answer, String> {
     let at = context.at(turn);
     match services.hooks.pre_llm_call(&at, &turn.content).await {
@@ -796,7 +878,14 @@ async fn answer(
             .await
             .map_err(stored)?,
         Err(message) => {
-            let reply = spoken(message, None, &turn.agent, frames);
+            let reply = spoken(
+                &services.running,
+                turn.conversation,
+                message,
+                None,
+                &turn.agent,
+                frames,
+            );
             return finish(&services.store, turn, Vec::new(), reply, None).await;
         }
     }
@@ -838,17 +927,7 @@ async fn answer(
                     .map_err(stored)?;
             }
         }
-        let mut reply = match call(
-            services,
-            context,
-            &prompt,
-            &round.tools,
-            turn,
-            frames,
-            streaming,
-        )
-        .await
-        {
+        let mut reply = match call(services, context, &prompt, &round.tools, turn, frames).await {
             Ok(reply) => reply,
             Err(ModelError::TooLong { message }) if compresses && !refused => {
                 refused = true;
@@ -889,7 +968,14 @@ async fn answer(
             said.extend(reply.messages);
             let Some(text) = halt else { continue };
             // The halt's reply is the turn's final answer, streamed as one message.
-            reply = spoken(text, reply.usage, &turn.agent, frames);
+            reply = spoken(
+                &services.running,
+                turn.conversation,
+                text,
+                reply.usage,
+                &turn.agent,
+                frames,
+            );
         } else if nudged(services, context, turn, &round, nudges, &reply).await? {
             nudges += 1;
             said.extend(reply.messages);
@@ -899,19 +985,22 @@ async fn answer(
     }
 }
 
-/// A reply of this one message and no calls, streamed as the model's are.
+/// A reply of this one message and no calls, streamed as the model's are. The reply before it is stored already, when
+/// there was one, so this replaces the buffer.
 fn spoken(
+    running: &Running,
+    conversation: Uuid,
     text: String,
     usage: Option<Value>,
     agent: &AgentId,
     frames: &UnboundedSender<Frame>,
 ) -> Reply {
-    let mut messages = Vec::new();
+    running.clear(conversation);
     for piece in [Piece::Start, Piece::Text(text)] {
-        take(&mut messages, piece, agent, frames);
+        send(frames, running.apply(conversation, piece, agent));
     }
     Reply {
-        messages,
+        messages: running.snapshot(conversation),
         calls: Vec::new(),
         usage,
     }
@@ -1020,8 +1109,8 @@ async fn request(store: &Store, turn: &Turn, kind: Kind) -> Result<Prompt, Store
         .await
 }
 
-/// Calls the model with the request and streams the reply's messages as they arrive, keeping them in `said` until the
-/// next call, so a stop that drops the turn mid-stream still has them.
+/// Calls the model with the request and streams the reply's messages as they arrive, keeping them in [`Running`] until
+/// the next call, so a stop that drops the turn mid-stream still has them.
 async fn call(
     services: &Services,
     context: &Context,
@@ -1029,7 +1118,6 @@ async fn call(
     tools: &Tools,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
-    said: &mut Vec<Said>,
 ) -> Result<Reply, ModelError> {
     let conversation = turn.conversation.to_string();
     let request = Request {
@@ -1042,12 +1130,14 @@ async fn call(
     };
     let (text, mut deltas) = mpsc::channel(32);
     let mut splitter = Splitter::default();
-    said.clear();
-    // A retry means no text reached the channel, so the splitter and `said` start clean.
+    let model = &services.model;
+    let running = &services.running;
+    running.clear(turn.conversation);
+    // A retry means no text reached the channel, so the splitter and the buffer start clean.
     let attempts = async move {
         let mut waits = WAITS.iter();
         loop {
-            match services.model.complete(request, text.clone()).await {
+            match model.complete(request, text.clone()).await {
                 Err(ModelError::Retry { after, message }) => match waits.next() {
                     Some(wait) => tokio::time::sleep(after.unwrap_or(*wait)).await,
                     None => break Err(ModelError::Final { message }),
@@ -1059,16 +1149,16 @@ async fn call(
     let (completion, ()) = tokio::join!(attempts, async {
         while let Some(delta) = deltas.recv().await {
             for piece in splitter.push(&delta) {
-                take(said, piece, &turn.agent, frames);
+                send(frames, running.apply(turn.conversation, piece, &turn.agent));
             }
         }
     });
     let completion = completion?;
     for piece in splitter.finish(!completion.calls.is_empty()) {
-        take(said, piece, &turn.agent, frames);
+        send(frames, running.apply(turn.conversation, piece, &turn.agent));
     }
     Ok(Reply {
-        messages: said.clone(),
+        messages: running.snapshot(turn.conversation),
         calls: completion.calls,
         usage: completion.usage,
     })
@@ -1166,30 +1256,6 @@ pub async fn insert_reply(
             .await?;
     }
     Ok(())
-}
-
-fn take(said: &mut Vec<Said>, piece: Piece, agent: &AgentId, frames: &UnboundedSender<Frame>) {
-    let frame = match piece {
-        Piece::Start => {
-            let id = uid(agent);
-            said.push(Said {
-                uid: id.clone(),
-                content: String::new(),
-            });
-            Frame::MessageStarted { id, pointer: None }
-        }
-        Piece::Text(delta) => {
-            let message = said
-                .last_mut()
-                .expect("the splitter starts a message before its text");
-            message.content.push_str(&delta);
-            Frame::AssistantDelta {
-                message_id: message.uid.clone(),
-                delta,
-            }
-        }
-    };
-    send(frames, frame);
 }
 
 /// Ok(true) when the turn is complete, by this commit or by an earlier attempt whose outcome was unknown.
@@ -1293,8 +1359,13 @@ async fn interrupt(
 
 /// The app conversation's messages in the order they were said, or None when the core serves no such agent: the
 /// owner's, what complete and interrupted turns said, the messages that point, and each question a call put to the
-/// person in its place; a call row with no text and the tool rows stay out.
-pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, StoreError> {
+/// person in its place; a call row with no text and the tool rows stay out. `reply` is what the running turn has said
+/// that this list does not show yet.
+pub async fn history(
+    store: &Store,
+    agent: &AgentId,
+    running: &Running,
+) -> Result<Option<History>, StoreError> {
     store
         .scoped(agent, async |transaction| {
             if transaction
@@ -1310,10 +1381,15 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
                 .map(|row| row.get(0));
             let session_id = conversation.map(|id| id.to_string());
             let messages = entries(transaction, agent, session_id.as_deref()).await?;
+            let reply = match conversation {
+                Some(id) => draft(transaction, id, &messages, running).await?,
+                None => None,
+            };
             Ok(Some(History {
                 agent: agent.as_str().to_owned(),
                 session_id,
                 messages,
+                reply,
             }))
         })
         .await
@@ -1324,18 +1400,57 @@ pub async fn history_of(
     store: &Store,
     agent: &AgentId,
     conversation: Uuid,
+    running: &Running,
 ) -> Result<History, StoreError> {
     store
         .scoped(agent, async |transaction| {
             let session_id = conversation.to_string();
             let messages = entries(transaction, agent, Some(&session_id)).await?;
+            let reply = draft(transaction, conversation, &messages, running).await?;
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(session_id),
                 messages,
+                reply,
             })
         })
         .await
+}
+
+/// Stored assistant text of the running turn, then the stream not stored yet. Empty is absent.
+async fn draft(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+    messages: &[Entry],
+    running: &Running,
+) -> Result<Option<Vec<Draft>>, StoreError> {
+    let session = conversation.to_string();
+    let mut reply: Vec<Draft> = transaction
+        .query(RUNNING_REPLY, &[&session])
+        .await?
+        .iter()
+        .map(|row| Draft {
+            id: row.get("uid"),
+            content: row.get("content"),
+        })
+        .collect();
+    let stored: HashSet<String> = reply
+        .iter()
+        .map(|item| item.id.clone())
+        .chain(messages.iter().map(|entry| entry.id.clone()))
+        .collect();
+    reply.extend(
+        running
+            .snapshot(conversation)
+            .into_iter()
+            .filter_map(|said| {
+                (!said.content.is_empty() && !stored.contains(&said.uid)).then_some(Draft {
+                    id: said.uid,
+                    content: said.content,
+                })
+            }),
+    );
+    Ok((!reply.is_empty()).then_some(reply))
 }
 
 /// The history's messages of the conversation `session_id`, in order; none for no conversation.
