@@ -160,7 +160,7 @@ _FIXTURE_CONSUMER_LANES = ("python", "rust", "frontend")
 # ``frontend`` and nothing more: the TypeScript matrix built, cargo never ran,
 # and the crate's unit tests had never executed in CI at all.
 _RUST_PATHS = ("apps/bootstrap-installer/src-tauri/",)
-_RUST_FILENAMES = {"Cargo.toml", "Cargo.lock"}
+_RUST_FILENAMES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
 
 # The real SSH/Docker backend lane: the backends, the terminal tool that drives
 # them, the tests it runs, the sshd it starts, and the runner's env allowlist
@@ -491,7 +491,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
     return ret
 
 
-_MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/")
+_MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/", "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 
 
@@ -542,7 +542,7 @@ def macos_lane(files: list[str], *, red_fix: bool = False, root: Path = _REPO_RO
 # A pull request head that changes one of these runs the full Linux suite: every test leans on
 # them (#1279). So does a non-test file under tests/ (a conftest, fixture or helper).
 _FULL_SUITE_PATHS = (".github/", "scripts/ci/", "scripts/run_tests", "pyproject.toml", "uv.lock",
-                     "toolsets.py", "tools/registry.py")
+                     "toolsets.py", "tools/registry.py", "rust-toolchain.toml")
 
 
 def _is_test_file(path: str) -> bool:

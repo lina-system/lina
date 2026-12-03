@@ -102,18 +102,18 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install
       - name: Check formatting
-        run: cargo +1.100.0 fmt --all -- --check
+        run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo +1.100.0 clippy --locked --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
         # The core's search_files runs the rg on its PATH, and its tests search with the real one (#1088).
         uses: ./.github/actions/setup-pm
         with:
           packages: ripgrep
       - name: Run Rust tests
-        run: cargo +1.100.0 test --locked --workspace
+        run: cargo test --locked --workspace
 
   linux:
     # Upstream tests.yml ran the suite in two slices on 32-core runners. A GitHub-hosted
@@ -144,8 +144,8 @@ jobs:
 
       - name: Build the Rust turn host, store reader and lina entry for the parity tests
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 build --locked --package lina-turn-host --package lina-store-reader --package lina-cli
+          rustup toolchain install
+          cargo build --locked --package lina-turn-host --package lina-store-reader --package lina-cli
           reader_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           install -Dm 755 target/debug/lina-store-reader "$reader_bin/lina-store-reader"
           echo "$reader_bin" >> "$GITHUB_PATH"
@@ -311,11 +311,11 @@ jobs:
 
       - name: Build the Rust lina entry for the entry parity tests
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 build --locked --package lina-cli
+          rustup toolchain install
+          cargo build --locked --package lina-cli
 
       - name: Run the lina entry's Rust tests
-        run: cargo +1.100.0 test --locked --package lina-cli
+        run: cargo test --locked --package lina-cli
 
       - name: Run the core's Rust tests
         # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
@@ -325,7 +325,7 @@ jobs:
         timeout-minutes: 15
         run: |
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
-            cargo +1.100.0 test --locked --package lina-core
+            cargo test --locked --package lina-core
 
       - name: Run macOS tests
         shell: bash
@@ -398,6 +398,9 @@ jobs:
 
       - name: Outside source copies match their records
         run: bash scripts/ci/check_upstream_copies.sh
+
+      - name: Only rust-toolchain.toml names the Rust toolchain
+        run: bash scripts/ci/check_rust_toolchain_pin.sh
 
       - name: Supply chain audit
         if: needs.detect.outputs.scan == 'true' || needs.detect.outputs.deps == 'true'
