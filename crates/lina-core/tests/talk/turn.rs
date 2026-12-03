@@ -282,7 +282,7 @@ async fn a_second_agent_is_a_row() {
     let sent = &magpie.requests()[1].body["messages"];
     assert_eq!(sent.as_array().unwrap().len(), 2);
     let system = sent[0]["content"].as_str().unwrap();
-    assert!(system.contains("You are Beta, a LINA agent.\nYour field: Reviews the plans."));
+    assert!(system.contains("You are Beta, a LINA agent.\nYour domain: Reviews the plans."));
     assert!(system.ends_with("\n\nBeta speaks plainly."));
     for part in ["Alpha", "Keeps the calendar.", "Alpha answers warmly."] {
         assert!(!system.contains(part), "{system:?} holds {part:?}");
@@ -312,7 +312,7 @@ async fn a_new_conversation_starts_with_the_base_texts() {
         .unwrap_or_else(|| panic!("{:?} does not start with the base texts", opening(system)));
     assert_eq!(
         rest,
-        "\n\nYou are Alpha, a LINA agent.\nYour field: Keeps the calendar.\n\nAlpha answers warmly."
+        "\n\nYou are Alpha, a LINA agent.\nYour domain: Keeps the calendar.\n\nAlpha answers warmly."
     );
     assert!(system.contains("[next]"), "{:?}", opening(system));
 }
