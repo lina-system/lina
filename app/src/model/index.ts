@@ -342,7 +342,7 @@ function cleanTitle(title: string): string | null {
 const BRACKET = /\s*[([]([^()[\]]*)[)\]]/g;
 
 /** A text exactly as written, less only a bracket that holds nothing but refs, ids or hashes and the space before it. */
-function asWritten(text: string): string {
+export function asWritten(text: string): string {
   return text
     .replace(BRACKET, (bracket, inner: string) => (holdsRefsOnly(inner) ? "" : bracket))
     .replace(/\s+/g, " ")
