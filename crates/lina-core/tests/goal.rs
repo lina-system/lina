@@ -1643,7 +1643,7 @@ async fn a_choice_the_session_records_through_plan_is_the_agents_and_needs_a_tie
             ("goal", text("Stopped.")),
         ],
     );
-    let _core = Core::start(&database, &magpie);
+    let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Stopped, &["enough"]).await;
 
     let requests = asked(&magpie, "goal");
