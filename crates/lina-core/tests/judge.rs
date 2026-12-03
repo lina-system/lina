@@ -19,20 +19,21 @@ use lina_core::work::{
 use magpie::{Magpie, Reply};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use server::{Core, TOKEN};
+use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
 const MEMO: &str = "result: done\ntitle: Ship\nstands: It shipped.\n\nThe notes of the run.";
 
-/// A core whose LINA home is a folder of this test.
+/// A core whose LINA home is a folder of this test, with the goal driver, whose pass judges the runs left checking.
 fn start(database: &Database, name: &str) -> (Core, PathBuf) {
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("judge-{name}"));
     fs::create_dir_all(&home).unwrap();
-    let core = Core::start_with(
+    let core = Core::launch(
         database,
         &Magpie::start(Vec::new()),
         &[("LINA_HOME", home.to_str().unwrap())],
+        GOAL_DRIVER_ON,
     );
     (core, home)
 }
