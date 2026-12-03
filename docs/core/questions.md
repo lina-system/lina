@@ -89,9 +89,10 @@ in one conversation is one open to-do.
 - An answer on `POST /api/lina/work/items/{id}/answer`, an option, free text or `rest: as_recommended` (the
   recommendation as the answer; refused on a judgement), ends the to-do as the person's and, in the same commit, queues
   a new turn of the owner's in that conversation whose message is
-  `My answer to "<question>": <answer>`. The turn runs as a talk turn does, behind any turn of the conversation, and
-  no client reads its stream. When the agent that kept the to-do is no longer served, the answer ends the to-do and
-  starts no turn.
+  `My answer to "<question>": <answer>`, a blank line and `That answer ended the to-do; it needs no closing.`, stored
+  with `native.answers`, the to-do's item id, so the history marks it ([talk.md](talk.md)). The turn runs as a talk
+  turn does, behind any turn of the conversation, and no client reads its stream. When the agent that kept the to-do is
+  no longer served, the answer ends the to-do and starts no turn.
 - `approve` on an approval's to-do also lets that call, same name and same arguments in that conversation, run once
   without asking again, so the model's repeat of it runs. The approval is for the summary the to-do showed: a call
   whose summary has changed since, as a write that would now overwrite a file it was to create, asks again. It is
