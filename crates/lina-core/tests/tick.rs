@@ -1,4 +1,4 @@
-//! The scheduler's tick (lina#1144, check W7 of the build 3 design on lina#1306): through the public functions against
+//! The routines' tick (lina#1144, check W7 of the build 3 design on lina#1306): through the public functions against
 //! a migrated test store with `now` injected, and through the real `lina-core serve` with a mock magpie.
 
 use lina_mock_magpie as magpie;
@@ -10,10 +10,10 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use lina_core::schedule::{self, ScheduleError};
+use lina_core::routine::{self, RoutineError};
 use lina_core::store::{AgentId, Store};
 use lina_core::tick::tick;
-use lina_core::work::{ScheduleChange, ScheduleId};
+use lina_core::work::{RoutineChange, RoutineId};
 use magpie::{Magpie, Reply};
 use serde_json::json;
 use server::{Core, TOKEN};
@@ -35,17 +35,17 @@ fn alpha(name: &str) -> Database {
 async fn set(
     store: &Store,
     name: &str,
-    change: ScheduleChange<'_>,
+    change: RoutineChange<'_>,
     now: DateTime<Utc>,
-) -> ScheduleId {
-    schedule::set(store, &AgentId::new("alpha"), name, change, now)
+) -> RoutineId {
+    routine::set(store, &AgentId::new("alpha"), name, change, now)
         .await
         .unwrap()
         .unwrap()
 }
 
-fn new(cron: &'static str, zone: &'static str) -> ScheduleChange<'static> {
-    ScheduleChange {
+fn new(cron: &'static str, zone: &'static str) -> RoutineChange<'static> {
+    RoutineChange {
         cron: Some(cron),
         zone: Some(zone),
         prompt: Some(PROMPT),
@@ -53,14 +53,14 @@ fn new(cron: &'static str, zone: &'static str) -> ScheduleChange<'static> {
     }
 }
 
-/// Each fire as (slot, missed), by schedule, in slot order.
+/// Each fire as (slot, missed), by routine, in slot order.
 async fn fires(store: &Store) -> BTreeMap<Uuid, Vec<(DateTime<Utc>, i32)>> {
     let mut fires: BTreeMap<Uuid, Vec<_>> = BTreeMap::new();
     let rows = store
         .shared(async |transaction| {
             Ok(transaction
                 .query(
-                    "SELECT schedule_id, slot, missed FROM work.fires ORDER BY slot",
+                    "SELECT routine_id, slot, missed FROM work.fires ORDER BY slot",
                     &[],
                 )
                 .await?)
@@ -76,8 +76,8 @@ async fn fires(store: &Store) -> BTreeMap<Uuid, Vec<(DateTime<Utc>, i32)>> {
     fires
 }
 
-/// The ids of the events after `cursor`, each checked to be a work event of kind schedule, and the new cursor.
-async fn schedule_events(store: &Store, cursor: i64) -> (Vec<Uuid>, i64) {
+/// The ids of the events after `cursor`, each checked to be a work event of kind routine, and the new cursor.
+async fn routine_events(store: &Store, cursor: i64) -> (Vec<Uuid>, i64) {
     let events = store.events_after(cursor).await.unwrap();
     let next = events.last().map_or(cursor, |event| event.seq);
     let ids = events
@@ -85,7 +85,7 @@ async fn schedule_events(store: &Store, cursor: i64) -> (Vec<Uuid>, i64) {
         .map(|event| {
             assert_eq!(
                 (event.source.as_str(), event.kind.as_str()),
-                ("work", "schedule")
+                ("work", "routine")
             );
             event.id.parse().unwrap()
         })
@@ -150,15 +150,15 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
     ]);
     assert_eq!(fires(&store).await, expected);
 
-    // Downtime: each schedule fires its latest due slot once and counts the others.
+    // Downtime: each routine fires its latest due slot once and counts the others.
     turns += race(&store, instant("2026-11-04T09:10:00Z")).await;
-    for (schedule, slot, missed) in [
+    for (routine, slot, missed) in [
         (night, "2026-11-04T06:30:00Z", 2),
         (hourly, "2026-11-04T09:00:00Z", 71),
         (seoul, "2026-11-04T05:00:00Z", 2),
     ] {
         expected
-            .get_mut(&schedule.0)
+            .get_mut(&routine.0)
             .unwrap()
             .push((instant(slot), missed));
     }
@@ -167,7 +167,7 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
     let next_due: BTreeMap<Uuid, DateTime<Utc>> = store
         .shared(async |transaction| {
             Ok(transaction
-                .query("SELECT schedule_id, next_due FROM work.schedules", &[])
+                .query("SELECT routine_id, next_due FROM work.routines", &[])
                 .await?
                 .iter()
                 .map(|row| (row.get(0), row.get::<_, SystemTime>(1).into()))
@@ -190,7 +190,7 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
         .scoped(&AgentId::new("alpha"), async |transaction| {
             Ok(transaction
                 .query_one(
-                    "SELECT count(*) FROM work.fires f JOIN work.schedules s USING (schedule_id)
+                    "SELECT count(*) FROM work.fires f JOIN work.routines s USING (routine_id)
                     JOIN memory.turns t ON t.turn_id = f.turn_id
                     WHERE t.conversation_id = s.conversation_id AND t.state = 'queued'",
                     &[],
@@ -201,11 +201,11 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
         .await
         .unwrap();
     assert_eq!(queued, i64::try_from(count).unwrap());
-    let (mut events, _) = schedule_events(&store, cursor).await;
+    let (mut events, _) = routine_events(&store, cursor).await;
     events.sort();
     let mut fired_ids: Vec<Uuid> = fired
         .iter()
-        .flat_map(|(schedule, slots)| slots.iter().map(|_| *schedule))
+        .flat_map(|(routine, slots)| slots.iter().map(|_| *routine))
         .collect();
     fired_ids.sort();
     assert_eq!(events, fired_ids);
@@ -231,10 +231,10 @@ fn process_zone_does_not_move_a_fire() {
 }
 
 #[tokio::test]
-async fn a_schedule_created_off_never_fires_and_a_pause_is_one_change() {
+async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
     let database = alpha("tick_pause");
     database.lina_core(&[
-        "schedule",
+        "routine",
         "set",
         "alpha",
         "nightly",
@@ -253,7 +253,7 @@ async fn a_schedule_created_off_never_fires_and_a_pause_is_one_change() {
             .shared(async |transaction| {
                 Ok(transaction
                     .query_one(
-                        "SELECT state FROM work.schedules WHERE name = 'nightly'",
+                        "SELECT state FROM work.routines WHERE name = 'nightly'",
                         &[],
                     )
                     .await?
@@ -269,12 +269,12 @@ async fn a_schedule_created_off_never_fires_and_a_pause_is_one_change() {
 
     let cursor = store.last_event().await.unwrap();
     let resumed_at = instant("2030-01-01T00:00:00Z");
-    let resume = ScheduleChange {
+    let resume = RoutineChange {
         on: Some(true),
-        ..ScheduleChange::default()
+        ..RoutineChange::default()
     };
     let nightly = set(&store, "nightly", resume, resumed_at).await;
-    let (events, cursor) = schedule_events(&store, cursor).await;
+    let (events, cursor) = routine_events(&store, cursor).await;
     assert_eq!(events, [nightly.0]);
     assert_eq!(state().await, "on");
 
@@ -283,14 +283,14 @@ async fn a_schedule_created_off_never_fires_and_a_pause_is_one_change() {
     assert_eq!(tick(&store, day_after).await.len(), 1);
     let fired = BTreeMap::from([(nightly.0, vec![(day_after, 23)])]);
     assert_eq!(fires(&store).await, fired);
-    let (_, cursor) = schedule_events(&store, cursor).await;
+    let (_, cursor) = routine_events(&store, cursor).await;
 
-    let pause = ScheduleChange {
+    let pause = RoutineChange {
         on: Some(false),
-        ..ScheduleChange::default()
+        ..RoutineChange::default()
     };
     set(&store, "nightly", pause, day_after).await;
-    assert_eq!(schedule_events(&store, cursor).await.0, [nightly.0]);
+    assert_eq!(routine_events(&store, cursor).await.0, [nightly.0]);
     assert_eq!(tick(&store, far).await.len(), 0);
     assert_eq!(fires(&store).await, fired);
 }
@@ -301,7 +301,7 @@ async fn a_refused_set_leaves_no_conversation() {
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let alpha = AgentId::new("alpha");
     let bad = new("0 0 * *", "UTC");
-    let refused = schedule::set(
+    let refused = routine::set(
         &store,
         &alpha,
         "nightly",
@@ -311,7 +311,7 @@ async fn a_refused_set_leaves_no_conversation() {
     .await
     .unwrap();
     assert!(
-        matches!(refused, Err(ScheduleError::Cron(..))),
+        matches!(refused, Err(RoutineError::Cron(..))),
         "{refused:?}"
     );
     // A conversation keeps the system prompt it was made with, so a refused set must not make one.
@@ -327,25 +327,25 @@ async fn a_refused_set_leaves_no_conversation() {
     assert_eq!(conversations, 0);
 }
 
-/// A schedule of alpha that is due when the core starts, with earlier due slots it missed. A yearly slot, so no new
+/// A routine of alpha that is due when the core starts, with earlier due slots it missed. A yearly slot, so no new
 /// slot comes due while a test runs.
-async fn due_schedule(database: &Database) -> (Store, ScheduleId, Uuid) {
+async fn due_routine(database: &Database) -> (Store, RoutineId, Uuid) {
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let set_at = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(3 * 366);
-    let schedule = set(&store, "yearly", new("0 0 1 1 *", "UTC"), set_at).await;
+    let routine = set(&store, "yearly", new("0 0 1 1 *", "UTC"), set_at).await;
     let conversation = store
         .shared(async |transaction| {
             Ok(transaction
                 .query_one(
-                    "SELECT conversation_id FROM work.schedules WHERE schedule_id = $1",
-                    &[&schedule.0],
+                    "SELECT conversation_id FROM work.routines WHERE routine_id = $1",
+                    &[&routine.0],
                 )
                 .await?
                 .get(0))
         })
         .await
         .unwrap();
-    (store, schedule, conversation)
+    (store, routine, conversation)
 }
 
 /// (turn id, state) of each turn of the conversation, in `seq` order.
@@ -391,9 +391,9 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
 }
 
 #[tokio::test]
-async fn a_due_schedule_runs_as_one_turn_in_its_conversation() {
+async fn a_due_routine_runs_as_one_turn_in_its_conversation() {
     let database = alpha("tick_turn");
-    let (store, _, conversation) = due_schedule(&database).await;
+    let (store, _, conversation) = due_routine(&database).await;
     let magpie = Magpie::start(vec![Reply::Stream(vec!["Nothing changed.".into()], None)]);
     let _core = Core::start(&database, &magpie);
 
@@ -441,7 +441,7 @@ async fn a_due_schedule_runs_as_one_turn_in_its_conversation() {
         (user.as_str(), speaker.as_deref()),
         ("user", Some("gateway"))
     );
-    assert!(prompt.starts_with("[LINA schedule] "), "{prompt:?}");
+    assert!(prompt.starts_with("[LINA routine] "), "{prompt:?}");
     assert!(prompt.ends_with(PROMPT), "{prompt:?}");
     assert_eq!(
         (assistant.as_str(), reply.as_str()),
@@ -453,7 +453,7 @@ async fn a_due_schedule_runs_as_one_turn_in_its_conversation() {
 #[tokio::test]
 async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
     let database = alpha("tick_restart");
-    let (store, _, conversation) = due_schedule(&database).await;
+    let (store, _, conversation) = due_routine(&database).await;
     let magpie = Magpie::start(vec![
         Reply::Hold(vec!["Half of ".into()]),
         Reply::Stream(vec!["Here.".into()], None),
@@ -491,7 +491,7 @@ async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
     let state: String = store
         .shared(async |transaction| {
             Ok(transaction
-                .query_one("SELECT state FROM work.schedules", &[])
+                .query_one("SELECT state FROM work.routines", &[])
                 .await?
                 .get(0))
         })
@@ -503,7 +503,7 @@ async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
 #[tokio::test]
 async fn a_fire_that_completed_is_not_replayed_by_the_next_core() {
     let database = alpha("tick_completed");
-    let (store, _, conversation) = due_schedule(&database).await;
+    let (store, _, conversation) = due_routine(&database).await;
     let magpie = Magpie::start(vec![Reply::Stream(vec!["Nothing changed.".into()], None)]);
     let core = Core::start(&database, &magpie);
     until("the fire's turn is complete", async || {
@@ -567,11 +567,11 @@ async fn a_routine_set_in_a_conversation_fires_there_at_its_due_time() {
     drop(core);
 
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    let (talk, schedule, next_due): (Uuid, Uuid, SystemTime) = store
+    let (talk, routine, next_due): (Uuid, Uuid, SystemTime) = store
         .scoped(&AgentId::new("alpha"), async |transaction| {
             let row = transaction
                 .query_one(
-                    "SELECT t.conversation_id, s.schedule_id, s.next_due FROM memory.turns t, work.schedules s
+                    "SELECT t.conversation_id, s.routine_id, s.next_due FROM memory.turns t, work.routines s
                     WHERE s.name = 'morning' AND s.cron = '0 8 * * *' AND s.zone = 'Asia/Seoul'
                         AND s.prompt = $1 AND s.state = 'on'",
                     &[&PROMPT],
@@ -595,7 +595,7 @@ async fn a_routine_set_in_a_conversation_fires_there_at_its_due_time() {
     assert_eq!(turn.conversation, talk);
     assert_eq!(
         fires(&store).await,
-        BTreeMap::from([(schedule, vec![(next_due, 0)])])
+        BTreeMap::from([(routine, vec![(next_due, 0)])])
     );
     assert_eq!(
         turns(&store, talk).await.last().unwrap(),

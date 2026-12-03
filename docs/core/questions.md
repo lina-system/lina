@@ -1,9 +1,11 @@
 # Questions
 
-A tool call that needs the person's approval or an answer asks through the app before it runs. No migration: a
-pending question lives in the core's memory for as long as its turn waits, at most the question limit, so a restart
-forgets it, and its turn is interrupted at the next start as any running turn is ([lock.md](lock.md)). A question
-nobody answered in time is the person's to-do in the work record ([When nobody answers](#when-nobody-answers)).
+A tool call that needs the person's approval or an answer asks through the app before it runs. A pending question
+lives in the core's memory for as long as its turn waits, at most the question limit, so a restart forgets it, and
+its turn is interrupted at the next start as any running turn is ([lock.md](lock.md)). Migration
+`0090_core_call_questions.sql` keeps what was asked and the answer on the call's row, for
+[the history](#in-the-history). A question nobody answered in time is the person's to-do in the work record
+([When nobody answers](#when-nobody-answers)).
 
 `lina-core serve` serves these paths of [`docs/api/approval-client.yaml`](../api/approval-client.yaml), each with
 `X-Hermes-Session-Token` as the talk paths take it:
@@ -100,3 +102,27 @@ in one conversation is one open to-do.
 
 A form an MCP server sends during its call is the exception: its question is withdrawn at the limit as at a closed
 stream, the form is declined, and no to-do is made ([mcp.md](mcp.md#what-a-server-asks-during-a-call)).
+
+## In the history
+
+When a round puts a question to the person, the call's row in `memory.tool_calls` keeps `question` (its kind, words,
+options and recommendation) and `asked_at`. The answer adds `answer` and `answered_at`. No message is stored. A call
+that an approval given on its to-do lets run is not asked, so it keeps nothing. A form an MCP server sends during its
+call is not kept either.
+
+Both history reads of the talk routes ([talk.md](talk.md#how-a-turn-is-stored)) show one entry for each kept
+question, after the assistant message that carries its call. Its `role` is `clarify` or `approval`, its `id` the call
+id, its `content` the question's words or the approval's masked `action_summary`, and its `timestamp` the time it was
+asked. Its `question` holds `options`, `recommend`, `state`, `answer`, `answered_by` and `answered_at`
+([`docs/api/talk-client.yaml`](../api/talk-client.yaml) `AgentTalkHistory`).
+
+| `state` | When |
+| --- | --- |
+| `answered` | the person answered, in the app or in words on the talk route. `answered_by` is `person` |
+| `open` | no answer yet, and the turn is queued or running |
+| `unanswered` | the turn ended without an answer: the wait ran out, or the turn was stopped or failed |
+
+An approval's answer is `approve`, `reject` or the person's words. A skill variable's value is never stored
+([skill_view.md](tools/skill_view.md)): its question is `answered` with a null `answer`. A question whose wait ran
+out is also the person's to-do ([When nobody answers](#when-nobody-answers)). An answer to that to-do does not change
+the entry.

@@ -3,7 +3,7 @@
 `write_file` writes the whole content of a file, creating missing folders. A relative path resolves against the agent's
 `workdir`. It refuses, with the reason and before writing a byte, a path in a system folder such as `/etc`, a credential
 under the person's home (`~/.ssh`, `~/.aws`, `.netrc` and similar), and a credential or session store under `LINA_HOME`
-and each of its profiles. A path is judged after its symlinks are followed, each before a later `..`; a path through a symlink that leads nowhere is refused, and so is a target that is not a regular file (a directory, FIFO, socket or device, or a `/proc` file that never ends), before anything is read. A file a patch moves keeps its mode. A write to an instruction file (`AGENTS.md`,
+and each of its profiles. A path is checked after its symlinks are followed, each before a later `..`; a path through a symlink that leads nowhere is refused, and so is a target that is not a regular file (a directory, FIFO, socket or device, or a `/proc` file that never ends), before anything is read. A file a patch moves keeps its mode. A write to an instruction file (`AGENTS.md`,
 `CLAUDE.md`, `SOUL.md`, `.cursorrules`, in any folder and any case) or through `.git` or `.ssh` asks the person first,
 and the file is not touched until the person approves; a rejection reaches the model as a refusal. The content goes to a
 temporary file in the same folder and is renamed over the target, so a reader sees the old file or the new one, and an

@@ -31,11 +31,12 @@ pub enum Question {
         code: Option<&'static str>,
     },
     /// A question in words with the choices offered; no choices for a free-form answer. `recommend` is one of
-    /// `choices` when the call names one.
+    /// `choices` when the call names one. A `secret` answer is never stored: the history shows only that it came.
     Clarify {
         question: String,
         choices: Vec<String>,
         recommend: Option<String>,
+        secret: bool,
     },
 }
 
@@ -43,6 +44,41 @@ pub(crate) struct ApprovalAsk<'a> {
     pub target: &'a str,
     pub summary: &'a str,
     pub code: Option<&'static str>,
+}
+
+/// What the person is asked, as their to-do and the history show it.
+#[derive(Debug, Serialize)]
+pub struct Asked {
+    pub kind: todo::Kind,
+    /// A clarify question's words, or an approval's summary masked as its approval.request shows it.
+    pub what: String,
+    /// A clarify question's choices, or approve and reject for an approval.
+    pub options: Vec<String>,
+    pub recommend: Option<String>,
+}
+
+impl Question {
+    pub fn asked(&self) -> Asked {
+        match self {
+            Question::Approval { summary, .. } => Asked {
+                kind: todo::Kind::Approval,
+                what: redact::file_content(summary, true),
+                options: vec![todo::APPROVE.to_owned(), todo::REJECT.to_owned()],
+                recommend: None,
+            },
+            Question::Clarify {
+                question,
+                choices,
+                recommend,
+                ..
+            } => Asked {
+                kind: todo::Kind::Clarify,
+                what: question.clone(),
+                options: choices.clone(),
+                recommend: recommend.clone(),
+            },
+        }
+    }
 }
 
 /// What the app is shown of a pending approval: the data of its approval.request frame and its item in the list.
@@ -148,16 +184,11 @@ impl Questions {
         ask: ApprovalAsk<'_>,
         frames: &UnboundedSender<Frame>,
     ) -> Option<Verdict> {
-        let content_version = todo::content_version(name, arguments);
-        let action_summary = redact::file_content(ask.summary, true);
-        // Not used up here: the round may still skip the call.
-        if self
-            .granted()
-            .get(&(turn.conversation, content_version.clone()))
-            == Some(&action_summary)
-        {
+        if self.granted(turn.conversation, name, arguments, ask.summary) {
             return Some(Verdict::Approved);
         }
+        let content_version = todo::content_version(name, arguments);
+        let action_summary = redact::file_content(ask.summary, true);
         let shown = Approval {
             agent: turn.agent.as_str().to_owned(),
             request_id: Uuid::new_v4().simple().to_string(),
@@ -212,17 +243,31 @@ impl Questions {
         self.wait(answered).await
     }
 
+    /// Whether the person approved this call on its to-do, while its summary is the one they saw, so it runs without
+    /// asking. Not used up here: the round may still skip the call.
+    pub fn granted(
+        &self,
+        conversation: Uuid,
+        name: &str,
+        arguments: &Value,
+        summary: &str,
+    ) -> bool {
+        self.grants()
+            .get(&(conversation, todo::content_version(name, arguments)))
+            .is_some_and(|seen| *seen == redact::file_content(summary, true))
+    }
+
     /// Lets the call of the conversation with this content version run once without asking: the person approved it on
     /// its to-do, which showed `summary`. This process's memory, as the questions; after a restart the call asks again.
     pub fn grant(&self, conversation: Uuid, content_version: String, summary: String) {
-        self.granted()
+        self.grants()
             .insert((conversation, content_version), summary);
     }
 
     /// Uses up the approval given on the to-do of this call, as the call starts. A call its round skipped keeps it,
     /// so its repeat still runs without asking.
     pub fn spend(&self, conversation: Uuid, name: &str, arguments: &Value) {
-        let mut granted = self.granted();
+        let mut granted = self.grants();
         if !granted.is_empty() {
             granted.remove(&(conversation, todo::content_version(name, arguments)));
         }
@@ -344,7 +389,7 @@ impl Questions {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn granted(&self) -> MutexGuard<'_, HashMap<(Uuid, String), String>> {
+    fn grants(&self) -> MutexGuard<'_, HashMap<(Uuid, String), String>> {
         self.granted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
