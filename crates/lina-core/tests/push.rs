@@ -280,6 +280,7 @@ impl Setup {
             once_key: None,
             options: &[],
             due: None,
+            judgement: false,
         };
         self.store
             .shared(async |transaction| {

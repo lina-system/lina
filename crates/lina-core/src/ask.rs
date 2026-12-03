@@ -36,6 +36,8 @@ pub enum Question {
         question: String,
         choices: Vec<String>,
         recommend: Option<String>,
+        /// A decision on the person's ground: the to-do an unanswered question becomes is a judgement.
+        judgement: bool,
         secret: bool,
     },
 }
@@ -55,6 +57,7 @@ pub struct Asked {
     /// A clarify question's choices, or approve and reject for an approval.
     pub options: Vec<String>,
     pub recommend: Option<String>,
+    pub judgement: bool,
 }
 
 impl Question {
@@ -65,17 +68,20 @@ impl Question {
                 what: redact::file_content(summary, true),
                 options: vec![todo::APPROVE.to_owned(), todo::REJECT.to_owned()],
                 recommend: None,
+                judgement: false,
             },
             Question::Clarify {
                 question,
                 choices,
                 recommend,
+                judgement,
                 ..
             } => Asked {
                 kind: todo::Kind::Clarify,
                 what: question.clone(),
                 options: choices.clone(),
                 recommend: recommend.clone(),
+                judgement: *judgement,
             },
         }
     }

@@ -60,6 +60,11 @@ worker:
 
    Move the work record once with `lina work import --from <work.db|ledger.jsonl>`.
 
+   Once the live record is in LINA's store, remove `board.hermes.work` from the hub's `config.yaml`. The app reads
+   LINA's store directly. If `board.hermes.work` stays set, the Hermes bridge calls it too. When that command resolves
+   to `lina work`, the app shows every due row and inbox item twice. If the hub still reads Hermes kanban cards, keep
+   `board.hermes.command`. If `board.hermes.command` is not set, remove the entire `board.hermes` block.
+
 3. **Shim and PATH.** Run `lina install --shims` and put `$LINA_HOME/bin` before the folder of the old `work`, for
    the account the agents run under and for its services (launchd `EnvironmentVariables`, systemd `Environment=`,
    cron lines):
@@ -98,7 +103,8 @@ Once the live record lives in the store, `work` and the 15-minute check have two
    together.
 2. Take what the store gained since the move out of it: `lina work export-jsonl --to <file>`. Within an hour of the
    move, `lina store restore <backup name from the move>` is the other way; it drops everything newer.
-3. Point `work` (and `work-probe`) at the old tool again, and `board.hermes.work` in the LINA config if it was moved.
+3. Point `work` (and `work-probe`) at the old tool again, and restore `board.hermes.work` in the hub's `config.yaml` if
+   it was removed.
 4. Thaw the old record (`<old tool> freeze` was run at the move): `<old tool> thaw`, then write the exported lines
    back with the old tool.
 5. Enable the old check timer (`systemctl --user enable --now <old check timer>`). Its files and the old record are

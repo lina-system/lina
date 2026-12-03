@@ -69,6 +69,9 @@ fn refused(answered: Answered) -> Refusal {
         Answered::NoRecommendation => {
             bad_request("no_recommendation", "the to-do has no recommendation")
         }
+        Answered::Judgement => {
+            bad_request("judgement", "a judgement takes the person's own answer")
+        }
         Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
 }
@@ -228,6 +231,7 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
                 once_key: None,
                 options: &[],
                 due,
+                judgement: false,
             };
             let todo = work::todo_open(transaction, &agent, new)
                 .await?
