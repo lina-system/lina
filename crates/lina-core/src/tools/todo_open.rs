@@ -153,6 +153,7 @@ async fn open(
         why: &arguments.why,
         recommend: &arguments.recommend,
         material: &arguments.material,
+        awaited: None,
         once_key: None,
         options: &arguments.options,
         due,
