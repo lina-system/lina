@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 use crate::artifacts;
@@ -42,8 +42,6 @@ pub enum ForgeError {
     Io(#[from] io::Error),
     #[error("the repository has no such file or version")]
     Missing,
-    #[error("the folder changed since {0}")]
-    Changed(String),
 }
 
 /// Who a commit is by.
@@ -97,12 +95,29 @@ pub struct Hit {
 pub enum Change<'a> {
     /// Writes each `(path, bytes)`.
     Write(&'a [(String, Vec<u8>)]),
-    /// Takes the folder at `path` out of the tree; refused with [`ForgeError::Changed`] unless it is still as it was at
-    /// the commit `since`.
-    Remove { path: &'a str, since: &'a str },
+    /// Takes the folder at this path out of the tree.
+    Remove(&'a str),
+}
+
+/// While it is held, no other write of this core reaches the forge, in any repository.
+pub struct Writes<'a> {
+    _held: MutexGuard<'a, ()>,
 }
 
 pub trait Forge: Sync {
+    /// Waits until no other write of this core is under way, in any repository, and keeps them out until it is dropped.
+    fn lock(&self) -> impl Future<Output = Writes<'_>> + Send;
+
+    /// [`Forge::commit`] for a caller that holds the lock, as one that reads before it writes does.
+    fn commit_held(
+        &self,
+        writes: &Writes<'_>,
+        repo: &str,
+        change: Change<'_>,
+        author: &Author,
+        message: &str,
+    ) -> impl Future<Output = Result<String, ForgeError>> + Send;
+
     /// Makes the change on the default branch of `repo` in one commit by `author`, and returns the commit. When the
     /// change leaves the branch's tree as it is, it makes no commit and returns the branch's head.
     fn commit(
@@ -111,7 +126,13 @@ pub trait Forge: Sync {
         change: Change<'_>,
         author: &Author,
         message: &str,
-    ) -> impl Future<Output = Result<String, ForgeError>> + Send;
+    ) -> impl Future<Output = Result<String, ForgeError>> + Send {
+        async move {
+            let writes = self.lock().await;
+            self.commit_held(&writes, repo, change, author, message)
+                .await
+        }
+    }
 
     /// The bytes of `path` at `commit` of `repo`, or at the head of its default branch when None.
     fn read(
@@ -314,14 +335,20 @@ async fn clone(
 }
 
 impl Forge for Git {
-    async fn commit(
+    async fn lock(&self) -> Writes<'_> {
+        Writes {
+            _held: self.writes.lock().await,
+        }
+    }
+
+    async fn commit_held(
         &self,
+        _writes: &Writes<'_>,
         repo: &str,
         change: Change<'_>,
         author: &Author,
         message: &str,
     ) -> Result<String, ForgeError> {
-        let _writes = self.writes.lock().await;
         let url = self.url(repo);
         let commit = self
             .scratched(async |scratch| {
@@ -335,37 +362,7 @@ impl Forge for Git {
                 };
                 let files = match change {
                     Change::Write(files) => files,
-                    Change::Remove {
-                        path: folder,
-                        since,
-                    } => {
-                        if let Some(head) = &head
-                            && let Ok(now) =
-                                line(&dir, &["rev-parse", &format!("{head}:{folder}")], None, &[])
-                                    .await
-                        {
-                            let args = [
-                                "fetch",
-                                "--quiet",
-                                "--depth",
-                                "1",
-                                "--no-tags",
-                                "--",
-                                &url,
-                                since,
-                            ];
-                            git(&dir, &args, None, &[]).await?;
-                            let then = line(
-                                &dir,
-                                &["rev-parse", &format!("{since}:{folder}")],
-                                None,
-                                &[],
-                            )
-                            .await;
-                            if then.ok().as_ref() != Some(&now) {
-                                return Err(ForgeError::Changed(since.to_owned()));
-                            }
-                        }
+                    Change::Remove(folder) => {
                         let args = [
                             "rm",
                             "-q",
@@ -703,22 +700,23 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
     }
 }
 
-/// Moves the goal's folder as the inbox repository holds it, the Desk's edits and added files with it, in steps that
-/// are each safe to run again: one commit adds its files under the goal's folder of the area's repository and names
-/// the inbox commit they came from, the rows whose bytes went there name that commit, one commit takes the folder out
-/// of the inbox's tree and names the area's commit, and the goal is marked. The removal is refused when the folder
-/// changed since the copy, such as by a Desk save, and the next pass copies again. A file the area's repository holds
-/// with other bytes stays unless an earlier copy of this move wrote it: a run or the Desk wrote it there after the goal
-/// got its area. A row whose bytes did not move keeps its inbox commit, which still holds them.
+/// Moves the goal's folder as the inbox repository holds it, the Desk's edits and added files with it, holding the
+/// forge's lock from the first look to the last write, so no Desk save lands in either repository between them. Each
+/// step is safe to run again: one commit adds the folder's files under the goal's folder of the area's repository and
+/// names the inbox commit they came from, the rows whose bytes went there name that commit, and one commit takes the
+/// folder out of the inbox's tree and names the area's commit. A pass that finds no folder in the inbox marks the goal,
+/// so a save that waited for the lock and put the folder back is moved by the next pass. When both repositories hold a
+/// path with other bytes, the version committed later stays. A row whose bytes did not move keeps its inbox commit,
+/// which still holds them.
 async fn move_files(
     store: &Store,
     forge: &impl Forge,
     goal: Uuid,
     area: &str,
 ) -> Result<(), CommitError> {
+    let writes = forge.lock().await;
     let folder = goal.to_string();
     let prefix = format!("{folder}/");
-    let copied = format!("Move {folder} from {INBOX} ");
     let under = |entries: Vec<Entry>| -> Vec<String> {
         entries
             .into_iter()
@@ -728,61 +726,47 @@ async fn move_files(
             .map(|entry| entry.path)
             .collect()
     };
-    // The source first: a file saved after it is missing there, and that pass fails and the next one copies again.
-    let source = match forge.history(INBOX, &folder).await {
-        Ok(mut versions) => Some(versions.swap_remove(0).commit),
-        Err(ForgeError::Missing) => None,
-        Err(error) => return Err(error.into()),
-    };
-    let paths = match &source {
-        Some(_) => under(forge.tree(INBOX).await?),
-        None => Vec::new(),
-    };
-    if let Some(source) = &source
-        && !paths.is_empty()
-    {
-        let held = under(forge.tree(area).await?);
-        let (mut writes, mut names, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
-        for path in paths {
-            let bytes = forge.read(INBOX, Some(source), &path).await?;
-            if !held.contains(&path) || forge.read(area, None, &path).await? != bytes {
-                if held.contains(&path)
-                    && !forge.history(area, &path).await?[0]
-                        .message
-                        .starts_with(&copied)
-                {
-                    continue;
-                }
-                writes.push((path.clone(), bytes.clone()));
-            }
-            names.push(path[prefix.len()..].to_owned());
-            hashes.push(artifacts::sha256(&bytes).to_vec());
-        }
-        let core = Author::core();
-        let message = format!("{copied}{source}");
-        let moved = forge
-            .commit(area, Change::Write(&writes), &core, &message)
-            .await?;
+    let paths = under(forge.tree(INBOX).await?);
+    if paths.is_empty() {
         store
             .shared(async |transaction| {
-                transaction
-                    .execute(MOVED, &[&goal, &INBOX, &area, &moved, &names, &hashes])
-                    .await?;
+                transaction.execute(LEFT, &[&goal]).await?;
                 Ok(())
             })
             .await?;
-        let message = format!("Move {folder} to {area} {moved}");
-        let remove = Change::Remove {
-            path: &folder,
-            since: source,
-        };
-        forge.commit(INBOX, remove, &core, &message).await?;
+        return Ok(());
     }
+    let source = forge.history(INBOX, &folder).await?.swap_remove(0).commit;
+    let held = under(forge.tree(area).await?);
+    let (mut files, mut names, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
+    for path in paths {
+        let bytes = forge.read(INBOX, Some(&source), &path).await?;
+        if held.contains(&path) && forge.read(area, None, &path).await? != bytes {
+            let at = async |repo| Ok::<_, ForgeError>(forge.history(repo, &path).await?[0].at);
+            if at(area).await? > at(INBOX).await? {
+                continue;
+            }
+        }
+        names.push(path[prefix.len()..].to_owned());
+        hashes.push(artifacts::sha256(&bytes).to_vec());
+        files.push((path, bytes));
+    }
+    let core = Author::core();
+    let message = format!("Move {folder} from {INBOX} {source}");
+    let moved = forge
+        .commit_held(&writes, area, Change::Write(&files), &core, &message)
+        .await?;
     store
         .shared(async |transaction| {
-            transaction.execute(LEFT, &[&goal]).await?;
+            transaction
+                .execute(MOVED, &[&goal, &INBOX, &area, &moved, &names, &hashes])
+                .await?;
             Ok(())
         })
+        .await?;
+    let message = format!("Move {folder} to {area} {moved}");
+    forge
+        .commit_held(&writes, INBOX, Change::Remove(&folder), &core, &message)
         .await?;
     Ok(())
 }

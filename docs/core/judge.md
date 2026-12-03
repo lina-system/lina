@@ -50,7 +50,7 @@ code (`crates/lina-core/src/forge.rs`), in this order:
    area, adds every file of the run at `<goal id>/<name>`. The push is not forced, so a branch that moved is left as
    it is.
 2. The run's rows of `work.artifacts` get that repository in `repo` and that commit in `commit` (migrations
-   `0070_work_artifact_commit.sql` and `0076_work_artifact_repo.sql`).
+   `0070_work_artifact_commit.sql` and `0078_work_artifact_repo.sql`).
 3. `LINA_HOME/artifacts/<run>/` is removed.
 
 A step that fails leaves the steps after it undone, so the next pass starts again at step 1, and it never changes a
@@ -62,17 +62,18 @@ request.
 
 `work::goal_area` gives an open goal with no area an area (lina#1408) and sets `work.goals.leaving_inbox_since`. While
 it is set, the same pass moves the goal's folder as the `inbox` repository holds it, files the owner edited or added on
-the Desk included:
+the Desk included. The move holds the forge's lock, the one every Desk save and restore takes, from its first look at
+either repository to its last write, so no save lands between them:
 
 1. One commit in the area's repository adds the folder's files at `<goal id>/<path>`; its message names the inbox
-   commit they came from. A file the area's repository already holds with other bytes stays, because a run or the
-   Desk wrote it there after the goal got its area, unless an earlier copy of this move wrote it.
+   commit they came from. When the area's repository holds a path with other bytes, the version committed later
+   stays.
 2. The goal's rows whose name and bytes went there get the area's repository and commit. A row whose bytes did not
    move, such as a version the owner edited since, keeps its inbox commit, which still holds them.
-3. One commit in the inbox repository takes `<goal id>/` out of the tree; its message names the area's commit. The
-   forge refuses it when the folder changed since the commit the files were copied from, such as by a Desk save
-   during the move, and the next pass copies again. Every earlier version stays readable at its earlier commit.
-4. `leaving_inbox_since` is cleared, so the pass leaves the goal alone from then on.
+3. One commit in the inbox repository takes `<goal id>/` out of the tree; its message names the area's commit. Every
+   earlier version stays readable at its earlier commit.
+4. The next pass finds no folder in the inbox and clears `leaving_inbox_since`. A Desk save that waited for the lock
+   and put a file back in the folder is moved by that pass instead.
 
 A move that stops between steps leaves each row naming a commit that holds its file, and the next pass finishes it
 with no second commit. A push the forge refuses, such as one with a token that cannot write to the area's repository,

@@ -16,16 +16,18 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lina_core::artifacts;
-use lina_core::forge::{self, Author, Change, Forge as _, Git};
+use lina_core::forge::{self, Author, Change, Entry, Forge, ForgeError, Git, Hit, Version, Writes};
 use lina_core::judge;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use magpie::Magpie;
 use server::{Core, TOKEN};
 use support::Database;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 const FILES: [(&str, &[u8]); 2] = [("notes.md", b"the notes"), ("out/data.csv", b"a,b\n1,2\n")];
@@ -685,7 +687,9 @@ async fn a_goal_whose_newest_files_went_straight_to_the_area_still_leaves_the_in
     })
     .await;
 
-    // A later run writes every name again; the pass commits it straight to the area's repository.
+    // A later run writes every name again; the pass commits it straight to the area's repository. git keeps a commit's
+    // time in seconds, and the core's passes are seconds apart.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     prove(&store, &home, goal, MachineId(machine), &NEWER).await;
     forge::drive(&store, &home, &forge).await;
 
@@ -710,48 +714,114 @@ async fn a_goal_whose_newest_files_went_straight_to_the_area_still_leaves_the_in
     readable(&store, &forge, goal, run).await;
 }
 
+/// The forge of a move during which the owner saves through the Desk: `read` is told once the move has read the area's
+/// folder, and the move goes on only after the saves had the time to land.
+struct Watched {
+    git: Arc<Git>,
+    read: Arc<Notify>,
+}
+
+impl Forge for Watched {
+    async fn lock(&self) -> Writes<'_> {
+        self.git.lock().await
+    }
+
+    async fn commit_held(
+        &self,
+        writes: &Writes<'_>,
+        repo: &str,
+        change: Change<'_>,
+        author: &Author,
+        message: &str,
+    ) -> Result<String, ForgeError> {
+        self.git
+            .commit_held(writes, repo, change, author, message)
+            .await
+    }
+
+    async fn read(
+        &self,
+        repo: &str,
+        commit: Option<&str>,
+        path: &str,
+    ) -> Result<Vec<u8>, ForgeError> {
+        self.git.read(repo, commit, path).await
+    }
+
+    async fn tree(&self, repo: &str) -> Result<Vec<Entry>, ForgeError> {
+        let tree = self.git.tree(repo).await;
+        if repo == "album" {
+            self.read.notify_one();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        tree
+    }
+
+    async fn history(&self, repo: &str, path: &str) -> Result<Vec<Version>, ForgeError> {
+        self.git.history(repo, path).await
+    }
+
+    async fn diff(
+        &self,
+        repo: &str,
+        path: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<String, ForgeError> {
+        self.git.diff(repo, path, from, to).await
+    }
+
+    async fn search(&self, repo: &str, query: &str) -> Result<Vec<Hit>, ForgeError> {
+        self.git.search(repo, query).await
+    }
+}
+
 #[tokio::test]
-async fn a_desk_save_that_lands_during_the_move_is_moved_too() {
+async fn a_desk_save_made_during_the_move_survives() {
     let database = support::database("forge_move_race");
     let root = folder("move-race");
     let home = root.join("home");
     let forge_folder = root.join("forge");
     fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album"]);
+    let git = Arc::new(repositories(&forge_folder, &["inbox", "album"]));
     let (store, goal, run) = proven(&database, &home, None).await;
-    in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
+    in_inbox(&store, &home, &git, &forge_folder, goal, run).await;
 
-    // Once the move's commit reaches the area, and before the move takes the folder out of the inbox, the owner saves
-    // an edit of notes.md and a new file through the Desk. The hook runs once.
-    let work = root.join("desk");
-    let hook = forge_folder.join("album.git/hooks/post-receive");
-    let script = format!(
-        "#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE GIT_QUARANTINE_PATH\nrm -f \"$0\"\n\
-         git clone -q {inbox} {work} && cd {work} && \
-         printf 'the owner edits' > {goal}/notes.md && printf 'late' > {goal}/late.txt && git add -A && \
-         git -c user.name=owner -c user.email=owner@example.com commit -qm Save && git push -q origin HEAD\n",
-        inbox = forge_folder.join("inbox.git").display(),
-        work = work.display(),
-        goal = goal.0,
-    );
-    fs::write(&hook, script).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    forge::drive(&store, &home, &forge).await;
-    assert!(!hook.exists(), "the save ran during the move");
-    forge::drive(&store, &home, &forge).await;
+    // A file the move is about to copy, saved in the area; and one it copies and a new one, saved in the inbox.
+    let saves = [
+        ("album", "notes.md", "the owner's notes"),
+        ("inbox", "out/data.csv", "the owner's data"),
+        ("inbox", "late.txt", "late"),
+    ];
+    let read = Arc::new(Notify::new());
+    let desk = tokio::spawn({
+        let (git, read) = (Arc::clone(&git), Arc::clone(&read));
+        async move {
+            read.notified().await;
+            let owner = Author {
+                name: "owner".to_owned(),
+                email: "owner@example.com".to_owned(),
+            };
+            for (repo, name, text) in saves {
+                let file = [(forge::path(goal.0, name), text.as_bytes().to_vec())];
+                let save = git.commit(repo, Change::Write(&file), &owner, "Save");
+                save.await.unwrap();
+            }
+        }
+    });
+    let watched = Watched {
+        git: Arc::clone(&git),
+        read,
+    };
+    forge::drive(&store, &home, &watched).await;
+    desk.await.unwrap();
+    forge::drive(&store, &home, &*git).await;
 
-    for (name, bytes) in [
-        ("notes.md", &b"the owner edits"[..]),
-        ("late.txt", b"late"),
-        ("out/data.csv", FILES[1].1),
-    ] {
-        let path = forge::path(goal.0, name);
-        assert_eq!(
-            shown(&forge_folder, "album", &format!("HEAD:{path}")),
-            bytes,
-            "{name}"
-        );
+    for (_, name, text) in saves {
+        let at = format!("HEAD:{}", forge::path(goal.0, name));
+        let bytes = shown(&forge_folder, "album", &at);
+        assert_eq!(String::from_utf8_lossy(&bytes), text, "{name}");
     }
     assert!(inbox_folder(&forge_folder, goal).is_empty());
-    readable(&store, &forge, goal, run).await;
+    readable(&store, &git, goal, run).await;
 }
