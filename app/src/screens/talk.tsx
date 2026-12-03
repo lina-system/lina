@@ -1147,7 +1147,9 @@ function withRunningReply(lines: ThreadLine[], history: AgentTalkHistory): Threa
   for (let index = history.messages.length - 1; index >= 0; index -= 1) {
     const message = history.messages[index];
     if (message.role === "user" && message.state === "running") {
+      // A card the turn already stored stays above the text still streaming (lina-app#352).
       at = index + 1;
+      while (at < lines.length && !lines[at].mine) at += 1;
       break;
     }
   }
@@ -1506,7 +1508,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     const number = ++box.started;
     const gen = opened.current;
     readAt.current = store.talkWindowChanges(agent);
-    void store.source.agentTalkHistory(agent).then((result) => {
+    return store.source.agentTalkHistory(agent).then((result) => {
       if (gen !== opened.current || token < readApplied.current) return;
       if (result.kind !== "data") {
         // Only the first read has something to say: a later one that fails leaves the history as it was.
@@ -1576,12 +1578,23 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   }, [agent, store, talkChanges]);
 
   // The page that opened the turn already has its stream. A reload does not: the reply so far is in the history, and
-  // the words after it arrive as that reply grows.
+  // the words after it arrive as that reply grows. The next read waits until this one settles (lina-app#162).
   const pageStreams = box.turns.some((turn) => turn.state === "streaming" || turn.state === "sending");
   useEffect(() => {
     if (!flight.streaming || pageStreams) return;
-    const timer = setInterval(() => read(false), RUNNING_READ_MS);
-    return () => clearInterval(timer);
+    let live = true;
+    let timer = 0;
+    const again = () => {
+      if (!live) return;
+      void read(false).finally(() => {
+        if (live) timer = window.setTimeout(again, RUNNING_READ_MS);
+      });
+    };
+    timer = window.setTimeout(again, RUNNING_READ_MS);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
   }, [agent, store, flight.streaming, pageStreams]);
 
   /** Sends the field, or `typed`: a tile of an open question of the history, which the core takes as its answer. */
