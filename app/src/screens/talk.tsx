@@ -257,24 +257,25 @@ function drawnAsCard(line: ThreadLine): line is ThreadLine & { readonly ref: Mes
 }
 
 /**
- * A question whose wait ran out is the to-do it became, one card (lina-app#429): the to-do's card stands where the
- * question was asked, and the core's card of it draws nothing more.
+ * A question whose wait ran out is the to-do it became, one card (lina-app#429). The core writes the to-do's card after
+ * the question, so each card of a to-do takes the earliest question before it with its words that no card took yet: the
+ * card stands where that question was asked and draws nothing at its own place. A question no card took stays as it is.
  */
 export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string) => Item | undefined): readonly ThreadLine[] {
-  const todos = new Map<string, string>();
-  for (const line of lines) {
+  const taken = new Map<number, string>();
+  const moved = new Set<number>();
+  lines.forEach((line, index) => {
     const item = drawnAsCard(line) && line.ref.kind === "item" ? itemOf(line.ref.id) : undefined;
-    if (item?.kind === "todo" && !todos.has(item.title)) todos.set(item.title, item.id);
-  }
-  const lapsed = (line: ThreadLine) => (line.asked?.state === "unanswered" ? todos.get(line.asked.content) : undefined);
-  const moved = new Set(lines.flatMap((line) => lapsed(line) ?? []));
-  const placed = new Set<string>();
-  return lines.flatMap((line): ThreadLine[] => {
-    const id = lapsed(line);
-    if (id === undefined) return drawnAsCard(line) && line.ref.kind === "item" && moved.has(line.ref.id) ? [] : [line];
-    if (placed.has(id)) return [];
-    placed.add(id);
-    return [{ key: line.key, mine: false, text: "", at: line.at, state: "kept", ...(line.agent ? { agent: line.agent } : {}), ref: { kind: "item", id } }];
+    if (item?.kind !== "todo") return;
+    const asked = lines.findIndex((each, at) => at < index && !taken.has(at) && each.asked?.state === "unanswered" && each.asked.content === item.title);
+    if (asked < 0) return;
+    taken.set(asked, item.id);
+    moved.add(index);
+  });
+  return lines.flatMap((line, index): ThreadLine[] => {
+    if (moved.has(index)) return [];
+    const id = taken.get(index);
+    return id === undefined ? [line] : [{ key: line.key, mine: false, text: "", at: line.at, state: "kept", ...(line.agent ? { agent: line.agent } : {}), ref: { kind: "item", id } }];
   });
 }
 

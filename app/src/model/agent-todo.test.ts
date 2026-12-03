@@ -68,3 +68,18 @@ test("a question that became a to-do is one card, where it was asked", () => {
   const parts = threadOf([...lines], 200).flatMap((part) => (part.kind === "card" ? [`card:${part.line.ref.id}`] : part.kind === "asked" ? ["asked"] : part.kind === "group" ? part.lines.map((line) => line.text) : []));
   expect(parts).toEqual(["색 정해줘", `card:${lapsed.id}`, "다른 것도 볼게요."]);
 });
+
+test("two questions with the same words are each the card of their own to-do; one with no to-do of its own stays", () => {
+  const question = { options: ["빨강", "초록"], recommend: null, state: "unanswered", answer: null, answered_by: null, answered_at: null };
+  const second = { ...lapsed, id: "lapsed-2" };
+  const asked = (n: number, at: number) => ({ role: "clarify", content: lapsed.title, timestamp: at, id: `call_${n}`, question });
+  const card = (id: string, at: number) => ({ role: "assistant", content: "", timestamp: at, id: `m_${id}`, ref: { kind: "item", id } });
+  const said = (text: string, at: number) => ({ role: "assistant", content: text, timestamp: at, id: `m_${at}` });
+  const shown = (messages: readonly unknown[], items: readonly Item[]) => {
+    const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => items.find((item) => item.id === id));
+    return threadOf([...lines], 300).flatMap((part) => (part.kind === "card" ? [`card:${part.line.ref.id}`] : part.kind === "asked" ? ["asked"] : part.kind === "group" ? part.lines.map((line) => line.text) : []));
+  };
+  expect(shown([asked(1, 100), card(lapsed.id, 101), said("하나", 102), asked(2, 103), said("둘", 104), card(second.id, 105)], [lapsed, second])).toEqual([`card:${lapsed.id}`, "하나", `card:${second.id}`, "둘"]);
+  // The same call left unanswered twice is one to-do with one card (lina ask/todo.rs): the later question keeps its line.
+  expect(shown([asked(1, 100), card(lapsed.id, 101), said("하나", 102), asked(2, 103)], [lapsed])).toEqual([`card:${lapsed.id}`, "하나", "asked"]);
+});
