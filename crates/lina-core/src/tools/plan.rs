@@ -258,7 +258,8 @@ async fn takers(
 }
 
 /// Opens the taker's linked goal for the handed task, written as the taker's own rows, and the goal's one card in the
-/// app conversation of the agent that hands it.
+/// app conversation of the agent that hands it. The brief is the goal's direction and the done condition its first
+/// decided line, both in the handing agent's words.
 async fn hand(
     transaction: &Transaction<'_>,
     own: &AgentId,
@@ -266,17 +267,17 @@ async fn hand(
     id: TaskId,
     task: &NewTask,
 ) -> Result<(), StoreError> {
-    let direction = format!("{}\nDone when: {}", task.brief, task.done_when);
     store::scope(transaction, &taker.agent).await?;
     let linked = goal::open(
         transaction,
         &taker.agent,
         &taker.row,
         &task.title,
-        &direction,
+        &task.brief,
         Some(id),
     )
     .await?;
+    work::goal_decide(transaction, linked, std::slice::from_ref(&task.done_when)).await?;
     store::scope(transaction, own).await?;
     point::card(transaction, taker.chat, linked.0).await?;
     Ok(())

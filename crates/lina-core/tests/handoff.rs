@@ -285,9 +285,11 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let woken = &asked(&magpie, "beta")[0];
     let digest = content(&woken.body["messages"][1]);
     assert!(
-        digest.contains(
-            "Direction: Find five chair vendors.\nDone when: vendors.md lists five vendors"
-        ),
+        digest.contains("Direction: Find five chair vendors.\nStand: running"),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("Decided:\n- vendors.md lists five vendors"),
         "{digest}"
     );
     let app = history(&core, "/agents/alpha/talk").await;
