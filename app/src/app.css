@@ -1993,7 +1993,9 @@ button:disabled {
 .stack .talk-jump {
   width: 44px;
   height: 44px;
-  margin-top: -56px;
+  /* Sit in the gap above the field, not on a card's title (lina-app#372). */
+  margin-top: 0;
+  margin-right: 8px;
 }
 
 .write-error {
@@ -3439,6 +3441,18 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   z-index: 2;
 }
 
+/* The scroller's padding and the card's round corners sit outside the card. Cover them so a line is never cut above or below the bar (lina-app#372). */
+.agent-talk-turns > .pinned-bar::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: calc(-1 * var(--inset));
+  right: calc(-1 * var(--inset));
+  top: -16px;
+  bottom: -8px;
+  background: var(--bg);
+}
+
 .pinned-bar > summary {
   display: flex;
   align-items: center;
@@ -3556,7 +3570,10 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: 10px var(--inset) 8px;
+  /* Out to the scrollport's edges, so a line never shows cut beside or above the bar (lina-app#372). */
+  margin-left: calc(-1 * var(--safe-left));
+  margin-right: calc(-1 * var(--safe-right));
+  padding: 10px calc(var(--inset) + var(--safe-right)) 8px calc(var(--inset) + var(--safe-left));
   background: var(--bg-2);
 }
 
@@ -3934,6 +3951,10 @@ button.item-card-title:focus-visible::after {
   min-width: 3em;
   font-size: 15px;
   font-weight: 500;
+  /* A folded question keeps its whole sentence, mark included (lina-app#372). */
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .item-card-answer {
@@ -4947,6 +4968,15 @@ button.item-card-title:focus-visible::after {
   .todo-line > .row-button:hover {
     background: var(--fill);
   }
+}
+
+/* At phone width a to-do title beside its goal chip wraps to two lines (lina-app#372). */
+.stack .todo-line:has(.todo-goal) .title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 /* A to-do's goal, a grey tag cut at its width. */

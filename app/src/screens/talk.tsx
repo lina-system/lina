@@ -4,7 +4,7 @@ import type { AgentTalkEvent, AgentTalkHistory, Approval, ItemDetail, TalkEvent 
 import type { Source, TalkResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
-import { approvalLabel, approvalTitle } from "../model/todos";
+import { approvalLabel } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { ReportCard, reportLinkClick } from "../report/viewer";
 import { href, linkClick } from "../router";
@@ -86,7 +86,7 @@ function AskedCard({ asked, onChoose }: { asked: Asked; onChoose?: (choice: stri
         <div class="item-card-row">
           <span class={`item-card-mark is-${foldMark(asked)}`} aria-hidden="true" />
           <span class="item-card-text">
-            <span class="item-card-title">{asked.question.replace(/\?$/, "")}</span>
+            <span class="item-card-title">{asked.question}</span>
             {answer ? (
               <span class="item-card-answer">
                 {SEP}
@@ -1114,11 +1114,12 @@ export function mergeItemTurns(history: readonly ThreadLine[], turns: readonly I
 
 /** An approval's words, open or folded: its rule's label, else its command; the core's summary never. */
 function approvalWords(approval: Approval | undefined): string {
-  return approval ? approvalTitle(approval) : W.approvalAsked;
+  if (!approval) return W.approvalAsked;
+  return approvalLabel(approval) ?? (approval.target || W.approvalAsked);
 }
 
 function historyApprovalWords(entry: { readonly code?: string; readonly target?: string }): string {
-  return approvalLabel(entry) ?? entry.target ?? W.approvalAsked;
+  return approvalLabel(entry) ?? (entry.target || W.approvalAsked);
 }
 
 /**

@@ -77,10 +77,10 @@ test("answered questions of the history are folded to one line in their places, 
   const drawn = [
     "talk-mine: 표지를 골라 주세요",
     "talk-reply: 볼게요.",
-    "talk-answered: 어느 쪽으로 할까요 · 그림",
+    "talk-answered: 어느 쪽으로 할까요? · 그림",
     "talk-reply: 그림으로 갈게요.",
-    "talk-answered: 승인 요청 · 거절",
-    "talk-answered: 제목은 뭐로 할까요 · 봄 소식으로 해 주세요",
+    "talk-answered: 승인 · 거절",
+    "talk-answered: 제목은 뭐로 할까요? · 봄 소식으로 해 주세요",
   ];
   expect(conversation(first.view)).toEqual(drawn);
   for (const folded of first.box.getAllByTestId("talk-answered")) {
@@ -101,11 +101,11 @@ test("a declined approval fold carries no green tick, before and after a reload"
   history(source, () => [said("u-1", "user", "올려 주세요"), asked("call-1", "clarify", "어느 쪽으로 할까요?", ["그림", "제목"], "제목", "그림"), asked("call-2", "approval", "git force push", ["approve", "reject"], null, "reject")]);
   const mark = (box: Awaited<ReturnType<typeof open>>["box"], text: string) => box.getAllByTestId("talk-answered").find((folded) => folded.textContent === text)?.querySelector(".item-card-mark");
   const first = await open(source);
-  expect(mark(first.box, "승인 요청 · 거절")?.className).toBe("item-card-mark is-question");
-  expect(mark(first.box, "어느 쪽으로 할까요 · 그림")?.className).toContain("is-done");
+  expect(mark(first.box, "승인 · 거절")?.className).toBe("item-card-mark is-question");
+  expect(mark(first.box, "어느 쪽으로 할까요? · 그림")?.className).toContain("is-done");
   first.view.unmount();
   const reloaded = await open(source);
-  expect(mark(reloaded.box, "승인 요청 · 거절")?.className).toBe("item-card-mark is-question");
+  expect(mark(reloaded.box, "승인 · 거절")?.className).toBe("item-card-mark is-question");
 });
 
 test("an open question of the history is a card, and a tapped option is sent and folds into it", async () => {
@@ -133,7 +133,7 @@ test("an open question of the history is a card, and a tapped option is sent and
   expect(talk.mock.calls[0][0]).toBe("ag-1");
   expect(talk.mock.calls[0][1].message).toBe("그림");
   expect(box.queryByTestId("talk-question")).toBeNull();
-  expect(conversation(view)).toEqual(["talk-mine: 표지를 골라 주세요", "talk-reply: 볼게요.", "talk-answered: 어느 쪽으로 할까요 · 그림"]);
+  expect(conversation(view)).toEqual(["talk-mine: 표지를 골라 주세요", "talk-reply: 볼게요.", "talk-answered: 어느 쪽으로 할까요? · 그림"]);
 });
 
 test("a live question answered by a tap folds in place, and the history draws the same after the turn and after a reload", async () => {
@@ -173,12 +173,12 @@ test("a live question answered by a tap folds in place, and the history draws th
   await flush();
   expect(answer).toHaveBeenCalledWith("req-1", "그림");
   expect(box.queryByTestId("talk-question")).toBeNull();
-  expect(conversation(view)).toEqual([...upTo, "talk-answered: 어느 쪽으로 할까요 · 그림"]);
+  expect(conversation(view)).toEqual([...upTo, "talk-answered: 어느 쪽으로 할까요? · 그림"]);
 
   messages = [...earlier, said("u-1", "user", "골라 주세요"), said("a-1", "assistant", "볼게요."), asked("call-1", "clarify", "어느 쪽으로 할까요?", ["그림", "제목"], "제목", "그림"), said("a-2", "assistant", "그림으로 갈게요.")];
   release();
   await flush();
-  const whole = [...upTo, "talk-answered: 어느 쪽으로 할까요 · 그림", "talk-reply: 그림으로 갈게요."];
+  const whole = [...upTo, "talk-answered: 어느 쪽으로 할까요? · 그림", "talk-reply: 그림으로 갈게요."];
   expect(conversation(view)).toEqual(whole);
   // The stream says the conversation changed: the window reads the history, which now holds the turn.
   const settled = reads.mock.calls.length;
@@ -239,5 +239,5 @@ test("a reply after a typed answer is drawn when a read already holds the turn's
   release();
   await flush();
   await flush();
-  expect(conversation(view)).toEqual(["talk-mine: 골라 주세요", "talk-reply: 볼게요.", "talk-answered: 어느 쪽으로 할까요 · 제목으로", "talk-reply: 제목으로 갈게요."]);
+  expect(conversation(view)).toEqual(["talk-mine: 골라 주세요", "talk-reply: 볼게요.", "talk-answered: 어느 쪽으로 할까요? · 제목으로", "talk-reply: 제목으로 갈게요."]);
 });

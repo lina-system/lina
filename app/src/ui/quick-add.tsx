@@ -18,7 +18,6 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
   const { store } = useApp();
   const [text, setText] = useState("");
   const [due, setDue] = useState("");
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const form = useRef<HTMLFormElement>(null);
 
@@ -33,16 +32,20 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
   const save = async (event: Event) => {
     event.preventDefault();
     const { agent, text: words } = quickAddKeeper(text, store.get("agents")?.agents ?? []);
-    if (!words || busy) return;
-    setBusy(true);
-    setError(null);
+    if (!words) return;
     const dueDate = due || null;
-    const result = await store.write((source) => source.addItem(agent ? { agent, text: words, due: dueDate } : { text: words, due: dueDate }));
-    setBusy(false);
-    // The add has no kind of its own in writeError; a comment's table reads its refusals (text, 429).
-    if (!result.ok) return setError(writeError("comment", result));
+    // The field clears at once, so the next item can be typed while this one is saved (lina-app#372).
     setText("");
     setDue("");
+    setError(null);
+    const result = await store.write((source) => source.addItem(agent ? { agent, text: words, due: dueDate } : { text: words, due: dueDate }));
+    // The add has no kind of its own in writeError; a comment's table reads its refusals (text, 429).
+    if (!result.ok) {
+      setError(writeError("comment", result));
+      setText((current) => current || words);
+      setDue((current) => current || dueDate || "");
+      return;
+    }
     onAdded?.();
   };
 
@@ -56,17 +59,16 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
           setError(null);
         }}
         inline
-        disabled={busy}
       />
       <label class="note is-inline quick-add-due">
         <span class="visually-hidden">{W.due}</span>
-        <input type="date" value={due} disabled={busy} onInput={(event) => setDue(event.currentTarget.value)} />
+        <input type="date" value={due} onInput={(event) => setDue(event.currentTarget.value)} />
       </label>
-      <button type="submit" class="text-button" disabled={busy || !text.trim() || !store.get("agents")?.agents.length}>
+      <button type="submit" class="text-button" disabled={!text.trim() || !store.get("agents")?.agents.length}>
         {W.save}
       </button>
       {onClose ? (
-        <button type="button" class="text-button" disabled={busy} onClick={onClose}>
+        <button type="button" class="text-button" onClick={onClose}>
           {W.cancel}
         </button>
       ) : null}

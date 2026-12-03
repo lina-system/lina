@@ -142,14 +142,14 @@ test("a declined approval of the history is folded to one line, before and after
   await page.goto("/app/#/talk/ag-1");
   const talk = page.getByTestId("agent-talk");
   const folded = talk.getByTestId("talk-answered");
-  await expect(folded).toHaveText("승인 요청 · 거절");
+  await expect(folded).toHaveText("승인 · 거절");
   await expect(talk.getByTestId("talk-reply")).toHaveCount(2);
   await expect(talk.getByTestId("approval-card")).toHaveCount(0);
   const before = await conversation(page);
   expect(before).toHaveLength(4);
 
   await page.reload();
-  await expect(folded).toHaveText("승인 요청 · 거절");
+  await expect(folded).toHaveText("승인 · 거절");
   await expect(talk.getByTestId("talk-reply")).toHaveCount(2);
   await expect.poll(() => conversation(page)).toEqual(before);
 });

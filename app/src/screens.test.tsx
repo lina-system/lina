@@ -531,7 +531,7 @@ describe("agent talk", () => {
     expect(view.getByTestId("agent-talk")).toBeTruthy();
     expect(view.getByTestId("card-pane").querySelector(".detail-title")?.textContent).toBe("릴리스 노트 정리");
     const back = within(view.getByTestId("card-pane")).getByTestId("back");
-    expect(back.textContent).toBe("에이전트");
+    expect(back.textContent).toBe("닫기");
     fireEvent.click(back);
     await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
     await waitFor(() => expect(view.queryByTestId("card-pane")).toBeNull());
