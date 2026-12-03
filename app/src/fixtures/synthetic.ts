@@ -198,7 +198,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const delegate = options.delegatedTodos ? agentId(3) : undefined;
 
   // A task's run: its last state change `at`, on the machine it ran on.
-  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, cause = "", tool = "글결", artifacts: string[] = []): Run => ({ attempt, state, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
+  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, cause = "", tool = "글결", artifacts: string[] = [], noMachine = false): Run => ({ attempt, state, no_machine: noMachine, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
 
   const goals: GoalItem[] = [
     goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요." }),
@@ -265,6 +265,9 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     // The core reads both running: no machine took the first one's only run, the second one's latest run is being checked.
     taskRow({ id: "k-107", goal: "G10", owner: agentId(2), doer: agentId(2), title: "통계: 월별 합계 만들기", state: "running", since: now - 30 * MIN, n: 1, doneWhen: "월마다 합계가 있음", runs: [run(1, "queued", now - 30 * MIN, null)] }),
     taskRow({ id: "k-108", owner: agentId(0), doer: agentId(0), title: "통계: 지난달 합계 맞춰 보기", state: "running", since: now - 25 * MIN, n: 1, doneWhen: "지난달 합계가 원본과 같음", runs: [run(1, "checking", now - 8 * MIN, machines[0])] }),
+    // The core reads both running. One queued run no joined machine can take, one a machine can (lina-app#355).
+    taskRow({ id: "k-109", owner: agentId(0), doer: agentId(0), title: "월별 합계 만들기", state: "running", since: now - 30 * MIN, n: 1, doneWhen: "월마다 합계가 있음", runs: [run(1, "queued", now - 30 * MIN, null, "", "글결", [], true)] }),
+    taskRow({ id: "k-110", owner: agentId(0), doer: agentId(0), title: "지난달 합계 맞추기", state: "running", since: now - 20 * MIN, n: 1, doneWhen: "지난달 합계가 원본과 같음", runs: [run(1, "queued", now - 20 * MIN, null)] }),
   ];
 
   // The owner's questions (a wait with a goal) and own to-dos (a wait with none). Another agent's wait under G5: an agent's goals count only its own.
@@ -443,7 +446,7 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
 export const SCENE_COUNTS = {
   agents: 3,
   goals: 6,
-  tasks: 10,
+  tasks: 12,
   // Waits on the person: four questions (under a goal) and two to-dos of their own (none).
   todos: 6,
   questions: 4,

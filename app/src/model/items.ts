@@ -100,14 +100,14 @@ export function workState(state: Item["state"]): WorkState {
 
 /**
  * A row's v1 state, with the reason that reads in its place. The core reads a task running as soon as it has any run, so
- * a running task is read by its latest run (lina-app#337): queued has not started, checking and unverified are being
- * verified.
+ * a running task is read by its latest run (lina-app#337, #355): queued has not started, and a queued run no joined
+ * machine can take says so from `no_machine`. Checking and unverified are being verified.
  */
 function readingOf(item: Item): { state: WorkState; reason: string | null } {
   if (item.kind === "task" && item.state === "running") {
-    const latest = [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0]?.state;
-    if (latest === "queued") return { state: "planned", reason: "queued" };
-    if (latest === "checking" || latest === "unverified") return { state: "in_progress", reason: "verifying" };
+    const latest = [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
+    if (latest?.state === "queued") return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
+    if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
   }
   // The person's move reads as what they have to do, never 대기: a to-do waiting on them, or a goal the core reads waiting
   // on one of the person's to-dos (its detail's `person: <what>` line).

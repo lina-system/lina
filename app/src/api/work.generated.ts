@@ -452,6 +452,8 @@ export interface components {
             cause: string;
             /** @description The name of the machine it ran on, or null. */
             machine: string | null;
+            /** @description True when the run is queued, a machine would take it, and none joined can. */
+            no_machine: boolean;
             /** @description Its pull request, or null. */
             pull_request: string | null;
             /**
