@@ -27,11 +27,10 @@ const END: End<'static> = End {
 };
 
 /// Every table the work record has, and the events.
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 11] = [
     "work.machines",
     "work.goals",
     "work.tasks",
-    "work.parts",
     "work.runs",
     "work.artifacts",
     "work.todos",

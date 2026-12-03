@@ -44,10 +44,10 @@ const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.memo
       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
     ORDER BY t.n";
 
-/// The tasks ready to start, in plan order. Mirrors `ready` of the view work.goal_stand: planned, never had a run,
-/// every task in its `after` list done, and no open to-do names it.
+/// The tasks ready to start, in plan order. Mirrors `ready` of the view work.goal_stand: planned, no doer, never had
+/// a run, every task in its `after` list done, and no open to-do names it.
 const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM work.tasks t
-    WHERE t.goal_id = $1 AND t.state = 'planned'
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL
       AND NOT EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM work.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open')
