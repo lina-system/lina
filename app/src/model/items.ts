@@ -99,15 +99,24 @@ export function workState(state: Item["state"]): WorkState {
 }
 
 /**
- * A task the core reads as running, read by its latest run (lina-app#355). Queued has not started. A queued run
- * no joined machine can take says so, from the item read's `no_machine`.
+ * A row's v1 state, with the reason that reads in its place. The core reads a task running as soon as it has any run, so
+ * a running task is read by its latest run (lina-app#337, #355): queued has not started, and a queued run no joined
+ * machine can take says so from `no_machine`. Checking and unverified are being verified.
  */
-function readingOf(item: Item): { state: WorkState; reason: "queued" | "no_machine" } | null {
-  if (item.kind !== "task" || item.state !== "running") return null;
-  const latest = [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
-  if (latest?.state !== "queued") return null;
-  return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
+function readingOf(item: Item): { state: WorkState; reason: string | null } {
+  if (item.kind === "task" && item.state === "running") {
+    const latest = [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
+    if (latest?.state === "queued") return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
+    if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
+  }
+  // The person's move reads as what they have to do, never 대기: a to-do waiting on them, or a goal the core reads waiting
+  // on one of the person's to-dos (its detail's `person: <what>` line).
+  if (item.state === "waiting" && (item.on_person || (item.kind === "goal" && item.detail.some((line) => line.startsWith(PERSON))))) return { state: "waiting", reason: "decision" };
+  return { state: workState(item.state), reason: null };
 }
+
+/** The head of a goal's pending line for an open to-do of the person (work.goal_stand: `awaited: what`). */
+const PERSON = "person: ";
 
 const open = (item: Item) => item.state !== "done" && item.state !== "dropped";
 const agentOf = (item: Item) => item.doer ?? item.agent;
@@ -116,8 +125,7 @@ const askOf = (item: Item) => item.detail[0] ?? (item.line || null);
 
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
 export function workCard(item: Item, goalTitle: string | null, at: number): WorkCardSummary {
-  const read = readingOf(item);
-  const state = read?.state ?? workState(item.state);
+  const { state, reason } = readingOf(item);
   const ended = state === "done";
   const ask = askOf(item);
   return {
@@ -131,7 +139,7 @@ export function workCard(item: Item, goalTitle: string | null, at: number): Work
     id: item.id,
     now: ended ? null : item.line || null,
     plain: { title: item.title, now: ended ? null : item.line || null, result: ended ? item.line || null : null },
-    reason: item.state === "stuck" ? "failed" : (read?.reason ?? null),
+    reason: item.state === "stuck" ? "failed" : reason,
     state,
     title: item.title,
     todoProgress: { done: 0, total: 0 },
@@ -163,7 +171,7 @@ export function workCardDetail(item: Item, goalTitle: string | null, at: number)
 /** One row as a line of the record's item list. */
 function itemSummary(item: Item, todos: ItemSummary["todos"]): ItemSummary {
   const ended = item.state === "done" || item.state === "dropped";
-  const read = readingOf(item);
+  const { state, reason } = readingOf(item);
   return {
     addedBy: null,
     agent: agentOf(item),
@@ -179,9 +187,9 @@ function itemSummary(item: Item, todos: ItemSummary["todos"]): ItemSummary {
     mine: item.on_person,
     parent: item.goal_id,
     projects: [],
-    reason: read?.reason ?? null,
+    reason,
     runCount: item.kind === "task" ? item.task.runs.length : 0,
-    state: read?.state ?? workState(item.state),
+    state,
     stateSince: item.since,
     title: item.title,
     todos,
@@ -256,8 +264,7 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
           elapsedSeconds: Math.max(0, at - goal.since),
           evidence: [],
           id: goal.id,
-          reason: null,
-          state: workState(goal.state),
+          ...readingOf(goal),
           title: goal.title,
           workCards: tasks.filter((task) => task.goal_id === goal.id).map(cardOf),
         }),

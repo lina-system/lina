@@ -17,6 +17,12 @@ function stateOf(screen: Element, id: string): string {
   return link?.querySelector("[data-testid=state]")?.textContent ?? "";
 }
 
+/** A card's row in a screen: its state line, and the kind its icon draws, or null with no icon. */
+function row(screen: Element, id: string) {
+  const link = screen.querySelector(`[data-testid=row] a[href="#/cards/${id}"]`)!;
+  return { line: link.querySelector("[data-testid=state]")!.parentElement!.textContent, icon: link.querySelector(".kind")?.getAttribute("data-kind") ?? null };
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -32,4 +38,36 @@ test("a queued run no joined machine can take reads that on its status line, and
   const card = await open("#/cards/k-109");
   const head = await waitFor(() => card.container.querySelector("article.detail [data-testid=state]"));
   expect(head?.textContent).toBe("기기 없음");
+});
+
+// lina-app#337: the core reads a task running as soon as it has any run, even one no machine took.
+test("the status line is the core's reading: a queued task and its goal never read 진행 중, a checking one reads 검증 중, a running one n분 전 시작, and a code row has no icon", async () => {
+  const list = await open("#/running");
+  const screen = list.getByTestId("screen-running");
+  expect(row(screen, "k-107").line).toBe("대기열");
+  expect(row(screen, "k-108").line).toBe("검증 중 · 25분 전 시작");
+  expect(row(screen, "k-101")).toEqual({ line: "진행 중 · 12분 전 시작", icon: null });
+  expect(row(screen, "k-102").icon).toBe("docs");
+  list.unmount();
+
+  const goal = await open("#/goals/G10");
+  const detail = await waitFor(() => goal.container.querySelector("article.detail")!);
+  await waitFor(() => expect(detail.querySelector("[data-testid=row]")).not.toBeNull());
+  expect(row(detail, "k-107").line).toBe("대기열");
+  const states = [...detail.querySelectorAll("[data-testid=state]")].map((state) => state.textContent);
+  expect(states).toContain("대기");
+  expect(detail.textContent).not.toContain("진행 중");
+  goal.unmount();
+});
+
+// What the person has to do reads 결정 필요, never 대기 or 피드백 대기: a goal the core reads waiting on the person's to-do,
+// and the person's own to-do.
+test("a goal waiting on the person and the person's to-do read 결정 필요, never 대기", async () => {
+  for (const hash of ["#/goals/G3", "#/items/T3"]) {
+    const view = await open(hash);
+    const head = await waitFor(() => view.container.querySelector("article.detail [data-testid=state]")!);
+    expect(head.textContent, hash).toBe("결정 필요");
+    expect(view.container.querySelector("article.detail")!.textContent!.replace(/대기열|다른 일 대기/g, ""), hash).not.toContain("대기");
+    view.unmount();
+  }
 });
