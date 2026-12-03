@@ -1,4 +1,4 @@
-//! A to-do is what a character waits for, from the person or from an outside party: open until someone ends it.
+//! A to-do is what a character waits for from the person: open until someone ends it.
 
 use chrono::NaiveDate;
 use uuid::Uuid;
@@ -50,7 +50,7 @@ pub struct NewTodo<'a> {
     pub why: &'a str,
     pub recommend: &'a str,
     pub material: &'a str,
-    /// Who is awaited: the person when None, else an outside party the person tracks.
+    /// What the to-do waits for from the person: the person when None, else the named thing the person tracks.
     pub awaited: Option<&'a str>,
     /// The core's key for a to-do it raises, so it never holds two open for one cause.
     pub once_key: Option<&'a str>,

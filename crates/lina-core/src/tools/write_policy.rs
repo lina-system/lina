@@ -98,7 +98,7 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Targe
     };
     let resolved = settle(&path);
     // A link settle could not follow is dangling or loops: an earlier write could make it whole and lead it into a
-    // denied place, so where it lands cannot be judged now.
+    // denied place, so where it lands cannot be known now.
     if resolved
         .ancestors()
         .any(|part| fs::symlink_metadata(part).is_ok_and(|metadata| metadata.is_symlink()))

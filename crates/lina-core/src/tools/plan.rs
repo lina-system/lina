@@ -80,7 +80,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "properties": {
                                 "title": {"type": "string", "description": "A short title of the task"},
                                 "done_when": {"type": "string", "description": "What a check can decide the task by, e.g. 'the tests in the pull request pass' or 'RESULT.md names report.md, which lists five vendors'"},
-                                "kind": {"type": "string", "enum": ["code", "other"], "description": "'code' for commits on a branch of a repository, judged by its forge; 'other' for anything else, proven by the RESULT.md of its run and the files it names"},
+                                "kind": {"type": "string", "enum": ["code", "other"], "description": "'code' for commits on a branch of a repository, checked by its forge; 'other' for anything else, proven by the RESULT.md of its run and the files it names"},
                                 "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                                 "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                                 "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},

@@ -1,4 +1,4 @@
-//! A schedule is on or off and holds its next due slot; a fire records one slot with the turn it queued.
+//! A routine is on or off and holds its next due slot; a fire records one slot with the turn it queued.
 
 use std::time::SystemTime;
 
@@ -24,7 +24,7 @@ const SET: &str = "INSERT INTO work.routines AS s
 const DUE: &str = "SELECT routine_id, keeper, conversation_id, cron, zone, prompt, next_due
     FROM work.routines WHERE state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
 
-/// Only while the schedule is still on and still due at the slot the tick read.
+/// Only while the routine is still on and still due at the slot the tick read.
 const ADVANCE: &str = "UPDATE work.routines SET next_due = $3
     WHERE routine_id = $1 AND state = 'on' AND next_due = $2";
 
@@ -40,10 +40,10 @@ pub struct RoutineChange<'a> {
     pub on: Option<bool>,
 }
 
-/// A schedule that is on and due.
+/// A routine that is on and due.
 #[derive(Clone, Debug)]
 pub struct Due {
-    pub schedule: RoutineId,
+    pub routine: RoutineId,
     pub keeper: AgentId,
     pub conversation: Uuid,
     pub cron: String,
@@ -61,8 +61,8 @@ pub struct Fire {
     pub turn: Uuid,
 }
 
-/// Creates the keeper's schedule `name` in `conversation`, or changes it. Every set computes `next_due` from `now`,
-/// so a schedule resumed after a pause does not fire for the slots it was off.
+/// Creates the keeper's routine `name` in `conversation`, or changes it. Every set computes `next_due` from `now`,
+/// so a routine resumed after a pause does not fire for the slots it was off.
 pub async fn routine_set(
     transaction: &Transaction<'_>,
     keeper: &AgentId,
@@ -117,7 +117,7 @@ pub async fn routine_set(
     Ok(Ok(RoutineId(id)))
 }
 
-/// Every schedule that is on with `next_due <= now`, oldest first. A read: no lock, no event.
+/// Every routine that is on with `next_due <= now`, oldest first. A read: no lock, no event.
 pub async fn routines_due(
     transaction: &Transaction<'_>,
     now: DateTime<Utc>,
@@ -127,7 +127,7 @@ pub async fn routines_due(
         .await?
         .iter()
         .map(|row| Due {
-            schedule: RoutineId(row.get(0)),
+            routine: RoutineId(row.get(0)),
             keeper: AgentId::new(row.get::<_, String>(1)),
             conversation: row.get(2),
             cron: row.get(3),
@@ -138,7 +138,7 @@ pub async fn routines_due(
         .collect())
 }
 
-/// Records the fire of `fire.slot` and moves `next_due` on, only while the schedule is still on and still due at
+/// Records the fire of `fire.slot` and moves `next_due` on, only while the routine is still on and still due at
 /// `due.next_due`; of two racing ticks one gets true. The primary key of `work.fires` refuses a second fire of a slot.
 pub async fn routine_fire(
     transaction: &Transaction<'_>,
@@ -150,7 +150,7 @@ pub async fn routine_fire(
         .execute(
             ADVANCE,
             &[
-                &due.schedule.0,
+                &due.routine.0,
                 &SystemTime::from(due.next_due),
                 &SystemTime::from(fire.next_due),
             ],
@@ -164,13 +164,13 @@ pub async fn routine_fire(
         .execute(
             FIRE,
             &[
-                &due.schedule.0,
+                &due.routine.0,
                 &SystemTime::from(fire.slot),
                 &fire.missed,
                 &fire.turn,
             ],
         )
         .await?;
-    event(transaction, Kind::Routine, due.schedule.0).await?;
+    event(transaction, Kind::Routine, due.routine.0).await?;
     Ok(true)
 }

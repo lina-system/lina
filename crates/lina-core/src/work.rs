@@ -1,4 +1,4 @@
-//! The one work record (build 3 design on lina#1306): goals, their tasks and runs, to-dos, machines, and schedules with
+//! The one work record (build 3 design on lina#1306): goals, their tasks and runs, to-dos, machines, and routines with
 //! their fires. These functions are its only writer. Each takes the caller's transaction, so a caller composes several
 //! changes and a message in one commit, and the store wakes the events sockets after it. Each change
 //! leaves one state for another with one guarded statement; from the wrong state it changes nothing and returns false
@@ -11,8 +11,8 @@ mod machine;
 mod plan;
 mod push;
 mod read;
-mod run;
 mod routine;
+mod run;
 mod settings;
 mod settings_check;
 mod todo;
@@ -34,15 +34,15 @@ pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };
 pub use read::{
-    Agent, Filter, Item, Machine, Person, Raised, Reading, Stand, agent_served, agents,
-    item, items, machines, person, stand, todo_raised, todos_raised,
+    Agent, Filter, Item, Machine, Person, Raised, Reading, Stand, agent_served, agents, item,
+    items, machines, person, stand, todo_raised, todos_raised,
 };
+pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
 pub use run::{
     Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, run_check, run_claim, run_end,
     run_limited, run_lost, run_queue, run_renew, run_start, run_unstarted, run_verdict,
     runs_lapsed,
 };
-pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
 pub use settings::{
     SettingsEdit, SettingsRevision, SettingsWrite, settings_history, settings_revision,
     settings_write,

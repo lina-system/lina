@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
-/// The `verified_by` of a run the core judged itself.
+/// The `verified_by` of a run the core verified itself.
 const CORE: &str = "core";
 
 /// Only while the task is planned and its goal open; the conflict on runs_one_live refuses a second live run.
@@ -402,7 +402,7 @@ pub async fn run_limited(
     Ok(true)
 }
 
-/// A run the core could not give its skills, only under `claim`; it waits for the owner, as everything the core did
+/// A run the core could not give its skills, only under `claim`; it waits for the goal's agent, as everything the core did
 /// not prove does.
 pub async fn run_unstarted(
     transaction: &Transaction<'_>,

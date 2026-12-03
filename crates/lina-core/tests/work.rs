@@ -715,12 +715,12 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             } else {
                 Verdict::Rejected
             };
-            let judged = record
+            let verified = record
                 .shared(async |transaction| {
                     work::run_verdict(transaction, run, &record.agent, verdict, "seen").await
                 })
                 .await;
-            assert!(judged, "{case:?}");
+            assert!(verified, "{case:?}");
         }
         assert_eq!(record.run_state(run).await, state, "{case:?}");
         assert_eq!(
@@ -898,7 +898,12 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
         open_todos().await,
         [
             (by_alpha.0, "alpha".to_owned(), "buy milk".to_owned(), None),
-            (by_beta.0, "beta".to_owned(), "call the bank".to_owned(), None),
+            (
+                by_beta.0,
+                "beta".to_owned(),
+                "call the bank".to_owned(),
+                None
+            ),
         ]
     );
 

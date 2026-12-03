@@ -64,7 +64,7 @@ of the turn, so a later request carries it unchanged and the cached prefix stays
 ## The driver
 
 `drive::pass` runs when `lina-core serve` starts, after each commit that appended an event, and at least every 10
-seconds. It first judges every `checking` run ([verify.md](verify.md)). Then it reads each goal that is `open` or
+seconds. It first verifies every `checking` run ([verify.md](verify.md)). Then it reads each goal that is `open` or
 `stopped`, oldest first, and applies the rules in order in one transaction of the goal's agent. Every action is
 guarded by state, so a second pass over the same rows changes nothing. The rules call no model. The sentence of a
 to-do from rule 3 or 7 is one request after that to-do is committed, in the goal's agent's voice. That request runs
@@ -121,7 +121,7 @@ the goal, which resets the count, and rule 6 wakes the session again.
 ## A usage limit
 
 A runner whose tool stopped on its usage limit ends the run with `limit_until` ([runner.md](runner.md)). The same run
-goes back to `queued` with no claim, not before that time, with the cause `usage limit`. It is not judged, and no new
+goes back to `queued` with no claim, not before that time, with the cause `usage limit`. It is not verified, and no new
 attempt is made. It still counts toward `live`, and the goal reads `waiting`.
 
 ## The tools

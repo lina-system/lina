@@ -78,7 +78,7 @@ ends as `interrupted` at once, so the message is stored and its stream ends with
 that dies forgets the messages no turn has taken. Their streams break with no `done`, which tells the client that
 the message was not stored.
 
-No part of the core sends a message from another agent or from a run yet. A schedule's turn is queued, as before,
+No part of the core sends a message from another agent or from a run yet. A routine's turn is queued, as before,
 and so is a wake of a goal's session ([goal.md](goal.md#the-driver)).
 
 ## Images with a message
@@ -102,7 +102,7 @@ A message may name files and pages for the model to read: `@file:<path>` or `@ur
 no letter, digit, `_` or `/`. The value runs to the next space, or is quoted with backticks, double or single quotes
 when it holds one. Sentence punctuation right after it is not part of it, nor is a closing bracket the value does not
 open, so `(see @file:notes.txt)` names `notes.txt`. The core expands the references once, when the message arrives
-and before anything is stored; a schedule's turn is not expanded.
+and before anything is stored; a routine's turn is not expanded.
 
 A file is read under the rules of [`read_file`](tools/read_file.md): a relative path starts at the agent's working
 folder, and a device, an environment file such as `.env` and a LINA credential store are refused with the tool's own
@@ -132,7 +132,7 @@ stream has no `run.started`. The handler takes no lock and makes no store call: 
 agent, and each ends itself. A stopped turn is dropped where it waits, on the
 model's stream, on a running tool or on a store statement, so a tool it was running ends with it. A connection
 whose transaction did not end is closed and never used again, and the statement it left on the server is cancelled,
-so the locks of that transaction go at once. A schedule's turn is a turn of the same conversation and ends the same
+so the locks of that transaction go at once. A routine's turn is a turn of the same conversation and ends the same
 way. One transaction then ends the turn: its staged calls
 become `unknown`, and each of them that may have had an effect gets a tool row with the `outcome_unknown` error, so
 every later request tells the model that the call may have run. A call whose question to the person (an approval or

@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use lina_core::artifacts;
 use lina_core::forge::{self, Author, Change, Entry, Forge, ForgeError, Git, Hit, Version, Writes};
-use lina_core::verify;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
+use lina_core::verify;
 use lina_core::work::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use magpie::Magpie;
 use server::{Core, TOKEN};
@@ -36,7 +36,7 @@ const NEWER: [(&str, &[u8]); 2] = [
     ("out/data.csv", b"a,b\n3,4\n"),
 ];
 
-const MEMO: &str =
+const RUN_RESULT: &str =
     "result: done\nstands: It is written.\nartifacts: notes.md, out/data.csv\n\nSee the files.";
 
 /// A folder of this test, made empty.
@@ -194,7 +194,7 @@ async fn prove(
     let end = End {
         cause: "exit",
         exit_code: Some(0),
-        result: Some(MEMO),
+        result: Some(RUN_RESULT),
         head: None,
     };
     let ended = shared(store, async |transaction| {

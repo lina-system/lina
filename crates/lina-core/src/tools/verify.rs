@@ -26,7 +26,7 @@ const TASK: &str = "SELECT brief, tool FROM work.tasks WHERE task_id = $1";
 
 /// The task's last run, which a retry follows.
 const LAST: &str =
-    "SELECT state, cause, memo FROM work.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
+    "SELECT state, cause, result FROM work.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {

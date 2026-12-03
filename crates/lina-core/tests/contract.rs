@@ -504,7 +504,7 @@ impl Call {
 
     fn request(&self, core: &Core, method: &str) -> RequestBuilder {
         let method = Method::from_bytes(method.as_bytes()).unwrap();
-        // The owner's phone: the gate judges the settings and device writes by it, and no other path reads it.
+        // The owner's phone: the gate checks the settings and device writes by it, and no other path reads it.
         let request = client()
             .request(method, url(core, &self.path))
             .header("x-forwarded-for", OWNER_ADDRESS);

@@ -711,7 +711,7 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     )
     .await;
 
-    // The core dies before the run ends; its end is written while the core is down, and the next core judges it.
+    // The core dies before the run ends; its end is written while the core is down, and the next core verifies it.
     drop(core);
     let end = End {
         cause: "exit",
@@ -1286,8 +1286,8 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     let queued = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     let run = runner.take().await;
     runner.exit(&run, BLOCKED).await;
-    let judging = reads(&store, goal, Reading::Running, &["verify: Collect vendors"]).await;
-    assert!(judging.since > queued.since);
+    let verifying = reads(&store, goal, Reading::Running, &["verify: Collect vendors"]).await;
+    assert!(verifying.since > queued.since);
 
     // Wake 1: done is refused while the run has no verdict, and the refusal names it.
     until("the refusal was not read", async || {
@@ -1339,10 +1339,13 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     assert_eq!(asked_person, "");
     gate.send(()).unwrap();
     let ended = reads(&store, goal, Reading::Done, &[]).await;
-    assert!(ended.since > judging.since);
-    let judged = runs(&store, task).await;
+    assert!(ended.since > verifying.since);
+    let verified = runs(&store, task).await;
     assert_eq!(
-        (judged[0].state.as_str(), judged[0].verified_by.as_deref()),
+        (
+            verified[0].state.as_str(),
+            verified[0].verified_by.as_deref()
+        ),
         ("accepted", Some("alpha"))
     );
     until("the last turn did not end", async || {

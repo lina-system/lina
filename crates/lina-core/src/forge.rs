@@ -378,7 +378,7 @@ impl Forge for Git {
                     Some(head) => git(&dir, &["read-tree", head], None, &index).await?,
                     None => git(&dir, &["read-tree", "--empty"], None, &index).await?,
                 };
-                // Decided in the clone that pushes: the push is not forced, so the head it judged is the head it moves.
+                // Decided in the clone that pushes: the push is not forced, so the head it checked is the head it moves.
                 let (files, add) = match change {
                     Change::Write(files) => (files, false),
                     Change::Add(files) => (files, true),
@@ -803,7 +803,7 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
 /// 2. One commit in the area's repository adds each file where the area has no file at its path, and names the inbox
 ///    commit it came from. Where the area holds other bytes, the area's file stays, and so does the inbox's.
 /// 3. The goal's rows whose name and bytes now stand in the area name the area's commit.
-/// 4. One commit takes out of the inbox each file whose bytes at the inbox's head, judged again in that commit's own
+/// 4. One commit takes out of the inbox each file whose bytes at the inbox's head, read again in that commit's own
 ///    clone, equal the bytes now in the area, and names the area's commit. Any other file stays.
 ///
 /// Steps 2 and 4 decide in the clone that pushes, so a save that lands between steps, from the Desk or from outside
