@@ -111,7 +111,7 @@ test("a page with a kept copy draws it before any read, reads nothing before its
   expect(atStream).toEqual([0]);
   expect(source.stream[0]).toMatchObject({ since: cursor, first: "missed", missed: 1 });
   // Settings are not in the copy. The work event names the open and final items; the item's detail was never read, so it is not read now.
-  expect(names.filter((name) => !slowNames.includes(name))).toEqual(["settings", "items", "items:final:50"]);
+  expect(names.filter((name) => !slowNames.includes(name))).toEqual(["settings", "items", "items:final:50", "approvals"]);
   expect(names.filter((name) => slowNames.includes(name))).toEqual(slowNames);
   expect(page.store.catchingUp).toBe(false);
   expect(kept(storage).cursor).not.toBe(cursor);

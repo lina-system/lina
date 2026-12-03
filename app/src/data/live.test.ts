@@ -96,7 +96,7 @@ describe("the change stream", () => {
     expect(source.stream[1]).toEqual({ since: kept, first: "missed", missed: 1, open: true });
     expect(store.live).toBe("open");
     expect(refresh).not.toHaveBeenCalled();
-    expect(invalidate).toHaveBeenCalledWith([["items"], ["items", "final:50"], ["item", "T2"]]);
+    expect(invalidate).toHaveBeenCalledWith([["items"], ["items", "final:50"], ["item", "T2"], ["approvals"]]);
     await settle();
     expect(store.get("item", "T2")?.state).toBe("done");
     expect(live.cursor).not.toBe(kept);

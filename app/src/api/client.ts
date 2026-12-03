@@ -1,8 +1,14 @@
+import type { components as ApprovalApi, paths as ApprovalPaths } from "./approval.generated";
 import type { components as Board, paths as BoardPaths } from "./board.generated";
 import type { components as Push } from "./push.generated";
 import type { components as SettingsApi, paths as SettingsPaths } from "./settings.generated";
 import type { components as Talk, paths as TalkPaths } from "./talk.generated";
 import type { components as Work, paths as WorkPaths } from "./work.generated";
+
+/** A tool call the core holds until the person decides (approval-client.yaml); `target` is the command or the path. */
+export type Approval = ApprovalApi["schemas"]["Approval"];
+export type ApprovalDecision = JsonBody<ApprovalPaths["/approvals/{request_id}"]["post"]>;
+export type ApprovalResolved = Json<ApprovalPaths["/approvals/{request_id}"]["post"]>;
 
 export type WorkState = Board["schemas"]["WorkState"];
 export type BoardSnapshot = Board["schemas"]["BoardSnapshot"];
@@ -112,6 +118,8 @@ export type Routes = {
    * conversationItems).
    */
   items: Json<WorkPaths["/work/items"]["get"]>;
+  /** The approvals pending now, in the order they were asked. */
+  approvals: Json<ApprovalPaths["/approvals"]["get"]>;
   item: Json<WorkPaths["/work/items/{id}"]["get"]>;
   agents: Json<BoardPaths["/agents"]["get"]>;
   devices: Json<BoardPaths["/devices"]["get"]>;
@@ -213,6 +221,11 @@ export function clarifyPath(requestId: string): string {
   return `${BOARD_BASE}/clarify/${encodeURIComponent(requestId)}`;
 }
 
+/** POST the owner's decision on one pending approval. */
+export function approvalPath(requestId: string): string {
+  return `${BOARD_BASE}/approvals/${encodeURIComponent(requestId)}`;
+}
+
 /** The report route's id for one report, or for one earlier version of it. */
 export function reportKey(id: string, version?: number): string {
   return version === undefined ? id : `${id}@${version}`;
@@ -237,6 +250,8 @@ export function routePath(name: RouteName, id?: string): string {
     }
     case "item":
       return `${ITEMS_PATH}/${enc}`;
+    case "approvals":
+      return `${BOARD_BASE}/approvals`;
     case "agents":
       return `${BOARD_BASE}/agents`;
     case "devices":

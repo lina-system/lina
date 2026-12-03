@@ -1,10 +1,11 @@
-import { useEffect } from "preact/hooks";
-import type { Item } from "../api/client";
+import { useEffect, useState } from "preact/hooks";
+import type { Approval, ApprovalDecision, Item } from "../api/client";
 import { cardOf, type Card } from "../model/card";
+import { approvalLabel, approvalTitle } from "../model/todos";
 import { navigate, openTodoPanel, parse } from "../router";
 import { SEP, W } from "../words";
 import { useActions } from "./actions";
-import { AgentMark, ErrorLine, useApp } from "./parts";
+import { AgentMark, agentName, ErrorLine, useApp } from "./parts";
 
 /**
  * Opens an item's detail by its id (lina-app#96): the one entry for a card's row, a link in a detail and the to-do list.
@@ -109,6 +110,47 @@ export function ItemCard({ id }: { id: string }) {
         </button>
       ) : null}
       <ErrorLine line={actions.cardError(id)} />
+    </div>
+  );
+}
+
+/**
+ * A pending approval as a question's card (lina-app#334): the command whole, under its rule's label when there is one,
+ * and two options, declining first, neither recommended. The core's refusal goes to the window (`onError`): the read
+ * that follows may take the card away.
+ */
+export function ApprovalCard({ approval, onError }: { approval: Approval; onError: (line: string | null) => void }) {
+  const { model, store } = useApp();
+  const [busy, setBusy] = useState(false);
+  const label = approvalLabel(approval);
+  const decide = async (decision: ApprovalDecision["decision"]) => {
+    setBusy(true);
+    onError(null);
+    const result = await store.resolveApproval(approval, decision);
+    setBusy(false);
+    if (!result.ok) onError(result.detail ?? (result.status === 0 ? W.offline : W.saveFailed));
+  };
+  return (
+    <div class="item-card is-question is-approval" data-testid="approval-card" data-item={approval.request_id}>
+      <div class="item-card-row">
+        <span class="item-card-mark is-question" aria-hidden="true" />
+        <span class="item-card-text">
+          <span class="item-card-title">{label ?? approval.target}</span>
+          {label ? <span class="item-card-command">{approval.target}</span> : null}
+          <span class="item-card-status">
+            <AgentMark id={approval.agent} />
+            <span class="one-line">{agentName(model, approval.agent) || approval.agent}</span>
+          </span>
+        </span>
+      </div>
+      <div class="item-card-tiles" role="group" aria-label={approvalTitle(approval)}>
+        <button type="button" class="item-card-tile" disabled={busy} onClick={() => void decide("reject")}>
+          {W.approvalReject}
+        </button>
+        <button type="button" class="item-card-tile" disabled={busy} onClick={() => void decide("approve")}>
+          {W.approvalApprove}
+        </button>
+      </div>
     </div>
   );
 }

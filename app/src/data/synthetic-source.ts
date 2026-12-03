@@ -1,4 +1,4 @@
-import { BOARD_BASE, SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
@@ -20,6 +20,8 @@ function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
 
 function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
   switch (name) {
+    case "approvals":
+      return { approvals: [], biometric: false };
     case "items":
       return itemsBody(scene.rows, id);
     case "item":
@@ -676,6 +678,12 @@ export class SyntheticSource implements Source {
   answerClarify(requestId: string, answer: string): Promise<WriteResult<{ readonly request_id: string; readonly resolved: 1 }>> {
     void answer;
     return Promise.resolve({ ok: true, data: { request_id: requestId, resolved: 1 } });
+  }
+
+  /** The scene holds no pending approval. */
+  resolveApproval(requestId: string, body: ApprovalDecision): Promise<WriteResult<ApprovalResolved>> {
+    void body;
+    return Promise.resolve(fail(404, `no approval ${requestId}`));
   }
 
   /** 204 either way. The live turn's stream ends with `run.cancelled`. */

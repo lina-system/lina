@@ -1,4 +1,5 @@
-import type { Item, TodoItem } from "../api/client";
+import type { Approval, Item, TodoItem } from "../api/client";
+import { APPROVAL_RULE } from "../words";
 
 export function quickAddKeeper(text: string, agents: readonly { readonly id: string; readonly name: string }[]): { readonly agent: string | null; readonly text: string } {
   for (const mention of text.matchAll(/(?<=^|\s)@(\S+)/g)) {
@@ -18,6 +19,21 @@ export interface PinnedTodo {
   readonly title: string;
 }
 
-export function pinnedTodos(todos: readonly TodoItem[], agent: string): readonly PinnedTodo[] {
-  return todos.filter((todo) => todo.agent === agent).map((todo) => ({ id: todo.id, title: todo.title }));
+/** The label of the rule that asked, by its code, or null. The generated type has no `code` until lina#1554. */
+export function approvalLabel(approval: Approval): string | null {
+  const { code } = approval as Approval & { readonly code?: string };
+  return code !== undefined && Object.hasOwn(APPROVAL_RULE, code) ? APPROVAL_RULE[code] : null;
+}
+
+/** An approval's one line in a list: its rule's label, else the command. Never the core's `action_summary`. */
+export function approvalTitle(approval: Approval): string {
+  return approvalLabel(approval) ?? approval.target;
+}
+
+/** The agent's open approvals, then its open to-dos. */
+export function pinnedTodos(todos: readonly TodoItem[], agent: string, approvals: readonly Approval[] = []): readonly PinnedTodo[] {
+  return [
+    ...approvals.filter((approval) => approval.agent === agent).map((approval) => ({ id: approval.request_id, title: approvalTitle(approval) })),
+    ...todos.filter((todo) => todo.agent === agent).map((todo) => ({ id: todo.id, title: todo.title })),
+  ];
 }

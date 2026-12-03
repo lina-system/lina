@@ -286,7 +286,12 @@ export class Live {
     else if (fromTail) this.store.talkTailed();
     if ("resync" in message || fromTail) void this.store.refresh();
     else {
-      if (message.events.length) void this.store.invalidate(routesFor(message.events, this.store));
+      // Pending approvals are in no change event of their own: they are read when the stream opens again, and, while one
+      // is held, with a change of the work or of a conversation, which is where one that ran out or was answered shows.
+      const held = this.store.approvals().length > 0;
+      const approvals = opened || (held && message.events.some((event) => event.source === "work" || event.source === "talk"));
+      const routes: Want = [...routesFor(message.events, this.store), ...(approvals ? ([["approvals"]] as const) : [])];
+      if (routes.length) void this.store.invalidate(routes);
       const agents = talkAgents(message.events);
       if (agents.length) this.store.talkChanged(agents);
       const reports = [...new Set(message.events.filter((event) => event.source === "reports").map((event) => event.id))];
