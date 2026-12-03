@@ -32,15 +32,16 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
-                       [--goal-driver on|off] [--large-files <S3 endpoint url>/<bucket>]
+                       [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-region <name>] [--lease <seconds>] [--owner-agents <a,b>]
-                       [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>] [--safe-mode on|off]
-                       [--tailscale <command>] [--ticket-life <seconds>] [--tool-limit <seconds>]
-                       [--web-seed on|off]
+                       [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
+                       [--safe-mode on|off] [--tailscale <command>] [--ticket-life <seconds>]
+                       [--tool-limit <seconds>] [--web-seed on|off]
        lina-core voice check <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
+const DEFAULT_HOLD: Duration = Duration::from_secs(1800);
 const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
 const DEFAULT_LEASE: Duration = Duration::from_secs(90);
 const DEFAULT_QUESTION_LIMIT: Duration = Duration::from_secs(600);
@@ -126,6 +127,8 @@ struct ServeFlags<'a> {
     forge: Option<&'a str>,
     /// Whether the core drives the goals (crate::drive).
     goal_driver: bool,
+    /// How long a silent machine's run waits for it before another machine may take it.
+    hold: Duration,
     /// The large-file store's address: a file over 8 MiB goes there, not through the core.
     large_files: Option<Address>,
     /// The region name S3 signing needs.
@@ -163,6 +166,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut cors = None;
     let mut forge = None;
     let mut goal_driver = true;
+    let mut hold = DEFAULT_HOLD;
     let mut large_files = None;
     let mut large_files_region = DEFAULT_LARGE_FILES_REGION;
     let mut lease = DEFAULT_LEASE;
@@ -186,6 +190,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--forge" => forge = Some(value),
             "--goal-driver" => goal_driver = switch(value)?,
+            "--hold" => {
+                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
+                hold = Duration::from_secs(seconds);
+            }
             "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-region" => large_files_region = value,
             "--lease" => {
@@ -222,6 +230,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         cors,
         forge,
         goal_driver,
+        hold,
         large_files,
         large_files_region,
         lease,
@@ -287,6 +296,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         cors: flags.cors,
         forge,
         goal_driver: flags.goal_driver,
+        hold: flags.hold,
         home,
         hooks,
         large_files,

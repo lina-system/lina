@@ -17,10 +17,11 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 
 use lina_core::run_result::RunResult;
 
+use crate::PAUSE;
 use crate::folder::{Checkout, Folder, SetUp, note};
-use crate::large::{self, Large};
+use crate::large::{self, Large, LargeError};
 use crate::limit;
-use crate::protocol::{Cause, Core, Given, Held, Report};
+use crate::protocol::{CallError, Cause, Core, Given, Held, Report};
 use crate::tools::{Brief, Tool};
 
 /// How long a tool has between TERM and KILL.
@@ -109,8 +110,19 @@ fn inside(work: &Path, name: &str) -> Option<PathBuf> {
     (path.starts_with(work.canonicalize().ok()?) && path.is_file()).then_some(path)
 }
 
-/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report. A
-/// failed upload is only logged: the end report goes on, and the core verifies the run without that file.
+/// Whether the core is away: it cannot be reached or answers a server error, so the same call may go through later.
+fn away(error: &CallError) -> bool {
+    match error {
+        CallError::Unreachable(_) => true,
+        CallError::Status(status) => status.is_server_error(),
+        CallError::Address(_) => false,
+    }
+}
+
+/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report.
+/// While the core cannot be reached or answers a server error, a file is tried again after PAUSE, until it is in or the
+/// run is stopped. A file that cannot be read, or that the core refuses, is only logged, as the next try would end the
+/// same: the end report goes on, and the core verifies the run without that file.
 async fn upload(core: &Core, held: Held, folder: &Folder, text: &str) {
     let Some(run_result) = RunResult::parse(text) else {
         return;
@@ -123,22 +135,54 @@ async fn upload(core: &Core, held: Held, folder: &Folder, text: &str) {
             );
             continue;
         };
-        let sent = match large::upload(core, held, name, &path).await {
-            Ok(Large::Stored) => Ok(()),
-            Ok(Large::ByCore) => match tokio::fs::read(&path).await {
-                Ok(bytes) => core
-                    .upload(held, name, bytes)
-                    .await
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
-            },
-            Err(error) => Err(error.to_string()),
+        // A file over the pointer limit goes to the large-file store, and waits for the core as any upload does: its
+        // address is the core's to sign.
+        let large = loop {
+            match large::upload(core, held, name, &path).await {
+                Err(LargeError::Core(error)) if away(&error) => {
+                    note(
+                        &folder.log,
+                        format_args!("could not upload {name}: {error}; trying again"),
+                    );
+                    time::sleep(PAUSE).await;
+                }
+                large => break large,
+            }
         };
-        if let Err(error) = sent {
+        match large {
+            Ok(Large::Stored) => continue,
+            Ok(Large::ByCore) => {}
+            Err(error) => {
+                note(
+                    &folder.log,
+                    format_args!("could not upload {name}: {error}"),
+                );
+                continue;
+            }
+        }
+        let bytes = match tokio::fs::read(&path).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                note(
+                    &folder.log,
+                    format_args!("could not upload {name}: {error}"),
+                );
+                continue;
+            }
+        };
+        while let Err(error) = core.upload(held, name, bytes.clone()).await {
+            if !away(&error) {
+                note(
+                    &folder.log,
+                    format_args!("could not upload {name}: {error}"),
+                );
+                break;
+            }
             note(
                 &folder.log,
-                format_args!("could not upload {name}: {error}"),
+                format_args!("could not upload {name}: {error}; trying again"),
             );
+            time::sleep(PAUSE).await;
         }
     }
 }

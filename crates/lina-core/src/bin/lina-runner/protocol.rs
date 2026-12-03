@@ -11,6 +11,10 @@ use uuid::Uuid;
 /// Bounds a call, so a core that stops answering is a failed call and not a stuck loop.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// An upload has CALL_TIMEOUT and a second more for each this many bytes: a file that a slow link cannot send in
+/// CALL_TIMEOUT would otherwise be cut off on every try, and the end report would never go out.
+const SLOWEST_UPLOAD: u64 = 64 * 1024;
+
 /// A run this machine holds, under its claim.
 #[derive(Clone, Copy, Serialize)]
 pub struct Held {
@@ -176,7 +180,8 @@ impl Core {
     }
 
     /// Delivers the end report. Ok also when the core refused it: under a stale claim the report has nowhere to go,
-    /// and any other refusal would be the same on the next try. Then the lease runs out and the core loses the run.
+    /// and any other refusal would be the same on the next try. Then the lease runs out and, after the hold, another poll
+    /// takes the run.
     pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
         let response = self
             .client
@@ -195,8 +200,8 @@ impl Core {
     }
 
     /// Puts one file of the run under its claim, with the sha256 the core checks it against. Anything but success is
-    /// an error: the core rejects a run whose result names a file it never got, so a failed upload is logged and not
-    /// tried again.
+    /// an error: the core rejects a run whose result names a file it never got, so the caller tries again while the
+    /// core cannot be reached or answers a server error.
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
         let mut url = Url::parse(&self.base)?;
         // A path of the core's own, so it has segments to extend; each part of the name is escaped on its own.
@@ -215,6 +220,7 @@ impl Core {
             .bearer_auth(&self.token)
             .header("x-lina-claim", held.claim.to_string())
             .header("x-lina-sha256", sha256)
+            .timeout(CALL_TIMEOUT + Duration::from_secs(bytes.len() as u64 / SLOWEST_UPLOAD))
             .body(bytes)
             .send()
             .await?;

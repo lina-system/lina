@@ -90,7 +90,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [compress.md](compress.md): when a turn compresses its conversation, and what a compression writes
 - [refine.md](refine.md): the refine loop off the turn path, the summary refiner and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
-- [runner.md](runner.md): the runner protocol of a work machine, the lease and the lost-machine rule
+- [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold and the lost-run rule
 - [routines.md](routines.md): `lina-core routine set` and the routines' tick
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
