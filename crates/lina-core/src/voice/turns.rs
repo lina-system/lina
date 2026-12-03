@@ -33,10 +33,12 @@ pub enum Opened {
     Todo,
 }
 
-/// What one turn said: the text of every message it said, joined by a blank line, or, when it asked the person a
-/// question or for an approval, that request as the person sees it. A card it opened contributes that card's title
-/// and line, which is what the person sees, and [`Said::opened`] names the card.
+/// What one turn said. `messages` is each message as the person sees it, and `text` is those messages joined by a
+/// blank line, which the fixed checks read. When the turn asked the person a question or for an approval, both are
+/// that request as the person sees it. A card it opened contributes that card's title and line, and [`Said::opened`]
+/// names the card.
 pub struct Said {
+    pub messages: Vec<String>,
     pub text: String,
     pub asked: bool,
     pub opened: Option<Opened>,
@@ -166,17 +168,17 @@ pub async fn ask(
             }
         }
     );
-    ended.map(|()| match asked_text {
-        Some(text) => Said {
-            text,
-            asked: true,
-            opened,
-        },
-        None => Said {
-            text: said.join("\n\n"),
-            asked: false,
-            opened,
-        },
+    let asked = asked_text.is_some();
+    let messages = match asked_text {
+        Some(text) => vec![text],
+        None => said,
+    };
+    let text = messages.join("\n\n");
+    ended.map(|()| Said {
+        text,
+        messages,
+        asked,
+        opened,
     })
 }
 
