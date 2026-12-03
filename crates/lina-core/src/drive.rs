@@ -73,6 +73,9 @@ const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM work.todos
     WHERE task_id = $1 AND state = 'done'
     ORDER BY created_at, todo_id";
 
+/// The skills the task names, written into the run's brief.
+const SKILLS: &str = "SELECT skills FROM work.tasks WHERE task_id = $1";
+
 const SAID: &str = "the person said something about this goal";
 
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
@@ -109,8 +112,8 @@ pub(crate) struct Rejected<'a> {
     pub result: Option<&'a str>,
 }
 
-/// A run's brief: `base` (the task's own or a retry's), then the person's answers on the task, then for a run that
-/// follows a rejected one its cause and result.
+/// A run's brief: `base` (the task's own or a retry's), then the person's answers on the task, then the skills the
+/// task names, then for a run that follows a rejected one its cause and result.
 pub(crate) async fn brief(
     transaction: &Transaction<'_>,
     task: TaskId,
@@ -126,6 +129,10 @@ pub(crate) async fn brief(
         .collect();
     if !answers.is_empty() {
         brief += &format!("\n\nThe person's answers:\n{}", answers.join("\n"));
+    }
+    let skills: Vec<String> = transaction.query_one(SKILLS, &[&task.0]).await?.get(0);
+    if !skills.is_empty() {
+        brief += &format!("\n\nSkills: {}", skills.join(", "));
     }
     if let Some(rejected) = rejected {
         brief += &format!("\n\nThe last run was rejected: {}", rejected.cause);

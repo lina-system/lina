@@ -148,7 +148,8 @@ impl Tools {
 
     /// The table a turn offers, by the kind of its conversation. Each tool registers from its own file; a new tool adds
     /// its file and one line here, in name order. A goal session never does the work itself, so it gets no file,
-    /// terminal, routine, skill or server tool.
+    /// terminal, routine or server tool, and no `skill_view`. It does get `search` and `open`, over the same rows a
+    /// conversation turn of its agent may read, and `skills_list`, the skills index of its workers' role.
     pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match needs.kind {
@@ -182,8 +183,11 @@ impl Tools {
             }
             Kind::Goal => {
                 goal_set::register(&mut tools, needs);
+                open::register(&mut tools, needs);
                 plan::register(&mut tools, needs);
                 report::register(&mut tools, needs);
+                search::register(&mut tools, needs);
+                skills_list::register(&mut tools, needs);
                 todo_close::register(&mut tools, needs);
                 todo_open::register(&mut tools, needs);
                 verify::register(&mut tools, needs);

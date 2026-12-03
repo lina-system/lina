@@ -1,0 +1,321 @@
+//! A goal turn searches and opens what its agent may read (lina#1518), and names skills from the index of its
+//! workers' role. A line the person said in the agent's conversation is found and read. Another agent's private line
+//! is not. A skill the index names reaches the run's brief, and a name that is not in the index makes no run.
+
+use lina_mock_magpie as magpie;
+mod server;
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use lina_core::store::{AgentId, Store};
+use lina_core::work::{GoalId, RunId};
+use magpie::{Magpie, Reply, Request};
+use serde_json::{Value, json};
+use server::{Core, TOKEN};
+use support::Database;
+use tokio_postgres::NoTls;
+
+const ALPHA: &str = "ALPHAFACTTOKEN";
+const BETA: &str = "BETAFACTTOKEN";
+const SKILL: &str = "vendors-index";
+
+/// The goal session's requests offer `plan`; every other request is a conversation's.
+fn session(request: &Request) -> &'static str {
+    let tools = request.body["tools"].as_array();
+    if tools.is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan")) {
+        "goal"
+    } else {
+        "app"
+    }
+}
+
+fn asked(magpie: &Magpie, of: &str) -> Vec<Request> {
+    magpie
+        .requests()
+        .into_iter()
+        .filter(|request| session(request) == of)
+        .collect()
+}
+
+fn call(id: &str, name: &str, arguments: Value) -> (String, String, Value) {
+    (id.to_owned(), name.to_owned(), arguments)
+}
+
+fn text(words: &str) -> Reply {
+    Reply::Stream(vec![words.to_owned()], None)
+}
+
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !done().await {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn post(core: &Core, agent: &str, message: &str) {
+    let response = reqwest::Client::new()
+        .post(format!("{}/{agent}/talk", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": message}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("event: run.completed"), "{body}");
+}
+
+/// The uid of the person's message that holds `text`.
+async fn said(database: &Database, text: &str) -> String {
+    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner
+        .query_one(
+            "SELECT uid::text FROM memory.messages
+             WHERE role = 'user' AND strpos(content, $1) > 0",
+            &[&text],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+fn results(body: &Value) -> Vec<(String, Value)> {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| {
+            (
+                message["tool_call_id"].as_str().unwrap().to_owned(),
+                serde_json::from_str(message["content"].as_str().unwrap()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn home_with_skill() -> PathBuf {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("goal-read-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let folder = home.join("skills").join(SKILL);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        format!("---\nname: {SKILL}\ndescription: Name the vendors.\n---\nName them.\n"),
+    )
+    .unwrap();
+    home
+}
+
+#[tokio::test]
+async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() {
+    let database = support::database("goal_read");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    database.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+
+    let noted = Magpie::start(vec![text("noted"), text("noted")]);
+    let core = Core::start(&database, &noted);
+    post(&core, "beta", &format!("The private word is {BETA}.")).await;
+    post(
+        &core,
+        "alpha",
+        &format!("The line to find later is {ALPHA}."),
+    )
+    .await;
+    let alpha = said(&database, ALPHA).await;
+    let beta = said(&database, BETA).await;
+    drop(core);
+
+    let home = home_with_skill();
+    let plan_known = json!({
+        "add": [{
+            "title": "Collect vendors",
+            "done_when": "RESULT.md names vendors.md",
+            "kind": "other",
+            "brief": "Collect five vendors.",
+            "skills": [SKILL],
+            "tool": "claude"
+        }]
+    });
+    let plan_unknown = json!({
+        "add": [{
+            "title": "Invent a method",
+            "done_when": "RESULT.md names method.md",
+            "kind": "other",
+            "brief": "Invent one.",
+            "skills": ["not-a-skill"],
+            "tool": "claude"
+        }]
+    });
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                Reply::Calls(vec![call(
+                    "call_open_goal",
+                    "goal_open",
+                    json!({"title": "Find the line", "direction": "Read what was said."}),
+                )]),
+            ),
+            ("app", text("The goal is open.")),
+            (
+                "goal",
+                Reply::Calls(vec![
+                    call("call_find", "search", json!({"query": ALPHA})),
+                    call("call_hide", "search", json!({"query": BETA})),
+                    call("call_read", "open", json!({"ref": format!("msg:{alpha}")})),
+                    call("call_shut", "open", json!({"ref": format!("msg:{beta}")})),
+                    call("call_skills", "skills_list", json!({})),
+                ]),
+            ),
+            (
+                "goal",
+                Reply::Calls(vec![call("call_plan", "plan", plan_known)]),
+            ),
+            (
+                "goal",
+                Reply::Calls(vec![call("call_bad", "plan", plan_unknown)]),
+            ),
+            ("goal", text("The known skill is planned.")),
+        ],
+    );
+    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
+    post(&core, "alpha", "Find the line and plan from it.").await;
+    until("the goal turn did not finish", async || {
+        asked(&magpie, "goal").len() >= 4
+    })
+    .await;
+
+    let goal = asked(&magpie, "goal");
+    let names: Vec<&str> = goal[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    for offered in ["search", "open", "skills_list"] {
+        assert!(names.contains(&offered), "{names:?}");
+    }
+    for absent in ["skill_view", "read_file", "terminal"] {
+        assert!(!names.contains(&absent), "{names:?}");
+    }
+    let prompt = goal[0].body["messages"][0]["content"].as_str().unwrap();
+    assert!(prompt.contains("skills_list"), "{prompt}");
+
+    let found = results(&goal[1].body);
+    let by_id = |id: &str| {
+        found
+            .iter()
+            .find(|(call, _)| call == id)
+            .unwrap_or_else(|| panic!("{found:?}"))
+            .1
+            .clone()
+    };
+    let hits = by_id("call_find");
+    assert_eq!(hits["hits"][0]["ref"], format!("msg:{alpha}"));
+    assert!(hits["hits"][0]["excerpt"].as_str().unwrap().contains(ALPHA));
+    assert_eq!(by_id("call_hide"), json!({"hits": []}));
+    assert!(by_id("call_read")["text"].as_str().unwrap().contains(ALPHA));
+    let shut = by_id("call_shut");
+    assert!(
+        shut["error"].as_str().unwrap().contains("not readable"),
+        "{shut}"
+    );
+    assert!(shut.get("text").is_none(), "{shut}");
+    let listed = by_id("call_skills");
+    let skill = listed["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == SKILL)
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(skill["description"], "Name the vendors.");
+
+    let planned = by_id_in(&goal[2].body, "call_plan");
+    assert_eq!(planned["tasks"][0]["title"], "Collect vendors");
+    let refused = by_id_in(&goal[3].body, "call_bad");
+    assert!(
+        refused["error"].as_str().unwrap().contains("not-a-skill")
+            && refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("not in the index"),
+        "{refused}"
+    );
+
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let goal_id = GoalId(
+        store
+            .scoped(&AgentId::new("alpha"), async |transaction| {
+                Ok(transaction
+                    .query_one("SELECT goal_id FROM work.goals WHERE agent = 'alpha'", &[])
+                    .await?
+                    .get(0))
+            })
+            .await
+            .unwrap(),
+    );
+    until("the run was not queued", async || {
+        !runs(&store, goal_id).await.is_empty()
+    })
+    .await;
+    let runs = runs(&store, goal_id).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(
+        runs[0].1.contains(&format!("Skills: {SKILL}")),
+        "{}",
+        runs[0].1
+    );
+    let tasks: Vec<(String, Vec<String>)> = store
+        .shared(async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT title, skills FROM work.tasks WHERE goal_id = $1 ORDER BY n",
+                    &[&goal_id.0],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tasks,
+        [("Collect vendors".to_owned(), vec![SKILL.to_owned()])]
+    );
+}
+
+fn by_id_in(body: &Value, id: &str) -> Value {
+    results(body)
+        .into_iter()
+        .find(|(call, _)| call == id)
+        .unwrap_or_else(|| panic!("{}", body))
+        .1
+}
+
+async fn runs(store: &Store, goal: GoalId) -> Vec<(RunId, String)> {
+    store
+        .shared(async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT r.run_id, r.brief FROM work.runs r
+                     JOIN work.tasks t USING (task_id) WHERE t.goal_id = $1 ORDER BY r.attempt",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok(rows
+                .iter()
+                .map(|row| (RunId(row.get(0)), row.get(1)))
+                .collect())
+        })
+        .await
+        .unwrap()
+}

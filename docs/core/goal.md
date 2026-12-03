@@ -94,8 +94,10 @@ session is queued or running, since that turn's digest was written when it was a
 | `wakes` | 60 | wakes of one goal's session; resuming the goal starts a fresh count |
 | `tries` | 3 | wakes in a row for the person's words that did not complete, before the driver stops waking for them |
 
-A run's brief is the task's brief, or a retry's, then the person's answers on the task, then for a follow-up the
-rejection's cause and the run's result. A run lost with its machine is queued again by the lease rule
+A run's brief is the task's brief, or a retry's, then the person's answers on the task, then the skills the task
+names, then for a follow-up the rejection's cause and the run's result. `plan` refuses a skill name that
+[`skills_list`](tools/skills_list.md) does not return for the goal's agent, so that name never becomes a task and no
+run is made. A run lost with its machine is queued again by the lease rule
 ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
 ## What reads stuck
@@ -121,7 +123,7 @@ Which tools a turn is offered depends on its conversation's kind, decided when t
 | Kind | Tools |
 | --- | --- |
 | `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close` and `todo_open` |
-| `goal` | `goal_set`, `plan`, `report`, `todo_close`, `todo_open` and `verify` only: no file, terminal, MCP, routine or skill tool |
+| `goal` | `goal_set`, `open`, `plan`, `report`, `search`, `skills_list`, `todo_close`, `todo_open` and `verify`: no file, terminal, MCP, routine or `skill_view` |
 
 Each runs in one transaction of its agent, so the record's change and the one card or report it writes commit
 together. A refusal is an `{"error": ...}` result the model can act on. Tasks are named by their number `n` in the
@@ -131,7 +133,10 @@ goal, never by id.
 | --- | --- | --- |
 | `goal_open` | `title`, `direction` | opens a goal with its conversation and its one card, as above |
 | `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; writes no message |
-| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `tool`, `after`), `drop` (`task`, `why`), `decided`, `line` | changes the plan, the decided lines and the goal's line, and returns the tasks it added; writes no message |
+| `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows and the shared rows ([tools/search.md](tools/search.md)) |
+| `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |
+| `skills_list` | nothing | the skills a worker of this agent's role may start, each as a name and one line ([tools/skills_list.md](tools/skills_list.md)) |
+| `plan` | `add` tasks (`title`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `after`), `drop` (`task`, `why`), `decided`, `line` | changes the plan, the decided lines and the goal's line, and returns the tasks it added; a skill name that is not in the index is refused and no task of that call is added; writes no message |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | stops, resumes or ends the goal |
