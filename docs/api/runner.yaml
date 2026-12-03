@@ -110,7 +110,9 @@ paths:
       description: >
         `name` may hold `/` to put the file in a folder of the run's. The core stages the bytes under the run and
         records their sha256, replacing an earlier upload of the same name. When the run ends, the core's check
-        rejects the run if its result names a file that was not uploaded. A body may be up to 64 MiB.
+        rejects the run if its result names a file that was not uploaded. On a core with a large-file store
+        (`lina-core serve --large-files`) a body may be up to 8 MiB, and a larger file goes by
+        `POST /runs/{run}/large-artifacts/{name}`. On a core with none a body may be up to 64 MiB.
       parameters:
         - name: run
           in: path
@@ -156,10 +158,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "413":
+          description: >
+            `large_file`: on a core with a large-file store, the body is over 8 MiB; nothing is staged. The file goes
+            by `POST /runs/{run}/large-artifacts/{name}`. On a core with none, a body over 64 MiB is refused as before.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "422":
           description: >
-            `invalid_name`: the name is empty, absolute, or has an empty, `.` or `..` part; or `hash_mismatch`: the
-            hash is not the body's, and nothing is staged.
+            `invalid_name`: the name is empty, absolute, or has an empty, `.` or `..` part; `hash_mismatch`: the hash
+            is not the body's; or `pointer_as_file`: the body is exactly a pointer's three lines (`lina-large-file 1`,
+            `sha256 <hex>`, `size <bytes>`), which only the core writes. Nothing is staged.
           content:
             application/json:
               schema:
@@ -172,6 +183,112 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /runs/{run}/large-artifacts/{name}:
+    post:
+      operationId: runnerLargeArtifact
+      summary: >
+        Records one file over 8 MiB of a running run under its claim, or hands out the signed address to upload it to
+        the large-file store first.
+      description: >
+        The same request is sent twice. When the store does not hold the object, the answer is `202` with an address;
+        the runner sends `PUT <url>` with exactly those headers and the file's bytes, with a `Content-Length`, and then
+        this request again. When the store holds an object of this sha256 and size, the core writes the run's row of
+        `work.artifacts` with `large` set and answers `204`. The core never reads the bytes and keeps nothing between
+        the two requests, so the request is safe to repeat at any point. The checks run in this order: the token, the
+        store, the name, the size, the claim, the store's HEAD.
+      parameters:
+        - name: run
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: name
+          in: path
+          required: true
+          description: The file's name in the run, as for the PUT; it may hold `/`.
+          schema:
+            type: string
+        - name: x-lina-claim
+          in: header
+          required: true
+          description: The claim the run was given with.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LargeFile"
+      responses:
+        "202":
+          description: >
+            The store does not hold the object. Upload it to this address, then send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Upload"
+        "204":
+          description: The store holds the object, and the run's row is written with `large` set.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >
+            `stale_claim`: the claim does not hold the run (it was cancelled, lost or ended), or is missing. The run's
+            row is not changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: "`too_large`: the size is over 5 GiB, the most one PUT to the store carries."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: >
+            `invalid_name`: as for the PUT; or `small_file`: the size is 8 MiB or less, and the file goes by
+            `PUT /runs/{run}/artifacts/{name}`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          $ref: "#/components/responses/LargeFilesError"
+        "503":
+          $ref: "#/components/responses/LargeFilesOff"
+  /large-files/{sha256}:
+    get:
+      operationId: runnerLargeFile
+      summary: A signed address to download one object of the large-file store.
+      description: >
+        The address is a signed GET of the object of this sha256 in the store's first bucket, never in the brain's.
+        Knowing the hash is the proof that the runner read the pointer, so no claim is needed. The core signs without
+        asking the store: an object that is gone shows as the store's own 404 to the one who fetches it. A sha256
+        that is not 64 hex digits is answered 400 with a plain-text body before the token is read.
+      parameters:
+        - name: sha256
+          in: path
+          required: true
+          description: The object's sha256, 64 hex digits.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The address.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Download"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/LargeFilesOff"
 components:
   responses:
     Unauthorized:
@@ -182,6 +299,22 @@ components:
             $ref: "#/components/schemas/Error"
     StoreError:
       description: "`store_error`: the store failed; the core's log has the detail."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    LargeFilesError:
+      description: >
+        `large_files_error`: the large-file store could not be asked; the core's log has the detail. Nothing is
+        written.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    LargeFilesOff:
+      description: >
+        `large_files_off`: the core has no large-file store (no `--large-files`). A runner then sends the file by
+        `PUT /runs/{run}/artifacts/{name}`.
       content:
         application/json:
           schema:
@@ -372,6 +505,44 @@ components:
             is not verified and no new attempt is made. Left out or null, the run moves to checking. `lina-runner` sets
             it when the tool exited with a code other than 0, or with none, and what the run added to its log names a
             usage limit (docs/core/runner.md).
+    LargeFile:
+      type: object
+      required: [sha256, size]
+      properties:
+        sha256:
+          type: string
+          description: The file's sha256, 64 hex digits.
+        size:
+          type: integer
+          minimum: 0
+          description: The file's bytes.
+    Upload:
+      type: object
+      required: [url, headers, expires_at]
+      properties:
+        url:
+          type: string
+          description: A signed PUT of the object, keyed by its sha256, in the store's first bucket.
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: >
+            The headers the PUT must carry, exactly: `x-amz-checksum-sha256`, so the store refuses other bytes, and
+            the `content-type` of the name's extension.
+        expires_at:
+          type: integer
+          description: When the address stops working, in seconds since the epoch; one hour after it was signed.
+    Download:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url:
+          type: string
+          description: A signed GET of the object in the store's first bucket.
+        expires_at:
+          type: integer
+          description: When the address stops working, in seconds since the epoch; one hour after it was signed.
     Error:
       type: object
       required: [error]

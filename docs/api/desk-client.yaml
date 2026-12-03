@@ -102,6 +102,14 @@ paths:
           $ref: "#/components/responses/UnknownRepo"
         "413":
           description: The body is over 64 MiB; nothing written.
+        "422":
+          description: >
+            `pointer_as_file`: the body is exactly a pointer's three lines (`lina-large-file 1`, `sha256 <hex>`,
+            `size <bytes>`), which only the core writes; nothing written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/StoreError"
         "502":
