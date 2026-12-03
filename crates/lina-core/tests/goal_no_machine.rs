@@ -207,6 +207,7 @@ async fn claude_joins(store: &Store) {
                 arch: "x86_64".to_owned(),
                 cpus: 32,
                 memory: 128_000,
+                permissions: work::Permissions::default(),
                 slots: 1,
                 steady: true,
                 fast_link: true,
