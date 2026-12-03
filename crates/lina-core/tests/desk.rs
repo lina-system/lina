@@ -204,7 +204,7 @@ async fn verified(store: &Store, task: TaskId, run: RunId) {
         .shared(async |transaction| {
             transaction
                 .execute(
-                    "UPDATE work.runs SET state = 'accepted', judged_by = 'alpha' WHERE run_id = $1",
+                    "UPDATE work.runs SET state = 'accepted', verified_by = 'alpha' WHERE run_id = $1",
                     &[&run.0],
                 )
                 .await?;

@@ -12,7 +12,7 @@ To hand a part to another agent, give the task's `agent`: that agent works it as
 
 The core starts the tasks that are ready and gives a rejected run one follow-up by itself. A proven run makes its task done by itself, and the goal's item shows it. You are woken when you have the move, for one of three things:
 - plan: the goal has no tasks yet. Split it into tasks.
-- judge: a run has no verdict. Answer it with verify: accept it, reject it, or retry it with a better brief.
+- verify: a run has no verdict. Answer it with verify: accept it, reject it, or retry it with a better brief.
 - decide what is next: nothing is pending. Plan the next stage, ask the person, or end the goal.
 
 Every wake must end with a change through a tool: plan, verify, todo_open or goal_set. A wake that changes nothing counts toward stuck, and after three such wakes the core asks the person.

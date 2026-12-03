@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use serde_json::json;
 
 use super::{Entry, Needs, Sharing, Tools};
-use crate::work::{self, ScheduleChange};
+use crate::work::{self, RoutineChange};
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let (store, agent, conversation) = (
@@ -47,7 +47,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         return json!({"error": "routine_set needs a name"});
                     };
                     let field = |key: &str| args[key].as_str();
-                    let change = ScheduleChange {
+                    let change = RoutineChange {
                         cron: field("cron"),
                         zone: field("zone"),
                         prompt: field("prompt"),
@@ -56,7 +56,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     let now = SystemTime::now().into();
                     let set = store
                         .scoped(&agent, async |transaction| {
-                            work::schedule_set(transaction, &agent, conversation, name, change, now).await
+                            work::routine_set(transaction, &agent, conversation, name, change, now).await
                         })
                         .await;
                     match set {

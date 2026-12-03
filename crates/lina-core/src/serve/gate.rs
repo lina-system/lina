@@ -80,7 +80,7 @@ fn not_owner_device() -> Refusal {
     )
 }
 
-/// The address judged. Behind the hub's own `tailscale serve` the direct peer is loopback and the device is the last
+/// The address checked. Behind the hub's own `tailscale serve` the direct peer is loopback and the device is the last
 /// `X-Forwarded-For` entry (tailscale serve sets it and drops what the client sent). Any other peer's header is
 /// ignored, and an entry that is not an address leaves the direct peer.
 fn address(parts: &Parts) -> Option<IpAddr> {

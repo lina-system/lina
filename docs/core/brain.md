@@ -27,7 +27,7 @@ are the only writers, each holding its rule:
 
 ## The index
 
-`lina-core serve --forge <git url>` ([judge.md](judge.md#files)) also starts the index task. It runs a pass when the
+`lina-core serve --forge <git url>` ([verify.md](verify.md#files)) also starts the index task. It runs a pass when the
 core starts and every 10 seconds after; it is its own task, apart from the turns and the refine loop. The code is
 `crates/lina-core/src/brain.rs`.
 
