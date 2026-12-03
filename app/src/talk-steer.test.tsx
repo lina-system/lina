@@ -13,12 +13,13 @@ const TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["Date", "setIn
 async function open(hash: string, source: SyntheticSource) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
   window.history.replaceState(null, "", `/app/${hash}`);
-  const view = render(<App store={new Store(source)} />);
+  const store = new Store(source);
+  const view = render(<App store={store} />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  return view;
+  return Object.assign(view, { store });
 }
 
 function fieldOf(box: ReturnType<typeof within>) {
@@ -789,4 +790,112 @@ test("a stopped turn's mark and partial reply are drawn from the history, the sa
   expect(stoppedTurnLines(again.getByTestId("agent-talk"))).toEqual(drawn);
   const earlier = again.getAllByTestId("talk-mine").find((row) => row.querySelector(".talk-bubble")?.textContent === "어디까지 왔어요?");
   expect(earlier?.querySelector("[data-testid=talk-stopped-turn]")).toBeNull();
+});
+
+// lina-app#353. A reload leaves the running turn in the history. A steer is `done` with no bubble, and the turn is still running.
+
+test("a steer after a reload keeps 답하는 중 while the history's turn still runs", async () => {
+  vi.useFakeTimers(TIMERS);
+  class Reloaded extends SyntheticSource {
+    override async agentTalkHistory(agent: string) {
+      const result = await super.agentTalkHistory(agent);
+      if (result.kind !== "data") return result;
+      result.data.messages = [{ id: "run", role: "user", content: `${APP_FIRST_LINE}\n진행 중`, timestamp: 1, state: "running" }];
+      return result;
+    }
+
+    override agentTalk(): ReturnType<SyntheticSource["agentTalk"]> {
+      return Promise.resolve({
+        ok: true,
+        events: (async function* () {
+          yield started("u-steer", "steered");
+          yield frame("done", session);
+        })(),
+      });
+    }
+  }
+  const view = await open("#/talk/ag-1", new Reloaded());
+  const box = within(view.getByTestId("agent-talk"));
+  await waitFor(() => expect(box.getByTestId("send-why").textContent).toBe("답하는 중"));
+  expect(box.getByTestId("talk-stop")).toBeTruthy();
+  const { field, send } = fieldOf(box);
+  type(field, "방향을 바꿔");
+  fireEvent.click(send);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await waitFor(() => expect(box.getAllByTestId("talk-mine").some((row) => row.textContent?.includes("방향을 바꿔"))).toBe(true));
+  expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
+  expect(box.getByTestId("talk-stop")).toBeTruthy();
+});
+
+// A to-do opened while its history has a running turn. The flight drops when that turn ends, and when a stop lands.
+
+function runningItem(phase: { state: "running" | "complete" }) {
+  return class extends SyntheticSource {
+    override async itemTalkHistory(id: string) {
+      const result = await super.itemTalkHistory(id);
+      if (result.kind !== "data" || id !== "T3") return result;
+      result.data.messages =
+        phase.state === "running"
+          ? [{ id: "run", role: "user", content: `${APP_FIRST_LINE}\n할 일 진행`, timestamp: 1, state: "running" }]
+          : [
+              { id: "run", role: "user", content: `${APP_FIRST_LINE}\n할 일 진행`, timestamp: 1, state: "complete" },
+              { id: "reply", role: "assistant", content: "끝났습니다", timestamp: 2 },
+            ];
+      return result;
+    }
+  };
+}
+
+async function flushed() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+test("an item's history turn drops 답하는 중 when that turn ends", async () => {
+  vi.useFakeTimers(TIMERS);
+  const phase = { state: "running" as "running" | "complete" };
+  const source = new (runningItem(phase))();
+  const agent = source.scene.rows.find((row) => row.id === "T3")?.agent ?? "";
+  const view = await open("#/items/T3", source);
+  const box = within(view.getByTestId("talk"));
+  await flushed();
+  expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
+  phase.state = "complete";
+  view.store.talkChanged([agent]);
+  for (let i = 0; i < 5 && box.queryByTestId("send-why"); i++) await flushed();
+  expect(box.queryByTestId("send-why")).toBeNull();
+  expect(box.queryByTestId("talk-stop")).toBeNull();
+  expect(box.getByText("끝났습니다")).toBeTruthy();
+});
+
+test("an item's history turn drops 답하는 중 when the stream's first tail lands after it ended", async () => {
+  vi.useFakeTimers(TIMERS);
+  const phase = { state: "running" as "running" | "complete" };
+  const source = new (runningItem(phase))();
+  const view = await open("#/items/T3", source);
+  const box = within(view.getByTestId("talk"));
+  await flushed();
+  expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
+  phase.state = "complete";
+  view.store.talkTailed();
+  for (let i = 0; i < 5 && box.queryByTestId("send-why"); i++) await flushed();
+  expect(box.queryByTestId("send-why")).toBeNull();
+  expect(box.queryByTestId("talk-stop")).toBeNull();
+  expect(box.getByText("끝났습니다")).toBeTruthy();
+});
+
+test("stopping an item's history turn drops 답하는 중 while the history still says it runs", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new (runningItem({ state: "running" }))();
+  const view = await open("#/items/T3", source);
+  const box = within(view.getByTestId("talk"));
+  await flushed();
+  expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
+  fireEvent.click(box.getByRole("button", { name: "중단" }));
+  await flushed();
+  expect(box.queryByTestId("send-why")).toBeNull();
+  expect(box.queryByTestId("talk-stop")).toBeNull();
 });

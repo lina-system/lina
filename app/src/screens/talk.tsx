@@ -578,22 +578,36 @@ interface ItemHistoryRead {
   readonly flight: HistoryFlight;
 }
 
-/** The item's conversation as the core holds it (a goal's own), read once when its box opens (lina-app#337). */
-function useItemHistory(id: string): ItemHistoryRead {
+/** The item's conversation as the core holds it (a goal's own, lina-app#337). A change to that agent's talk reads it again, and so does the stream's first tail: a turn can end before this page has subscribed (lina-app#209). */
+function useItemHistory(id: string): ItemHistoryRead & { readonly release: () => void } {
   const { store } = useApp();
   const [history, setHistory] = useState<ItemHistoryRead>({ lines: [], agent: null, error: undefined, flight: NO_FLIGHT });
+  const agent = history.agent;
+  const changes = store.talkWindowChanges(agent ?? "");
+  const gen = useRef(0);
   useEffect(() => {
+    const token = ++gen.current;
     let live = true;
     void store.source.itemTalkHistory(id).then((result) => {
-      if (!live) return;
+      if (!live || token !== gen.current) return;
       if (result.kind === "data") setHistory({ lines: keptLines(result.data), agent: result.data.agent, error: undefined, flight: historyFlight(result.data) });
       else if (result.kind === "failed") setHistory({ lines: [], agent: null, error: W.historyFailed, flight: NO_FLIGHT });
     });
     return () => {
       live = false;
     };
-  }, [id, store]);
-  return history;
+  }, [id, store, changes]);
+  // A stop has landed. Drop 답하는 중 now: a read still out, or one that still says the turn is open, must not put it back.
+  const release = () => {
+    const token = ++gen.current;
+    setHistory((current) => ({ ...current, flight: NO_FLIGHT }));
+    void store.source.itemTalkHistory(id).then((result) => {
+      if (token !== gen.current || result.kind !== "data") return;
+      const flight = historyFlight(result.data);
+      setHistory({ lines: keptLines(result.data), agent: result.data.agent, error: undefined, flight: flight.streaming || flight.queued ? NO_FLIGHT : flight });
+    });
+  };
+  return { ...history, release };
 }
 
 /** The item's conversation with no field, for a detail that has no talk box of its own (lina-app#153, #337). */
@@ -780,7 +794,10 @@ export function Talk({ detail }: { detail: ItemDetail }) {
   };
 
   const stop = () => {
-    if (detail.agent) void store.source.stopAgentTalk(detail.agent);
+    if (!detail.agent) return;
+    void store.source.stopAgentTalk(detail.agent).then((result) => {
+      if (result.ok) history.release();
+    });
   };
 
   const last = turns.at(-1);
@@ -824,8 +841,8 @@ export function Talk({ detail }: { detail: ItemDetail }) {
         onText={setText}
         onEnter={() => void send()}
         posting={posting}
-        streaming={turns.some((turn) => turn.state === "streaming") || (turns.length === 0 && history.flight.streaming)}
-        open={posting || turns.some((turn) => turn.state === "streaming" || turn.state === "queued") || (turns.length === 0 && (history.flight.streaming || history.flight.queued))}
+        streaming={turns.some((turn) => turn.state === "streaming") || (!outboxOwns(turns) && history.flight.streaming)}
+        open={posting || turns.some((turn) => turn.state === "streaming" || turn.state === "queued") || (!outboxOwns(turns) && (history.flight.streaming || history.flight.queued))}
         afterThis={afterThis}
         onAfterThis={() => setAfterThis((on) => !on)}
         onSend={() => void send()}
@@ -861,7 +878,7 @@ function lastLinesOf(source: Source): Map<string, string> {
   return lines;
 }
 
-/** A history whose latest turn is still open, per source and agent. A page with its own turns ignores it. */
+/** A history whose latest turn is still open, per source and agent. A page ignores it while one of its own turns has the flight. */
 const historyGoing = new WeakMap<Source, Map<string, boolean>>();
 
 function historyGoingOf(source: Source, agent: string): boolean {
@@ -980,7 +997,7 @@ export function TalkPreview({ agent }: { agent: string }) {
   }, [agent, store, changes]);
   const line = lastLinesOf(store.source).get(agent);
   const pageTurns = outboxes.get(store.source)?.get(agent)?.turns;
-  const going = pageTurns?.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued") || ((pageTurns?.length ?? 0) === 0 && historyGoingOf(store.source, agent));
+  const going = pageTurns?.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued") || (!outboxOwns(pageTurns ?? []) && historyGoingOf(store.source, agent));
   if (going) {
     return (
       <span class="sub one-line talk-preview" data-testid="talk-preview">
@@ -1008,6 +1025,11 @@ interface HistoryFlight {
 }
 
 const NO_FLIGHT: HistoryFlight = { streaming: false, queued: false };
+
+/** A steer the core took is `done` with no bubble until the running turn ends or this message opens. It has not taken that turn (lina-app#353). */
+function outboxOwns(turns: readonly { state: string; bubbles: readonly unknown[] }[]): boolean {
+  return turns.some((turn) => turn.state !== "done" || turn.bubbles.length > 0);
+}
 
 /** `running` is a reply still coming. `queued` waits behind one. Any other state, and any row that is not the owner's, has ended. */
 function historyFlight(history: AgentTalkHistory): HistoryFlight {
@@ -1328,9 +1350,9 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   const name = agentName(model, agent) || "";
   const box = outbox(store.source, agent);
   const posting = box.turns.some((turn) => turn.state === "sending");
-  const ownTurn = box.turns.length > 0;
-  const streaming = box.turns.some((turn) => turn.state === "streaming") || (!ownTurn && flight.streaming);
-  const queued = box.turns.some((turn) => turn.state === "queued") || (!ownTurn && flight.queued);
+  const owns = outboxOwns(box.turns);
+  const streaming = box.turns.some((turn) => turn.state === "streaming") || (!owns && flight.streaming);
+  const queued = box.turns.some((turn) => turn.state === "queued") || (!owns && flight.queued);
   // An address naming no agent the core lists (lina-app#154); unknown until the agents are read.
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
 
