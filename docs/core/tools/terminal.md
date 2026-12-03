@@ -31,7 +31,7 @@ group recorded for each terminal command that crash left staged, and leaves a pr
 different process alone.
 
 The shell writes only to the conversation's scratch folder, `scratch/<conversation>` in the LINA home, which is also
-its `TMPDIR`. On Linux with Landlock the operating system holds it there: the rules are set in the shell before it
+its `TMPDIR`. The core removes the folder 30 days after the last write in it. On Linux with Landlock the operating system holds it there: the rules are set in the shell before it
 starts and hold for everything it runs. It reads and runs as before, it may write to `/dev/null`, and any other write
 is refused. When the output then shows a refused write (`Permission denied`), the result carries the error
 `This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.` Where Landlock is not

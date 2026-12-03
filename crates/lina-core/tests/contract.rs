@@ -426,7 +426,6 @@ async fn ask(
         why,
         recommend,
         material: "",
-        awaited: None,
         once_key: None,
         options: &options,
         due: None,
@@ -1448,7 +1447,6 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
         why: "",
         recommend: "",
         material: "",
-        awaited: None,
         once_key: None,
         options: &[],
         due: None,
@@ -1465,7 +1463,7 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
     let read = item(&core, planned.0).await;
 
     assert_eq!(read["state"], "waiting");
-    assert_eq!(read["detail"], json!(["person: Which class?"]));
+    assert_eq!(read["detail"], json!(["Which class?"]));
     assert_eq!(read["since"], item(&core, asked.0).await["since"]);
 }
 
@@ -1984,7 +1982,6 @@ async fn rest_never_ends_a_judgement_and_the_person_s_answer_to_one_is_a_tier_3_
         why: "",
         recommend: "Pay",
         material: "",
-        awaited: None,
         once_key: None,
         options: &[],
         due: None,

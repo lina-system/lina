@@ -2,8 +2,9 @@
 
 The design that lina#1578 asks for. Storage is three addresses, so no single machine's disk limits LINA. The issue's
 Decided section is taken as settled and is not argued here. Each section below answers one item of the issue's Done
-when, in its order, as data, rules and the reason for each. Build issues 1, a run's large files (lina#1588), and 2, the
-Desk's large files (lina#1591), [Away from the core](#away-from-the-core) (lina#1593) and
+when, in its order, as data, rules and the reason for each. Build issues 1, a run's large files (lina#1588), 2, the
+Desk's large files (lina#1591), and 3, what nothing names (lina#1592), [Away from the core](#away-from-the-core)
+(lina#1593) and
 [Backup and restore](#backup-and-restore) (lina#1595) are built; the rest is not built yet. The last section lists the
 build issues, and a section changes in the same pull request that builds it.
 
@@ -101,8 +102,8 @@ is an original of a file.
 | `status/` | cache | health files something else writes | 64 KiB a file (as today) |
 | `hooks.json`, `mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/<agent>/assets` | set-up | what the operator installs and signs in to | pictures 1 MB each (as today) |
 
-Two limits in the table are new: emptying `forge/` at start, since a crash can leave a clone behind, and the 30 days
-of the scratch folders, which nothing removes today. The set-up is small, does not grow with work, and is put back by
+Two limits in the table came with build issue 3: emptying `forge/` at start, since a crash can leave a clone behind,
+and the 30 days of the scratch folders, which nothing removed before. The set-up is small, does not grow with work, and is put back by
 setting the machine up again, so it stays on the core's disk. With a large-file store, no file over 8 MiB is ever on
 the core's disk.
 
@@ -276,8 +277,7 @@ The 7 days are there so the person and the goal session can still open a rejecte
 planned. An object removed by mistake is in the store's snapshots for 30 days more.
 
 The pass reads the history of each Desk repository for pointers. A pointer is under 128 bytes, so it reads only small
-blobs. The same pass removes the staged small files of a run 7 days after the run was rejected or cancelled. Today
-nothing removes those.
+blobs. The same pass removes the staged small files of a run 7 days after the run was rejected or cancelled.
 
 **The pass fails closed.** The core cannot put back what it removed, so the pass removes only on a day it read
 everything. It removes nothing from a bucket on a day when the forge could not be reached, when any repository of that
