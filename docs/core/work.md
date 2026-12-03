@@ -90,8 +90,8 @@ opens it in its conversation and a session of one of its goals opens it too, in 
 goal's: the goal's call sets its goal and task on the agent's to-do, and the agent's call leaves the goal's to-do as it
 is. So the goal waits on the person, its task is held, and the answer is the goal's decision and starts no turn in the
 conversation. A call marked `judgement` makes the to-do a judgement, and no call unmarks one. Two different goals that
-need the same decision keep one to-do each, and so do two tasks of one goal, since a task is held only by a to-do that
-names it; one answer ends them all. An answer to one of two such to-dos that are already open ends the other
+need the same decision keep one to-do each, and so do two tasks of one goal: each task is held by its own to-do and
+waits for its own answer, which does not end the other's. An answer to one of two such to-dos that are already open ends the other
 with the same answer, and each one's opener is told as the table says for its own kind. `rest` ends the twins of each
 to-do it ends, but no judgement twin.
 

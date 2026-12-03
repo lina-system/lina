@@ -1,6 +1,6 @@
 //! The same decision opened twice is one to-do (lina#1589). Opened by an agent and by a session of one of its goals, in
 //! either order, it is the goal's: the goal waits on the person, its task is held, and the answer goes to the goal
-//! alone. An answer to one of two such to-dos already open ends both, each opener told as for its own.
+//! alone. Two tasks of one goal that wait on it have a to-do each, each ended by its own answer. An answer to one of two such to-dos already open ends both, each opener told as for its own.
 
 use lina_mock_magpie as magpie;
 mod server;
@@ -526,10 +526,9 @@ async fn a_decision_opened_again_as_a_judgement_is_one_that_rest_leaves_open() {
     assert_eq!(state, "open");
 }
 
-/// One goal opens the decision for two of its tasks: each task is held by a to-do that names it until the person
-/// answers, and the one answer releases both.
+/// One goal opens the decision for two of its tasks: two to-dos, and each task waits for its own answer.
 #[tokio::test]
-async fn a_decision_two_tasks_of_a_goal_wait_on_holds_both_until_the_answer() {
+async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task() {
     let (database, store) = store("todo_twin_two_tasks").await;
     let agent = AgentId::new("alpha");
     let other = "Is the budget fixed?";
@@ -617,27 +616,49 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_holds_both_until_the_answer() {
         assert_eq!((state.as_str(), runs), ("waiting", 0), "{task:?}");
     }
 
-    let todo: Uuid = store
+    let rows: Vec<(Uuid, Uuid)> = store
         .shared(async |transaction| {
-            Ok(transaction
-                .query_one(
-                    "SELECT todo_id FROM work.todos WHERE what = $1 AND task_id = $2",
-                    &[&WHAT, &first.0],
+            let rows = transaction
+                .query(
+                    "SELECT todo_id, task_id FROM work.todos WHERE what = $1 ORDER BY created_at, todo_id",
+                    &[&WHAT],
                 )
-                .await?
-                .get(0))
+                .await?;
+            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
         })
         .await
         .unwrap();
-    answer(&core, todo, json!({"option": LATER})).await;
-    until("both tasks were not released", async || {
-        one::<i64>(
+    assert_eq!(
+        rows.iter().map(|row| row.1).collect::<Vec<_>>(),
+        vec![first.0, second.0]
+    );
+    let runs = async |task: TaskId| -> i64 {
+        one(
             &store,
-            "SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id) WHERE t.goal_id = $1",
-            goal.0,
+            "SELECT count(*) FROM work.runs WHERE task_id = $1",
+            task.0,
         )
         .await
-            == 2
+    };
+
+    answer(&core, rows[0].0, json!({"option": LATER})).await;
+    until("the first task was not released", async || {
+        runs(first).await == 1
+    })
+    .await;
+    // The release is a commit the driver passes on within its gap.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let state: String = one(
+        &store,
+        "SELECT state FROM work.todos WHERE todo_id = $1",
+        rows[1].0,
+    )
+    .await;
+    assert_eq!((state.as_str(), runs(second).await), ("open", 0));
+
+    answer(&core, rows[1].0, json!({"option": LATER})).await;
+    until("the second task was not released", async || {
+        runs(second).await == 1
     })
     .await;
 }

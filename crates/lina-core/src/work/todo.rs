@@ -63,13 +63,15 @@ const ADOPT: &str = "UPDATE work.todos
              OR NOT judgement AND $4)
     RETURNING goal_id";
 
-/// The other open to-dos that are the same decision as this one, judgements left out when $2 is true.
+/// The other open to-dos that are the same decision as this one, judgements left out when $2 is true. A to-do on
+/// another task is no twin: each task waits for its own answer.
 const TWINS: &str =
     "SELECT twin.todo_id FROM work.todos twin JOIN work.todos todo ON todo.todo_id = $1
     WHERE twin.todo_id <> todo.todo_id AND twin.keeper = todo.keeper AND twin.what = todo.what
         AND twin.options = todo.options AND cardinality(todo.options) > 0
         AND twin.once_key IS NULL AND todo.once_key IS NULL AND twin.state = 'open'
         AND (twin.goal_id IS NULL OR todo.goal_id IS NULL OR twin.goal_id = todo.goal_id)
+        AND (twin.task_id IS NULL OR todo.task_id IS NULL OR twin.task_id = todo.task_id)
         AND NOT (twin.judgement AND $2)
     ORDER BY twin.created_at, twin.todo_id";
 
