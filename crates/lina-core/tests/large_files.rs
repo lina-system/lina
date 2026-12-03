@@ -32,7 +32,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
-use lina_core::large_files::{Address, Bucket, LARGEST, LargeFiles, Object, POINTER_LIMIT};
+use lina_core::large_files::{Address, Bucket, For, LARGEST, LargeFiles, Object, POINTER_LIMIT};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind};
 use lina_runner::{Scratch, git};
@@ -652,11 +652,22 @@ async fn a_brain_pointer_is_refused_on_a_runners_download_path() {
 async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
     let fake = Fake::start().await;
     let address = Address::parse(&fake.address()).unwrap();
-    let large_files = LargeFiles::new(address, "us-east-1", KEY_ID.to_owned(), SECRET.to_owned());
+    let large_files = LargeFiles::new(
+        address,
+        None,
+        "us-east-1",
+        KEY_ID.to_owned(),
+        SECRET.to_owned(),
+    );
     for size in 1..=5 {
         let bytes = vec![b'a'; size * 10];
         let sha256 = lina_core::large_files::Sha256(Sha256::digest(&bytes).into());
-        let upload = large_files.upload(Bucket::Files, &sha256, "application/octet-stream");
+        let upload = large_files.upload(
+            For::Machine,
+            Bucket::Files,
+            &sha256,
+            "application/octet-stream",
+        );
         let mut request = reqwest::Client::new().put(upload.url).body(bytes);
         for (header, value) in upload.headers {
             request = request.header(header, value);
