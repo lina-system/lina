@@ -1,7 +1,7 @@
 //! skills_list: the name and description of every skill the agent's stored role may load (crate::skills), in name
-//! order; the call's arguments cannot name another role. A goal turn reads the same index, of its workers' role, and
-//! names skills from it on a task. A name that two folders of one tier share is left out: skill_view refuses it, so
-//! listing it would only lead to a refusal.
+//! order; the call's arguments cannot name another role. A goal turn lists the library skills a worker is given, by
+//! folder name, and names those on a task. A name that two folders of one tier share is left out: skill_view refuses
+//! it, and the claim refuses a folder name two library folders share, so listing it would only lead to a refusal.
 
 use std::path::{Path, PathBuf};
 
@@ -26,10 +26,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 }
 
 fn entry(home: PathBuf, agent: AgentId, role: String, goal: bool) -> Entry {
-    let folders = skills::folders(&home, &agent);
+    let folders = if goal {
+        vec![home.join("skills")]
+    } else {
+        skills::folders(&home, &agent).to_vec()
+    };
     let description = if goal {
-        "List the skills a worker of this role may start, each as a name and one line. Name them on a task in plan. \
-         A name that is not here is refused, and no run is made."
+        "List the skills a worker is given from the library, each as its folder name and one line. Name them on a \
+         task in plan. A name that is not here is refused, and no run is made. A subagent task names none."
     } else {
         "List the skills you can load (name and description). Load one with skill_view(name)."
     };
@@ -51,23 +55,24 @@ fn entry(home: PathBuf, agent: AgentId, role: String, goal: bool) -> Entry {
 }
 
 fn list(home: &Path, agent: &AgentId, role: &str, one_line: bool) -> Value {
-    let skills: Vec<Value> = skills::resolve(home, agent, role)
-        .into_values()
-        .filter_map(|found| match found {
-            Found::One(skill) => {
-                let description = if one_line {
-                    skill
-                        .description
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                } else {
-                    skill.description
-                };
-                Some(json!({"name": skill.name, "description": description}))
-            }
-            Found::Many(_) => None,
-        })
-        .collect();
+    let skills: Vec<Value> = if one_line {
+        skills::worker_index(home, role)
+            .into_iter()
+            .map(|(name, description)| {
+                let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+                json!({"name": name, "description": description})
+            })
+            .collect()
+    } else {
+        skills::resolve(home, agent, role)
+            .into_values()
+            .filter_map(|found| match found {
+                Found::One(skill) => {
+                    Some(json!({"name": skill.name, "description": skill.description}))
+                }
+                Found::Many(_) => None,
+            })
+            .collect()
+    };
     json!({"skills": skills})
 }

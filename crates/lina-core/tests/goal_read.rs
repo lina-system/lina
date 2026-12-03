@@ -112,6 +112,24 @@ fn home_with_skill() -> PathBuf {
         format!("---\nname: {SKILL}\ndescription: Name the vendors.\n---\nName them.\n"),
     )
     .unwrap();
+    let renamed = home.join("skills").join("folder-name");
+    fs::create_dir_all(&renamed).unwrap();
+    fs::write(
+        renamed.join("SKILL.md"),
+        "---\nname: fancy-name\ndescription: A fancy name.\n---\nRename.\n",
+    )
+    .unwrap();
+    let profile = home
+        .join("profiles")
+        .join("alpha")
+        .join("skills")
+        .join("profile-only");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(
+        profile.join("SKILL.md"),
+        "---\nname: profile-only\ndescription: A profile skill.\n---\nProfile.\n",
+    )
+    .unwrap();
     home
 }
 
@@ -151,8 +169,18 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
             "done_when": "RESULT.md names method.md",
             "kind": "other",
             "brief": "Invent one.",
-            "skills": ["not-a-skill"],
+            "skills": ["fancy-name"],
             "tool": "claude"
+        }]
+    });
+    let plan_subagent = json!({
+        "add": [{
+            "title": "Look up one",
+            "done_when": "RESULT.md names one.md",
+            "kind": "other",
+            "brief": "Look up one vendor.",
+            "skills": [SKILL],
+            "tool": "subagent"
         }]
     });
     let magpie = Magpie::keyed(
@@ -185,13 +213,17 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
                 "goal",
                 Reply::Calls(vec![call("call_bad", "plan", plan_unknown)]),
             ),
+            (
+                "goal",
+                Reply::Calls(vec![call("call_sub", "plan", plan_subagent)]),
+            ),
             ("goal", text("The known skill is planned.")),
         ],
     );
     let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
     post(&core, "alpha", "Find the line and plan from it.").await;
     until("the goal turn did not finish", async || {
-        asked(&magpie, "goal").len() >= 4
+        asked(&magpie, "goal").len() >= 5
     })
     .await;
 
@@ -232,24 +264,42 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     );
     assert!(shut.get("text").is_none(), "{shut}");
     let listed = by_id("call_skills");
+    let listed_names: Vec<&str> = listed["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect();
+    assert!(listed_names.contains(&SKILL), "{listed}");
+    assert!(listed_names.contains(&"folder-name"), "{listed}");
+    assert!(!listed_names.contains(&"fancy-name"), "{listed}");
+    assert!(!listed_names.contains(&"profile-only"), "{listed}");
     let skill = listed["skills"]
         .as_array()
         .unwrap()
         .iter()
         .find(|skill| skill["name"] == SKILL)
-        .unwrap_or_else(|| panic!("{listed}"));
+        .unwrap();
     assert_eq!(skill["description"], "Name the vendors.");
 
     let planned = by_id_in(&goal[2].body, "call_plan");
     assert_eq!(planned["tasks"][0]["title"], "Collect vendors");
     let refused = by_id_in(&goal[3].body, "call_bad");
     assert!(
-        refused["error"].as_str().unwrap().contains("not-a-skill")
+        refused["error"].as_str().unwrap().contains("fancy-name")
             && refused["error"]
                 .as_str()
                 .unwrap()
                 .contains("not in the index"),
         "{refused}"
+    );
+    let subagent = by_id_in(&goal[4].body, "call_sub");
+    assert!(
+        subagent["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not load skills"),
+        "{subagent}"
     );
 
     let store = Store::connect(&database.app_dsn(), 2).await.unwrap();

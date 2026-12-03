@@ -110,16 +110,40 @@ pub fn resolve(home: &Path, agent: &AgentId, role: &str) -> BTreeMap<String, Fou
     resolved
 }
 
-/// The first of `names` that is not one skill `role` may start. An empty list names nothing. A name two folders of
-/// one tier share is not one skill, so it is missing too: listing it would only lead to a refusal.
-pub fn missing(home: &Path, agent: &AgentId, role: &str, names: &[&str]) -> Option<String> {
+/// The library skills a worker is given, named by folder under `<home>/skills`, without the ones `role` may not start.
+/// A profile skill is not here. The claim looks up the folder name in this folder, not a frontmatter name. A name two
+/// folders share is left out.
+pub fn worker_index(home: &Path, role: &str) -> BTreeMap<String, String> {
+    let mut dirs = Vec::new();
+    walk(&home.join("skills"), &mut dirs);
+    let mut tier: BTreeMap<String, Vec<Skill>> = BTreeMap::new();
+    for dir in dirs {
+        let name = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        tier.entry(name).or_default().push(read(dir));
+    }
+    tier.into_iter()
+        .filter_map(|(name, skills)| {
+            let Ok([skill]) = <[Skill; 1]>::try_from(skills) else {
+                return None;
+            };
+            allows(skill.roles.as_ref(), role).then_some((name, skill.description))
+        })
+        .collect()
+}
+
+/// The first of `names` that [`worker_index`] does not hold. An empty list names nothing.
+pub fn missing(home: &Path, role: &str, names: &[&str]) -> Option<String> {
     if names.is_empty() {
         return None;
     }
-    let index = resolve(home, agent, role);
+    let index = worker_index(home, role);
     names
         .iter()
-        .find(|name| !matches!(index.get(**name), Some(Found::One(_))))
+        .find(|name| !index.contains_key(**name))
         .map(|name| (*name).to_owned())
 }
 
