@@ -18,7 +18,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
   - `왜`: a goal's direction, a to-do's reason, a task's done condition. No box when it is empty.
   - `이어서` box, the earlier item's title as a link: only on a task that waits for a closed task of its goal, the latest of them by its place in the plan.
   - `할 일` box, the to-do's title as a link, then `<agent> · <prepared line>` under it: only on a done item that raised an open to-do of the person; one line at most.
-  - `기록`, oldest first, one line each, `<time> · <what> · <worker> · <machine>`: `등록` first with no time (the record holds none), each run of a task (its state word, cause, result names and pull request), each linked to-do's question while open (its title) or once answered (title and answer), and the close (`완료`, or `완료 안 됨` for a dropped item). A goal's page has no lines for its tasks' runs.
+  - `기록`, oldest first, one line each, `<time> · <what> · <worker> · <machine>`: each run of a task (its state word, cause, result names and pull request), each linked to-do's question while open (its title) or once answered (title and answer), and the close (`완료`, or `완료 안 됨` for a dropped item). No line reads `등록`. The box is absent when nothing happened. A goal's page has no lines for its tasks' runs.
 - Time, worker and machine of a run show in `기록` only. The record holds no model, and one time per run, not its start and end.
 - A closed item has no control that reopens it.
 - Under the story, a to-do with an open decision shows the agent's name and the place to answer: its choices (the recommended one tagged `추천`), or a `답 달기` field and `보내기`. An answered one shows one box headed `질문 · 답` with the answer, then agent, `답함` and age. The question is not said again: the head and `왜` hold it.
@@ -46,13 +46,13 @@ Preconditions:
 - A running instance of this run (`state.json`) and the page `/app/?source=synthetic`.
 - The driver opens each item by its address, at 1280 and 390 wide.
 
-- **Running task.** `#/items/k-101`: `왜` reads `병합된 변경이 빠짐없이 목록에 있음`; `기록` reads `등록`, then three timed runs, each ending with its worker and machine. The first run reads `검증 통과`, the second `검증 실패` and its cause, the last `진행 중`.
+- **Running task.** `#/items/k-101`: `왜` reads `병합된 변경이 빠짐없이 목록에 있음`; `기록` reads three timed runs, each ending with its worker and machine, and no `등록`. The first run reads `검증 통과`, the second `검증 실패` and its cause, the last `진행 중`.
 - **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기`; `#/items/k-108` (its run checking) reads `검증 중`; `#/items/G3` (waiting on the person's to-do) reads `결정 필요`. None reads `진행 중`.
 - **Goal conversation.** `#/items/G1`: the goal's own line under its state, then its conversation's messages; after a reload the same messages.
 - **Unchecked run.** `#/items/k-104`: the one run reads `검증 중` and never `완료`. The same run on `#/cards/k-104` reads `검증 중` in `기록` and never `완료`.
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line holds `중단됨 · 응답 없음`.
 - **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; the last `기록` line is `<time> · 완료 · 지난 한 달 백업이 모두 끝까지 돌았음`; no control reopens it.
-- **Follow-up.** `#/items/k-106`: the `이어서` box reads `백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; `기록` reads `등록` alone.
+- **Follow-up.** `#/items/k-106`: the `이어서` box reads `백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; no `기록` box is drawn.
 - **Answer.** `#/items/T2`: `왜` reads `금요일 오후가 사용량이 가장 적어요.`; choose `금요일 오후`. A box `질문 · 답` holds the answer, and after the next refresh `기록` holds the question with the answer.
 
 ## Gotchas

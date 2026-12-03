@@ -86,7 +86,7 @@ export interface CardContext {
 const closed = (item: Item) => item.state === "done" || item.state === "dropped";
 
 export function cardOf(item: Item, context: CardContext): Card {
-  const name = context.names.get(item.agent) || item.agent;
+  const name = context.names.get(item.agent) ?? "";
   const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, file: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {

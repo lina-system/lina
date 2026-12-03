@@ -51,7 +51,7 @@ function pageHref(page: string): string {
 
 /**
  * The title of a list the settings push, for the page itself and for the phone's back control. A runner reads as
- * `실행기 n` when the settings are at hand, else as `실행기`: never by its key.
+ * its model when the settings are at hand, else as `실행기`: never by its key.
  */
 export function settingTitle(page: string, settings?: Settings): string {
   const [kind, name, field] = page.split("/");
@@ -184,7 +184,7 @@ function LinkSwitchRow({ to, title, sub, on, disabled, onChange, error }: { to: 
   const { selected } = useApp();
   return (
     <li class="row settings-row has-control" data-testid="row">
-      <Link href={to} label={[title, sub].join(SEP)} current={selected === to}>
+      <Link href={to} label={[title, sub].filter(Boolean).join(SEP)} current={selected === to}>
         <Lines title={title} sub={sub} />
       </Link>
       <Switch label={`${title} ${W.turnOn}`} on={on} disabled={disabled} onChange={onChange} />
@@ -248,15 +248,6 @@ function StaleModelsLine() {
       {W.ocxDown(clock(staleAt))}
     </p>
   );
-}
-
-function ReadOnlyLine() {
-  const { edits, locked } = useSettings();
-  return edits.view && locked ? (
-    <p class="settings-note" data-testid="read-only">
-      {W.settingsReadOnly}
-    </p>
-  ) : null;
 }
 
 /** What the core says the settings or the models get wrong now: one orange line each, the first three. */
@@ -417,7 +408,7 @@ function DevicesGroup() {
 function ModelsGroup() {
   const { models } = useSettings();
   return (
-    <Group title={W.modelsOcx} foot={W.modelsFoot} testid="settings-models">
+    <Group title={W.modelsOcx} testid="settings-models">
       <LinkRow to={pageHref("models")} title={W.modelsOn(models.length)} />
     </Group>
   );
@@ -524,7 +515,6 @@ export function SettingsScreen() {
     <div class="list settings" data-testid="screen-settings" data-revision={edits.view.revision.id}>
       <StaleModelsLine />
       <Warnings />
-      <ReadOnlyLine />
       <DefaultsGroup />
       <RunnersGroup />
       <RulesGroup />
@@ -772,12 +762,7 @@ function PageBody({ page }: { page: string }) {
     case "rule-new":
       return <RuleNewPage />;
     case "models":
-      return (
-        <>
-          <ModelList />
-          <p class="settings-foot">{W.modelsFoot}</p>
-        </>
-      );
+      return <ModelList />;
     case "history":
       return <HistoryPage />;
     default:
@@ -800,7 +785,6 @@ export function SettingPage({ page }: { page: string }) {
         <h1 class="detail-title">{settingTitle(page, settings)}</h1>
       </header>
       {showsModels(page) ? <StaleModelsLine /> : null}
-      <ReadOnlyLine />
       {edits.view ? <PageBody key={selected} page={page} /> : <Pending />}
     </article>
   );

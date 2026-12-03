@@ -317,7 +317,7 @@ export function todoList(view: RecordView | undefined, today: string, more: bool
     const kind = todo.todo.options.length > 0 ? "question" : "todo";
     const group: TodoGroup["id"] = todo.due ? (todo.due <= today ? "today" : todo.due <= weekEnd ? "week" : "later") : todo.goal_id || todo.task_id || kind === "question" ? "today" : "later";
     const goal = todo.goal_id ? { id: todo.goal_id, title: titles.get(todo.goal_id) ?? "" } : null;
-    const row: TodoRow = { kind, id: todo.id, item: todo, title: todo.title, keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal: goal?.title ? goal : null, note: todo.todo.reason || todo.line || todo.detail[0] || null };
+    const row: TodoRow = { kind, id: todo.id, item: todo, title: todo.title, keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal: goal?.title ? goal : null, note: todo.todo.reason || todo.line || null };
     return { group, row };
   });
   const groups = (["today", "week", "later"] as const).map((id) => ({ id, rows: rows.filter((each) => each.group === id).map((each) => each.row) })).filter((group) => group.rows.length > 0);

@@ -2,8 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 // lina-app#202: a phone's head is a chat app's: 56-60 px above the safe area, the same on the conversation window and
 // on the screens the sidebar opens, so going between them moves nothing. The window's picture is 36-40 px
-// with room above and below it, its name one type step over the body, and the 에이전트 · 목표 n strip under the bar
-// stands apart from it. At 390 light and dark.
+// with room above and below it, its name one type step over the body. At 390 light and dark.
 test.use({ serviceWorkers: "block" });
 
 const screens = ["#/talk/ag-1", "#/todos", "#/desk", "#/status"];
@@ -58,13 +57,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect(sizes.body).toBe(17);
     });
 
-    test("the 에이전트 · 목표 n strip has its own room under the bar's edge", async ({ page }) => {
+    test("the conversation is on screen and the card is absent", async ({ page }) => {
       await open(page, "#/talk/ag-1");
-      const head = await bar(page);
-      const strip = page.getByTestId("agent-card");
-      await expect(strip).toContainText("에이전트 · 목표");
-      expect((await strip.boundingBox())!.y - head.bottom).toBeGreaterThanOrEqual(8);
-      expect(await page.locator(".navbar").evaluate((element) => getComputedStyle(element).borderBottomStyle)).toBe("solid");
+      await expect(page.getByTestId("agent-card")).toHaveCount(0);
+      await expect(page.getByTestId("agent-talk")).toBeVisible();
+      await expect(page.getByText("에이전트 · 목표")).toHaveCount(0);
     });
   });
 }
