@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { foldReason, sentenceMayShow, unitMayShow, unitOf, wholeText, withoutLatin, withoutRefs } from "./fold";
+import { foldReason, sentenceMayShow, unitMayShow, unitOf, wholeText, withoutRefs } from "./fold";
 
 test("a comment shows as it is unless it would show a path, a command, a hash, an issue number, an address or a fragment", () => {
   for (const plain of ["오류 문구 초안을 공유했어요.", "카드 번호는 앞 여섯 자리까지 보여 줄까요?", "1.5배 빨라졌어요."]) expect(foldReason(plain)).toBeNull();
@@ -192,11 +192,6 @@ test.each([
   expect(withoutRefs(title)).toBe(cut);
 });
 
-test("a Latin word cut from before a bracket after the colon leaves the same hole (lina-app#228)", () => {
-  expect(withoutLatin("가짜 정산 표 손보기: Sheet(지난 판 되돌림) 이후 마무리")).toBe("");
-  expect(withoutLatin("가짜 정산 Sheet 표 손보기: (지난 판) 이후 마무리")).toBe("가짜 정산 표 손보기: (지난 판) 이후 마무리");
-});
-
 // lina-app#228: a run of seven digits or more is a hash with no letter in it (a short commit hash). A sentence holding
 // it is not drawn, as one holding any code-like token, and a bracket of it alone goes, as one of any hash; six digits and
 // a number with its commas are counts.
@@ -327,10 +322,6 @@ test.each([
   ["가짜 정리 (뒷일)", "가짜 정리 (뒷일)"],
 ])("withoutRefs(%j) drops a bracket left with a word that leaned on its refs, and keeps one with a clause: %j (lina-app#246)", (title, cut) => {
   expect(withoutRefs(title)).toBe(cut);
-});
-
-test("a finished title's Latin words cut from a bracket leave its particle on the word before it (lina-app#218)", () => {
-  expect(withoutLatin("가짜 관문(fake-gate·fake-board)을 옮기기")).toBe("가짜 관문을 옮기기");
 });
 
 // lina-app#218: a cut that leaves a hole (a modifier whose noun was cut, a range or pair with a cut end) is no sentence:

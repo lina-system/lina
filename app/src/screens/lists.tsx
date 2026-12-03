@@ -1,6 +1,6 @@
 import type { Machine, PersonDevice, PowerStation, PowerView, RunnerCell } from "../api/client";
 import type { CardRow, DueRow, GoalRow, InboxRow, Section } from "../model";
-import { agentView, cardCount, doneFor, foldTitle, itemLineOf, itemWords, localDay, wholeTitle } from "../model";
+import { agentView, cardCount, doneFor, storedTitle, itemLineOf, itemWords, localDay, wholeTitle } from "../model";
 import type { OpenCheck } from "../model/checks";
 import { stopReason } from "../model/stop-reason";
 import { WORK_ONLY } from "../mode";
@@ -457,9 +457,9 @@ export function goalProgress(goal: Pick<GoalRow, "todosDone" | "todosTotal">): s
 export function GoalLine({ goal, showAgent, count = false }: { goal: GoalRow; showAgent: boolean; count?: boolean }) {
   const { model, selected, now } = useApp();
   const closed = goal.allDone;
-  // The goal's title folds as a row's title does (lina-app#156): refs, hashes and ids never show. Its done condition is
-  // the sentence its page draws, by the one rule (wholeTitle, lina-app#231): as written less a bracket of refs, or none.
-  const title = foldTitle(goal.title) ?? W.untitled;
+  // The goal's title as stored (lina-app#394). Its done condition is the sentence its page draws, by the one rule
+  // (wholeTitle, lina-app#231): as written less a bracket of refs, or none.
+  const title = storedTitle(goal.title) ?? W.untitled;
   const condition = wholeTitle(goal.doneCondition);
   // The state line its page's head reads, from the same fold (itemLineOf, lina-app#231): a dial is no state.
   const line = closed ? null : itemLineOf(model, goal.id);
