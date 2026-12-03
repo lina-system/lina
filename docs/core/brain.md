@@ -95,7 +95,7 @@ mark `('person', <conversation>, <the batch's last turn>)`.
 
 ## The tables
 
-Migration `0074_brain_lines.sql` adds to `brain.pages` `agent_id` (default `'*'`), `person` (NULL for a page of the
+Migration `0077_brain_lines.sql` adds to `brain.pages` `agent_id` (default `'*'`), `person` (NULL for a page of the
 wiki) and `compiled_at` (when the page's text was last written), with one page for each owner and person. A file page
 imported by Python keeps its id; a new page takes one from the sequence `brain.page_ids`. A page has a file (`path`)
 only when it is shared.

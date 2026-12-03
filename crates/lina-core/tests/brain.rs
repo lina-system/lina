@@ -143,7 +143,7 @@ async fn on_one_connection_an_agent_reads_the_shared_page_and_line_and_nothing_o
     );
 }
 
-/// The Rollback of 0074_brain_lines.sql, after memory.search is as in 0068 again.
+/// The Rollback of 0077_brain_lines.sql, after memory.search is as in 0068 again.
 const ROLLBACK: &str = "DROP FUNCTION brain.person_page(text, boolean), brain.add_line(text, text, date, text, bigint[]),
         brain.index(text, jsonb);
     DROP TABLE brain.line_sources, brain.lines;
@@ -162,6 +162,11 @@ const SUMMARIES: &str = include_str!(concat!(
     "/../../services/store/migrations/0068_memory_summaries.sql"
 ));
 
+const LINES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../services/store/migrations/0077_brain_lines.sql"
+));
+
 #[tokio::test]
 async fn the_reshape_moves_the_timeline_into_lines_and_gives_a_line_citing_a_stored_message_its_source()
  {
@@ -174,8 +179,7 @@ async fn the_reshape_moves_the_timeline_into_lines_and_gives_a_line_citing_a_sto
     owner.batch_execute(ROLLBACK).await.unwrap();
     owner
         .batch_execute(
-            "DELETE FROM memory.schema_migrations WHERE version = '0074';
-            INSERT INTO memory.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts)
+            "INSERT INTO memory.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts)
                 VALUES ('a:peach', 'agent', 'a', 'user', 'owner', 'agent', '복숭아를 좋아해', 'x', now());
             WITH root AS (INSERT INTO brain.roots (path, mapping) VALUES ('wiki', '{}') RETURNING root_id),
             page AS (
@@ -192,12 +196,8 @@ async fn the_reshape_moves_the_timeline_into_lines_and_gives_a_line_citing_a_sto
         .await
         .unwrap();
 
-    let migrated = Command::new(env!("CARGO_BIN_EXE_lina-core"))
-        .arg("migrate")
-        .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
-        .output()
-        .unwrap();
-    assert!(migrated.status.success(), "{migrated:?}");
+    // Not through `lina-core migrate`, which refuses a file below the highest applied one.
+    owner.batch_execute(LINES).await.unwrap();
 
     let today: String = owner
         .query_one("SELECT current_date::text", &[])

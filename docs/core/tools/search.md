@@ -21,5 +21,5 @@ Migration `0057_memory_search.sql` adds `memory.grams`, every one- and two-chara
 index on it over `memory.messages`, and `memory.search`, which runs with the store owner's rights so that the index
 serves it and filters every row to the caller's own and the shared ones itself. Migration `0068_memory_summaries.sql`
 adds the same GIN index over `memory.summaries` and replaces `memory.search` to return their hits; message hits come
-out as before. Migration `0074_brain_lines.sql` does the same for `brain.lines` and `brain.pages`; message and summary
+out as before. Migration `0077_brain_lines.sql` does the same for `brain.lines` and `brain.pages`; message and summary
 hits come out among themselves as before.
