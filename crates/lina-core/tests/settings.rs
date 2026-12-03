@@ -377,7 +377,7 @@ fn person_set(database: &Database, args: &[&str]) -> process::Output {
 }
 
 #[tokio::test]
-async fn the_settings_read_names_the_front_agent_and_the_person() {
+async fn the_settings_read_names_the_lina_agent_and_the_person() {
     let database = support::database("settings_person");
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     database.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
@@ -390,18 +390,19 @@ async fn the_settings_read_names_the_front_agent_and_the_person() {
     };
 
     let unset = owner.read().await;
-    assert!(unset.body.get("front_agent").is_none(), "{}", unset.body);
+    assert!(unset.body.get("lina_agent").is_none(), "{}", unset.body);
     assert!(unset.body.get("person_name").is_none(), "{}", unset.body);
     assert!(unset.body.get("person_picture").is_none(), "{}", unset.body);
 
-    let set = person_set(&database, &["--front-agent", "alpha", "--name", "Ada"]);
+    let set = person_set(&database, &["--lina-agent", "alpha", "--name", "Ada"]);
     assert!(
         set.status.success(),
         "{}",
         String::from_utf8_lossy(&set.stderr)
     );
     let named = owner.read().await;
-    assert_eq!(named.body["front_agent"], "alpha");
+    assert_eq!(named.body["lina_agent"], "alpha");
+    assert!(named.body.get("front_agent").is_none(), "{}", named.body);
     assert_eq!(named.body["person_name"], "Ada");
     assert!(named.body.get("person_picture").is_none(), "{}", named.body);
 
@@ -411,19 +412,21 @@ async fn the_settings_read_names_the_front_agent_and_the_person() {
         "{}",
         String::from_utf8_lossy(&renamed.stderr)
     );
-    assert_eq!(owner.read().await.body["front_agent"], "alpha");
-    let moved = person_set(&database, &["--front-agent", "beta"]);
+    let before_move = owner.read().await;
+    assert_eq!(before_move.body["lina_agent"], "alpha");
+    let moved = person_set(&database, &["--lina-agent", "beta"]);
     assert!(
         moved.status.success(),
         "{}",
         String::from_utf8_lossy(&moved.stderr)
     );
     let kept = owner.read().await;
-    assert_eq!(kept.body["front_agent"], "beta");
+    assert_eq!(kept.body["lina_agent"], "beta");
+    assert_ne!(before_move.etag, kept.etag);
     assert_eq!(kept.body["person_name"], "Ada Lovelace");
 
     for id in ["ghost", "nobody"] {
-        let refused = person_set(&database, &["--front-agent", id, "--name", "Other"]);
+        let refused = person_set(&database, &["--lina-agent", id, "--name", "Other"]);
         assert!(!refused.status.success(), "{id}");
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
@@ -431,7 +434,7 @@ async fn the_settings_read_names_the_front_agent_and_the_person() {
             "{stderr}"
         );
         let still = owner.read().await;
-        assert_eq!(still.body["front_agent"], "beta", "{id}");
+        assert_eq!(still.body["lina_agent"], "beta", "{id}");
         assert_eq!(still.body["person_name"], "Ada Lovelace", "{id}");
     }
 
@@ -497,12 +500,14 @@ async fn the_settings_read_names_the_front_agent_and_the_person() {
         .await;
     assert_eq!(patched.status, 200, "{}", patched.body);
     let after = owner.read().await;
-    assert_eq!(after.body["front_agent"], "beta");
+    assert_eq!(after.body["lina_agent"], "beta");
     assert_eq!(after.body["person_name"], "Ada Lovelace");
     assert_eq!(after.body["person_picture"], true);
     let in_settings = owner
-        .patch(after.etag.as_deref(), &json!({"front_agent": "alpha"}))
+        .patch(after.etag.as_deref(), &json!({"lina_agent": "alpha"}))
         .await;
     assert_refused(&in_settings, 422, "invalid_settings");
-    assert_eq!(owner.read().await.body["front_agent"], "beta");
+    let still = owner.read().await;
+    assert_eq!(still.body["lina_agent"], "beta");
+    assert!(still.body.get("front_agent").is_none(), "{}", still.body);
 }

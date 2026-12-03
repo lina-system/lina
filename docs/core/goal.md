@@ -4,7 +4,8 @@ A goal has its own conversation, of kind `goal`, and a session in it that drives
 (lina#1080, build 3 design on lina#1306). The session plans and verifies; it never does the work itself. A task is done
 only by facts the core checked ([judge.md](judge.md)). No migration: every decision is read from rows of the work
 record ([work.md](work.md)) and of `memory.messages`. `crates/lina-core/src/goal.rs` joins the record to the turns,
-and `crates/lina-core/src/drive.rs` holds the rules that need no model turn.
+and `crates/lina-core/src/drive.rs` holds the rules. The rules call no model. The sentence of a to-do from rule 3 or
+rule 7 is one request after that to-do is committed.
 
 ## Opening a goal
 
@@ -65,18 +66,26 @@ of the turn, so a later request carries it unchanged and the cached prefix stays
 `drive::pass` runs when `lina-core serve` starts, after each commit that appended an event, and at least every 10
 seconds. It first judges every `checking` run ([judge.md](judge.md)). Then it reads each goal that is `open` or
 `stopped`, oldest first, and applies the rules in order in one transaction of the goal's agent. Every action is
-guarded by state, so a second pass over the same rows changes nothing, and no rule calls the model. An error in one
-goal's transaction is reported and the pass goes on with the next goal.
+guarded by state, so a second pass over the same rows changes nothing. The rules call no model. The sentence of a
+to-do from rule 3 or 7 is one request after that to-do is committed, in the goal's agent's voice. That request runs
+on its own task, outside the pass's lock and off the tick, so one slow reply does not hold the next pass. The to-do
+is already open, with an empty line, while the request runs. The sentence goes through the same language check as a
+reply ([voice.md](voice.md)). The check sets aside codes, names and quotations. Hangul is Korean, Cyrillic is
+Russian, kana is Japanese, and Latin is English unless the words are Spanish. A Korean sentence that names something
+in Latin, such as `API 개선 완료`, passes. A Spanish sentence does not pass for an English title. The reply is kept
+only when it is one line and one sentence. A failed request, an empty reply, a reply of another shape, or a reply
+in another language leaves the line empty, and the next pass does not ask again. An error
+in one goal's transaction is reported and the pass goes on with the next goal.
 
 | Rule | When | Action |
 | --- | --- | --- |
 | 1. Agent | the core does not serve the goal's agent | skip the goal |
 | 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or a turn that carried them failed and the conversation's last `tries` turns did not all fail or end interrupted, or the goal is stopped and a to-do of it was answered since its session last read the record | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
-| 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal and open one to-do for the person (`limit:<goal>`) with its card |
+| 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal (the reason is the cause `runs` or `wakes`) and open one to-do (`limit:<goal>`) carrying state `stopped`, that cause, and the options `continue` and `stop` with `continue` recommended. The card has no text. The goal's agent then writes the sentence in one request; a failed request, an empty reply, a reply that is not one line and one sentence, or a reply in another language leaves it empty |
 | 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
 | 5. Start | a task is ready: planned, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
 | 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail |
-| 7. Stuck | the goal reads `stuck` and no turn of its conversation is queued or running | open one to-do for the person (`stuck:<goal>`) with its card |
+| 7. Stuck | the goal reads `stuck` and no turn of its conversation is queued or running | open one to-do (`stuck:<goal>`) carrying state `stuck`, the cause `no_progress` or the latest failed turn's error as it was recorded, and the options `change` and `stop` with `change` recommended. The card has no text. The sentence is the same one request as rule 3 |
 
 In rule 2 a to-do is answered when it is `done` and the person ended it through the record after the session's last
 turn was admitted, or an agent ended it with `todo_close`, as the conversation session does on the person's answer in
@@ -103,10 +112,11 @@ rejection's cause and the run's result. A run lost with its machine is queued ag
 `work.goal_stand` reads `stuck` when the goal's agent has the move and the session was woken three times with no
 change to the goal. A failed turn checks nothing and changes nothing, so it counts. The third wake reads `stuck` while
 its turn runs, and only its end shows whether it changed nothing, so rule 7 waits for that end. It then asks the
-person, with the error of the latest failed turn of the goal's conversation as the reason, or `three wakes changed
-nothing`. A to-do the core raises does not reset the count. While it is open the goal reads `waiting` on the person,
-or still `stuck` when a run waits for the session's verdict, and it is not woken. The answer changes the goal, which
-resets the count, and rule 6 wakes the session again.
+person. The to-do's cause is the error of the latest failed turn of the goal's conversation, as it was recorded, or
+`no_progress` when that error is empty. The goal's agent writes the sentence; the core writes none of its own. A to-do
+the core raises does not reset the count, and neither does that sentence. While it is open the goal reads `waiting`
+on the person, or still `stuck` when a run waits for the session's verdict, and it is not woken. The answer changes
+the goal, which resets the count, and rule 6 wakes the session again.
 
 ## A usage limit
 
@@ -169,4 +179,5 @@ draws from the item read ([work.md](work.md)); the record changes, and the item 
   planned it says in its own reply too.
 
 The digest and the note are rows the core writes into a turn for the model, hidden from every history. The to-dos the
-driver raises (stuck, limit) are rows of the work record, shown by their cards.
+driver raises (stuck, limit) are rows of the work record, shown by their cards. A sentence the goal's agent wrote for
+one of them is that to-do's line. When the line is empty, the to-do still shows its state and its cause.
