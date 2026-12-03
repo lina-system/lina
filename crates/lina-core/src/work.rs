@@ -37,16 +37,16 @@ pub use goal::{
 };
 pub use line::line_set;
 pub use machine::{
-    Ask, Asked, Facts, FailingTool, Os, machine_ask, machine_ask_end, machine_by_token,
-    machine_invite, machine_join, machine_remove, machine_seen, machine_tools,
+    Ask, Asked, Facts, FailingTool, Grant, Os, Permissions, machine_ask, machine_ask_end,
+    machine_by_token, machine_invite, machine_join, machine_remove, machine_seen, machine_tools,
 };
-pub use plan::{Needs, NewTask, Permission, TaskKind, plan_change};
+pub use plan::{Needs, NewTask, TaskKind, plan_change};
 pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };
 pub use read::{
     Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
-    machines, person, stand, todo_told, todos_raised,
+    machines, person, stand, todo_keeper, todo_told, todos_raised,
 };
 pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
 pub use run::{
@@ -60,7 +60,7 @@ pub use settings::{
 };
 pub use todo::{
     Answer, Answered, EndedBy, NewTodo, Revision, todo_answer, todo_close, todo_line, todo_open,
-    todo_revise,
+    todo_revise, todo_twin,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

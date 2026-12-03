@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{GoalId, Kind, Os, RunId, TaskId, event, goal_stop, lock, run, touch};
+use super::{GoalId, Grant, Kind, Os, RunId, TaskId, event, goal_stop, lock, run, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// Numbers the task after the goal's last one; a goal that is not open gets no task.
@@ -48,7 +48,7 @@ pub struct Needs {
     pub memory: Option<u64>,
     /// Grants that must all hold on the machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub permissions: Vec<Permission>,
+    pub permissions: Vec<Grant>,
     /// A machine that does not go away or restart without warning, for a run of hours.
     #[serde(default, skip_serializing_if = "is_false")]
     pub steady: bool,
@@ -65,14 +65,6 @@ impl Needs {
 
 fn is_false(value: &bool) -> bool {
     !value
-}
-
-/// A grant the operating system gives the program that uses it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Permission {
-    ScreenRecording,
-    Accessibility,
 }
 
 /// Shaped so the table's rules hold by type: only code names a repository, only other work a doer.

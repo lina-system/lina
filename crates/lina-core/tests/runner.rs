@@ -50,7 +50,7 @@ const UNREAD: &str = ": RESULT.md is missing or does not parse";
 
 /// What a scripted machine says it has.
 fn facts() -> Value {
-    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "slots": 1, "steady": true, "fast_link": true})
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "permissions": [], "slots": 1, "steady": true, "fast_link": true})
 }
 
 /// A scripted runner: one machine's token against the core's runner paths.
@@ -255,6 +255,31 @@ async fn a_poll_stores_the_facts_and_appends_a_machine_event_only_when_they_chan
             vec![("work", "machine", id.0.to_string()); appended]
         );
     }
+}
+
+#[tokio::test]
+async fn a_poll_without_permissions_is_accepted_and_stores_none() {
+    let database = support::database("runner_facts_none");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let (id, token) = machine(&store, "box").await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let runner = Runner {
+        client: reqwest::Client::new(),
+        base: format!("{}/runner", core.agents.strip_suffix("/agents").unwrap()),
+        token,
+    };
+    let mut sent = facts();
+    sent.as_object_mut().unwrap().remove("permissions");
+
+    runner.poll_with(0, &[], &sent).await;
+    let stored: Value = shared(&store, async |transaction| {
+        let sql = "SELECT facts FROM work.machines WHERE machine_id = $1";
+        Ok(transaction.query_one(sql, &[&id.0]).await?.get(0))
+    })
+    .await;
+    assert_eq!(stored["permissions"], json!([]));
 }
 
 #[tokio::test]
