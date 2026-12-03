@@ -80,25 +80,31 @@ Who is told of the person's answer, by the kind of to-do:
 | To-do | How the record tells it | Told |
 |---|---|---|
 | a goal's, opened by its agent or raised by the core | a goal | the goal's session, which the driver wakes ([goal.md](goal.md)) |
-| a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `That answer ended the to-do; it needs no closing.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
+| a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `The to-do is done. Say nothing about the to-do itself; act on the answer.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
 | one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, a recommendation | the keeper: the same turn, in the keeper's conversation with the person |
 | one the person added | no goal, no `once_key`, no recommendation | nobody |
 | a machine tool's failed proof run | `once_key` starts with `tool:` | nobody; the core ends it when the tool passes |
 
 A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
 
-Two open to-dos are the same decision when one agent keeps both, neither has a `once_key`, they have the same `what`
-and the same options, at least one, and they are not of two different goals (lina#1589). `todo_open` opens no such
-twin: called for a decision its agent already has open on the person, it answers with that to-do's id. When an agent
-opens it in its conversation and a session of one of its goals opens it too, in either order, the one to-do is the
-goal's: the goal's call sets its goal and task on the agent's to-do, and the agent's call leaves the goal's to-do as it
-is. So the goal waits on the person, its task is held, and the answer is the goal's decision and starts no turn in the
-conversation. A call marked `judgement` makes the to-do a judgement, and no call unmarks one. Two different goals that
-need the same decision keep one to-do each, and so do two tasks of one goal: each task is held by its own to-do and
-waits for its own answer, which does not end the other's. Twins that are already open, such as an agent's to-do of no
-goal beside a goal's, or two of no goal, end together: an answer to one ends each twin that is of no other goal and on
-no other task with the same answer, and each one's opener is told as the table says for its own kind. `rest` ends the twins of each
-to-do it ends, but no judgement twin.
+An agent that keeps an open to-do with the same choices as a new one does not get a second card by chance: `todo_open`
+with options, and neither `same_as` nor `different`, opens nothing and answers with the to-dos it keeps that offer the
+same set of options (order and repeats ignored; none without a `once_key`, none with no options), oldest first, each
+with its id, its `what` and where it is: its goal and task, or the agent's conversation (lina#1645). The agent then
+calls again with `same_as` set to one of them, or with `different: true` to open a to-do of its own. A call with no
+options opens as it always did. `same_as` is refused unless it names an open to-do of that agent with the same set of
+options. When that to-do is of no other goal and on no other task than the call, the one to-do is the goal's: the
+call sets its goal and task on it, a judgement call makes it a judgement and no call unmarks one, and no row is
+written, so the agent's conversation and the goal's session share one card. So the goal waits on the person, its task
+is held, and the answer is the goal's decision and starts no turn in the conversation. When it is of another goal or on
+another task, the call opens a to-do of its own with `same_as` set to the group's first to-do, never to one that points
+on, so two goals that need the same decision, or two tasks of one goal, keep one row each, each task held by its own,
+and one answer ends both. An answer to one to-do ends the other open to-dos of its group, the first and each that points at it, with
+the same answer, and each one's opener is told as the table says for its own kind. `rest` ends the group of each
+to-do it ends, but no judgement of it. The core ends nothing else on its own guess: to-dos that were never named the
+same stay open.
+
+Migration `0116_todo_same_as.sql` adds `work.todos.same_as`, null for the rows that were there.
 
 Migration `0087_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
 the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
