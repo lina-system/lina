@@ -185,7 +185,8 @@ function dayWord(at: number, now: number): string {
 /**
  * The window's messages as a chat app lays them out (lina-app#187): a date before each day's first message, and the
  * consecutive messages of one sender (of one agent, for the agent's) in one group unless more than GROUP_GAP_S passed. A message with no time joins
- * the group before it. A card message stands on its own, between groups (lina-app#293).
+ * the group before it. A card message stands on its own, between groups (lina-app#293). The person's own
+ * message keeps their words when it points at an item (lina-app#336).
  */
 export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[] {
   const parts: ThreadPart[] = [];
@@ -197,7 +198,7 @@ export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[
       parts.push({ kind: "day", key: `day-${line.key}`, label: dayWord(line.at, now) });
       group = null;
     }
-    if (line.ref) {
+    if (line.ref && !(line.mine && line.text.trim())) {
       parts.push({ kind: "card", key: `card-${line.key}`, line: { ...line, ref: line.ref } });
       group = null;
       continue;
