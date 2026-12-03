@@ -63,12 +63,14 @@ const LAPSED: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE r.state = 'running' AND r.machine_id IS NULL AND r.lease_until < now()";
 
-/// The silent run a machine with the tools $1 may take, the oldest lease first. Its hold is over: the larger of $2
+/// The silent run the machine $3 with the tools $1 may take, the oldest lease first. Its hold is over: the larger of $2
 /// seconds and the time it had been running when its lease ran out, so more work at stake is waited for longer, and at
-/// most 12 hours, the runner's default wall time.
+/// most 12 hours, the runner's default wall time. Its task's needs are matched as the claim matches them, so a machine
+/// that could not take the next attempt leaves the silent run held.
 const OPEN: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE r.state = 'running' AND r.machine_id IS NOT NULL AND (t.tool IS NULL OR t.tool = ANY ($1))
+      AND work.machine_has((SELECT facts FROM work.machines WHERE machine_id = $3), t.needs->'joined')
       AND r.lease_until < now()
           - least(greatest(make_interval(secs => $2), r.lease_until - r.state_at), interval '12 hours')
     ORDER BY r.lease_until
@@ -334,7 +336,7 @@ pub async fn run_take(
 ) -> Result<Option<Claimed>, StoreError> {
     lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(OPEN, &[&tools, &hold.as_secs_f64()])
+        .query_opt(OPEN, &[&tools, &hold.as_secs_f64(), &machine.0])
         .await?
     else {
         return Ok(None);
