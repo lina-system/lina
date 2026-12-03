@@ -69,8 +69,8 @@ async fn hash(path: &Path) -> io::Result<(Sha256, u64)> {
     }
 }
 
-/// Sends the file to the store when it is over POINTER_LIMIT and the core has a store. No try is repeated: a failed
-/// upload is logged, as one through the core is (lina#1593 builds the retry).
+/// Sends the file to the store when it is over POINTER_LIMIT and the core has a store. No try is repeated here: the
+/// caller starts the file again while the core is away, and logs any other failure.
 pub async fn upload(core: &Core, held: Held, name: &str, path: &Path) -> Result<Large, LargeError> {
     if tokio::fs::metadata(path).await?.len() <= POINTER_LIMIT {
         return Ok(Large::ByCore);

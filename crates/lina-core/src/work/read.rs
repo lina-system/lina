@@ -1,6 +1,6 @@
 //! Reads of the record's views. They write nothing and take no lock.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -12,9 +12,11 @@ const STAND: &str = "SELECT reading, detail, since FROM work.goal_stand WHERE go
 
 /// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model. A
 /// goal counts its tasks done of those not dropped, so a proven task moves the goal's item and writes no message.
+/// `$hold` is the parameter that holds the seconds a machine is silent before its run reads as silent.
 macro_rules! item_select {
-    () => {
-        "SELECT json_build_object(
+    ($hold:literal) => {
+        concat!(
+            "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
             'since', floor(extract(epoch FROM i.since))::bigint, 'line', i.line, 'agent', i.agent,
             'doer', i.doer, 'on_person', i.on_person, 'goal_id', i.goal_id, 'task_id', i.task_id,
@@ -37,7 +39,7 @@ macro_rules! item_select {
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
-                                'attempt', r.attempt, 'state', r.state,
+                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state,
                                 'no_machine', r.state = 'queued'
                                     AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
                                     AND NOT EXISTS (
@@ -58,6 +60,11 @@ macro_rules! item_select {
                                                OR r.state_at < now() - interval '5 minutes')
                                     ),
                                 'cause', r.cause, 'machine', m.name,
+                                'silent_since', CASE WHEN r.state = 'running' AND r.machine_id IS NOT NULL
+                                        AND r.lease_until < now() - make_interval(secs => ",
+            $hold,
+            ")
+                                    THEN floor(extract(epoch FROM m.seen_at))::bigint END,
                                 'tool', r.tool, 'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'pull_request', r.pull_request,
                                 'artifacts', ARRAY(SELECT a.name FROM work.artifacts a
@@ -72,6 +79,7 @@ macro_rules! item_select {
                       FROM work.todos w WHERE w.todo_id = i.item_id)
             END)
         FROM work.items i"
+        )
     };
 }
 
@@ -87,19 +95,19 @@ macro_rules! item_filter {
 /// The person's items first by keeper, then each agent's; earliest due, oldest, and a goal's tasks in plan order.
 /// `item_id` only makes the order total. A conversation shows every state, else only what is still open.
 const ITEMS: &str = concat!(
-    item_select!(),
+    item_select!("$4"),
     item_filter!(),
     " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
 );
 
 const FINISHED: &str = concat!(
-    item_select!(),
+    item_select!("$5"),
     item_filter!(),
     " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
 );
 
-const ITEM: &str = concat!(item_select!(), " WHERE i.item_id = $1");
+const ITEM: &str = concat!(item_select!("$2"), " WHERE i.item_id = $1");
 
 const AGENT_SERVED: &str = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1)";
 
@@ -149,6 +157,8 @@ pub struct Filter<'a> {
     pub conversation: Option<Uuid>,
     /// Only the done and dropped items, newest first, this many at most.
     pub finished: Option<i64>,
+    /// How long a run's machine is silent before the run reads as silent.
+    pub hold: Duration,
 }
 
 /// One agent the core serves.
@@ -243,18 +253,28 @@ pub async fn items(
     filter: &Filter<'_>,
 ) -> Result<Vec<Item>, StoreError> {
     let agent = filter.agent.map(AgentId::as_str);
+    let hold = filter.hold.as_secs_f64();
     let rows = match filter.finished {
         Some(limit) => {
             transaction
                 .query(
                     FINISHED,
-                    &[&filter.on_person, &agent, &filter.conversation, &limit],
+                    &[
+                        &filter.on_person,
+                        &agent,
+                        &filter.conversation,
+                        &limit,
+                        &hold,
+                    ],
                 )
                 .await?
         }
         None => {
             transaction
-                .query(ITEMS, &[&filter.on_person, &agent, &filter.conversation])
+                .query(
+                    ITEMS,
+                    &[&filter.on_person, &agent, &filter.conversation, &hold],
+                )
                 .await?
         }
     };
@@ -262,8 +282,14 @@ pub async fn items(
 }
 
 /// The item, or None when no goal, task or to-do has that id.
-pub async fn item(transaction: &Transaction<'_>, id: Uuid) -> Result<Option<Item>, StoreError> {
-    let row = transaction.query_opt(ITEM, &[&id]).await?;
+pub async fn item(
+    transaction: &Transaction<'_>,
+    id: Uuid,
+    hold: Duration,
+) -> Result<Option<Item>, StoreError> {
+    let row = transaction
+        .query_opt(ITEM, &[&id, &hold.as_secs_f64()])
+        .await?;
     Ok(row.map(|row| Item(row.get(0))))
 }
 

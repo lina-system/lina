@@ -36,6 +36,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::time::Instant;
 use url::form_urlencoded;
 
 use crate::ask::Questions;
@@ -51,7 +52,7 @@ use crate::tools::Shells;
 
 /// Ends every running terminal command with its group; `main` calls it as the core shuts down.
 pub use crate::tools::end_terminals;
-use crate::turn::{self, Services};
+use crate::turn::{self, Running, Services};
 
 pub use cors::Origin;
 pub use gate::Owner;
@@ -66,6 +67,8 @@ pub struct Core {
     pub forge: Option<Git>,
     /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
+    /// How long a silent machine's run waits for it before another machine may take it.
+    pub hold: Duration,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     /// The shell hooks of the home, read once when the core starts.
@@ -91,12 +94,15 @@ pub struct Core {
 
 struct App {
     forge: Option<Git>,
+    hold: Duration,
     large_files: Option<LargeFiles>,
     lease: Duration,
     owner: Owner,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
+    /// When this core started. No silent run is taken before one lease after it.
+    started: Instant,
     /// The agents the owner stopped. A talk turn hears them from when its request is accepted, before a reference
     /// is fetched, and a routine's turn from when it is queued, so the stop path takes no lock.
     stops: broadcast::Sender<AgentId>,
@@ -163,6 +169,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let inbox = core.forge.as_ref().map(|forge| forge.inbox.clone());
     let app = Arc::new(App {
         forge: core.forge,
+        hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
         owner: core.owner,
@@ -174,12 +181,14 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             model: core.model,
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
+            running: Running::default(),
             servers: core.servers,
             shells: Shells::default(),
             steers: Steers::default(),
             store: core.store,
             tool_limit: core.tool_limit,
         },
+        started: Instant::now(),
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: events::Tickets::new(core.ticket_life),
         token: core.token,
