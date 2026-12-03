@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import type { GoalItem, Item, TodoItem } from "../api/client";
 import { cardOf } from "./card";
 import { itemDetail, recordView, todoList } from "./items";
+import { story } from "./story";
 
 // lina-app#388: a to-do the core raises about a goal (lina#1510) carries the goal's state as its title and codes as its
 // options; the goal's agent writes the sentence. The app draws the sentence, or the goal's title and its word for the
@@ -95,5 +96,17 @@ test("its row in the 할 일 view, its detail and the record's lists show no cod
     const done = ask(sent, {}, sent.recommend);
     expect(itemDetail(done, goal.title).comments.every((comment) => !codes.has(comment.text))).toBe(true);
     expect(recordView([goal, done], [], 0).finished.every((each) => !codes.has(each.title))).toBe(true);
+  }
+});
+
+test("its history in the detail, and its goal's, shows no code", () => {
+  for (const sent of SENT) {
+    for (const todo of [ask(sent), ask(sent, {}, sent.recommend)]) {
+      for (const told of [story(todo, [goal, todo]), story(goal, [goal, todo])]) {
+        expect(told.history.length).toBeGreaterThan(0);
+        for (const line of told.history) for (const part of line.text.split(" · ")) expect(codes.has(part)).toBe(false);
+        expect(told.why === null || !codes.has(told.why)).toBe(true);
+      }
+    }
   }
 });
