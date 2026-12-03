@@ -1,7 +1,7 @@
 import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, deskFilePath, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
 import { nowSeconds, type DeskFile, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
-import { fileSize } from "../model/desk";
+import { pointerSize } from "../model/desk";
 import { headerToken, readToken } from "./token";
 
 /** Each frame's JSON `data` with its `event` name; a frame whose data is not JSON ends the turn as failed. */
@@ -197,7 +197,14 @@ export class HttpSource implements Source {
     try {
       const response = await this.fetchImpl(deskFilePath(repo, path), { headers, credentials: "same-origin" });
       if (!response.ok) return { ok: false, status: response.status };
-      return { ok: true, size: fileSize(new Uint8Array(await response.arrayBuffer())) };
+      if ((response.headers.get("Content-Type") ?? "").startsWith("application/vnd.lina.large-file+json")) {
+        const { size, url } = (await response.json()) as { size: number; url: string };
+        return { ok: true, kind: "large", size, url };
+      }
+      const blob = await response.blob();
+      // A pointer is far under 129 bytes, so a longer file's first 129 never read as one.
+      const size = pointerSize(new Uint8Array(await blob.slice(0, 129).arrayBuffer()));
+      return size === null ? { ok: true, kind: "bytes", size: blob.size, blob } : { ok: true, kind: "large", size, url: null };
     } catch {
       return { ok: false, status: 0 };
     }

@@ -5067,19 +5067,55 @@ button.item-card-title:focus-visible::after {
   overflow-wrap: anywhere;
 }
 
-.desk-facts {
+.desk-row[aria-current="page"] {
+  background: var(--fill);
+}
+
+/* One Desk file shown in place (lina-app#79). */
+.desk-file .detail-title {
+  overflow-wrap: anywhere;
+}
+
+/* The head already stands clear of the body, so a markdown file's first block adds nothing above it. */
+.desk-file .report-body {
+  padding-top: 0;
+}
+
+.desk-file .report-body > :first-child {
+  margin-top: 0;
+}
+
+.desk-text {
   margin: 0;
-  padding: 0 var(--inset) 8px calc(var(--inset) + (var(--depth) + 1) * 28px);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--label) 7%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--text-small);
-  color: var(--label-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.desk-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.desk-pdf {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.desk-pdf canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: var(--line) solid var(--separator);
 }
 
 .stack .desk-row {
   padding-left: calc(12px + var(--depth) * 28px);
-  padding-right: 12px;
-}
-
-.stack .desk-facts {
-  padding-left: calc(12px + (var(--depth) + 1) * 28px);
   padding-right: 12px;
 }

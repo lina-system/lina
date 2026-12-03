@@ -1,11 +1,11 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import type { DeskRepo } from "../api/client";
-import type { DeskFile } from "../data/source";
-import { deskNodes, kindLabel, sizeLabel, type DeskNode } from "../model/desk";
+import { deskNodes, type DeskNode } from "../model/desk";
+import { href, linkClick } from "../router";
 import { FileIcon, FolderIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
-import { SEP, W } from "../words";
+import { W } from "../words";
 
 /**
  * The Desk (lina-app#78): the inbox, then each area, every folder opening in place, so a file is two to four taps from
@@ -78,7 +78,7 @@ function Nodes({ repo, nodes, depth, open, toggle }: { repo: string; nodes: read
             <Nodes repo={repo} nodes={node.children} depth={depth + 1} open={open} toggle={toggle} />
           </Folder>
         ) : (
-          <File key={key} repo={repo} node={node} depth={depth} open={open.has(key)} onToggle={() => toggle(key)} />
+          <File key={key} repo={repo} node={node} depth={depth} />
         );
       })}
     </>
@@ -97,33 +97,15 @@ function Folder({ name, depth, open, onToggle, children }: { name: string; depth
   );
 }
 
-function File({ repo, node, depth, open, onToggle }: { repo: string; node: DeskNode; depth: number; open: boolean; onToggle: () => void }) {
+function File({ repo, node, depth }: { repo: string; node: DeskNode; depth: number }) {
+  const { selected } = useApp();
+  const to = href({ name: "file", repo, path: node.path });
   return (
     <li>
-      <button type="button" class="desk-row" style={{ "--depth": depth }} aria-expanded={open} onClick={onToggle}>
+      <a href={to} class="desk-row" style={{ "--depth": depth }} aria-current={selected === to ? "page" : undefined} onClick={linkClick}>
         <FileIcon />
         <span class="desk-name">{node.name}</span>
-      </button>
-      {open ? <FileFacts repo={repo} node={node} depth={depth} /> : null}
+      </a>
     </li>
-  );
-}
-
-/** An open file's size and kind; a large file's size is the one its pointer names. */
-function FileFacts({ repo, node, depth }: { repo: string; node: DeskNode; depth: number }) {
-  const { store } = useApp();
-  const [file, setFile] = useState<DeskFile | null>(null);
-  useEffect(() => {
-    let live = true;
-    void store.source.deskFile(repo, node.path).then((answer) => live && setFile(answer));
-    return () => {
-      live = false;
-    };
-  }, [store, repo, node.path]);
-  const facts = !file ? W.loading : file.ok ? [sizeLabel(file.size), kindLabel(node.name)].filter(Boolean).join(SEP) : W.readFailed();
-  return (
-    <p class="desk-facts" style={{ "--depth": depth }} data-testid="desk-facts">
-      {facts}
-    </p>
   );
 }

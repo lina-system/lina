@@ -11,6 +11,7 @@ import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, StatusScreen, TodayScreen } from "./screens/lists";
 import { DeskScreen } from "./screens/desk";
+import { DeskFileScreen } from "./screens/desk-file";
 import { PinnedBar } from "./screens/pinned-bar";
 import { AgentTalk, TalkHead, TalkNameLine, TalkPreview } from "./screens/talk";
 import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
@@ -82,6 +83,8 @@ export function titleOf(route: Route, model: Model, store: Store): string {
       return groupOf(route, model, store)?.name ?? W.done;
     case "report":
       return store.get("report", reportKey(route.id, route.version))?.title ?? store.get("report", route.id)?.title ?? REPORT_WORD.report;
+    case "file":
+      return route.path.slice(route.path.lastIndexOf("/") + 1);
   }
 }
 
@@ -120,6 +123,8 @@ function wantsFor(route: Route, store: Store): Want {
     case "report":
       return [["report", reportKey(route.id, route.version)]];
     case "desk":
+    case "file":
+      // The tree stands beside (or under) an open file, also when its address was opened directly.
       return [["desk"]];
     case "status":
       // Its machines, OCX's state and checks are drawn on its first screen, so they come with the lists.
@@ -199,6 +204,8 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
       return <GroupScreen route={route} />;
     case "report":
       return <PanelReport id={route.id} version={route.version} />;
+    case "file":
+      return <DeskFileScreen key={href(route)} repo={route.repo} path={route.path} />;
   }
 }
 
