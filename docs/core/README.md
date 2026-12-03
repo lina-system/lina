@@ -36,9 +36,9 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
   [`docs/api/runner.yaml`](../api/runner.yaml), with a machine token ([runner.md](runner.md), [verify.md](verify.md))
 - `GET /api/lina/runs/{run}/artifacts/{name}` of [`docs/api/work-client.yaml`](../api/work-client.yaml)
   ([verify.md](verify.md))
-- `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `GET /api/lina/desk/history`,
-  `GET /api/lina/desk/diff`, `POST /api/lina/desk/restore`, `GET /api/lina/desk/lookup` and
-  `GET /api/lina/desk/search` of [`docs/api/desk-client.yaml`](../api/desk-client.yaml) ([desk.md](desk.md))
+- `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `POST /api/lina/desk/large-file`,
+  `GET /api/lina/desk/history`, `GET /api/lina/desk/diff`, `POST /api/lina/desk/restore`,
+  `GET /api/lina/desk/lookup` and `GET /api/lina/desk/search` of [`docs/api/desk-client.yaml`](../api/desk-client.yaml) ([desk.md](desk.md))
 
 `lina-core serve` reads `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`,
 `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live
@@ -53,9 +53,10 @@ The flag `--large-files <S3 endpoint url>/<bucket>` names the large-file store, 
 goes under its sha256 instead of through the core ([verify.md](verify.md#files)); a url with no bucket prints the
 usage. The bucket of that name with `-brain` added is the second bucket, for the objects of the `brain` repository; a
 run's file goes to the first. The operator makes both buckets, and the core makes none. `--large-files-region <name>`
-is the region S3 signing needs, `us-east-1` by default. With `--large-files`, a missing or empty
-`LINA_LARGE_FILES_KEY_ID` or `LINA_LARGE_FILES_SECRET` stops the core with a message that names the variable, and the
-terminal tool removes both from every command it runs. The core does not call the store at start: a store it cannot
+is the region S3 signing needs, `us-east-1` by default. `--large-files-app <url>/<bucket>` is the same bucket as the app
+reaches it: every address handed to the app is signed for it, and without it the app is given the first address.
+With `--large-files`, a missing or empty `LINA_LARGE_FILES_KEY_ID` or `LINA_LARGE_FILES_SECRET` stops the core with a
+message that names the variable, and the terminal tool removes both from every command it runs. The core does not call the store at start: a store it cannot
 reach shows as `502 large_files_error` on the first request that needs it. Without `--large-files` every path of the
 store answers `503 large_files_off`, and a file of up to 64 MiB goes through the core into git, as before. A core
 started without one of the two flags says so in one line on standard error:
@@ -93,6 +94,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold and the lost-run rule
 - [routines.md](routines.md): `lina-core routine set` and the routines' tick
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
+- [storage.md](storage.md): `lina-core storage backup` and `lina-core storage check` after a restore
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
 - [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route
 - [tools.md](tools.md): the tool round, and the links to each tool's file

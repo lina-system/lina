@@ -1133,7 +1133,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
     let (goal, _, task) = one_task(&store).await;
     let what = "Which vendor list should the run use?";
     let answer = "Use last year's list in the shared folder.";
-    let magpie = Magpie::keyed(session, Vec::new());
+    let magpie = Magpie::keyed(session, vec![("goal", text("The list is last year's."))]);
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
     let first = runner.take().await;
@@ -1157,13 +1157,11 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
         .unwrap()
         .unwrap();
 
-    // The run names a file it never uploaded, so the core rejects it; its task's open to-do holds the follow-up back.
     runner.exit(&first, NOTES).await;
     until("the run was not rejected", async || {
         runs(&store, task).await[0].state == "rejected"
     })
     .await;
-    // The rejection is a commit the driver passes on within its gap.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let rejected = runs(&store, task).await;
     assert_eq!(rejected.len(), 1);
@@ -1174,7 +1172,6 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
         (Reading::Waiting, vec![what.to_owned()])
     );
 
-    // The answer lets the next pass queue the follow-up, and its brief carries the answer.
     let answered = reqwest::Client::new()
         .post(format!("{}/work/items/{}/answer", api(&core), todo.0))
         .header("x-hermes-session-token", TOKEN)
@@ -1194,7 +1191,10 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
     );
     assert!(both[1].brief.contains(answer), "{}", both[1].brief);
     reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
-    assert!(magpie.requests().is_empty());
+    let digest = messages(&asked(&magpie, "goal")[0]);
+    let first = content(&digest[0]);
+    assert!(first.contains(&format!("-> {answer} (person)")), "{first}");
+    assert!(first.contains("this goal was answered"), "{first}");
 }
 
 #[tokio::test]

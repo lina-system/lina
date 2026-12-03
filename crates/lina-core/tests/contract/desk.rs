@@ -1,5 +1,6 @@
 //! The forge the contract's core holds the Desk in: a throwaway bare `inbox` with two versions of one file, so the
-//! Desk's rows can name real commits.
+//! Desk's rows can name real commits. And a large-file store that holds nothing, so a large file's save is answered
+//! with an upload.
 
 use std::fs;
 use std::path::Path;
@@ -67,4 +68,13 @@ pub(super) fn forge(folder: &Path) -> Forge {
         first,
         second,
     }
+}
+
+/// The `--large-files` address of a store that answers 404 to everything: it holds no object.
+pub(super) async fn empty_store() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/files", listener.local_addr().unwrap());
+    let router = axum::Router::new().fallback(|| async { axum::http::StatusCode::NOT_FOUND });
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    address
 }

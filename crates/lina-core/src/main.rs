@@ -3,6 +3,8 @@ mod machine_invite;
 mod migrate;
 mod person;
 mod routine_set;
+mod storage_backup;
+mod storage_check;
 
 use std::error::Error as _;
 use std::path::PathBuf;
@@ -33,10 +35,14 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
                        [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
-                       [--large-files-region <name>] [--lease <seconds>] [--owner-agents <a,b>]
+                       [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
+                       [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
                        [--safe-mode on|off] [--tailscale <command>] [--ticket-life <seconds>]
                        [--tool-limit <seconds>] [--web-seed on|off]
+       lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
+       lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
+                               [--large-files-region <name>] [--snapshot <name>]
        lina-core voice check <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
@@ -68,6 +74,10 @@ enum Error {
         "migration {0} is numbered below {1}, the highest this store has applied; renumber it above every migration on dev"
     )]
     MigrationBelow(&'static str, String),
+    #[error("{0}")]
+    Storage(String),
+    #[error("the check found rows or pointers with nothing behind them")]
+    CheckFound,
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
@@ -131,6 +141,8 @@ struct ServeFlags<'a> {
     hold: Duration,
     /// The large-file store's address: a file over 8 MiB goes there, not through the core.
     large_files: Option<Address>,
+    /// The same bucket as the app reaches it; without it the app is given the first address.
+    large_files_app: Option<Address>,
     /// The region name S3 signing needs.
     large_files_region: &'a str,
     lease: Duration,
@@ -168,6 +180,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut goal_driver = true;
     let mut hold = DEFAULT_HOLD;
     let mut large_files = None;
+    let mut large_files_app = None;
     let mut large_files_region = DEFAULT_LARGE_FILES_REGION;
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
@@ -195,6 +208,9 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 hold = Duration::from_secs(seconds);
             }
             "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
+            "--large-files-app" => {
+                large_files_app = Some(Address::parse(value).ok_or(Error::Usage)?);
+            }
             "--large-files-region" => large_files_region = value,
             "--lease" => {
                 lease = value
@@ -232,6 +248,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         goal_driver,
         hold,
         large_files,
+        large_files_app,
         large_files_region,
         lease,
         listen: listen.ok_or(Error::Usage)?,
@@ -259,6 +276,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let large_files = match flags.large_files {
         Some(address) => Some(LargeFiles::new(
             address,
+            flags.large_files_app,
             flags.large_files_region,
             required("LINA_LARGE_FILES_KEY_ID")?,
             required("LINA_LARGE_FILES_SECRET")?,
@@ -347,6 +365,8 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
+        ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
+        ["storage", "check", flags @ ..] => storage_check::run(flags).await,
         ["voice", "check", set, output] => voice_check(set, output).await,
         _ => Err(Error::Usage),
     }

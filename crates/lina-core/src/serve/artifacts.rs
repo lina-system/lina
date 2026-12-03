@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use uuid::Uuid;
 
-use super::large_files::large_answer;
+use super::large_files::large_artifact;
 use super::runner::TICK;
 use super::{App, Refusal};
 use crate::artifacts;
@@ -43,7 +43,7 @@ async fn one(
         .map_err(Refusal::store)?;
     let artifact = row.ok_or_else(unknown_artifact)?;
     if artifact.large {
-        return large_answer(&app, &artifact.sha256, artifact.bytes);
+        return large_artifact(&app, &artifact.sha256, artifact.bytes);
     }
     let bytes = match (&artifact.commit, &app.forge) {
         (Some(commit), Some(forge)) => {
