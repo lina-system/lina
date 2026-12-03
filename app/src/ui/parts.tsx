@@ -228,7 +228,7 @@ export function CardRowView({ card, dim = false, bare = false, kindIcon = true, 
   return (
     <li class={`row card-row${card.state === "stopped" ? " is-stopped" : ""}${dim ? " is-dim" : ""}${action ? " has-action" : ""}`} data-testid="row">
       <Link href={card.href} label={label} current={selected === card.href}>
-        {kindIcon ? <span class="kind" data-kind={card.work}>{KIND_ICON[card.work]()}</span> : null}
+        {kindIcon && card.work !== "code" ? <span class="kind" data-kind={card.work}>{KIND_ICON[card.work]()}</span> : null}
         <AgentMark id={card.agent} />
         {dim ? (
           <span class="lines">

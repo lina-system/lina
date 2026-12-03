@@ -58,10 +58,17 @@ export interface paths {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /**
+                 * @description The item's id; for the core, a goal's, task's or to-do's uuid.
+                 * @example T1
+                 */
+                item_id: string;
+            };
             cookie?: never;
         };
-        get?: never;
+        /** The core only. The earlier turns of the item's conversation, oldest first. */
+        get: operations["itemTalkHistory"];
         put?: never;
         /** One turn with the agent that owns the item; the reply streams as server-sent events. */
         post: operations["talkWithItemAgent"];
@@ -440,12 +447,50 @@ export interface operations {
             };
         };
     };
+    itemTalkHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description The item's id; for the core, a goal's, task's or to-do's uuid.
+                 * @example T1
+                 */
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The history of the conversation a message on this item goes to: the goal's conversation for an item of a goal, else the keeper's app conversation. `agent` is the goal's agent, or the keeper. The rows are those `/agents/{agent}/talk` answers for its conversation: the owner's and the agent's messages and the messages that point, never a goal's digest or a note the core wrote for the model. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentTalkHistory"];
+                };
+            };
+            /** @description No such item in the work record, or an id that is not a uuid (`unknown_item`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     talkWithItemAgent: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @example T1 */
+                /**
+                 * @description The item's id; for the core, a goal's, task's or to-do's uuid.
+                 * @example T1
+                 */
                 item_id: string;
             };
             cookie?: never;
@@ -456,13 +501,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each (`event:` its name, `data:` one JSON object). Lines starting with ":" are keepalive comments. The stream ends after the `done` frame. */
+            /** @description The turn's events, one SSE frame each (`event:` its name, `data:` one JSON object). Lines starting with ":" are keepalive comments. The stream ends after the `done` frame. The relay sends `TalkEvent` frames; the core sends the frames of `/agents/{agent}/talk` (`AgentTalkEvent`), a steering message's included. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/event-stream": components["schemas"]["TalkEvent"];
+                    "text/event-stream": components["schemas"]["TalkEvent"] | components["schemas"]["AgentTalkEvent"];
                 };
             };
             /** @description The message is empty (`empty_message`). */
@@ -474,7 +519,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description No such item in the work record (`unknown_item`). */
+            /** @description No such item in the work record (`unknown_item`); from the core also an id that is not a uuid. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -483,7 +528,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The item answers to no agent (`no_owning_agent`). */
+            /** @description The relay only. The item answers to no agent (`no_owning_agent`). The core has none: an item with no goal talks in its keeper's app conversation. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -492,7 +537,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The message is longer than 4000 characters (`message_too_long`). */
+            /** @description The message is longer than 4000 characters (`message_too_long`), or the core only, its images are larger than 20 MiB together (`image_too_large`), or its references hold more than half of the model's context window (`references_too_large`). */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -501,7 +546,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The agent's gateway is busy; its own response body, as it answered. */
+            /** @description The relay only. The agent's gateway is busy; its own response body, as it answered. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -509,7 +554,7 @@ export interface operations {
                 content?: never;
             };
             502: components["responses"]["RefusedKey"];
-            /** @description The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
+            /** @description The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
             503: {
                 headers: {
                     [name: string]: unknown;

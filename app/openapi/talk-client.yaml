@@ -4,7 +4,8 @@
 # are the gateway's own session chat stream (POST /api/sessions/{id}/chat/stream, gateway/platforms/api_server.py),
 # relayed as they are. The Rust core (`lina-core serve`, crates/lina-core) also serves `/agents/{agent}/talk`, POST
 # and GET, with the turn kept in the one store (lina#1114), and it alone serves `/agents/{agent}/talk/stop`
-# (lina#1067); `/work/items/{item_id}/talk` is served by the relay only.
+# (lina#1067). It also serves `/work/items/{item_id}/talk`, POST and GET, in the conversation of the item's goal
+# (lina#1080); the relay serves its POST only.
 # tests/hermes_cli/test_lina_talk_api.py validates every relayed frame against TalkEvent, and
 # tests/hermes_cli/test_lina_agent_talk_api.py and crates/lina-core/tests/talk.rs validate every streamed frame against
 # AgentTalkEvent, so a shape change here and in the code land together.
@@ -29,21 +30,25 @@ info:
 
     The Rust core serves the owner's window on one agent (`/agents/{agent}/talk`) itself. It keeps the conversation
     in the one store, and `session_id` is that conversation's id. A turn runs against magpie and can deliver several
-    messages.
+    messages. It also serves the talk on one item (`/work/items/{item_id}/talk`): the conversation is that of the
+    item's goal, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its
+    keeper's app conversation. The owner's message is stored pointing at the item (`ref`), and the turn runs as one
+    on `/agents/{agent}/talk` does (docs/core/goal.md).
 servers:
   - url: /api/lina
 paths:
   /work/items/{item_id}/talk:
+    parameters:
+      - name: item_id
+        in: path
+        required: true
+        description: The item's id; for the core, a goal's, task's or to-do's uuid.
+        schema:
+          type: string
+        example: T1
     post:
       operationId: talkWithItemAgent
       summary: One turn with the agent that owns the item; the reply streams as server-sent events.
-      parameters:
-        - name: item_id
-          in: path
-          required: true
-          schema:
-            type: string
-          example: T1
       requestBody:
         required: true
         content:
@@ -54,11 +59,14 @@ paths:
         "200":
           description: >
             The turn's events, one SSE frame each (`event:` its name, `data:` one JSON object). Lines starting with
-            ":" are keepalive comments. The stream ends after the `done` frame.
+            ":" are keepalive comments. The stream ends after the `done` frame. The relay sends `TalkEvent` frames;
+            the core sends the frames of `/agents/{agent}/talk` (`AgentTalkEvent`), a steering message's included.
           content:
             text/event-stream:
               schema:
-                $ref: "#/components/schemas/TalkEvent"
+                anyOf:
+                  - $ref: "#/components/schemas/TalkEvent"
+                  - $ref: "#/components/schemas/AgentTalkEvent"
         "400":
           description: The message is empty (`empty_message`).
           content:
@@ -66,29 +74,55 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "404":
-          description: No such item in the work record (`unknown_item`).
+          description: >
+            No such item in the work record (`unknown_item`); from the core also an id that is not a uuid.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: The item answers to no agent (`no_owning_agent`).
+          description: >
+            The relay only. The item answers to no agent (`no_owning_agent`). The core has none: an item with no goal
+            talks in its keeper's app conversation.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "413":
-          description: The message is longer than 4000 characters (`message_too_long`).
+          description: >
+            The message is longer than 4000 characters (`message_too_long`), or the core only, its images are larger
+            than 20 MiB together (`image_too_large`), or its references hold more than half of the model's context
+            window (`references_too_large`).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "429":
-          description: The agent's gateway is busy; its own response body, as it answered.
+          description: The relay only. The agent's gateway is busy; its own response body, as it answered.
         "502":
           $ref: "#/components/responses/RefusedKey"
         "503":
-          description: The agent's gateway is unreachable (`gateway_unreachable`), or its own 503.
+          description: The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503.
+    get:
+      operationId: itemTalkHistory
+      summary: The core only. The earlier turns of the item's conversation, oldest first.
+      responses:
+        "200":
+          description: >
+            The history of the conversation a message on this item goes to: the goal's conversation for an item of a
+            goal, else the keeper's app conversation. `agent` is the goal's agent, or the keeper. The rows are those
+            `/agents/{agent}/talk` answers for its conversation: the owner's and the agent's messages and the messages
+            that point, never a goal's digest or a note the core wrote for the model.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentTalkHistory"
+        "404":
+          description: No such item in the work record, or an id that is not a uuid (`unknown_item`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /agents/{agent}/talk:
     parameters:
       - name: agent

@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { bootstrapLabel, HttpSource } from "./http-source";
 import { chooseSource } from "./select";
 import { Store } from "./store";
-import { BOARD_BASE, type ChangeMessage, type TalkEvent } from "../api/client";
+import { BOARD_BASE, type ChangeMessage, type ItemTalkEvent, type TalkEvent } from "../api/client";
 import { SCENE_COUNTS } from "../fixtures/synthetic";
 import { STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS } from "./synthetic-source";
 
@@ -265,7 +265,7 @@ test("talk posts the message with the session token and reads the reply off the 
   const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
   const result = await source.talk("T1", { message: "안녕", after_this: false, images: [] });
   if (!result.ok) throw new Error("refused");
-  const events: TalkEvent[] = [];
+  const events: ItemTalkEvent[] = [];
   for await (const event of result.events) events.push(event);
   expect(events.map((event) => event.event)).toEqual(["talk.started", "assistant.delta"]);
   expect(events[1].event === "assistant.delta" && events[1].data.delta).toBe("안녕");
