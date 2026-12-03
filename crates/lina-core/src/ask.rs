@@ -58,17 +58,27 @@ pub struct Asked {
     pub options: Vec<String>,
     pub recommend: Option<String>,
     pub judgement: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
 }
 
 impl Question {
     pub fn asked(&self) -> Asked {
         match self {
-            Question::Approval { summary, .. } => Asked {
+            Question::Approval {
+                summary,
+                target,
+                code,
+            } => Asked {
                 kind: todo::Kind::Approval,
                 what: redact::file_content(summary, true),
                 options: vec![todo::APPROVE.to_owned(), todo::REJECT.to_owned()],
                 recommend: None,
                 judgement: true,
+                target: Some(redact::file_content(target, true)),
+                code: *code,
             },
             Question::Clarify {
                 question,
@@ -82,6 +92,8 @@ impl Question {
                 options: choices.clone(),
                 recommend: recommend.clone(),
                 judgement: *judgement,
+                target: None,
+                code: None,
             },
         }
     }

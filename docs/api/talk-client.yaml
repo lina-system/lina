@@ -431,6 +431,17 @@ components:
                 description: >
                   As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the
                   question's words. On `approval`, its `action_summary`, masked as the app was shown it.
+              target:
+                type: string
+                description: >
+                  On an `approval` entry, the call's target, masked as the open approval showed it. Absent on every
+                  other role, and on an approval kept before this field was stored.
+              code:
+                type: string
+                description: >
+                  On an `approval` entry, the code of the terminal danger rule that asked. The codes are the `code`
+                  enum of `Approval` in `docs/api/approval-client.yaml`. Absent when no danger rule matched, on every
+                  other role, and on an approval kept before this field was stored.
               timestamp:
                 type: number
                 nullable: true
