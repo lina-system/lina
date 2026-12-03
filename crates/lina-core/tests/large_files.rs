@@ -1,8 +1,8 @@
 //! A run's large files go to the large-file store (lina#1588, build issue 1 of docs/design/storage-by-address.md),
 //! through the real `lina-core serve` and the real `lina-runner` against a fake store: a file over 8 MiB goes from the
-//! work machine to the store, the forge holds its pointer and the read path hands out a signed address; the core's
-//! refusals; a core with no store keeps the old way; a runner is never handed an address of the brain's bucket; and the
-//! core's list and delete of a bucket.
+//! work machine to the store, the forge holds its pointer and the read path hands out a signed address; a work machine
+//! fetches one and keeps it (lina#1594); the core's refusals; a core with no store keeps the old way; a runner is never
+//! handed an address of the brain's bucket; and the core's list and delete of a bucket.
 
 #[expect(
     dead_code,
@@ -19,6 +19,7 @@ mod support;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -518,6 +519,73 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
     let fetched = reqwest::get(answer["url"].as_str().unwrap()).await.unwrap();
     assert_eq!(fetched.status(), StatusCode::OK);
     assert_eq!(fetched.bytes().await.unwrap().to_vec(), big);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_file_is_fetched_once_for_the_machine_and_linked_read_only_into_work_large() {
+    let (database, store, magpie) = store("large_files_fetch").await;
+    let scratch = Scratch::new("large-files-fetch");
+    let film: Vec<u8> = (0..300_000_u32).map(|at| (at % 251) as u8).collect();
+    let sha256 = hex(&Sha256::digest(&film));
+    let fake = Fake::start().await;
+    fake.put("files", &sha256, &film);
+    let runner = env!("CARGO_BIN_EXE_lina-runner");
+    // Run from a folder under work/, as a tool may be anywhere inside it.
+    let brief = |before: &str, target: &str| {
+        format!(
+            "{before}mkdir -p sub && cd sub
+if '{runner}' fetch {target} 2> ../said; then said=fetched; else said=$(cat ../said); fi
+printf 'result: done\\nstands: It is fetched.\\nnext: none\\n\\n%s\\n' \"$said\" > ../RESULT.md
+"
+        )
+    };
+    let (_, by_hash, _) = queued_task(&store, &brief("", &sha256)).await;
+    let token = machine(&store, "fetcher").await;
+    let core = with_store(&database, &magpie, &fake, &[]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let folder = scratch.0.join("machine");
+    let _runner = lina_runner::Runner::start(&folder, &core, &token, 1, &bin, &[]);
+    // The report in RESULT.md, once the tool wrote all of it.
+    let outcome = async |task: TaskId| {
+        let result = folder.join(format!("tasks/{}/work/RESULT.md", task.0));
+        eventually(async || {
+            fs::read_to_string(&result)
+                .ok()
+                .filter(|result| result.lines().count() >= 5)
+        })
+        .await
+    };
+    // The link under the task's work/large/ is the machine's one copy.
+    let kept = |task: TaskId, under: &str| {
+        let copy = fs::canonicalize(&folder)
+            .unwrap()
+            .join("files")
+            .join(&sha256);
+        let link = folder.join(format!("tasks/{}/work/large/{under}", task.0));
+        assert_eq!(fs::read_link(link).unwrap(), copy);
+        assert_eq!(fs::read(&copy).unwrap(), film);
+        assert_eq!(
+            fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+    };
+
+    let said = outcome(by_hash).await;
+    assert!(said.ends_with("\nfetched\n"), "{said}");
+    kept(by_hash, &sha256);
+    let given = fs::read_to_string(folder.join(format!("tasks/{}/brief.md", by_hash.0))).unwrap();
+    assert!(given.contains(" fetch --disk 50 "), "{given}");
+
+    // The store holds nothing now, so the second task can only reuse the copy. It names it by a pointer.
+    fake.objects.lock().unwrap().clear();
+    let pointer = format!(
+        "mkdir clips; printf 'lina-large-file 1\\nsha256 {sha256}\\nsize {}\\n' > clips/film.mp4\n",
+        film.len()
+    );
+    let (_, by_pointer, _) = queued_task(&store, &brief(&pointer, "../clips/film.mp4")).await;
+    let said = outcome(by_pointer).await;
+    assert!(said.ends_with("\nfetched\n"), "{said}");
+    kept(by_pointer, "clips/film.mp4");
 }
 
 #[tokio::test]
