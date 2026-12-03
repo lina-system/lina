@@ -23,11 +23,10 @@ pub async fn read() -> Permissions {
     if !driver.is_file() {
         return Permissions::default();
     }
-    ask(driver, ASK).await
+    ask(Command::new(driver), ASK).await
 }
 
-async fn ask(driver: &Path, limit: Duration) -> Permissions {
-    let mut command = Command::new(driver);
+async fn ask(mut command: Command, limit: Duration) -> Permissions {
     command
         .args(["permissions", "status", "--json"])
         .stdin(Stdio::null())
@@ -74,13 +73,14 @@ fn from_status(stdout: &[u8]) -> Permissions {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use serde_json::json;
 
     use super::*;
 
+    /// A stand-in driver, run by `/bin/sh` and never executed itself: a test thread that forks while the script is
+    /// still open for writing would make its exec fail with "Text file busy".
     struct StandIn(PathBuf);
 
     impl StandIn {
@@ -92,14 +92,13 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             let path = dir.join("driver");
             fs::write(&path, body).unwrap();
-            let mut mode = fs::metadata(&path).unwrap().permissions();
-            mode.set_mode(0o755);
-            fs::set_permissions(&path, mode).unwrap();
             Self(path)
         }
 
-        fn path(&self) -> &Path {
-            &self.0
+        fn command(&self) -> Command {
+            let mut command = Command::new("/bin/sh");
+            command.arg(&self.0);
+            command
         }
     }
 
@@ -119,44 +118,41 @@ mod tests {
     async fn a_grant_is_reported_only_when_the_driver_says_it_holds() {
         let one = StandIn::new(
             "one",
-            "#!/bin/sh\nprintf '%s' '{\"accessibility\": true, \"screen_recording\": false, \"screen_recording_capturable\": true}'\n",
+            "printf '%s' '{\"accessibility\": true, \"screen_recording\": false, \"screen_recording_capturable\": true}'\n",
         );
-        let report = ask(one.path(), Duration::from_secs(2)).await;
+        let report = ask(one.command(), Duration::from_secs(2)).await;
         assert_eq!(reported(&report), json!(["accessibility"]));
 
         let both = StandIn::new(
             "both",
-            "#!/bin/sh\nprintf '%s' '{\"accessibility\": true, \"screen_recording\": true}'\nexit 1\n",
+            "printf '%s' '{\"accessibility\": true, \"screen_recording\": true}'\nexit 1\n",
         );
-        let report = ask(both.path(), Duration::from_secs(2)).await;
+        let report = ask(both.command(), Duration::from_secs(2)).await;
         assert_eq!(
             reported(&report),
             json!(["screen_recording", "accessibility"])
         );
 
-        let neither = StandIn::new(
-            "neither",
-            "#!/bin/sh\nprintf '%s' '{\"accessibility\": false}'\n",
-        );
-        let report = ask(neither.path(), Duration::from_secs(2)).await;
+        let neither = StandIn::new("neither", "printf '%s' '{\"accessibility\": false}'\n");
+        let report = ask(neither.command(), Duration::from_secs(2)).await;
         assert_eq!(reported(&report), json!([]));
     }
 
     #[tokio::test]
     async fn a_driver_that_does_not_answer_reports_neither_grant() {
-        let garbage = StandIn::new("garbage", "#!/bin/sh\nprintf '%s' 'nope'\n");
-        let report = ask(garbage.path(), Duration::from_secs(2)).await;
+        let garbage = StandIn::new("garbage", "printf '%s' 'nope'\n");
+        let report = ask(garbage.command(), Duration::from_secs(2)).await;
         assert_eq!(reported(&report), json!([]));
 
-        let asleep = StandIn::new("asleep", "#!/bin/sh\nexec sleep 30\n");
-        let report = ask(asleep.path(), Duration::from_millis(200)).await;
+        let asleep = StandIn::new("asleep", "exec sleep 30\n");
+        let report = ask(asleep.command(), Duration::from_millis(200)).await;
         assert_eq!(reported(&report), json!([]));
 
         let missing = std::env::temp_dir().join(format!(
             "lina-runner-permissions-missing-{}",
             std::process::id()
         ));
-        let report = ask(&missing, Duration::from_secs(2)).await;
+        let report = ask(Command::new(missing), Duration::from_secs(2)).await;
         assert_eq!(reported(&report), json!([]));
     }
 
