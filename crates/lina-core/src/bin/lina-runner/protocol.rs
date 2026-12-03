@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use lina_core::artifacts;
-use lina_core::work::Facts;
+use lina_core::work::{Facts, Failure};
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -22,14 +22,12 @@ pub struct Held {
     pub claim: Uuid,
 }
 
-/// A tool that failed its proof. It is not among the poll's tools, and the core asks the person about it.
+/// A tool that failed its proof. It is not among the poll's tools.
 #[derive(PartialEq, Serialize)]
 pub struct Failing {
     pub tool: &'static str,
-    /// What failed, in plain text.
-    pub why: String,
-    /// The next step for the person.
-    pub recommend: String,
+    #[serde(flatten)]
+    pub failure: Failure,
 }
 
 #[derive(Serialize)]

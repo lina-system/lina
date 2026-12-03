@@ -26,3 +26,7 @@ skills on a task, not `skill_view`, so it gets no such row ([goal.md](../goal.md
 index. It is the library `LINA_HOME/skills` only, each skill named by its folder, the name the claim looks up, with
 the description collapsed to one line. A profile skill is not in it, and a frontmatter `name` that differs from the
 folder is not the name it shows. A subagent task cannot name skills, because that worker does not load them.
+
+At the start of an app turn the core also stores a `[LINA machines]` row, for the model alone, when a machine the turn's
+agent keeps has failing tools the conversation has not been told of. Each is one line:
+`- <tool> on <machine>: <kind>, exit <code or none>, since <YYYY-MM-DDTHH:MMZ>`. Nothing is sent to the person.

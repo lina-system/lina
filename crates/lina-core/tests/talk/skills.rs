@@ -5,10 +5,13 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support::{self, Database};
+use lina_core::store::{AgentId, Store};
+use lina_core::work::{self, FailingTool, Failure, FailureKind};
 use serde_json::{Value, json};
 
 use super::{
@@ -414,4 +417,55 @@ async fn the_first_request_lists_the_skills_and_a_skill_added_later_is_told_once
             "{content}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_failing_tool_on_a_kept_machine_is_told_to_the_model_once() {
+    let database = support::database("talk_machines_note");
+    alpha(&database);
+    let magpie = Magpie::start(vec![answers("One."), answers("Two.")]);
+    let core = Core::start(&database, &magpie);
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    store
+        .shared(async |transaction| {
+            let keeper = AgentId::new("alpha");
+            let valid = Duration::from_secs(60);
+            let machine = work::machine_invite(transaction, "box", &keeper, "code", valid).await?;
+            let failing = FailingTool {
+                tool: "claude".to_owned(),
+                failure: Failure {
+                    kind: FailureKind::NoToken,
+                    exit_code: Some(1),
+                    tail: "not signed in".to_owned(),
+                },
+            };
+            work::machine_tools(transaction, machine, &[failing]).await
+        })
+        .await
+        .unwrap();
+
+    post(&core, "alpha", "Hello.").await;
+    post(&core, "alpha", "Again.").await;
+
+    let sent = magpie.requests();
+    let told: Vec<&str> = sent[1].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .filter(|content| content.starts_with("[LINA machines]"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let line = "- claude on box: no_token, exit 1, since 2";
+    assert!(
+        told[0]
+            .lines()
+            .any(|said| said.starts_with(line) && said.ends_with('Z')),
+        "{told:?}"
+    );
+    let history = history(&core, "alpha").await;
+    assert!(
+        !history.to_string().contains("[LINA machines]"),
+        "{history}"
+    );
 }
