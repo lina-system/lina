@@ -131,7 +131,7 @@ function wantsFor(route: Route, store: Store): Want {
       return SLOW_ROUTES.filter(([name]) => name !== "settingsModels");
     case "settings":
     case "setting": {
-      const want: Want = [["settings"], ["settingsModels"], ["settingsHistory", SETTINGS_HISTORY.recent]];
+      const want: Want = [["settings"], ["settingsModels"], ["devices"], ["settingsHistory", SETTINGS_HISTORY.recent]];
       return route.name === "setting" && route.page === "history" ? [...want, ["settingsHistory", SETTINGS_HISTORY.all]] : want;
     }
     default:

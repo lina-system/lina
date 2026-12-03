@@ -1,4 +1,4 @@
-import type { RunCard, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { MachinesView, RunCard, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { serviceName, SEP, W } from "../words";
 
 /** The runner `lina worker` uses when the settings name none, and that is there even when not listed. */
@@ -44,12 +44,13 @@ export function runnerTable(settings: Settings): [string, SettingsRunner][] {
 }
 
 /**
- * A runner as the screens name it: the model it runs (`modelLabel`), or `기본값` when that model is empty. Its key
- * in the settings (`omo`, `codex`) never shows. A runner the table no longer holds is just `실행기`.
+ * A runner as the screens name it: the model it runs (`modelLabel`), or `모델 미지정` when that model is empty. Its key
+ * in the settings (`omo`, `codex`) never shows. A runner the table no longer holds is just `작업 모델`.
  */
 export function runnerName(name: string, settings: Settings): string {
   const row = runnerTable(settings).find(([key]) => key === name);
-  return row ? modelLabel(row[1].model, settings, []) : W.runners;
+  if (!row) return W.workModels;
+  return row[1].model ? modelLabel(row[1].model, settings, []) : W.modelUnset;
 }
 
 export function defaultRunner(settings: Settings): string {
@@ -68,8 +69,16 @@ export interface DeviceRow {
   readonly role: DeviceRole;
 }
 
-export function devicesOf(settings: Settings): DeviceRow[] {
-  return Object.entries(settings.devices?.workers ?? {}).map(([name, device]) => ({ name, device, role: device.role ?? "work" }));
+/**
+ * The rows of 머신: every machine the core's devices read holds as joined, each with what the settings say of it (nothing
+ * says `{}`), then the file and person rows the settings list. A work row the settings list for a machine not joined is not drawn.
+ */
+export function devicesOf(settings: Settings, machines: MachinesView | undefined): DeviceRow[] {
+  const listed = settings.devices?.workers ?? {};
+  const joined = (machines?.machines ?? []).filter((machine) => machine.joined).map((machine) => machine.name);
+  const work = joined.filter((name) => (listed[name]?.role ?? "work") === "work").map((name): DeviceRow => ({ name, device: listed[name] ?? {}, role: "work" }));
+  const rest = Object.entries(listed).filter(([, device]) => device.role === "files" || device.role === "person");
+  return [...work, ...rest.map(([name, device]): DeviceRow => ({ name, device, role: device.role === "person" ? "person" : "files" }))];
 }
 
 /** Runs a device takes from the bids; `cap` is 1 when the settings leave it out. */
@@ -309,7 +318,7 @@ function changeWords(change: SettingsChange, settings: Settings, models: readonl
       case "no_repo":
         return [`${name} ${W.repoWork} ${onOff(to !== true)}`];
       case "fast":
-        return [`${name} ${W.fastDevice} ${onOff(to === true)}`];
+        return [`${name} ${W.fastMachine} ${onOff(to === true)}`];
       default:
         return [`${name} ${parts.slice(3).join(".")}`];
     }
