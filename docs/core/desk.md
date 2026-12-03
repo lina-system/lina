@@ -2,9 +2,11 @@
 
 The Desk is the workbench the person and the agents share (lina#1422). In the core it is the repositories of the
 forge that `lina-core serve --forge <git url>` names ([verify.md](verify.md#files)): one repository for each area some
-goal names, named as the area, and the repository `inbox`. A Desk path sends no other repository name to the forge.
-A Desk file is `(repo, path)`, `path` relative to the repository's root. The code is
-`crates/lina-core/src/serve/desk.rs` (the paths and their checks) and `crates/lina-core/src/forge.rs` (the git work).
+goal names, named as the area, the repository `inbox`, and the repository `brain` when the forge has it
+([brain.md](brain.md)). A Desk path sends no other repository name to the forge. A forge with no `brain` repository
+leaves the other Desk paths as they are. A Desk file is `(repo, path)`, `path` relative to the repository's root. The
+code is `crates/lina-core/src/serve/desk.rs` (the paths and their checks) and `crates/lina-core/src/forge.rs` (the git
+work).
 
 ## The paths
 
@@ -20,6 +22,7 @@ A Desk file is `(repo, path)`, `path` relative to the repository's root. The cod
 - `GET /desk/lookup`: the runs, tasks and goals whose files of `work.artifacts` are this file. It reads only the
   store, so it answers with no forge.
 - `GET /desk/search`: the files whose name, and the lines of text files that, hold `q`, ignoring case; at most 200.
+  The inbox first, then `brain` when the forge has it, then the areas in name order.
 
 With no `--forge`, every path but the lookup answers `502 forge_error`. The detail of a failed git command goes to
 the core's stderr, never into the answer.
@@ -40,3 +43,10 @@ folder. The tree, history and diff clone without the files' contents when the fo
 The core checks out the inbox's head at `LINA_HOME/desk/inbox`, when it starts with a forge and again after each of
 its own commits to the inbox. A commit another writer pushed shows there at the next of these. `read_file` and
 `search_files` name that folder in their descriptions, so the agents read what the person put in the inbox.
+
+## The brain repository
+
+`brain` joins the areas and the inbox through the same repository check. `GET /desk/tree` includes it, as `brain`,
+when the forge has that repository, and omits it otherwise. `PUT /desk/file` with `repo=brain` is one commit on that
+repository, `Save <path>`, the same write as an area's file. The brain's index ([brain.md](brain.md#the-index)) reads
+that commit on its next pass.
