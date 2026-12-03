@@ -11,9 +11,12 @@ trades it for the machine token and nothing else. A code that is unknown, used o
 names and the time it was seen.
 
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
-`os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, and the marks `steady` and `fast_link`. When they
-differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices
-read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that object, null
+`os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`, and
+`permissions`. `permissions` names `screen_recording` and `accessibility` only when the screen driver says the grant
+holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or any operating system
+but macOS, leaves the list empty. The runner does not read these grants from its own process. When `facts` differ
+from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices read
+follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that object, null
 before the first poll. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
@@ -91,7 +94,7 @@ machine. It trades the code for the token, writes `state.json` with mode 0600 in
 default, and goes on as `lina-runner run` on that folder in the foreground. The machine drives 2 runs at once unless
 `--room` says otherwise. `--unsteady` says the machine may go away or restart without warning, and `--slow-link` that
 its link is slow; both are kept in `state.json`, and a `state.json` without them reads as neither. The runner reads
-`os`, `arch`, `cpus` and `memory` from the system at start; to change a set value, edit `state.json` and start the
-runner again.
+`os`, `arch`, `cpus` and `memory` from the system at start, and asks the screen driver for `permissions` before every
+poll. To change a set value, edit `state.json` and start the runner again.
 A machine whose slots are all taken asks for no run, and a machine whose runner is stopped asks for nothing, so
 neither is offered one. After a restart, `lina-runner run ~/.lina-runner` picks up where it was.

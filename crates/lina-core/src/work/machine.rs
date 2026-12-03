@@ -62,8 +62,9 @@ const REMOVE: &str = "UPDATE work.machines
 const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
-/// What a work machine has, sent whole with every poll (docs/design/work-machines.md). The runner reads all but the
-/// last three from the system at start; the person sets those at join.
+/// What a work machine has, sent whole with every poll (docs/design/work-machines.md). The runner reads `os`,
+/// `arch`, `cpus` and `memory` from the system at start, and `permissions` from the screen driver before every poll.
+/// The person sets the last three at join.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Facts {
     pub os: Os,
@@ -73,12 +74,40 @@ pub struct Facts {
     pub cpus: u32,
     /// In MiB.
     pub memory: u64,
+    /// Absent on a poll means none. A runner still sends the list before every poll.
+    #[serde(default)]
+    pub permissions: Permissions,
     /// The runs the machine drives at once.
     pub slots: u32,
     /// False when the machine may go away or restart without warning.
     pub steady: bool,
     /// False when the machine's link is slow.
     pub fast_link: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Grant {
+    ScreenRecording,
+    Accessibility,
+}
+
+/// Grants that hold now, `screen_recording` then `accessibility`. Empty when none do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Permissions(Vec<Grant>);
+
+impl Permissions {
+    pub fn new(screen_recording: bool, accessibility: bool) -> Self {
+        let mut grants = Vec::new();
+        if screen_recording {
+            grants.push(Grant::ScreenRecording);
+        }
+        if accessibility {
+            grants.push(Grant::Accessibility);
+        }
+        Self(grants)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
