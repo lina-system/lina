@@ -5144,17 +5144,10 @@ button.item-card-title:focus-visible::after {
   background: #000;
 }
 
+/* A file's own styles may restyle its shadow host, even as fixed; containment keeps that inside this box. */
 .desk-office {
   overflow-x: auto;
-}
-
-/* A page keeps its own colours; Word's page margins would leave a phone a narrow column. */
-.desk-document section.docx {
-  padding: 16px !important;
-  margin-bottom: 12px;
-  background: #fff;
-  box-shadow: none;
-  border: var(--line) solid var(--separator);
+  contain: content;
 }
 
 .desk-sheet table {
