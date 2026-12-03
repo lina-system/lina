@@ -276,7 +276,6 @@ impl Setup {
             why: "",
             recommend: "",
             material: "",
-            awaited: None,
             once_key: None,
             options: &[],
             due: None,

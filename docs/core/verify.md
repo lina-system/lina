@@ -57,7 +57,9 @@ of it is staged. The object's key is its sha256 in the store's first bucket.
 With a store the PUT takes a body of up to 8 MiB and answers a larger one `413 large_file`. With none it takes up to
 64 MiB, as before, and a runner whose large request is answered `503 large_files_off` sends the file by the PUT. A
 body that is exactly a pointer is refused with `422 pointer_as_file`, with or without a store, so every pointer in the
-forge is one the core wrote. A pointer is three lines, each ended by a line feed:
+forge is one the core wrote. Staging holds at most 4 GiB in all: a PUT that would pass it is answered
+`507 staging_full` and stages nothing, and the runner sends it again, as it does while the core is away. A pointer is
+three lines, each ended by a line feed:
 
 ```
 lina-large-file 1
@@ -87,6 +89,17 @@ copy before. A large file's read answers `200` with `Content-Type: application/v
 commit and without the forge; on a core with no store it answers `503 large_files_off`. Without `--forge` the files stay
 staged. A task of code is unchanged: its result is a branch and a pull
 request.
+
+Once a day, from the time the core starts, a removal pass (`crates/lina-core/src/removal.rs`, lina#1592) removes what
+nothing names. An object of a bucket is named by a pointer in any commit of any repository of that bucket (the inbox
+and the areas for the first, `brain` for the second), or by a row with `large` and no commit whose run is not
+`rejected` or `cancelled`. An object nothing names is removed 7 days after its upload or after the last run that named
+it was rejected or cancelled, whichever is later. The pass also removes `LINA_HOME/artifacts/<run>/` 7 days after the
+run was rejected or cancelled. It fails closed: on a day the forge or any repository of a bucket could not be read in
+full, or the forge has no repository of a bucket that holds objects, nothing is removed from that bucket, and no staged
+file is removed unless every repository was read. It says so in one line on standard error,
+`lina-core: the removal pass removed nothing from <bucket>: <why>` (`staging` for the staged files), and tries again
+the next day. Without `--forge` it leaves the buckets and staging alone.
 
 `work::goal_area` gives an open goal with no area an area (lina#1408). From then on, each pass that finds the goal's
 folder in the `inbox` repository moves its files to the area's repository. The move decides by the files' bytes,

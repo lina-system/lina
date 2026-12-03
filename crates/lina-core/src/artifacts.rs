@@ -13,6 +13,9 @@ use crate::large_files::Pointer;
 use crate::store::{Store, StoreError};
 use crate::work::{self, Claim, RunId};
 
+/// The most `<home>/artifacts` holds in all (docs/design/storage-by-address.md, The forge away).
+pub const STAGING_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
 /// Why a file was not kept.
 #[derive(Debug, thiserror::Error)]
 pub enum KeepError {
@@ -23,6 +26,9 @@ pub enum KeepError {
     /// Only the core writes a pointer, for an object it checked the large-file store holds.
     #[error("the file is a large-file pointer, which only the core writes")]
     Pointer,
+    /// The staged files and this one would pass [`STAGING_LIMIT`].
+    #[error("the staging is full")]
+    StagingFull,
 }
 
 /// Whether a run's own name for a file stays inside the run: not empty, not absolute, no `.` or `..` component, no NUL.
@@ -39,6 +45,30 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 pub fn blob(home: &Path, run: RunId, sha256: &[u8]) -> PathBuf {
     let name: String = sha256.iter().map(|byte| format!("{byte:02x}")).collect();
     home.join("artifacts").join(run.0.to_string()).join(name)
+}
+
+/// The sizes of every file under `folder`, at any depth. What is not there counts nothing, as another upload renames its
+/// temporary file while the walk runs.
+fn staged(folder: &Path) -> io::Result<u64> {
+    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let entries = match fs::read_dir(folder) {
+        Err(error) if gone(&error) => return Ok(0),
+        entries => entries?,
+    };
+    let mut total = 0;
+    for entry in entries {
+        let entry = entry?;
+        let metadata = match entry.metadata() {
+            Err(error) if gone(&error) => continue,
+            metadata => metadata?,
+        };
+        total += if metadata.is_dir() {
+            staged(&entry.path())?
+        } else {
+            metadata.len()
+        };
+    }
+    Ok(total)
 }
 
 /// Writes the bytes to their [`blob`] through a temporary file of the same folder, synced before its rename, so neither
@@ -61,8 +91,9 @@ async fn stage(path: PathBuf, bytes: Vec<u8>) -> io::Result<()> {
 }
 
 /// Keeps a file of a running run under `claim`: the bytes first, then its row under the claim. False when the claim does
-/// not hold the run; the bytes are then staged but no row names them. A file of pointer shape is not kept. The name must
-/// be one [`valid`] accepts.
+/// not hold the run; the bytes are then staged but no row names them. A file of pointer shape is not kept, nor one that
+/// would take the staging over [`STAGING_LIMIT`]; uploads at the same time may each pass that check. The name must be one
+/// [`valid`] accepts.
 pub async fn keep(
     store: &Store,
     home: &Path,
@@ -76,7 +107,24 @@ pub async fn keep(
     }
     let sha256 = sha256(&bytes);
     let size = i64::try_from(bytes.len()).expect("a file is smaller than i64");
-    stage(blob(home, run, &sha256), bytes).await?;
+    let folder = home.join("artifacts");
+    let path = blob(home, run, &sha256);
+    let held = path.clone();
+    // Bytes already staged at their path, as on a retry whose answer was lost, take no more room.
+    let (staged, added) = tokio::task::spawn_blocking(move || {
+        let added = if held.exists() {
+            0
+        } else {
+            size.unsigned_abs()
+        };
+        Ok::<_, io::Error>((staged(&folder)?, added))
+    })
+    .await
+    .map_err(io::Error::other)??;
+    if staged + added > STAGING_LIMIT {
+        return Err(KeepError::StagingFull);
+    }
+    stage(path, bytes).await?;
     Ok(store
         .shared(async |transaction| {
             work::artifact_add(transaction, run, Some(claim), name, &sha256, size, false).await

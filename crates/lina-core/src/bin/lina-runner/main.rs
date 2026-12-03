@@ -8,6 +8,7 @@ mod drive;
 mod facts;
 mod fetch;
 mod folder;
+mod gpus;
 mod large;
 mod limit;
 mod permissions;
@@ -38,7 +39,8 @@ use fetch::FetchError;
 use protocol::{CallError, Core, Failing, Given, Held, Report};
 use upkeep::{Every, Kept, Note};
 
-const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]
+const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
+                        [--unsteady] [--slow-link] [--folder <path>]
        lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>] [--update-every <seconds>]
                         [--retry-every <seconds>] [--disk <GiB>]
        lina-runner fetch [--disk <GiB>] <pointer path | sha256>";
@@ -92,10 +94,27 @@ struct State {
     steady: bool,
     #[serde(default = "yes")]
     fast_link: bool,
+    #[serde(flatten)]
+    offer: Offer,
 }
 
 fn yes() -> bool {
     true
+}
+
+/// What the join says of the machine's GPUs. A state.json without them offers every GPU, and a batch run holds 1 slot.
+#[derive(Deserialize, Serialize)]
+struct Offer {
+    /// The indexes offered, None for all.
+    #[serde(default)]
+    gpus: Option<Vec<u32>>,
+    /// The slots a batch GPU run holds.
+    #[serde(default = "one")]
+    gpu_slots: u32,
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// A run the machine holds, from its claim until its end report is in. The run's own task drives it and then
@@ -112,8 +131,10 @@ struct Holding {
 struct Runner {
     folder: PathBuf,
     core: Arc<Core>,
-    /// Read once at start and sent whole with every poll.
+    /// Sent whole with every poll. `gpus` and `permissions` are read again before each, the rest once at start.
     facts: Facts,
+    /// The GPU indexes offered, None for all.
+    offered: Option<Vec<u32>>,
     limits: Limits,
     every: Every,
     tools: Vec<Kept>,
@@ -207,6 +228,7 @@ impl Runner {
     /// before the next.
     async fn poll(&mut self) -> Duration {
         self.facts.permissions = permissions::read().await;
+        self.facts.gpus = gpus::read(self.offered.as_deref(), self.facts.memory).await;
         let mut room = self
             .facts
             .slots
@@ -348,6 +370,7 @@ enum Command {
         room: u32,
         steady: bool,
         fast_link: bool,
+        offer: Offer,
         /// None for .lina-runner in the home directory.
         folder: Option<PathBuf>,
     },
@@ -360,6 +383,14 @@ enum Command {
         target: String,
         disk: u64,
     },
+}
+
+/// The value of `--gpu`: `none`, or indexes with commas between them.
+fn indexes(text: &str) -> Option<Vec<u32>> {
+    if text == "none" {
+        return Some(Vec::new());
+    }
+    text.split(',').map(|index| index.parse().ok()).collect()
 }
 
 /// The flags after `run`, each with its value. None when the last has none.
@@ -378,22 +409,34 @@ fn parse(args: &[String]) -> Option<Command> {
         [command, core, code, flags @ ..] if command == "join" => {
             let (mut room, mut folder) = (DEFAULT_ROOM, None);
             let (mut steady, mut fast_link) = (true, true);
+            let (mut gpus, mut gpu_slots) = (None, None);
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match flag.as_str() {
                     "--room" => room = flags.next()?.parse().ok()?,
+                    "--gpu" => gpus = Some(indexes(flags.next()?)?),
+                    "--gpu-slots" => gpu_slots = Some(flags.next()?.parse().ok()?),
                     "--unsteady" => steady = false,
                     "--slow-link" => fast_link = false,
                     "--folder" => folder = Some(PathBuf::from(flags.next()?)),
                     _ => return None,
                 }
             }
+            // After the loop, since --room may follow.
+            if gpu_slots.is_some_and(|slots| !(1..=room).contains(&slots)) {
+                return None;
+            }
+            let offer = Offer {
+                gpus,
+                gpu_slots: gpu_slots.unwrap_or_else(one),
+            };
             Some(Command::Join {
                 core: core.clone(),
                 code: code.clone(),
                 room,
                 steady,
                 fast_link,
+                offer,
                 folder,
             })
         }
@@ -460,6 +503,7 @@ async fn join(
     room: u32,
     steady: bool,
     fast_link: bool,
+    offer: Offer,
     folder: Option<PathBuf>,
 ) -> Result<(), Error> {
     let folder = match folder {
@@ -474,6 +518,7 @@ async fn join(
         room,
         steady,
         fast_link,
+        offer,
     };
     let bytes = serde_json::to_vec(&state)?;
     file.set_len(0)
@@ -502,7 +547,13 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
     let runner = Runner {
         folder: folder.to_owned(),
         core: Arc::new(Core::new(&state.core, state.token)?),
-        facts: facts::read(state.room, state.steady, state.fast_link),
+        facts: facts::read(
+            state.room,
+            state.offer.gpu_slots,
+            state.steady,
+            state.fast_link,
+        ),
+        offered: state.offer.gpus,
         limits,
         every,
         tools,
@@ -529,8 +580,9 @@ async fn main() -> ExitCode {
             room,
             steady,
             fast_link,
+            offer,
             folder,
-        }) => join(core, &code, room, steady, fast_link, folder).await,
+        }) => join(core, &code, room, steady, fast_link, offer, folder).await,
         Some(Command::Run {
             folder,
             limits,
