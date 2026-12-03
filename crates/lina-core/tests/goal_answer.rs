@@ -109,7 +109,6 @@ fn todo<'a>(what: &'a str, key: &'a str) -> NewTodo<'a> {
         why: "the run is queued",
         recommend: "Say which",
         material: "",
-        awaited: None,
         once_key: Some(key),
         options: &[],
         due: None,
