@@ -184,12 +184,15 @@ pub async fn fetch(target: &str, disk: u64) -> Result<(), FetchError> {
     // Blocks this one-shot command while another fetch downloads; released when it returns.
     let downloads = disk::downloads(folder)?;
     downloads.lock()?;
-    let response = ask(folder, sha256).await?;
+    // Another fetch may have got it while this one waited; only a holder of `downloads` makes files/<sha256>, so the
+    // answer holds until this one returns.
     gate.lock()?;
-    // Another fetch may have got it while this one waited.
     if kept.exists() {
         return Ok(link(&kept, &at)?);
     }
+    gate.unlock()?;
+    let response = ask(folder, sha256).await?;
+    gate.lock()?;
     let incoming = response.content_length().or(size).unwrap_or(0);
     if !disk::sweep(folder, disk::bytes(disk), incoming, true)? {
         return Err(Full(disk).into());
