@@ -14,6 +14,7 @@ mod push;
 mod read;
 mod routine;
 mod run;
+pub mod secrets;
 mod settings;
 mod settings_check;
 mod todo;
