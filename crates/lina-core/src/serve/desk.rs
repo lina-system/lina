@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::{App, Refusal, query};
 use crate::artifacts;
-use crate::forge::{self, Entry, EntryKind, Forge as _, ForgeError, Git};
+use crate::forge::{self, Change, Entry, EntryKind, Forge as _, ForgeError, Git};
 use crate::work;
 
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -267,7 +267,12 @@ async fn save(
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
     let message = format!("Save {path}");
     let commit = forge
-        .commit(&repo, &[(path, body.to_vec())], &device.author(), &message)
+        .commit(
+            &repo,
+            Change::Write(&[(path, body.to_vec())]),
+            &device.author(),
+            &message,
+        )
         .await
         .map_err(refused)?;
     Ok(Json(json!({"commit": commit})))
@@ -338,7 +343,12 @@ async fn restore(
         .map_err(refused)?;
     let message = format!("Restore {path} to {}", &commit[..12]);
     let restored = forge
-        .commit(&repo, &[(path, bytes)], &device.author(), &message)
+        .commit(
+            &repo,
+            Change::Write(&[(path, bytes)]),
+            &device.author(),
+            &message,
+        )
         .await
         .map_err(refused)?;
     Ok(Json(json!({"commit": restored})))
