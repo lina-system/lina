@@ -409,8 +409,12 @@ impl Round {
             };
             *open = vec![(call.clone(), WITHDRAWN)];
             let answered = match &question {
-                Question::Approval { target, summary } => questions
-                    .approval(turn, &call.name, arguments, target, summary, frames)
+                Question::Approval {
+                    target,
+                    summary,
+                    code,
+                } => questions
+                    .approval(turn, &call.name, arguments, target, summary, *code, frames)
                     .await
                     .map(|verdict| *answer = refused(verdict)),
                 Question::Clarify {

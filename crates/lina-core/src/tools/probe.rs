@@ -52,6 +52,7 @@ fn ask(args: &Value) -> Option<Question> {
         return Some(Question::Approval {
             target: "probe".to_owned(),
             summary: summary.to_owned(),
+            code: None,
         });
     }
     let question = args["ask"].as_str()?.to_owned();

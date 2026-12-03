@@ -850,6 +850,7 @@ impl Server {
         Some(Question::Approval {
             target: mask(&secrets, &format!("MCP server '{}'", self.name)),
             summary: mask(&secrets, &summary),
+            code: None,
         })
     }
 

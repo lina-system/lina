@@ -25,7 +25,11 @@ const WITHDRAWN: &str =
 /// The question a call puts to the person before it runs.
 pub enum Question {
     /// May the call run? The answer is bound to the call's name and arguments.
-    Approval { target: String, summary: String },
+    Approval {
+        target: String,
+        summary: String,
+        code: Option<&'static str>,
+    },
     /// A question in words with the choices offered; no choices for a free-form answer. `recommend` is one of
     /// `choices` when the call names one.
     Clarify {
@@ -42,6 +46,8 @@ pub struct Approval {
     request_id: String,
     target: String,
     action_summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
     content_version: String,
     expires_at: f64,
     state: &'static str,
@@ -135,6 +141,7 @@ impl Questions {
         arguments: &Value,
         target: &str,
         summary: &str,
+        code: Option<&'static str>,
         frames: &UnboundedSender<Frame>,
     ) -> Option<Verdict> {
         let content_version = todo::content_version(name, arguments);
@@ -152,6 +159,7 @@ impl Questions {
             request_id: Uuid::new_v4().simple().to_string(),
             target: redact::file_content(target, true),
             action_summary,
+            code,
             content_version,
             expires_at: self.expiry(),
             state: "pending",

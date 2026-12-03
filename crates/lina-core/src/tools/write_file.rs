@@ -66,6 +66,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
             Some(Question::Approval {
                 summary: format!("write_file: {verb} {target} ({bytes} bytes)"),
                 target,
+                code: None,
             })
         }),
         body: Box::new(move |args, _, _, _| {
