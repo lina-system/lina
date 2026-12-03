@@ -360,17 +360,26 @@ async fn git(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn()?;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        stdin.write_all(input).await?;
-    }
-    let output = tokio::time::timeout(GIT_LIMIT, child.wait_with_output())
-        .await
-        .map_err(|_| ForgeError::Timeout(name.clone()))??;
+    let stdin = child.stdin.take();
+    // Written while the output is read: a command that answers each line, such as `cat-file --batch`, stops reading
+    // once its output fills the pipe. Dropping stdin at the end is the end of the input.
+    let write = async {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            stdin.write_all(input).await?;
+        }
+        Ok::<(), io::Error>(())
+    };
+    let (written, output) = tokio::time::timeout(GIT_LIMIT, async {
+        tokio::join!(write, child.wait_with_output())
+    })
+    .await
+    .map_err(|_| ForgeError::Timeout(name.clone()))?;
+    let output = output?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(ForgeError::Git(name, stderr));
     }
+    written?;
     Ok(output.stdout)
 }
 

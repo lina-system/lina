@@ -146,4 +146,12 @@ async fn a_file_that_would_take_the_staging_over_its_limit_is_refused_until_ther
     fs::remove_file(&filler).unwrap();
     assert_eq!(put().await.status(), StatusCode::NO_CONTENT);
     assert_eq!(fs::read(&blob).unwrap(), body);
+
+    // Staging is now exactly full with the file in it. Sending it again, as a runner does when an answer is lost, takes
+    // no more room.
+    fs::File::create(&filler)
+        .unwrap()
+        .set_len(STAGING_LIMIT - body.len() as u64)
+        .unwrap();
+    assert_eq!(put().await.status(), StatusCode::NO_CONTENT);
 }

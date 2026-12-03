@@ -889,3 +889,40 @@ async fn the_removal_pass_removes_nothing_on_a_day_a_repository_cannot_be_read()
     assert!(fake.keys("files").is_empty());
     assert!(!path.exists());
 }
+
+/// More pointers than a pipe holds: the read writes their ids to git while it reads their bytes back.
+#[tokio::test]
+async fn the_forge_reads_a_history_of_many_pointers() {
+    const MANY: usize = 20_000;
+    let scratch = Scratch::new("removal-many");
+    let forge_dir = scratch.0.join("forge");
+    fs::create_dir_all(&forge_dir).unwrap();
+    repo(&forge_dir, "inbox", None);
+    let mut stream = Vec::new();
+    for at in 1..=MANY {
+        let bytes = pointer(at.to_string().as_bytes());
+        stream.extend(format!("blob\nmark :{at}\ndata {}\n", bytes.len()).into_bytes());
+        stream.extend(bytes);
+        stream.push(b'\n');
+    }
+    stream.extend(b"commit refs/heads/main\ncommitter t <t@example.com> 0 +0000\ndata 5\nfiles\n");
+    for at in 1..=MANY {
+        stream.extend(format!("M 100644 :{at} {at}.mp4\n").into_bytes());
+    }
+    let mut import = std::process::Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(forge_dir.join("inbox.git"))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut import.stdin.take().unwrap(), &stream).unwrap();
+    assert!(import.wait().unwrap().success());
+    let home = scratch.0.join("home");
+    let forge = lina_core::forge::Git::new(
+        &format!("file://{}/{{repo}}.git", forge_dir.display()),
+        &home,
+    );
+
+    let read = tokio::time::timeout(Duration::from_secs(60), forge.pointers("inbox")).await;
+    assert_eq!(read.expect("the read finished").unwrap().len(), MANY);
+}
