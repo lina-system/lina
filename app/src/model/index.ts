@@ -593,8 +593,8 @@ export function isRetryRequest(comment: Pick<WorkCardDetail["comments"][number],
   return (comment.author === "owner" || comment.author === ownerId) && comment.body === W.retryText;
 }
 
-/** The agent for glasses and voice, whose chat the app opens on. The contract names none: it is the core's first. */
-export function firstChat(model: Pick<Model, "agents">): string | null {
+export function firstChat(model: Pick<Model, "agents">, front?: string): string | null {
+  if (front && model.agents.some((agent) => agent.id === front)) return front;
   return model.agents[0]?.id ?? null;
 }
 

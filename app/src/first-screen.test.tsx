@@ -1,9 +1,74 @@
-import { act, render, waitFor } from "@testing-library/preact";
+import { act, render, waitFor, type RenderResult } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
+import { BOARD_BASE } from "./api/client";
 import { App } from "./app";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
+import { generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsScene } from "./fixtures/synthetic";
 import type { OpenRequest, PushHost } from "./push";
+import { W } from "./words";
+
+const SCENE_NOW = 1_800_000_000;
+
+function mount(settings: SettingsScene): RenderResult {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
+  window.history.replaceState(null, "", "/app/");
+  const scene = generateScene(SYNTHETIC_SEED, { now: SCENE_NOW });
+  return render(<App store={new Store(new SyntheticSource({ scene: { ...scene, settings } }))} />);
+}
+
+function baseScene(): Scene {
+  return generateScene(SYNTHETIC_SEED, { now: SCENE_NOW });
+}
+
+test("the app opens on the front agent the settings name, when that agent is in the list", async () => {
+  const scene = baseScene();
+  const front = scene.agents.agents[1].id;
+  const view = mount({ ...scene.settings, frontAgent: front });
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${front}`));
+  const person = view.getByTestId("person");
+  expect(person.querySelector(".one-line")?.textContent).toBe(SYNTHETIC_OWNER.name);
+  expect(person.querySelector("img")?.getAttribute("src")).toBe(`${BOARD_BASE}/person/avatar`);
+  expect(person.querySelector(".mark")).toBeTruthy();
+  expect(person.querySelector(".mark")?.textContent).toBe("");
+  view.unmount();
+});
+
+test("with no front agent, or one that is not in the list, the app opens on the first agent", async () => {
+  const scene = baseScene();
+  const first = scene.agents.agents[0].id;
+  const { frontAgent: _named, ...unnamed } = scene.settings;
+  const missing = mount(unnamed);
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
+  missing.unmount();
+
+  const absent = `${first}-absent`;
+  const unknown = mount({ ...scene.settings, frontAgent: absent });
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
+  unknown.unmount();
+});
+
+test("the footer shows the name alone when there is no picture, and the letter mark when there is no name", async () => {
+  const scene = baseScene();
+  const first = scene.agents.agents[0].id;
+  const { personPicture: _picture, ...named } = scene.settings;
+  const nameOnly = mount(named);
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
+  const namedPerson = nameOnly.getByTestId("person");
+  expect(namedPerson.querySelector(".one-line")?.textContent).toBe(SYNTHETIC_OWNER.name);
+  expect(namedPerson.querySelector(".mark")).toBeNull();
+  expect(namedPerson.querySelector("img")).toBeNull();
+  nameOnly.unmount();
+
+  const { personName: _name, ...unnamed } = scene.settings;
+  const noName = mount(unnamed);
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
+  const plain = noName.getByTestId("person");
+  expect(plain.querySelector(".mark")?.textContent).toBe(Array.from(W.me)[0]);
+  expect(plain.querySelector(".one-line")?.textContent).toBe(W.me);
+  expect(plain.querySelector("img")).toBeNull();
+  noName.unmount();
+});
 
 test("on start with no notification the app shows the first agent's chat and no home; a notification opens the chat that holds its card", async () => {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));

@@ -725,7 +725,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   // The scroll comes from the history entry the router read for this screen, not from whatever entry is current
   // when the swap finally renders.
   useScrollKeeping({ main: mainRef, detail: sheetRef }, { list: "", detail: sheet ? href(sheet) : "", main: href(screen) }, scroll);
-  const first = firstChat(model);
+  const first = firstChat(model, store.get("settings")?.front_agent);
   const parent = parentOf(screen, screenStack, WORK_ONLY ? { name: "home" } : first ? { name: "talk", id: first } : { name: "talks" });
   // The work-only home, and before a chat opens: no back control.
   const isRoot = screen.name === (WORK_ONLY ? "home" : "talks");
@@ -880,16 +880,16 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     void push.start();
   }, [entry, push]);
 
-  // The default build has no home: it opens a chat, the one that holds a chosen notification's card, else the first.
-  const first = firstChat(model);
+  const first = firstChat(model, store.get("settings")?.front_agent);
+  const awaitingFrontAgent = store.status("settings") === "pending";
   useEffect(() => {
-    if (WORK_ONLY || nav.route.name !== "talks" || !first) return;
+    if (WORK_ONLY || nav.route.name !== "talks" || !first || awaitingFrontAgent) return;
     const holding = chatHolding(model, opened.current ?? "");
     // A kept copy can predate the notified card: wait until the stream has caught up before falling back to the first chat.
     if (opened.current && !holding && store.catchingUp) return;
     opened.current = "";
     navigate({ name: "talk", id: holding ?? first }, { replace: true });
-  }, [nav.hash, first, version]);
+  }, [nav.hash, first, awaitingFrontAgent, version]);
 
   // The row a closed detail was opened from stays highlighted while its screen is the one shown (lina-app#142).
   const base = baseOf(nav.route, nav.state.stack);
