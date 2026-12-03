@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Answer } from "../api/client";
 import type { ItemDetail, WorkState } from "../api/client";
 import { KoreanInput } from "../korean-input";
-import { cardNow, doneFor, foldTitle, goalCards, goalState, itemContext, itemLine, itemWords, ownTitle, todoState, waitsOnOwner, type CardRow, type CardSummary, type ItemLine, type Model, type StopReasonText } from "../model";
+import { cardNow, chatHolding, doneFor, foldTitle, goalCards, goalState, itemContext, itemLine, itemWords, ownTitle, todoState, waitsOnOwner, type CardRow, type CardSummary, type ItemLine, type Model, type StopReasonText } from "../model";
 import { foldReason, wholeText } from "../model/fold";
 import { plainText } from "../model/plain";
 import { stopReason } from "../model/stop-reason";
@@ -11,7 +11,7 @@ import { answerOf } from "../model/timeline";
 import type { CardKind } from "../model/kind";
 import type { Store } from "../data/store";
 import { WORK_ONLY } from "../mode";
-import { back, baseOf, href, isFrame, navigate, parse, tabOf, type Route } from "../router";
+import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf, type Route } from "../router";
 import { ago, clockAt, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progress, StateTime, cardTime, stateWords, useApp } from "../ui/parts";
@@ -286,6 +286,9 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   const answer = answered && detail.decision?.answered ? answerOf(detail) : null;
   // A goal whose record disagrees with itself says how in one line under its state, as its rows do (lina-app#237, #242).
   const why = detail.kind === "goal" ? (model.goals.find((each) => each.id === detail.id)?.why ?? null) : null;
+  // The person's own to-do (no goal, no choices) is no decision: it reads its due day and its keeper, and ends by its
+  // checkbox (lina-app#386).
+  const decision = !(detail.kind === "todo" && !detail.parent && !detail.decision?.choices.length && line.reason === "decision");
   return (
     <>
       <div class="head-check">
@@ -296,9 +299,9 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
             </span>
             {answer ? <span class="time">{`${SEP}${ago(now - answer.at)}`}</span> : null}
           </span>
-        ) : (
+        ) : decision ? (
           <ItemState line={line} time={itemTime(line, now)} />
-        )}
+        ) : null}
       </div>
       {/* The one sentence the agent wrote for the goal's state (lina-app#337). */}
       {detail.kind === "goal" && detail.why ? (
@@ -365,14 +368,43 @@ function GoalBody({ detail }: { detail: ItemDetail }) {
 
 /**
  * Whether the agent's own talk window stands beside the frame: a detail opened in 대화 on a wide window. A goal
- * then has no talk box of its own, so there is one place to talk to that agent (lina-app#153). A to-do keeps its
- * own conversation (lina-app#370).
+ * then has no talk box of its own, so there is one place to talk to that agent (lina-app#153).
  */
 function talkWindowOpen(wide: boolean): boolean {
   if (!wide) return false;
   const hash = window.location.hash || "#/";
   const stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [hash];
   return tabOf(baseOf(parse(hash), stack)) === "talk";
+}
+
+/**
+ * Who keeps a to-do and the one way to that agent's chat, opened at the to-do's card (lina-app#386): in the 할 일 view
+ * its panel's chat, else the agent's window. Beside that agent's window at 1280 the card is already there, so no way.
+ */
+function TodoKeeper({ detail }: { detail: ItemDetail }) {
+  const { model, wide } = useApp();
+  const keeper = chatHolding(model, detail.id);
+  if (!keeper) return null;
+  const name = agentName(model, keeper);
+  const route = parse(window.location.hash || "#/");
+  const stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [window.location.hash || "#/"];
+  const base = baseOf(route, stack);
+  const beside = wide && base.name === "talk" && base.id === keeper;
+  const go = () => (route.name === "todos" ? openTodoPanel({ kind: "chat", agent: keeper, card: detail.id }) : navigate({ name: "talk", id: keeper, card: detail.id }));
+  return (
+    <>
+      <span class="sub" data-testid="item-keeper">
+        {W.kept(name)}
+      </span>
+      {beside ? null : (
+        <div>
+          <button type="button" class="text-button" onClick={go} data-testid="item-chat">
+            {W.talkTo(name)}
+          </button>
+        </div>
+      )}
+    </>
+  );
 }
 
 function TodoBody({ detail }: { detail: ItemDetail }) {
@@ -389,10 +421,12 @@ function TodoBody({ detail }: { detail: ItemDetail }) {
     <article class="detail" data-testid="screen-item">
       <Header title={title} line={decisionRow?.text}>
         <DoneHead detail={detail} />
+        {WORK_ONLY ? null : <TodoKeeper detail={detail} />}
         {parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}
       </Header>
       <StoryBoxes id={detail.id} />
-      <ItemDecision key={detail.id} detail={detail} />
+      {/* The work install has no chat: its to-do is answered here (lina-app#386 keeps it). */}
+      {WORK_ONLY ? <ItemDecision key={detail.id} detail={detail} /> : null}
       {/* A task's reports, as its card page shows them (lina-app#50): a task opened from the chat keeps them. */}
       {WORK_ONLY ? null : <CardReports id={detail.id} />}
       {!WORK_ONLY && cards.length ? (
@@ -402,7 +436,6 @@ function TodoBody({ detail }: { detail: ItemDetail }) {
           </ul>
         </Box>
       ) : null}
-      {WORK_ONLY ? null : <Talk key={detail.id} detail={detail} />}
     </article>
   );
 }
