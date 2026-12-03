@@ -6,6 +6,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{GoalId, TodoId};
+use crate::run_result::RunResult;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM work.goal_stand WHERE goal_id = $1";
@@ -71,13 +72,13 @@ macro_rules! item_select {
                                 'no_machine', ",
             no_machine!(),
             ",
-                                'cause', r.cause, 'machine', m.name,
+                                'result', r.result, 'machine', m.name,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.machine_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,
             ")
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
-                                'tool', r.tool, 'at', floor(extract(epoch FROM r.state_at))::bigint,
+                                'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'pull_request', r.pull_request,
                                 'artifacts', ARRAY(SELECT a.name FROM work.artifacts a
                                                    WHERE a.run_id = r.run_id ORDER BY a.name))
@@ -168,6 +169,26 @@ const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub struct Item(serde_json::Value);
+
+impl Item {
+    /// The row as the SELECT built it, with each run's result read down to its line: what the run says stands, which
+    /// the brief's rules have it write in the person's language; null when it left no result the core can read. The app
+    /// writes a run from its state and this line, so neither the cause nor the tool reaches it.
+    fn read(mut row: serde_json::Value) -> Self {
+        let runs = row
+            .pointer_mut("/task/runs")
+            .and_then(serde_json::Value::as_array_mut);
+        for run in runs.into_iter().flatten() {
+            let result = run.as_object_mut().and_then(|run| run.remove("result"));
+            let line = result
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .and_then(RunResult::parse);
+            run["line"] = line.map(|result| result.stands).into();
+        }
+        Self(row)
+    }
+}
 
 /// What a list of items holds; the filters are joined with AND.
 #[derive(Clone, Copy, Debug, Default)]
@@ -308,7 +329,7 @@ pub async fn items(
                 .await?
         }
     };
-    Ok(rows.iter().map(|row| Item(row.get(0))).collect())
+    Ok(rows.iter().map(|row| Item::read(row.get(0))).collect())
 }
 
 /// The item, or None when no goal, task or to-do has that id.
@@ -320,7 +341,7 @@ pub async fn item(
     let row = transaction
         .query_opt(ITEM, &[&id, &hold.as_secs_f64()])
         .await?;
-    Ok(row.map(|row| Item(row.get(0))))
+    Ok(row.map(|row| Item::read(row.get(0))))
 }
 
 /// Whether the core serves this agent.
