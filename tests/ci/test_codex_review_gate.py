@@ -139,7 +139,7 @@ def test_a_clean_comment_newer_than_the_head_does_not_pass_an_unreviewed_head(mo
         return ""
 
     monkeypatch.setattr(gate, "_gh", fake_gh)
-    _, statuses = gate.judge(REPO, 101, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    _, statuses, _facts = gate.judge(REPO, 101, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
     assert statuses[gate.REVIEW_CONTEXT].state == "pending"
 
 
@@ -411,12 +411,7 @@ def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys)
 
 
 def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
-    """The dev green status posted on a commit is the run read at the write, not an earlier one.
-
-    Regression for #1677. A merge-queue run that read a green dev push, then wrote after another
-    run had already posted the newer red push, left the entry green. The first read here is that
-    green push. Every later read is the red one.
-    """
+    """Regression for #1677. The posted ``dev green`` is the later read of dev, not the first."""
     green = "b507bc1" + "a" * 33
     red = "091b026" + "b" * 33
     queue = "c" * 40
