@@ -324,9 +324,9 @@ async fn held_on_the_person(store: &Store, goal: GoalId, task: TaskId) {
     assert_eq!(runs, 0);
 }
 
-/// After the answer: the task runs with the answer in its brief, the goal's session has one admitted turn whose
-/// digest holds that answer, and the agent's own conversation is not asked. A second wake can be admitted only once
-/// the first turn has ended, on a later pass.
+/// After the answer: the task runs with the answer in its brief, the goal's session has one turn admitted since the
+/// answer, whose digest holds it, and the agent's own conversation is not asked. A second wake can be admitted only
+/// once the first turn has ended, on a later pass.
 async fn answered_to_the_goal(store: &Store, magpie: &Magpie, goal: GoalId, task: TaskId) {
     let app_asked = asked(magpie, "app");
     until("the task was not released", async || {
@@ -364,10 +364,12 @@ async fn answered_to_the_goal(store: &Store, magpie: &Magpie, goal: GoalId, task
                      FROM memory.turns t
                      JOIN work.goals g ON g.conversation_id = t.conversation_id
                      JOIN memory.messages m ON m.turn_id = t.turn_id
-                     WHERE g.goal_id = $1 AND strpos(m.content, $2) > 0",
+                     WHERE g.goal_id = $1 AND strpos(m.content, $2) > 0
+                       AND t.created_at >= (SELECT state_at FROM work.todos WHERE what = $3)",
                     &[
                         &goal.0,
                         &"Why you are woken: a to-do of this goal was answered",
+                        &WHAT,
                     ],
                 )
                 .await?;
@@ -400,6 +402,7 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
         vec![
             call("todo_open", goals.clone()),
             text("The booking waits on the date."),
+            text("The budget is fixed."),
             text("The date is set."),
         ],
         goals,
@@ -440,6 +443,12 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
         .await
         .unwrap();
     answer(&core, budget, json!({"text": "Yes."})).await;
+    // The budget's answer wakes the session on its own; answered alone, the decision's wake cannot fold into it.
+    until(
+        "the goal session was not woken for the budget",
+        async || asked(&magpie, "goal") == 4,
+    )
+    .await;
     held_on_the_person(&store, goal, task).await;
 
     answer(&core, todo, json!({"option": LATER})).await;
