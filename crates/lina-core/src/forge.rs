@@ -49,6 +49,20 @@ pub enum ForgeError {
     Missing,
 }
 
+/// Git's own words for a URL that names no repository. A forge that is down, or that refuses the core, says something
+/// else, so the Desk can skip a repository the forge has not got and still fail when the forge itself is unreachable.
+pub fn repository_absent(error: &ForgeError) -> bool {
+    let ForgeError::Git(_, detail) = error else {
+        return false;
+    };
+    let detail = detail.to_ascii_lowercase();
+    // `file://` says the path is not a repository. A remote says the repository was not found, with the URL between
+    // the two words, or that it does not exist.
+    detail.contains("does not appear to be a git repository")
+        || detail.contains("not found")
+        || detail.contains("does not exist")
+}
+
 /// Who a commit is by.
 pub struct Author {
     pub name: String,
