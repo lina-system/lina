@@ -215,7 +215,6 @@ pub async fn machine_tools(
                 why: failed.why,
                 recommend: failed.recommend,
                 material: "",
-                awaited: None,
                 once_key: Some(&key),
                 options: &[],
                 due: None,
