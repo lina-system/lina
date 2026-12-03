@@ -293,6 +293,39 @@ def test_a_failed_dev_push_being_rerun_stays_red_and_a_first_attempt_does_not(mo
     assert gate.dev_green_status(run, _red, frozenset(), []).state == "success"
 
 
+def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
+    older = _run("success", sha="2" * 40)
+    older["id"] = 4
+    rerun = {"id": 8, "status": "in_progress", "conclusion": None, "run_attempt": 2,
+             "head_sha": "a" * 40}
+    rows = [rerun, older]
+
+    def fake_json(path: str):
+        if "workflows/ci.yml/runs" not in path:
+            raise AssertionError(path)
+        found = rows
+        if "status=completed" in path:
+            found = [run for run in rows if run.get("status") == "completed"]
+        return {"workflow_runs": found}
+
+    def fake_gh(*args: str) -> str:
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "/attempts/1/jobs" in path:
+            return "Lint\tsuccess\n"
+        if "/jobs?" in path:
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "gh_json", fake_json)
+    monkeypatch.setattr(gate, "_gh", fake_gh)
+    run, red = gate.latest_dev_run(REPO)
+    assert run["id"] == rerun["id"]
+    assert red == frozenset()
+    assert gate.dev_green_status(run, red, frozenset(), []).state == "pending"
+    fix = gate.dev_green_status(run, red, frozenset({"dev-red-fix"}), [_check("Lint")])
+    assert fix.state == "failure"
+
+
 @pytest.mark.parametrize("state,merged", [
     ("closed", True),   # the sweep's fetch after a merge (#174 / #180)
     ("closed", False),  # closed without merging: state != "open"
