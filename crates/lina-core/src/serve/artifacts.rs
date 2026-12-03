@@ -1,5 +1,6 @@
 //! The one read path of a run's file: the bytes the run uploaded, as the work record's `work.artifacts` row names them,
-//! from the forge once the row names a commit and from the staging folder before; and the pass that commits them.
+//! from the forge once the row names a commit and from the staging folder before, and for a large file an address of the
+//! large-file store; and the pass that commits them.
 
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use uuid::Uuid;
 
+use super::large_files::large_answer;
 use super::runner::TICK;
 use super::{App, Refusal};
 use crate::artifacts;
@@ -40,6 +42,9 @@ async fn one(
         .await
         .map_err(Refusal::store)?;
     let artifact = row.ok_or_else(unknown_artifact)?;
+    if artifact.large {
+        return large_answer(&app, &artifact.sha256, artifact.bytes);
+    }
     let bytes = match (&artifact.commit, &app.forge) {
         (Some(commit), Some(forge)) => {
             let path = forge::path(artifact.goal, &name);
