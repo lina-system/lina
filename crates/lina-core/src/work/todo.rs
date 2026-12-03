@@ -46,13 +46,19 @@ const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
 
 /// Two open to-dos are the same decision when one agent keeps both, outside any `once_key`, and they ask the same `what`
 /// with the same options.
-const TWIN: &str = "SELECT todo_id, judgement FROM work.todos
+const TWIN: &str = "SELECT todo_id FROM work.todos
     WHERE keeper = $1 AND what = $2 AND options = $3 AND cardinality(options) > 0 AND once_key IS NULL
-        AND state = 'open'
-    ORDER BY created_at, todo_id LIMIT 1";
+        AND state = 'open' AND (goal_id IS NULL OR $4::uuid IS NULL OR goal_id = $4)
+    ORDER BY goal_id IS NOT DISTINCT FROM $4 DESC, created_at, todo_id LIMIT 1";
 
-/// A twin opened again as a judgement becomes one, so `rest` no longer ends it.
-const JUDGED: &str = "UPDATE work.todos SET judgement = true WHERE todo_id = $1";
+/// The twin a goal's open finds outside any goal becomes that goal's, on its task, and a judgement opened again stays
+/// one, so `rest` never ends it. No row when nothing changes.
+const ADOPT: &str = "UPDATE work.todos
+    SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4
+    WHERE todo_id = $1
+        AND (goal_id IS NULL AND $2::uuid IS NOT NULL OR task_id IS NULL AND $3::uuid IS NOT NULL
+             OR NOT judgement AND $4)
+    RETURNING goal_id";
 
 /// The other open to-dos that are the same decision as this one, judgements left out when $2 is true.
 const TWINS: &str =
@@ -60,6 +66,7 @@ const TWINS: &str =
     WHERE twin.todo_id <> todo.todo_id AND twin.keeper = todo.keeper AND twin.what = todo.what
         AND twin.options = todo.options AND cardinality(todo.options) > 0
         AND twin.once_key IS NULL AND todo.once_key IS NULL AND twin.state = 'open'
+        AND (twin.goal_id IS NULL OR todo.goal_id IS NULL OR twin.goal_id = todo.goal_id)
         AND NOT (twin.judgement AND $2)
     ORDER BY twin.created_at, twin.todo_id";
 
@@ -188,26 +195,32 @@ pub async fn todo_open(
     Ok(Some(todo))
 }
 
-/// The open to-do of `keeper` that is the same decision as `what` with these options, if one is. Asked again as a
-/// `judgement`, it becomes one.
+/// The open to-do of `keeper` that is the same decision as `new`, if one is: of `new`'s goal, else of no goal, and of
+/// any goal when `new` has none. A goal's open makes a twin of no goal the goal's, on its task; a judgement's open makes
+/// it a judgement.
 pub async fn todo_twin(
     transaction: &Transaction<'_>,
     keeper: &AgentId,
-    what: &str,
-    options: &[String],
-    judgement: bool,
+    new: NewTodo<'_>,
 ) -> Result<Option<TodoId>, StoreError> {
     lock(transaction).await?;
+    let goal = new.goal.map(|goal| goal.0);
     let Some(row) = transaction
-        .query_opt(TWIN, &[&keeper.as_str(), &what, &options])
+        .query_opt(TWIN, &[&keeper.as_str(), &new.what, &new.options, &goal])
         .await?
     else {
         return Ok(None);
     };
     let twin = TodoId(row.get(0));
-    if judgement && !row.get::<_, bool>(1) {
-        transaction.execute(JUDGED, &[&twin.0]).await?;
+    let task = new.task.map(|task| task.0);
+    if let Some(row) = transaction
+        .query_opt(ADOPT, &[&twin.0, &goal, &task, &new.judgement])
+        .await?
+    {
         event(transaction, Kind::Todo, twin.0).await?;
+        if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+            touch(transaction, GoalId(goal)).await?;
+        }
     }
     Ok(Some(twin))
 }

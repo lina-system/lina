@@ -83,11 +83,16 @@ Who is told of the person's answer, by the kind of to-do:
 
 A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
 
-Two open to-dos are the same decision when one agent keeps both, neither has a `once_key`, and they have the same
-`what` and the same options, at least one (lina#1589). `todo_open` opens no such twin: called for a decision its agent
-already has open on the person, from its conversation or a goal's session, it answers with that to-do's id and writes
-nothing, except that a call marked `judgement` makes that to-do a judgement. An answer to one of two such to-dos that are already open ends the other with the same answer, and each one's
-opener is told as the table says for its own kind. `rest` ends the twins of each to-do it ends, but no judgement twin.
+Two open to-dos are the same decision when one agent keeps both, neither has a `once_key`, they have the same `what`
+and the same options, at least one, and they are not of two different goals (lina#1589). `todo_open` opens no such
+twin: called for a decision its agent already has open on the person, it answers with that to-do's id. When an agent
+opens it in its conversation and a session of one of its goals opens it too, in either order, the one to-do is the
+goal's: the goal's call sets its goal and task on the agent's to-do, and the agent's call leaves the goal's to-do as it
+is. So the goal waits on the person, its task is held, and the answer is the goal's decision and starts no turn in the
+conversation. A call marked `judgement` makes the to-do a judgement, and no call unmarks one. Two different goals that
+need the same decision keep one to-do each. An answer to one of two such to-dos that are already open ends the other
+with the same answer, and each one's opener is told as the table says for its own kind. `rest` ends the twins of each
+to-do it ends, but no judgement twin.
 
 Migration `0087_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
 the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
