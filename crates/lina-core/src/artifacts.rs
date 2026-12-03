@@ -71,7 +71,7 @@ pub async fn keep(
     stage(blob(home, run, &sha256), bytes).await?;
     Ok(store
         .shared(async |transaction| {
-            work::artifact_add(transaction, run, Some(claim), name, &sha256, size).await
+            work::artifact_add(transaction, run, Some(claim), name, &sha256, size, false).await
         })
         .await?)
 }

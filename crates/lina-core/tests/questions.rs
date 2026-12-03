@@ -441,6 +441,7 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
         goal_driver: true,
         home,
         hooks,
+        large_files: None,
         lease: Duration::from_secs(90),
         model,
         owner: lina_core::serve::Owner {
