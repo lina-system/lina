@@ -398,6 +398,7 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         "Rules of this run:",
         "RESULT.md",
         "stop for approval",
+        "the person's own language",
         "Commit your work",
     ] {
         assert!(given.contains(rule), "{rule}: {given}");
@@ -412,6 +413,7 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         "Rules of this run:",
         "RESULT.md",
         "stop for approval",
+        "the person's own language",
         "`artifacts`",
     ] {
         assert!(given.contains(rule), "{rule}: {given}");
