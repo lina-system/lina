@@ -2,8 +2,8 @@
 
 The design that lina#1578 asks for. Storage is three addresses, so no single machine's disk limits LINA. The issue's
 Decided section is taken as settled and is not argued here. Each section below answers one item of the issue's Done
-when, in its order, as data, rules and the reason for each. Nothing here is built yet. The last section lists the
-build issues, and a section changes in the same pull request that builds it.
+when, in its order, as data, rules and the reason for each. Only [Away from the core](#away-from-the-core) is built
+(lina#1593). The last section lists the build issues, and a section changes in the same pull request that builds it.
 
 The large-file store is an S3 endpoint from the settings. The design uses only what the first such store is known to
 do: path-style addresses, a signed PUT and GET, a sha256 the store checks at upload and answers to a HEAD, a list and
@@ -340,9 +340,8 @@ So the core never holds two results of one task and never has to choose between 
 live, as the store's index already requires, and no state is added.
 
 **On the work machine.** A runner that cannot reach the core lets the tool finish and keeps `RESULT.md` and the
-result's files in the task folder. It retries each upload, then the end report, until the core answers. Retrying an
-upload is new. Today a failed upload is logged and not sent again. A large file's upload needs an address, so it waits
-for the core too, even when the store can be reached. A runner that was restarted and no longer has its claim is like
+result's files in the task folder. It retries each upload, then the end report, until the core answers. A large file's
+upload needs an address, so it waits for the core too, even when the store can be reached. A runner that was restarted and no longer has its claim is like
 any other machine. It may take the run after the hold, and it continues in the task's folder.
 
 **After the core was down.** The leases ran on while it was down. No run is opened before one lease after the core

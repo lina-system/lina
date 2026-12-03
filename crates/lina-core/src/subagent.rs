@@ -68,7 +68,7 @@ pub async fn claim(store: &Store, lease: Duration) -> Vec<Claimed> {
 }
 
 /// Runs one claimed run to its end and verifies it. A store error is reported and leaves the run to its lease: the
-/// lost-machine rule queues it again.
+/// lost-run rule queues it again.
 pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     let run = claimed.run;
     let result = match converse(services, &claimed, lease).await {
