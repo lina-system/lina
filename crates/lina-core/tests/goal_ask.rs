@@ -1,9 +1,11 @@
 //! A stuck goal and a goal stopped at its limits each open one to-do of data. The goal's agent writes the sentence in
-//! one request; a failed request or a sentence in another language than the goal's title leaves the line empty.
+//! one request. A failed request leaves the line empty. A reply is kept when it is not empty, whatever letters the
+//! title has. One sentence that never returns does not hold another goal's pass.
 
 mod server;
 mod support;
 
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
@@ -77,13 +79,14 @@ fn cases() -> [Case; 4] {
             wake_tries: Some(3),
         },
         Case {
-            title: "Find chair vendors",
+            // Latin letters outnumber the Hangul, which a script count would call English.
+            title: "API 개선",
             key: "recorded",
             what: "stuck",
             why: ERROR,
             recommend: "change",
             options: &["change", "stop"],
-            line: "",
+            line: RECORDED,
             prefix: "stuck",
             goal_state: "open",
             state_why: "",
@@ -476,5 +479,64 @@ async fn a_stuck_or_stopped_goal_asks_with_data_and_its_agent_writes_the_sentenc
     check(&store, &magpie, &goals)
         .await
         .unwrap_or_else(|error| panic!("a later pass changed the ask: {error}"));
+    drop(core);
+}
+
+async fn runs_of(store: &Store, goal: GoalId) -> i64 {
+    store
+        .shared(async |transaction| {
+            let row = transaction
+                .query_one(
+                    "SELECT count(*) FROM work.runs r
+                     JOIN work.tasks t USING (task_id)
+                     WHERE t.goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await
+        .unwrap()
+}
+
+/// A sentence that never returns is one request of its own. The next goal still gets a pass: its ready task is queued
+/// while that request is held.
+#[tokio::test]
+async fn a_stalled_sentence_does_not_delay_another_goals_pass() {
+    let (database, store) = store("goal_ask_stall").await;
+    let (stuck, _, _) = open_goal(&store, "Find chair vendors", Vec::new()).await;
+    set_counts(&store, stuck, 3, 0).await;
+    let (release, gate) = mpsc::channel();
+    let magpie = Magpie::keyed(
+        ask_key,
+        vec![(
+            "no_progress",
+            Reply::Gated(vec![NO_PROGRESS.to_owned()], gate),
+        )],
+    );
+    let core = Core::start(&database, &magpie);
+    let started = Instant::now();
+    while !magpie
+        .requests()
+        .iter()
+        .any(|request| ask_key(request) == "no_progress")
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the sentence request never started"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (other, _, _) = open_goal(&store, "Count the chairs", vec![one_task("Count chairs")]).await;
+    let opened = Instant::now();
+    while runs_of(&store, other).await == 0 {
+        assert!(
+            opened.elapsed() < Duration::from_secs(15),
+            "a stalled sentence held the next pass for {:?}",
+            opened.elapsed()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    release.send(()).unwrap();
     drop(core);
 }
