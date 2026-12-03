@@ -39,4 +39,17 @@ test("the status line is the core's reading: a queued task and its goal never re
   const states = [...detail.querySelectorAll("[data-testid=state]")].map((state) => state.textContent);
   expect(states).toContain("대기");
   expect(detail.textContent).not.toContain("진행 중");
+  goal.unmount();
+});
+
+// What the person has to do reads 결정 필요, never 대기 or 피드백 대기: a goal the core reads waiting on the person's to-do,
+// and the person's own to-do.
+test("a goal waiting on the person and the person's to-do read 결정 필요, never 대기", async () => {
+  for (const hash of ["#/goals/G3", "#/items/T3"]) {
+    const view = await open(hash);
+    const head = await waitFor(() => view.container.querySelector("article.detail [data-testid=state]")!);
+    expect(head.textContent, hash).toBe("결정 필요");
+    expect(view.container.querySelector("article.detail")!.textContent!.replace(/대기열|다른 일 대기/g, ""), hash).not.toContain("대기");
+    view.unmount();
+  }
 });

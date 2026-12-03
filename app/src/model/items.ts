@@ -109,8 +109,14 @@ function readingOf(item: Item): { state: WorkState; reason: string | null } {
     if (latest === "queued") return { state: "planned", reason: "queued" };
     if (latest === "checking" || latest === "unverified") return { state: "in_progress", reason: "verifying" };
   }
+  // The person's move reads as what they have to do, never 대기: a to-do waiting on them, or a goal the core reads waiting
+  // on one of the person's to-dos (its detail's `person: <what>` line).
+  if (item.state === "waiting" && (item.on_person || (item.kind === "goal" && item.detail.some((line) => line.startsWith(PERSON))))) return { state: "waiting", reason: "decision" };
   return { state: workState(item.state), reason: null };
 }
+
+/** The head of a goal's pending line for an open to-do of the person (work.goal_stand: `awaited: what`). */
+const PERSON = "person: ";
 
 const open = (item: Item) => item.state !== "done" && item.state !== "dropped";
 const agentOf = (item: Item) => item.doer ?? item.agent;
@@ -258,8 +264,7 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
           elapsedSeconds: Math.max(0, at - goal.since),
           evidence: [],
           id: goal.id,
-          reason: null,
-          state: workState(goal.state),
+          ...readingOf(goal),
           title: goal.title,
           workCards: tasks.filter((task) => task.goal_id === goal.id).map(cardOf),
         }),

@@ -47,7 +47,7 @@ Preconditions:
 - The driver opens each item by its address, at 1280 and 390 wide.
 
 - **Running task.** `#/items/k-101`: `왜` reads `병합된 변경이 빠짐없이 목록에 있음`; `기록` reads `등록`, then three timed runs, each ending with its worker and machine. The first run reads `검증 통과`, the second `검증 실패` and its cause, the last `진행 중`.
-- **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기`; `#/items/k-108` (its run checking) reads `검증 중`. None reads `진행 중`.
+- **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기`; `#/items/k-108` (its run checking) reads `검증 중`; `#/items/G3` (waiting on the person's to-do) reads `결정 필요`. None reads `진행 중`.
 - **Goal conversation.** `#/items/G1`: the goal's own line under its state, then its conversation's messages; after a reload the same messages.
 - **Unchecked run.** `#/items/k-104`: the one run reads `검증 중` and never `완료`. The same run on `#/cards/k-104` reads `검증 중` in `기록` and never `완료`.
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line holds `중단됨 · 응답 없음`.

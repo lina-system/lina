@@ -928,7 +928,7 @@ const drivers = {
       const k104 = await page.getByRole("list", { name: "검토 필요" }).locator('a[href="#/cards/k-104"]').count();
       check(k104 === 1, "the card waiting for review is not in 검토 필요: " + review.join(" | "));
       // Each row says its record's state line, the one its head reads (lina-app#179): T12 waits on feedback, the rest on the decision.
-      check(decide.filter((name) => name.endsWith("결정 대기")).length === 3 && decide.filter((name) => name.endsWith("피드백 대기")).length === 1, "decisions do not read three 결정 대기 and one 피드백 대기: " + decide.join(" | "));
+      check(decide.filter((name) => name.endsWith("결정 필요")).length === 4, "decisions do not read four 결정 필요: " + decide.join(" | "));
       const all = [...decide, ...review, ...mine];
       check(new Set(all).size === all.length, "an item appears twice");
       const shown = await sidebarCount(page, "nav-inbox");
@@ -1078,7 +1078,7 @@ const drivers = {
       check(!hrefs.some((href) => href.startsWith("#/runs/")), "a worker run is a row of its own: " + hrefs.join(" "));
       // Why each waits on the owner, never on whom (lina-app#156): the reason in words, then the core's ask.
       // A stop with no sentence of why reads its words alone, never 이유 기록 없음 (G138).
-      const OWNER = { "#/cards/k-108": "중단됨 · 확인 필요 · 야간 보고서를 받을 사람", "#/cards/k-107": "중단됨 · 피드백 대기", "#/cards/k-112": "중단됨 · 결정 대기" };
+      const OWNER = { "#/cards/k-108": "중단됨 · 확인 필요 · 야간 보고서를 받을 사람", "#/cards/k-107": "중단됨 · 결정 필요", "#/cards/k-112": "중단됨 · 결정 필요" };
       check(rows.slice(0, 3).every((row) => OWNER[row.href] === row.state), "the rows waiting on the owner are not first, or read otherwise: " + rows.map((row) => row.state).join(" | "));
       check(rows.slice(3).every((row) => !Object.hasOwn(OWNER, row.href)), "an owner row is below another row");
       check(!rows.some((row) => /도윤|확인 필요$/.test(row.state.replace(OWNER["#/cards/k-108"], ""))), "a state line names a person: " + rows.map((row) => row.state).join(" | "));
@@ -1201,7 +1201,7 @@ const drivers = {
       const state = (id) => list.locator(`li:has(> a[href="#/cards/${id}"]) [data-testid=state]`).innerText();
       const device = (await state("k-462")).trim();
       const bare = (await state("k-463")).trim();
-      check(device === "중단됨 · 다른 일 대기" && bare === "중단됨 · 결정 대기", "the stopped rows read " + device + " / " + bare);
+      check(device === "중단됨 · 다른 일 대기" && bare === "중단됨 · 결정 필요", "the stopped rows read " + device + " / " + bare);
       const all = await list.innerText();
       check(!all.includes("이유 기록 없음") && !all.includes("가짜 묶음 셋을 나눠 맡겼다."), "a row reads 이유 기록 없음 or a bot comment");
       const wide = page.viewportSize().width >= 900;
@@ -1210,7 +1210,7 @@ const drivers = {
         return (await line.count()) ? (await line.innerText()).trim() : null;
       };
       const lines = [await nowOf("k-464"), await nowOf("k-465"), await nowOf("k-460")];
-      check(JSON.stringify(lines) === JSON.stringify(wide ? ["가짜 목록 셋을 차례로 맞추는 중", "결정 대기", null] : [null, null, null]), "the running rows' now lines read " + JSON.stringify(lines));
+      check(JSON.stringify(lines) === JSON.stringify(wide ? ["가짜 목록 셋을 차례로 맞추는 중", "결정 필요", null] : [null, null, null]), "the running rows' now lines read " + JSON.stringify(lines));
       return device + " / " + bare + "; now lines " + JSON.stringify(lines);
     });
     await step("on &hub=round25, a stopped or waiting row reads the card's now line under its state line at every width, and one with none its state line alone (lina-app#269)", async () => {
@@ -1555,17 +1555,18 @@ const drivers = {
       check(lines[3].includes("진행 중"), "the last run reads " + lines[3]);
       return lines.join(" | ");
     });
-    await step("the status line is the core's reading: a queued task reads 대기열, its waiting goal 대기, a checking task 검증 중, never 진행 중 (lina-app#337)", async () => {
+    await step("the status line is the core's reading: a queued task reads 대기열, its waiting goal 대기, a checking task 검증 중, a goal waiting on the person 결정 필요, never 진행 중 (lina-app#337)", async () => {
       const state = async (id) => {
         await openApp(page, "#/items/" + id);
         const shown = page.locator("[data-testid=screen-item], [data-testid=screen-goal]").getByTestId("state").first();
         await shown.waitFor();
         return (await shown.innerText()).trim();
       };
-      const read = { "k-107": await state("k-107"), G10: await state("G10"), "k-108": await state("k-108") };
+      const read = { "k-107": await state("k-107"), G10: await state("G10"), "k-108": await state("k-108"), G3: await state("G3") };
       check(read["k-107"] === "대기열", "the queued task reads " + read["k-107"]);
       check(read.G10 === "대기", "its goal reads " + read.G10);
       check(read["k-108"] === "검증 중", "the checking task reads " + read["k-108"]);
+      check(read.G3 === "결정 필요", "the goal waiting on the person reads " + read.G3);
       return JSON.stringify(read);
     });
     await step("a goal shows its own line and its conversation, the same after a reload (lina-app#337)", async () => {
@@ -1884,8 +1885,8 @@ const drivers = {
       const kind = (await detail.getByTestId("kind").innerText()).trim();
       check(kind === "문서", "the kind reads " + kind);
       // No checked now line, and its question is in the work inbox: its top line is the wait for the owner's decision (G138).
-      check((await text(detail.getByTestId("card-now").locator(".box-text"))) === "결정 대기", "the card's now line reads " + (await detail.getByTestId("card-now").innerText()));
-      return head + " / " + goal + "; " + kind + "; now line 결정 대기";
+      check((await text(detail.getByTestId("card-now").locator(".box-text"))) === "결정 필요", "the card's now line reads " + (await detail.getByTestId("card-now").innerText()));
+      return head + " / " + goal + "; " + kind + "; now line 결정 필요";
     });
     await step("a worker record's comment rows have no author: they read through the one gate, never as saved, whole or folded (lina-app#230, #236)", async () => {
       // k-102's record (r2) holds an agent's English verdict note and a note the core cut inside a word at 300 characters.
@@ -2191,7 +2192,7 @@ const drivers = {
       const toldShot = await shot("going-now");
       await openApp(page, "#/cards/k-465", "&hub=now");
       const asking = await topOf();
-      check(asking === "결정 대기", "k-465 reads " + asking);
+      check(asking === "결정 필요", "k-465 reads " + asking);
       await openApp(page, "#/cards/k-460", "&hub=now");
       const none = await topOf();
       const all = await page.getByTestId("screen-card").innerText();
@@ -2212,7 +2213,7 @@ const drivers = {
       const why = await text(page.getByTestId("stop-why"));
       const where = await text(page.getByTestId("answer-where"));
       const card = await page.getByTestId("screen-card").innerText();
-      check(why === "결정 대기" && /^답할 곳 · \S+ 대화$/.test(where) && !/이유 기록 없음|읽기 전용/.test(card) && (await page.getByRole("textbox").count()) === 0, "k-463 reads " + why + " / " + where);
+      check(why === "결정 필요" && /^답할 곳 · \S+ 대화$/.test(where) && !/이유 기록 없음|읽기 전용/.test(card) && (await page.getByRole("textbox").count()) === 0, "k-463 reads " + why + " / " + where);
       return "k-461 " + waits + " (" + [...waits].length + " letters) " + waitingShot + "; k-462 " + stopped + " " + stoppedShot + "; k-463 " + why + " · " + where + " " + (await shot("read-only"));
     });
   },
@@ -4019,7 +4020,7 @@ const drivers = {
       check((await rows.count()) === planned && head === planned && sub === "Notion 페이지 목록을 새 폴더로 정리", "예정 " + head + ", " + (await rows.count()) + " rows of " + planned + " planned cards; the Latin goal's row reads " + sub);
       return "예정 " + head + " = " + planned + " planned cards, k-421 under its goal's title";
     });
-    await step("on the hub's shape (&hub=round20), the owner's to-do waiting on feedback past its due date reads 지남 on its 내 할 일 row and 피드백 대기 · 지남 on its head (lina-app#225)", async () => {
+    await step("on the hub's shape (&hub=round20), the owner's to-do waiting on feedback past its due date reads 지남 on its 내 할 일 row and 결정 필요 · 지남 on its head (lina-app#225)", async () => {
       await openApp(page, "#/", "&hub=round20");
       const mine = page.getByTestId("home-mine");
       const more = mine.locator(".more-row:not([data-testid=fold-hide])");
@@ -4033,7 +4034,7 @@ const drivers = {
       const state = page.locator(".detail-head [data-testid=state]").first();
       await state.waitFor();
       const head = (await state.innerText()).trim();
-      check(head === "피드백 대기 · 지남", "T9's head reads " + head);
+      check(head === "결정 필요 · 지남", "T9's head reads " + head);
       await openApp(page, "#/");
       return "row " + word + " over its red date; head " + head;
     });
@@ -4078,10 +4079,10 @@ const drivers = {
       check((await detail.locator(".detail-title.is-kind").count()) === 0, "the detail draws a kind word in place of its title");
       const kind = (await detail.getByTestId("kind").innerText()).trim();
       check(kind === "문서", "the kind reads " + kind);
-      check((await detail.getByTestId("card-now").locator(".box-text").innerText()).trim() === "결정 대기", "the detail's now line reads " + (await detail.getByTestId("card-now").innerText()));
+      check((await detail.getByTestId("card-now").locator(".box-text").innerText()).trim() === "결정 필요", "the detail's now line reads " + (await detail.getByTestId("card-now").innerText()));
       const text = await detail.innerText();
       check(!/payment|card-form|editing/.test(text), "raw text in the detail: " + text.slice(0, 120));
-      return "row: 위키: 결제 화면 문서 정리 · " + state + "; detail: " + kind + ", " + head + ", now line 결정 대기";
+      return "row: 위키: 결제 화면 문서 정리 · " + state + "; detail: " + kind + ", " + head + ", now line 결정 필요";
     });
     await step("a card's detail: now, to-dos, then one round list (기록), each round's head the link to its worker run", async () => {
       await openApp(page, "#/cards/k-101");

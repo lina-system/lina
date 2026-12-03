@@ -39,7 +39,7 @@ export function reasonWord(reason: string | null | undefined): string | null {
 
 /**
  * What a wait waits for, by the core's reason, the one word a record's line and a stopped card's row read for it
- * (lina-app#174): 결정 대기, 피드백 대기 (STOP_WAIT), 다른 일 대기 (STOP_WORD.why); null for any other reason.
+ * (lina-app#174): 결정 필요 (STOP_WAIT), 다른 일 대기 (STOP_WORD.why); null for any other reason.
  */
 export function todoWord(reason: string | null | undefined): string | null {
   if (!reason) return null;
@@ -624,7 +624,8 @@ export const REPLY_RESULT: Readonly<Record<string, string>> = {
 export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "준 기다림", "멈춤", "막힘", "끝남", "끝난", "샌 것", "심박", "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "OCX"];
 
 /** lina-app#156: what a stopped card that waits on the owner waits for, by the core's reason; no person is named. */
-export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 대기", feedback: "피드백 대기" };
+/** What the person has to do, said as that and never as a wait (lina-app#337). */
+export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 필요", feedback: "결정 필요" };
 
 /** G138: what a card at work or waiting waits for, as its top line, when the core says so and gives no now line of its own. */
 export const NOW_WORD = {
