@@ -10,12 +10,17 @@ info:
   description: >
     A work machine joins by trading its join code for a machine token, then authenticates with that token as
     `Authorization: Bearer <token>`; the token of a machine that is removed or never joined is refused. A claim token
-    holds one run while the machine's lease lasts. Each poll renews the lease of every claim the runner sends; the
-    core's tick rejects a running run whose lease ran out with cause `lost` and queues its task's next attempt for any
-    machine. A report under a claim that does not hold the run
-    changes nothing. `lina-core serve --lease <seconds>` sets the lease, 90 seconds by default. A body that is not the
-    declared JSON, or a run that is not a uuid, is answered 400, 415 or 422 with a plain-text body before the token is
-    read. Inputs are not served yet.
+    holds one run until the run ends, is cancelled or is taken by another machine. Each poll renews the lease of every
+    claim the runner sends. A running run whose lease ran out is silent: its row does not change, and its claim still
+    renews, uploads and ends it. For the hold, no other machine may take it. The hold is the larger of
+    `lina-core serve --hold <seconds>`, 1800 by default, and the time the run had been running when its lease ran out,
+    and at most 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it, from
+    one lease after the core started: in one commit the silent run is rejected with cause `lost` and the task's next
+    attempt runs under the poll's new claim. The core's 10-second pass rejects a lapsed run only when it has no machine.
+    A report under a claim that does not hold the run changes nothing. The runner retries its uploads and its end report
+    until the core answers. `lina-core serve --lease <seconds>` sets the lease, 90 seconds by default. A body that is
+    not the declared JSON, or a run that is not a uuid, is answered 400, 415 or 422 with a plain-text body before the
+    token is read. Inputs are not served yet.
 servers:
   - url: /api/lina/runner
 paths:

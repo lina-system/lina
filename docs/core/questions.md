@@ -30,8 +30,8 @@ limit: 600 seconds, ten minutes, unless `lina-core serve --question-limit <secon
 - A decision names the content it was made on by `content_version`, the SHA-256 of the call's name and arguments
   in canonical JSON. A decision for other content is answered 409, the request stays pending, and nothing runs.
 - The answer to a clarify question goes to the call, and the call's result carries it to the model.
-- `target` and `action_summary` have secrets masked, in the frame and in the list alike. `code` names the
-  terminal danger rule that asked, and is absent otherwise. The codes are the `code` enum of `Approval` in
+- `target` and `action_summary` have secrets masked, in the frame, in the list and in the history alike. `code`
+  names the terminal danger rule that asked, and is absent otherwise. The codes are the `code` enum of `Approval` in
   [`docs/api/approval-client.yaml`](../api/approval-client.yaml). `expires_at` is the Unix
   time the wait ends: when the approval was asked plus the question limit.
 
@@ -111,14 +111,16 @@ stream, the form is declined, and no to-do is made ([mcp.md](mcp.md#what-a-serve
 ## In the history
 
 When a round puts a question to the person, the call's row in `memory.tool_calls` keeps `question` (its kind, words,
-options and recommendation) and `asked_at`. The answer adds `answer` and `answered_at`. No message is stored. A call
-that an approval given on its to-do lets run is not asked, so it keeps nothing. A form an MCP server sends during its
-call is not kept either.
+options and recommendation, and for an approval its target and code) and `asked_at`. The answer adds `answer` and
+`answered_at`. No message is stored. A call that an approval given on its to-do lets run is not asked, so it keeps
+nothing. A form an MCP server sends during its call is not kept either.
 
 Both history reads of the talk routes ([talk.md](talk.md#how-a-turn-is-stored)) show one entry for each kept
 question, after the assistant message that carries its call. Its `role` is `clarify` or `approval`, its `id` the call
 id, its `content` the question's words or the approval's masked `action_summary`, and its `timestamp` the time it was
-asked. Its `question` holds `options`, `recommend`, `state`, `answer`, `answered_by` and `answered_at`
+asked. An approval entry also carries `target`, masked as the open approval showed it, and `code` when a terminal
+danger rule asked. A clarify entry has neither, and so does an approval kept before these fields were stored. The
+entry's `question` holds `options`, `recommend`, `state`, `answer`, `answered_by` and `answered_at`
 ([`docs/api/talk-client.yaml`](../api/talk-client.yaml) `AgentTalkHistory`).
 
 | `state` | When |

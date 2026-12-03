@@ -1,7 +1,7 @@
 //! The runner protocol (lina#1152, check W3 of the build 3 design on lina#1306) through the real `lina-core serve`
-//! with scripted clients: of two machines racing for one run one wins, a poll renews the holder's lease, a lapsed lease
-//! loses the run and queues its task's next attempt for the other machine, and an end report under a claim that does
-//! not hold the run changes no row and no event. Then the real `lina-runner` against it: a lost machine's next attempt
+//! with scripted clients: of two machines racing for one run one wins, a poll renews the holder's lease, once a silent
+//! holder's hold is over the other machine's poll takes its task's next attempt, and an end report under a claim that
+//! does not hold the run changes no row and no event. Then the real `lina-runner` against it: a lost machine's next attempt
 //! starts from the branch it pushed, a code task starts from its base and its next run continues in its folder, a run
 //! past its wall time times out, and a stopped run ends its tool.
 
@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use server::Core;
 use uuid::Uuid;
 
-/// Short, so the holder's lease runs out well before the tick after the next.
+/// Short, so a silent holder's lease and, with `--hold 0`, its hold run out within seconds.
 const LEASE: &str = "2";
 
 /// Every table the work record has, and the events.
@@ -201,12 +201,12 @@ async fn run(
     .await
 }
 
-/// The queued run of attempt 2 of the task, if there is one.
+/// The run of attempt 2 of the task, if there is one.
 async fn second_attempt(store: &Store, task: TaskId) -> Option<Uuid> {
     shared(store, async |transaction| {
         Ok(transaction
             .query_opt(
-                "SELECT run_id FROM work.runs WHERE task_id = $1 AND attempt = 2 AND state = 'queued'",
+                "SELECT run_id FROM work.runs WHERE task_id = $1 AND attempt = 2",
                 &[&task.0],
             )
             .await?
@@ -265,7 +265,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let (first_machine, first_token) = machine(&store, "first").await;
     let (second_machine, second_token) = machine(&store, "second").await;
     let magpie = Magpie::start(Vec::new());
-    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE, "--hold", "0"]);
     let base = format!("{}/runner", core.agents.strip_suffix("/agents").unwrap());
     let client = reqwest::Client::new();
     let runner = |token: &str| Runner {
@@ -338,28 +338,25 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let (_, _, _, renewed, _) = run(&store, first_id).await;
     assert!(renewed > lease_until, "{renewed:?} after {lease_until:?}");
 
-    // The holder goes silent; a tick finds its lease run out.
+    // The holder goes silent; once its hold is over, the other machine's poll takes the run.
     let deadline = Instant::now() + Duration::from_secs(30);
-    let next = loop {
-        let (state, cause, _, _, _) = run(&store, first_id).await;
-        if let ("rejected", "lost", Some(next)) = (
-            state.as_str(),
-            cause.as_str(),
-            second_attempt(&store, task).await,
-        ) {
-            break next;
+    let taken = loop {
+        let taken = loser.poll(1, &[]).await;
+        if !taken["run"].is_null() {
+            break taken;
         }
-        assert!(Instant::now() < deadline, "the run is still {state}");
+        assert!(Instant::now() < deadline, "the run is not taken");
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
-
-    let taken = loser.poll(1, &[]).await;
+    let (state, cause, _, _, _) = run(&store, first_id).await;
+    assert_eq!((state.as_str(), cause.as_str()), ("rejected", "lost"));
     let given = &taken["run"];
+    let next = second_attempt(&store, task).await.unwrap();
     assert_eq!(text(&given["run"]), next.to_string());
     assert_eq!(text(&given["task"]), task.0.to_string());
     let (next_run, next_claim) = (text(&given["run"]), text(&given["claim"]));
 
-    // The lost holder's late report and poll change nothing, well before the next tick.
+    // The lost holder's late report and poll change nothing.
     let before = snapshot(&store).await;
     assert_eq!(
         holder.end(first_run, first_claim, "late").await,
@@ -458,7 +455,7 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
     let (_, task, first) = queued_task(&store, code, RESUMED).await;
     let (_, first_token) = machine(&store, "first").await;
     let (_, second_token) = machine(&store, "second").await;
-    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE, "--hold", "0"]);
     let bin = lina_runner::stand_in(&scratch.0);
     let start = |folder: &str, token: &str| {
         lina_runner::Runner::start(
@@ -479,21 +476,19 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
     drop(holder);
     kill_process_group(tool, Signal::KILL).unwrap();
 
+    // The other machine's polls take the run once its hold is over.
+    let _taker = start("second", &second_token);
     let deadline = Instant::now() + Duration::from_secs(30);
     let next = loop {
-        let (state, cause, _, _, _) = run(&store, first.0).await;
-        if let ("rejected", "lost", Some(next)) = (
-            state.as_str(),
-            cause.as_str(),
-            second_attempt(&store, task).await,
-        ) {
+        if let Some(next) = second_attempt(&store, task).await {
             break RunId(next);
         }
-        assert!(Instant::now() < deadline, "the run is still {state}");
+        assert!(Instant::now() < deadline, "the run is not taken");
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
+    let (state, cause, _, _, _) = run(&store, first.0).await;
+    assert_eq!((state.as_str(), cause.as_str()), ("rejected", "lost"));
 
-    let _taker = start("second", &second_token);
     let (cause, exit_code, _, head) = reaches(&store, next, "checking").await;
     assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
     let head = head.unwrap();
@@ -864,22 +859,27 @@ async fn a_core_that_was_down_past_the_lease_loses_no_run_whose_runner_polls_aga
     let other = TaskKind::Other { doer: None };
     let (_, task, run_id) = queued_task(&store, other, "go").await;
     let (_, token) = machine(&store, "patient").await;
-    let scripted = |core: &Core| Runner {
+    let (_, other_token) = machine(&store, "eager").await;
+    let scripted = |core: &Core, token: &str| Runner {
         client: reqwest::Client::new(),
         base: format!("{}/api/lina/runner", lina_runner::base(core)),
-        token: token.clone(),
+        token: token.to_owned(),
     };
-    let core = Core::start_with_args(&database, &magpie, &["--lease", "4"]);
-    let given = scripted(&core).poll(1, &[]).await;
+    let args = ["--lease", "4", "--hold", "0"];
+    let core = Core::start_with_args(&database, &magpie, &args);
+    let given = scripted(&core, &token).poll(1, &[]).await;
     let (run_text, claim) = (text(&given["run"]["run"]), text(&given["run"]["claim"]));
     assert_eq!(run_text, run_id.0.to_string());
 
+    // Past the lease and then the hold, which is the 4 seconds the run had been running.
     drop(core);
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let core = Core::start_with_args(&database, &magpie, &["--lease", "4"]);
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    let core = Core::start_with_args(&database, &magpie, &args);
     // Long enough for a tick at the start to have run, well inside the lease.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let answer = scripted(&core).poll(0, &[(run_text, claim)]).await;
+    let eager = scripted(&core, &other_token).poll(1, &[]).await;
+    assert_eq!(eager["run"], Value::Null);
+    let answer = scripted(&core, &token).poll(0, &[(run_text, claim)]).await;
     assert_eq!(answer["stop"], json!([]));
     let (state, _, _, _, _) = run(&store, run_id.0).await;
     assert_eq!(state, "running");

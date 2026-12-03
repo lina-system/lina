@@ -23,7 +23,7 @@ A request of a goal turn is the system prompt and the rows of that turn only, so
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the goal's decisions in order, each once with
 who made it and the tier of a choice that has one; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
-one that waits for a verdict with its whole result); the open to-dos with their ids; the runs and wakes used; the last
+one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the open to-dos with their ids; the runs and wakes used; the last
 eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
@@ -111,8 +111,8 @@ ends the brief with the rules of the task's kind (`crate::guidance`): every kind
 rule and the stop-for-approval rule, code gets the commit rule and other the artifacts rule. The stored brief does not
 hold them, and the plain subagent reads its own in its system prompt. `plan` refuses a skill name that
 [`skills_list`](tools/skills_list.md) does not return, so that name never becomes a task and no run is made. It also
-refuses skills on a subagent task, which does not load them. A run lost with its machine is queued again by the lease rule
-([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
+refuses skills on a subagent task, which does not load them. A silent machine's run is held, and a run that is taken or
+cancelled is followed by the next attempt there ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
 ## A handed part
 
