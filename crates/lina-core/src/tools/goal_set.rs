@@ -1,4 +1,4 @@
-//! goal_set: the goal session stops, resumes or ends its goal. The record ends a goal only when every task is done or
+//! goal_set: the goal session stops, resumes, ends or renames its goal. The record ends a goal only when every task is done or
 //! dropped and every run has a verdict; the end writes no message: the goal's item reads done with the session's line,
 //! and the finish report is the session's own, written before.
 
@@ -27,7 +27,9 @@ const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still pl
 
 #[derive(Deserialize)]
 struct Arguments {
-    state: State,
+    #[serde(default)]
+    state: Option<State>,
+    title: Option<String>,
     why: Option<String>,
     line: Option<String>,
     #[serde(default)]
@@ -53,23 +55,31 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "goal_set",
         Entry {
-            description: "Stop, resume or end the goal. stopped holds it with the reason and cancels its runs on the \
-                way, open resumes a stopped goal, done ends it when every task is done or dropped and every run has a \
-                verdict. Before done, write your finish report to the person yourself; done takes your one line on \
-                what now stands, and what worked and what failed in how the goal went."
+            description: "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and \
+                cancels its runs on the way, open resumes a stopped goal, done ends it when every task is done or \
+                dropped and every run has a verdict. title is the goal's new title, and the earlier title stays. \
+                Before done, write your finish report to the person yourself; done takes your one line on what now \
+                stands, and what worked and what failed in how the goal went."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
+                    "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
                     "why": {"type": "string", "description": "For stopped: why the goal stops"},
                     "line": {"type": "string", "description": "For done: one sentence for the person on what now stands"},
                     "worked": {"type": "array", "items": {"type": "string"}, "description": "For done: what worked in how the goal went, one line each"},
                     "failed": {"type": "array", "items": {"type": "string"}, "description": "For done: what failed or cost a redo, one line each"}
                 },
-                "required": ["state"]
+                "required": []
             }),
-            preview: Box::new(|args| args["state"].as_str().unwrap_or_default().to_owned()),
+            preview: Box::new(|args| {
+                args["state"]
+                    .as_str()
+                    .or_else(|| args["title"].as_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),
                 writes: true,
@@ -79,16 +89,26 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             body: Box::new(move |args, _, _, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
-                    let arguments = match serde_json::from_value::<Arguments>(args) {
+                    let mut arguments = match serde_json::from_value::<Arguments>(args) {
                         Ok(arguments) => arguments,
                         Err(error) => return json!({"error": format!("goal_set arguments: {error}")}),
                     };
+                    if let Some(title) = arguments.title.as_mut() {
+                        let trimmed = title.trim();
+                        if trimmed.is_empty() {
+                            return json!({"error": "goal_set needs a title"});
+                        }
+                        *title = trimmed.to_owned();
+                    }
+                    if arguments.state.is_none() && arguments.title.is_none() {
+                        return json!({"error": "goal_set needs a state or a title"});
+                    }
                     let blank = |text: &Option<String>| text.as_deref().is_none_or(|text| text.trim().is_empty());
                     match arguments.state {
-                        State::Stopped if blank(&arguments.why) => {
+                        Some(State::Stopped) if blank(&arguments.why) => {
                             return json!({"error": "stopping the goal needs a why"});
                         }
-                        State::Done if blank(&arguments.line) => {
+                        Some(State::Done) if blank(&arguments.line) => {
                             return json!({"error": "ending the goal needs a line: one sentence for the person on what now stands"});
                         }
                         _ => {}
@@ -113,18 +133,35 @@ async fn set(
     let Some(goal) = goal::of_conversation(transaction, conversation).await? else {
         return Ok(json!({"error": "this conversation holds no goal"}));
     };
-    let (changed, state) = match arguments.state {
-        State::Stopped => {
+    // A refused state change writes nothing, so the title stays too.
+    let mut answer = match &arguments.state {
+        Some(State::Stopped) => {
             let why = arguments.why.as_deref().unwrap_or_default().trim();
-            (work::goal_stop(transaction, goal.id, why).await?, "stopped")
+            if !work::goal_stop(transaction, goal.id, why).await? {
+                return Ok(json!({"error": format!("the goal is {}", goal.state)}));
+            }
+            json!({"goal": "stopped"})
         }
-        State::Open => (work::goal_resume(transaction, goal.id).await?, "open"),
-        State::Done => return done(transaction, &goal, arguments).await,
+        Some(State::Open) => {
+            if !work::goal_resume(transaction, goal.id).await? {
+                return Ok(json!({"error": format!("the goal is {}", goal.state)}));
+            }
+            json!({"goal": "open"})
+        }
+        Some(State::Done) => {
+            let answer = done(transaction, &goal, arguments).await?;
+            if answer.get("error").is_some() {
+                return Ok(answer);
+            }
+            answer
+        }
+        None => json!({}),
     };
-    if !changed {
-        return Ok(json!({"error": format!("the goal is {}", goal.state)}));
+    if let Some(title) = arguments.title.as_deref() {
+        work::goal_rename(transaction, goal.id, title).await?;
+        answer["title"] = json!(title);
     }
-    Ok(json!({"goal": state}))
+    Ok(answer)
 }
 
 /// Ends the goal with its retro and the session's line on it; a refusal names what is left.

@@ -12,6 +12,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
 | `work.todos` | one to-do, a thing an agent waits for, from the person: what, why, a recommendation, whether it is a judgement, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.decisions` | one decision of a goal: one sentence, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
+| `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
 | `work.routines` | one routine of an agent, a timed prompt: cron, time zone, state `on` or `off` and the next time it is due |
@@ -103,6 +104,11 @@ is. The agent says so when it opens the to-do with `todo_open`, or when it asks 
 ([questions.md](questions.md#when-nobody-answers)). A to-do the core raises on its own, one the person adds and an
 approval's are no judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for
 a judgement has tier 3.
+
+Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
+Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one
+writer. When the new title differs, it inserts the old title as the next `n`, sets the goal's title, and appends one
+`goal` event. The same title again writes nothing.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,

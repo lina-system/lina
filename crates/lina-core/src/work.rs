@@ -29,7 +29,8 @@ pub use artifact::{
 pub use decision::{Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
-    Marked, goal_area, goal_done, goal_done_by_person, goal_open, goal_resume, goal_stop, goal_wake,
+    Marked, goal_area, goal_done, goal_done_by_person, goal_open, goal_rename, goal_resume,
+    goal_stop, goal_wake,
 };
 pub use line::line_set;
 pub use machine::{
