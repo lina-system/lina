@@ -10,13 +10,19 @@ work).
 
 ## The paths
 
-[`docs/api/desk-client.yaml`](../api/desk-client.yaml) declares nine paths under `/api/lina`, each behind the token:
+[`docs/api/desk-client.yaml`](../api/desk-client.yaml) declares ten paths under `/api/lina`, each behind the token:
 
 - `GET /desk/tree`: every folder and file at the head of each Desk repository.
-- `GET /desk/file`: a file's bytes at the head or at a commit, typed by its extension.
+- `GET /desk/file`: a file's bytes at the head or at a commit, typed by its extension. A pointer is answered
+  `application/vnd.lina.large-file+json`, `{sha256, size, url, expires_at}`, with an address signed for the app, or
+  `503 large_files_off` on a core with no large-file store.
 - `PUT /desk/file`: writes a file as one commit on the head of the default branch, `Save <path>`. A body that is
   exactly a pointer of a large file ([verify.md](verify.md#files)) is refused with `422 pointer_as_file`, since only
-  the core writes one.
+  the core writes one. A body may be up to 8 MiB on a core with a large-file store (`413 large_file` over it) and
+  64 MiB on one without.
+- `POST /desk/large-file`: saves a file over 8 MiB. The app is answered `202` with a signed PUT of the store until the
+  store holds the named sha256 and size, then the core commits the pointer as `Save <path>`. An object of `brain` is in
+  the store's second bucket, any other in the first.
 - `GET /desk/history`: the commits that changed a file, newest first; a commit by the core is the agents'.
 - `GET /desk/diff`: git's unified diff of a file between two commits.
 - `POST /desk/restore`: writes a file's bytes at an earlier commit as one new commit on top,
@@ -25,7 +31,8 @@ work).
   store, so it answers with no forge.
 - `POST /desk/accept`: the person accepts a run's file; it answers the lookup. It writes only the store.
 - `GET /desk/search`: the files whose name, and the lines of text files that, hold `q`, ignoring case; at most 200.
-  The inbox first, then `brain` when the forge has it, then the areas in name order.
+  The inbox first, then `brain` when the forge has it, then the areas in name order. A large file's name matches, and
+  a pointer's lines never do.
 
 With no `--forge`, every path but the lookup answers `502 forge_error`. The detail of a failed git command goes to
 the core's stderr, never into the answer.
@@ -40,10 +47,10 @@ lookup says `final`. Nothing waits for an acceptance, and no to-do is opened for
 
 ## Writes
 
-`PUT /desk/file`, `POST /desk/restore`, `POST /desk/accept` and `POST /work/items/{id}/done` pass the owner-device
-gate ([settings.md](settings.md)). A commit is by the login of the device that sent it, as both its name and its
-email; from an agent machine with no login it is by the core, `LINA <lina@localhost>`, as the commits of the agents'
-files are. The committer is always the core.
+`PUT /desk/file`, `POST /desk/large-file`, `POST /desk/restore`, `POST /desk/accept` and `POST /work/items/{id}/done`
+pass the owner-device gate ([settings.md](settings.md)). A commit is by the login of the device that sent it, as both
+its name and its email; from an agent machine with no login it is by the core, `LINA <lina@localhost>`, as the commits
+of the agents' files are. The committer is always the core.
 
 The core is the forge's one writer: its writes run one at a time, from the clone to the push, so a write never loses
 its push to another write of the same core. A write whose bytes the head holds already makes no commit and answers
@@ -61,4 +68,4 @@ its own commits to the inbox. A commit another writer pushed shows there at the 
 `brain` joins the areas and the inbox through the same repository check. `GET /desk/tree` includes it, as `brain`,
 when the forge has that repository, and omits it otherwise. `PUT /desk/file` with `repo=brain` is one commit on that
 repository, `Save <path>`, the same write as an area's file. The brain's index ([brain.md](brain.md#the-index)) reads
-that commit on its next pass.
+that commit on its next pass. It skips a pointer.

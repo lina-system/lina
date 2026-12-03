@@ -35,7 +35,8 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
                        [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
-                       [--large-files-region <name>] [--lease <seconds>] [--owner-agents <a,b>]
+                       [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
+                       [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
                        [--safe-mode on|off] [--tailscale <command>] [--ticket-life <seconds>]
                        [--tool-limit <seconds>] [--web-seed on|off]
@@ -140,6 +141,8 @@ struct ServeFlags<'a> {
     hold: Duration,
     /// The large-file store's address: a file over 8 MiB goes there, not through the core.
     large_files: Option<Address>,
+    /// The same bucket as the app reaches it; without it the app is given the first address.
+    large_files_app: Option<Address>,
     /// The region name S3 signing needs.
     large_files_region: &'a str,
     lease: Duration,
@@ -177,6 +180,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut goal_driver = true;
     let mut hold = DEFAULT_HOLD;
     let mut large_files = None;
+    let mut large_files_app = None;
     let mut large_files_region = DEFAULT_LARGE_FILES_REGION;
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
@@ -204,6 +208,9 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 hold = Duration::from_secs(seconds);
             }
             "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
+            "--large-files-app" => {
+                large_files_app = Some(Address::parse(value).ok_or(Error::Usage)?);
+            }
             "--large-files-region" => large_files_region = value,
             "--lease" => {
                 lease = value
@@ -241,6 +248,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         goal_driver,
         hold,
         large_files,
+        large_files_app,
         large_files_region,
         lease,
         listen: listen.ok_or(Error::Usage)?,
@@ -268,6 +276,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let large_files = match flags.large_files {
         Some(address) => Some(LargeFiles::new(
             address,
+            flags.large_files_app,
             flags.large_files_region,
             required("LINA_LARGE_FILES_KEY_ID")?,
             required("LINA_LARGE_FILES_SECRET")?,
