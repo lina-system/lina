@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::patch::folders;
 use super::stop::runs;
-use super::{alpha, client, data, events, frames, log, post, read, results, send};
+use super::{alpha, client, data, events, frames, history, log, post, read, results, send};
 
 const LIMIT: [&str; 2] = ["--question-limit", "1"];
 
@@ -97,6 +97,21 @@ fn last_said(request: &Request) -> String {
     last["content"].as_str().unwrap().to_owned()
 }
 
+/// The one card of the agent's conversation, as the app reads its history: a message with no text pointing at an item.
+async fn card(core: &Core) -> Value {
+    let history = history(core, "alpha").await;
+    let cards: Vec<&Value> = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["ref"]["kind"] == "item")
+        .collect();
+    assert_eq!(cards.len(), 1, "{history}");
+    assert_eq!(cards[0]["role"], "assistant");
+    assert_eq!(cards[0]["content"], "");
+    cards[0].clone()
+}
+
 /// The turn that asked and was left unanswered, read whole; its question is the one open to-do.
 async fn left_unanswered(core: &Core) -> (Vec<super::Frame>, Value) {
     let frames = post(core, "alpha", "Book the meeting.").await;
@@ -126,6 +141,7 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
     assert_eq!(todo["agent"], "alpha");
     assert_eq!(todo["todo"]["options"], json!(["Monday", "Friday"]));
     assert_eq!(todo["todo"]["recommend"], "Friday");
+    assert_eq!(card(&core).await["ref"]["id"], todo["id"]);
     let id = data(&frames, "clarify.request")[0]["request_id"]
         .as_str()
         .unwrap()
@@ -214,6 +230,7 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     assert_eq!(todos[0]["title"], "Send the weekly report.");
     assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
     assert_eq!(todos[0]["todo"]["recommend"], "");
+    assert_eq!(card(&core).await["ref"]["id"], todos[0]["id"]);
     assert_eq!(runs(&log), 0);
 
     let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "approve"})).await;
