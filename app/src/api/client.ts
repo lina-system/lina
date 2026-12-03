@@ -209,6 +209,11 @@ export function agentTalkStopPath(agent: string): string {
   return `${agentTalkPath(agent)}/stop`;
 }
 
+/** POST the owner's answer to a live question (`clarify.request` on the talk stream). */
+export function clarifyPath(requestId: string): string {
+  return `${BOARD_BASE}/clarify/${encodeURIComponent(requestId)}`;
+}
+
 /** The report route's id for one report, or for one earlier version of it. */
 export function reportKey(id: string, version?: number): string {
   return version === undefined ? id : `${id}@${version}`;

@@ -653,6 +653,11 @@ export class SyntheticSource implements Source {
     })();
   }
 
+  answerClarify(requestId: string, answer: string): Promise<WriteResult<{ readonly request_id: string; readonly resolved: 1 }>> {
+    void answer;
+    return Promise.resolve({ ok: true, data: { request_id: requestId, resolved: 1 } });
+  }
+
   /** 204 either way. The live turn's stream ends with `run.cancelled`. */
   stopAgentTalk(agent: string): Promise<WriteResult<null>> {
     const lane = talkLanesOf(this.scene).get(agent);
