@@ -10,6 +10,7 @@ mod devices;
 mod events;
 mod gate;
 mod items;
+mod large_files;
 mod local;
 mod magpie;
 mod push;
@@ -41,6 +42,7 @@ use url::form_urlencoded;
 use crate::ask::Questions;
 use crate::forge::Git;
 use crate::hooks::Hooks;
+use crate::large_files::LargeFiles;
 use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
@@ -71,6 +73,8 @@ pub struct Core {
     pub home: PathBuf,
     /// The shell hooks of the home, read once when the core starts.
     pub hooks: Hooks,
+    /// Where a run's file over 8 MiB goes, straight from the work machine; None sends every file through the core.
+    pub large_files: Option<LargeFiles>,
     /// How long a runner's claim holds its run without a poll.
     pub lease: Duration,
     pub model: Magpie,
@@ -91,6 +95,7 @@ pub struct Core {
 struct App {
     forge: Option<Git>,
     hold: Duration,
+    large_files: Option<LargeFiles>,
     lease: Duration,
     owner: Owner,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
@@ -165,6 +170,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let app = Arc::new(App {
         forge: core.forge,
         hold: core.hold,
+        large_files: core.large_files,
         lease: core.lease,
         owner: core.owner,
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
@@ -215,7 +221,10 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let router = Router::new()
         .nest("/api/lina", api)
         // Beside the layer above: a work machine holds its machine token, not the app's.
-        .nest("/api/lina/runner", runner::routes())
+        .nest(
+            "/api/lina/runner",
+            runner::routes(large_files::artifact_limit(&app)).merge(large_files::routes()),
+        )
         .with_state(Arc::clone(&app));
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
