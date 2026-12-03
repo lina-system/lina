@@ -19,11 +19,7 @@ export function DeskScreen() {
     if (store.status("desk") !== "pending") void store.invalidate([["desk"]]);
   }, [store]);
   const tree = store.get("desk");
-  if (!tree) {
-    const status = store.status("desk");
-    if (status === "pending") return <p class="empty">{W.loading}</p>;
-    return status === "failed" ? <p class="empty">{W.readFailed()}</p> : null;
-  }
+  if (!tree) return <p class="empty">{store.status("desk") === "pending" ? W.loading : W.readFailed()}</p>;
   const toggle = (key: string) =>
     setOpen((was) => {
       const next = new Set(was);
@@ -33,14 +29,12 @@ export function DeskScreen() {
   const nodes = (repo: DeskRepo, depth: number) => <Nodes repo={repo.repo} nodes={deskNodes(repo)} depth={depth} open={open} toggle={toggle} />;
   return (
     <div class="list desk" data-testid="screen-desk">
-      {tree.inbox.entries.length ? (
-        <section class="list-section">
-          <h2 class="section-head">
-            <span>{W.deskInbox}</span>
-          </h2>
-          <ul class="rows desk-tree">{nodes(tree.inbox, 0)}</ul>
-        </section>
-      ) : null}
+      <section class="list-section">
+        <h2 class="section-head">
+          <span>{W.deskInbox}</span>
+        </h2>
+        {tree.inbox.entries.length ? <ul class="rows desk-tree">{nodes(tree.inbox, 0)}</ul> : <p class="empty">{W.empty}</p>}
+      </section>
       {tree.areas.length ? (
         <section class="list-section">
           <h2 class="section-head">
