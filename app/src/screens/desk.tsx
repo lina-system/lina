@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { DeskRepo } from "../api/client";
 import { deskNodes, type DeskNode } from "../model/desk";
 import { href, linkClick } from "../router";
@@ -14,6 +14,10 @@ import { W } from "../words";
 export function DeskScreen() {
   const { store } = useApp();
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  // No change event names the Desk: each visit after the first reads the tree again, so the forge's new files show.
+  useEffect(() => {
+    if (store.status("desk") !== "pending") void store.invalidate([["desk"]]);
+  }, [store]);
   const tree = store.get("desk");
   if (!tree) {
     const status = store.status("desk");
