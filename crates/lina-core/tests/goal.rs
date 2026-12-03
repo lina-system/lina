@@ -495,6 +495,53 @@ impl Runner {
     }
 }
 
+/// A goal session's prompt is the prompt of a conversation, then how to drive a goal (lina#1511).
+#[tokio::test]
+async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
+    let (database, _store) = store("goal_prompt").await;
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                call(
+                    "goal_open",
+                    json!({"title": "Find chair vendors", "direction": "Five office chair vendors."}),
+                ),
+            ),
+            ("app", text("The goal is open.")),
+            ("goal", text("Nothing to plan yet.")),
+        ],
+    );
+    let core = Core::start(&database, &magpie);
+    talk(&core, "Find me five office chair vendors.").await;
+    until("the goal session was not woken", async || {
+        asked(&magpie, "goal").len() == 1
+    })
+    .await;
+
+    let base = [
+        include_str!("../../../library/base/how-lina-works.md"),
+        include_str!("../../../library/base/talking-to-the-person.md"),
+        include_str!("../../../library/base/cards-and-questions.md"),
+    ]
+    .map(str::trim)
+    .join("\n\n");
+    let requests = asked(&magpie, "goal");
+    let system = requests[0].body["messages"][0]["content"].as_str().unwrap();
+    let rest = system.strip_prefix(&base).unwrap_or_else(|| {
+        let opening: String = system.chars().take(300).collect();
+        panic!("{opening:?} does not start with the base texts")
+    });
+    assert_eq!(
+        rest,
+        format!(
+            "\n\nYou are alpha, a LINA agent.\n\n{}",
+            include_str!("../src/goal.md").trim()
+        )
+    );
+}
+
 #[tokio::test]
 async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     let (database, store) = store("goal_w1").await;

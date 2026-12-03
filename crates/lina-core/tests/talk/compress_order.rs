@@ -11,7 +11,7 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::Core;
 use crate::support::{self, Database};
 
-use super::{alpha, data, events, owner, post, send};
+use super::{alpha, base, data, events, opening, owner, post, send};
 
 /// The sentence the refiner's system prompt keeps verbatim.
 const PRESERVE: &str = "Preserve decisions, rationale, constraints, active tasks, file paths, commands, and specific values.";
@@ -150,6 +150,64 @@ async fn only_a_compression_changes_what_the_next_request_starts_with() {
         assert!(!content.contains(PERSONA), "{content:?}");
         assert!(!content.contains(first), "{content:?}");
     }
+}
+
+/// A conversation whose prompt was stored before the base texts sends it unchanged until its next compression, which
+/// stores the prompt a new conversation gets (lina#1511).
+#[tokio::test]
+async fn an_old_prompt_is_kept_until_the_next_compression() {
+    const OLD: &str = "You are Alpha, a LINA agent, from an older build.";
+    let database = support::database("talk_compress_old_prompt");
+    let owner = narrow(&database).await;
+    // Turn 4's answer makes turn 5 compress before its request.
+    let magpie = Magpie::start(vec![
+        answer(1, SMALL),
+        answer(2, SMALL),
+        answer(3, SMALL),
+        answer(4, LARGE),
+        Reply::Stream(vec![SUMMARY.into()], None),
+        answer(5, SMALL),
+    ]);
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", "turn 1").await;
+    owner
+        .execute(
+            "UPDATE memory.conversations SET system_prompt = $1",
+            &[&OLD],
+        )
+        .await
+        .unwrap();
+    for turn in 2..=5 {
+        let frames = post(&core, "alpha", &format!("turn {turn}")).await;
+        assert!(events(&frames).contains(&"run.completed"), "turn {turn}");
+    }
+
+    let systems: Vec<String> = magpie
+        .requests()
+        .iter()
+        .filter(|request| !is_refine(request))
+        .map(|request| {
+            request.body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(systems.len(), 5);
+    assert_eq!(systems[1..4], [OLD; 3]);
+    let (stored, ..) = row(&owner).await;
+    let rest = stored
+        .strip_prefix(&base())
+        .unwrap_or_else(|| panic!("{:?} does not start with the base texts", opening(&stored)));
+    assert!(
+        rest.starts_with("\n\nYou are Alpha, a LINA agent."),
+        "{rest:?}"
+    );
+    assert!(
+        systems[4].starts_with(&format!("{stored}\n\n## Earlier in this conversation")),
+        "{:?}",
+        opening(&systems[4])
+    );
 }
 
 /// A core killed while the summary call is out leaves the row as it was, and the next one compresses it whole.

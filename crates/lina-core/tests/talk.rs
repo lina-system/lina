@@ -299,6 +299,22 @@ fn alpha(database: &Database) {
     ]);
 }
 
+/// LINA's base texts as a system prompt opens with them: in their order, each trimmed, a blank line between.
+fn base() -> String {
+    [
+        include_str!("../../../library/base/how-lina-works.md"),
+        include_str!("../../../library/base/talking-to-the-person.md"),
+        include_str!("../../../library/base/cards-and-questions.md"),
+    ]
+    .map(str::trim)
+    .join("\n\n")
+}
+
+/// The start of `system`, for a failure message that does not print the whole prompt.
+fn opening(system: &str) -> String {
+    system.chars().take(300).collect()
+}
+
 /// The state of each turn in the store.
 async fn turns(database: &Database) -> Vec<String> {
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
