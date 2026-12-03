@@ -2,7 +2,7 @@
 //! lines and the session's line on the goal, in one commit. It writes no message: the plan is the goal's items, and
 //! what the session says of it is its own reply.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -226,7 +226,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
 
 /// The first skill name the workers' index does not hold. The index is the goal agent's role, the same list
 /// `skills_list` returns, so a name the session was not shown never becomes a task and no run is made.
-fn unindexed(home: &PathBuf, agent: &AgentId, role: &str, add: &[NewTask]) -> Option<String> {
+fn unindexed(home: &Path, agent: &AgentId, role: &str, add: &[NewTask]) -> Option<String> {
     let names: Vec<&str> = add
         .iter()
         .flat_map(|task| task.skills.iter().map(String::as_str))
