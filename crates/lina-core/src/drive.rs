@@ -342,18 +342,14 @@ async fn limited(
     }
     let key = format!("limit:{}", goal.id.0);
     let options = ["continue".to_owned(), "stop".to_owned()];
-    let say = ask(
-        transaction,
-        goal,
-        row,
-        "stopped",
+    let asked = TodoAsk {
+        state: "stopped",
         cause,
-        "continue",
-        &options,
-        &key,
-    )
-    .await?;
-    Ok(Bound::Past(say))
+        recommend: "continue",
+        options: &options,
+        key: &key,
+    };
+    Ok(Bound::Past(ask(transaction, goal, row, &asked).await?))
 }
 
 /// The to-do for a goal that reads stuck. The cause is the latest failed turn's error as recorded, or `no_progress`
@@ -372,17 +368,14 @@ async fn stuck(
         .filter(|error| !error.is_empty())
         .unwrap_or_else(|| "no_progress".to_owned());
     let options = ["change".to_owned(), "stop".to_owned()];
-    ask(
-        transaction,
-        goal,
-        row,
-        "stuck",
-        &cause,
-        "change",
-        &options,
-        &key,
-    )
-    .await
+    let asked = TodoAsk {
+        state: "stuck",
+        cause: &cause,
+        recommend: "change",
+        options: &options,
+        key: &key,
+    };
+    ask(transaction, goal, row, &asked).await
 }
 
 /// Queues the next run of the task in `task` (its id, brief and tool); false when the record refused it.
@@ -402,6 +395,15 @@ async fn queue(
     Ok(work::run_queue(transaction, id, new).await?.is_some())
 }
 
+/// The data a to-do of rule 3 or 7 carries. One value, so [`ask`] stays under the argument limit.
+struct TodoAsk<'a> {
+    state: &'static str,
+    cause: &'a str,
+    recommend: &'static str,
+    options: &'a [String],
+    key: &'a str,
+}
+
 /// Raises one to-do on the person about the goal, kept by its agent, with its card in the agent's chat. The to-do
 /// carries the state, the cause and one recommended option; the card has no text. An open to-do with the same key
 /// holds it back, so the person is asked once, and only a newly opened to-do is returned for its sentence.
@@ -409,22 +411,18 @@ async fn ask(
     transaction: &Transaction<'_>,
     goal: &Goal,
     row: &Row,
-    state: &'static str,
-    cause: &str,
-    recommend: &'static str,
-    options: &[String],
-    key: &str,
+    asked: &TodoAsk<'_>,
 ) -> Result<Option<Say>, StoreError> {
     let new = NewTodo {
         goal: Some(goal.id),
         task: None,
-        what: state,
-        why: cause,
-        recommend,
+        what: asked.state,
+        why: asked.cause,
+        recommend: asked.recommend,
         material: "",
         awaited: None,
-        once_key: Some(key),
-        options,
+        once_key: Some(asked.key),
+        options: asked.options,
         due: None,
     };
     let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {
@@ -436,9 +434,9 @@ async fn ask(
         todo,
         agent: goal.agent.clone(),
         title: goal.title.clone(),
-        state,
-        cause: cause.to_owned(),
-        recommend,
+        state: asked.state,
+        cause: asked.cause.to_owned(),
+        recommend: asked.recommend,
     }))
 }
 
