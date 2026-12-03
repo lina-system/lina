@@ -12,16 +12,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures_util::future;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio_postgres::types::{Json, ToSql};
 
-use crate::ask::todo::Todo;
-use crate::ask::{Question, Questions, Verdict};
+use crate::ask::todo::{APPROVE, REJECT, Todo};
+use crate::ask::{Question, Verdict};
 use crate::frames::{Frame, ToolCall};
 use crate::hooks::{At, Hooks};
 use crate::model::{Call, with_images};
 use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
-use crate::turn::{Reply, Services, Turn, insert_reply, send, stored, uid};
+use crate::turn::{Reply, Services, Turn, insert_reply, report, send, stored, uid};
 
 const STAGE: &str =
     "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
@@ -36,6 +37,14 @@ const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, 
                                  role, scope, content, content_sha256, ts, tool_call_id, tool_name, native)
     VALUES ($1, 'agent', $2, $3, $3, $4, 'tool', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
             $6, $7, $8)";
+
+/// What a call asked the person, as they were asked it.
+const ASKED: &str = "UPDATE memory.tool_calls SET question = $3, asked_at = now()
+    WHERE conversation_id = $1 AND call_id = $2";
+
+/// The person's answer to the call's question: the option, their words, or NULL for an answer that is not stored.
+const ANSWERED: &str = "UPDATE memory.tool_calls SET answer = $3, answered_at = now()
+    WHERE conversation_id = $1 AND call_id = $2";
 
 /// A staged call says whether it may have an effect once it is let run, after any question, so the recovery of a core
 /// that died while it ran writes the outcome_unknown row the stop writes (memory.recover_turns, migration 0064).
@@ -210,8 +219,7 @@ impl Round {
             !steered()
         };
         let (mut replies, todo) = if asks {
-            self.ask(&services.questions, turn, frames, &mut calls, open)
-                .await
+            self.ask(services, turn, frames, &mut calls, open).await
         } else {
             (vec![None; calls.len()], None)
         };
@@ -389,15 +397,17 @@ impl Round {
     /// rejected call gets the refusal as its answer and never runs, and one the person answered in words gets their
     /// words; the answer to a Clarify question comes back at its call's index, for the call's body. While a question
     /// waits, its call is `open` with the withdrawn result. A question whose wait runs out gets the unanswered result
-    /// and comes back as the person's to-do, and no question after it is asked.
+    /// and comes back as the person's to-do, and no question after it is asked. A question put to the person is kept
+    /// on its call row, and its answer when it comes, for the history.
     async fn ask(
         &self,
-        questions: &Questions,
+        services: &Services,
         turn: &Turn,
         frames: &UnboundedSender<Frame>,
         calls: &mut [(Call, Value, Option<String>)],
         open: &mut Vec<(Call, &'static str)>,
     ) -> (Vec<Option<String>>, Option<Todo>) {
+        let questions = &services.questions;
         let mut replies = vec![None; calls.len()];
         for (index, (call, arguments, answer)) in calls.iter_mut().enumerate() {
             let question = answer
@@ -407,26 +417,53 @@ impl Round {
             let Some(question) = question else {
                 continue;
             };
+            let asks = match &question {
+                Question::Approval { summary, .. } => {
+                    !questions.granted(turn.conversation, &call.name, arguments, summary)
+                }
+                Question::Clarify { .. } => true,
+            };
+            if asks {
+                let asked = Json(question.asked());
+                keep(services, turn, &call.id, ASKED, &asked).await;
+            }
             *open = vec![(call.clone(), WITHDRAWN)];
             let answered = match &question {
-                Question::Approval { target, summary } => questions
-                    .approval(turn, &call.name, arguments, target, summary, frames)
-                    .await
-                    .map(|verdict| *answer = refused(verdict)),
+                Question::Approval { target, summary } => {
+                    let verdict = questions
+                        .approval(turn, &call.name, arguments, target, summary, frames)
+                        .await;
+                    if asks && let Some(verdict) = &verdict {
+                        let words = match verdict {
+                            Verdict::Approved => APPROVE,
+                            Verdict::Rejected => REJECT,
+                            Verdict::Said(text) => text,
+                        };
+                        keep(services, turn, &call.id, ANSWERED, &Some(words)).await;
+                    }
+                    verdict.map(|verdict| *answer = refused(verdict))
+                }
                 Question::Clarify {
                     question,
                     choices,
                     recommend,
-                } => questions
-                    .clarify(
-                        turn.conversation,
-                        question.clone(),
-                        choices.clone(),
-                        recommend.clone(),
-                        frames,
-                    )
-                    .await
-                    .map(|text| replies[index] = Some(text)),
+                    secret,
+                } => {
+                    let text = questions
+                        .clarify(
+                            turn.conversation,
+                            question.clone(),
+                            choices.clone(),
+                            recommend.clone(),
+                            frames,
+                        )
+                        .await;
+                    if let Some(text) = &text {
+                        let kept = (!secret).then_some(text.as_str());
+                        keep(services, turn, &call.id, ANSWERED, &kept).await;
+                    }
+                    text.map(|text| replies[index] = Some(text))
+                }
             };
             open.clear();
             if answered.is_none() {
@@ -436,6 +473,29 @@ impl Round {
             }
         }
         (replies, None)
+    }
+}
+
+/// Keeps what a call asked, or the answer it got, on its call row for the history (crate::turn::history). The person
+/// is asked whether or not it is kept, so a store error is only reported.
+async fn keep(
+    services: &Services,
+    turn: &Turn,
+    call: &str,
+    statement: &str,
+    value: &(dyn ToSql + Sync),
+) {
+    let kept = services
+        .store
+        .scoped(&turn.agent, async |transaction| {
+            transaction
+                .execute(statement, &[&turn.conversation, &call, value])
+                .await?;
+            Ok(())
+        })
+        .await;
+    if let Err(error) = kept {
+        report(&error);
     }
 }
 
