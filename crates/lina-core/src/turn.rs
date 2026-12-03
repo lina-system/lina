@@ -163,6 +163,11 @@ const RUNNING_REPLY: &str = "SELECT messages.uid, messages.content
         AND (messages.native ?| array['skills', 'hook', 'note']) IS NOT TRUE
     ORDER BY messages.message_id";
 
+/// Whether that conversation's turn is still running. The history reads again when the messages say it is and this
+/// finds none.
+const STILL_RUNNING: &str =
+    "SELECT 1 FROM memory.turns WHERE conversation_id = $1 AND state = 'running' LIMIT 1";
+
 const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
     WHERE turn_id = $1 AND state = 'running'";
 
@@ -1379,11 +1384,12 @@ pub async fn history(
                 .query_opt(CONVERSATION, &[&agent.as_str()])
                 .await?
                 .map(|row| row.get(0));
-            let session_id = conversation.map(|id| id.to_string());
-            let messages = entries(transaction, agent, session_id.as_deref()).await?;
-            let reply = match conversation {
-                Some(id) => draft(transaction, id, &messages, running).await?,
-                None => None,
+            let (session_id, messages, reply) = match conversation {
+                Some(id) => {
+                    let (messages, reply) = shown(transaction, agent, id, running).await?;
+                    (Some(id.to_string()), messages, reply)
+                }
+                None => (None, entries(transaction, agent, None).await?, None),
             };
             Ok(Some(History {
                 agent: agent.as_str().to_owned(),
@@ -1404,12 +1410,10 @@ pub async fn history_of(
 ) -> Result<History, StoreError> {
     store
         .scoped(agent, async |transaction| {
-            let session_id = conversation.to_string();
-            let messages = entries(transaction, agent, Some(&session_id)).await?;
-            let reply = draft(transaction, conversation, &messages, running).await?;
+            let (messages, reply) = shown(transaction, agent, conversation, running).await?;
             Ok(History {
                 agent: agent.as_str().to_owned(),
-                session_id: Some(session_id),
+                session_id: Some(conversation.to_string()),
                 messages,
                 reply,
             })
@@ -1417,14 +1421,45 @@ pub async fn history_of(
         .await
 }
 
-/// Stored assistant text of the running turn, then the stream not stored yet. Empty is absent.
+/// The messages and `reply` of one conversation. The stream is copied before the store is read, so a turn that ends
+/// during the read cannot drop its words between the two queries. When the messages still say the turn is running
+/// and it has ended, the read is done once more and that read sees the stored rows.
+async fn shown(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    running: &Running,
+) -> Result<(Vec<Entry>, Option<Vec<Draft>>), StoreError> {
+    let session = conversation.to_string();
+    let mut streamed = running.snapshot(conversation);
+    let mut messages = entries(transaction, agent, Some(&session)).await?;
+    let mut reply = draft(transaction, &session, &messages, &streamed).await?;
+    if says_running(&messages)
+        && transaction
+            .query_opt(STILL_RUNNING, &[&conversation])
+            .await?
+            .is_none()
+    {
+        streamed = running.snapshot(conversation);
+        messages = entries(transaction, agent, Some(&session)).await?;
+        reply = draft(transaction, &session, &messages, &streamed).await?;
+    }
+    Ok((messages, reply))
+}
+
+fn says_running(messages: &[Entry]) -> bool {
+    messages
+        .iter()
+        .any(|entry| entry.state.as_deref() == Some("running"))
+}
+
+/// Stored assistant text of the running turn, then `streamed`. Empty is absent.
 async fn draft(
     transaction: &Transaction<'_>,
-    conversation: Uuid,
+    session: &str,
     messages: &[Entry],
-    running: &Running,
+    streamed: &[Said],
 ) -> Result<Option<Vec<Draft>>, StoreError> {
-    let session = conversation.to_string();
     let mut reply: Vec<Draft> = transaction
         .query(RUNNING_REPLY, &[&session])
         .await?
@@ -1439,17 +1474,12 @@ async fn draft(
         .map(|item| item.id.clone())
         .chain(messages.iter().map(|entry| entry.id.clone()))
         .collect();
-    reply.extend(
-        running
-            .snapshot(conversation)
-            .into_iter()
-            .filter_map(|said| {
-                (!said.content.is_empty() && !stored.contains(&said.uid)).then_some(Draft {
-                    id: said.uid,
-                    content: said.content,
-                })
-            }),
-    );
+    reply.extend(streamed.iter().filter_map(|said| {
+        (!said.content.is_empty() && !stored.contains(&said.uid)).then_some(Draft {
+            id: said.uid.clone(),
+            content: said.content.clone(),
+        })
+    }));
     Ok((!reply.is_empty()).then_some(reply))
 }
 
