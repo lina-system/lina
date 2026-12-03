@@ -9,7 +9,7 @@ Every threshold below matches the current codebase behavior.
 | Limit | Measured value | Source | Operational effect |
 |---|---|---|---|
 | `read_file` character budget | 100,000 chars per call (2,000-line cap) | `tools/file_tools.py` (`_DEFAULT_MAX_READ_CHARS`, `file_read_max_chars`) | Oversized reads trim on a line boundary and return `next_offset`. |
-| `terminal` output budget | 100,000 chars per call | `tools/terminal_tool.py` (`max_result_size_chars`) | Extraction stdout over 100,000 chars truncates in the tool result. |
+| `terminal` output budget | 50,000 chars per call (default `tool_output.max_bytes`) | `tools/tool_output_limits.py` (`DEFAULT_MAX_BYTES`), applied by `tools/terminal_tool_result.py` (`_truncate_head_tail`) | Longer stdout keeps its head and tail and drops the middle, so range text always goes to a file first. |
 | `read_file` document size cap | 50 MiB (52,428,800 bytes) | `tools/read_extract.py` (`MAX_DOCUMENT_BYTES`, `MAX_ANYDOC_BYTES`) | `read_file` loads the whole file before slicing; PDFs over 50 MiB fail `read_file` and require `scripts/extract_pymupdf.py` via `terminal`. |
 | Context compaction threshold | 50% of input window (75% floor below 512,000 tokens) | `agent/context_compressor.py` (`threshold_percent`, `_SMALL_CTX_WINDOW_LIMIT`, `_SMALL_CTX_THRESHOLD_PERCENT`) | Older tool outputs are summarized and dropped once usage crosses the threshold, so reading state must live in a ledger file on disk. |
 | Range delegation cutoff | Above 4 ranges (5 or more) | Procedure rule; `tools/delegate_tool_config.py` (`max_concurrent_children`, default 10) | Read 1 to 4 ranges sequentially in the current session. Delegate 5 or more ranges across `delegate_task` workers. |
@@ -23,11 +23,11 @@ Every threshold below matches the current codebase behavior.
 ## Procedure
 
 1. **Check metadata and file size.** Run `"$PY" scripts/extract_pymupdf.py document.pdf --metadata` with `terminal` to get the exact page count without extracting full text. If the file may be password-protected, check with `scripts/pdf_read.py document.pdf --meta` and decrypt first with `scripts/pdf_secure.py --decrypt`.
-2. **Sample density and size each range.** Extract 3 spaced pages near the start, middle, and end with `"$PY" scripts/extract_pymupdf.py document.pdf --pages {index}`. Compute the average characters per page. Divide a target budget of 60,000 to 80,000 characters by that average so each range stays safely under the 100,000-character budget for `read_file` and `terminal`. Round down to a clean page count per range (usually 20 to 30 pages for normal prose, or 10 to 15 pages for dense tables and multi-column layouts).
+2. **Sample density and size each range.** Extract 3 spaced pages near the start, middle, and end with `"$PY" scripts/extract_pymupdf.py document.pdf --pages {index}`. Compute the average characters per page. Divide a target budget of 60,000 to 80,000 characters by that average so each range stays safely under the 100,000-character `read_file` budget. Range text never goes through `terminal` stdout, whose 50,000-character cap is smaller. Round down to a clean page count per range (usually 20 to 30 pages for normal prose, or 10 to 15 pages for dense tables and multi-column layouts).
 3. **Map 1-based pages to 0-based `--pages` flags.** Write every range and citation in the ledger as 1-based (`1-30`), matching the `--- Page N/TOTAL ---` headers that `scripts/extract_pymupdf.py` prints. Pass 0-based inclusive indices to `scripts/extract_pymupdf.py --pages START-END` (`0-29` for pages 1 to 30).
 4. **Create the ledger before reading range 1.** Use `write_file` to create a workspace ledger file (for example, `document-ledger.md`) containing the document metadata, range sizing math, an empty `Covered` section, every planned range under `Next`, and an empty `Missing` section.
 5. **Run ranges sequentially or delegate above 4 ranges.**
-   - **1 to 4 ranges.** Extract each range with `"$PY" scripts/extract_pymupdf.py document.pdf --pages START-END` via `terminal`. If a range approaches 100,000 characters, redirect output to a local text file and inspect it with `read_file`, or split the range in half and log the unread half in `Missing`.
+   - **1 to 4 ranges.** Extract each range to a local text file with `"$PY" scripts/extract_pymupdf.py document.pdf --pages START-END > range-START-END.txt` via `terminal`, then read that file with `read_file`. If a range approaches 100,000 characters, split it in half and log the unread half in `Missing`.
    - **5 or more ranges.** Call `delegate_task` with one task per range in `tasks`, batching into waves if the range count exceeds `delegation.max_concurrent_children` (default 10). Give every worker a self-contained `goal` and `context` with the PDF path, the `"$PY"` interpreter path, its 1-based range and 0-based `--pages` flag, the questions to answer, and a requirement to cite page numbers (`p. N`) and report any blank, scanned, or truncated pages. Keep the parent as the sole writer to the ledger file.
 6. **Update the ledger after every range or wave.** Use `patch` to move finished ranges from `Next` to `Covered` with extracted character counts and page-anchored notes. Record any blank or scanned pages, extraction errors, or split remainder ranges under `Missing` with exact 1-based page numbers and the follow-up action.
 7. **Resume from the ledger after compaction.** If context compaction triggers at 50% of the window (or 75% below 512,000 tokens), call `read_file` on the ledger file before running any more extraction. Continue from the first item in `Next` and clear every item in `Missing`. Do not re-read ranges already in `Covered` unless a specific citation needs confirmation.
@@ -57,7 +57,7 @@ Suppose you need to analyze `annual-report-300p.pdf` (18.4 MiB, 300 pages).
 
 3. **Page-anchored extraction command (range 1).**
    ```bash
-   "$PY" scripts/extract_pymupdf.py annual-report-300p.pdf --pages 0-29
+   "$PY" scripts/extract_pymupdf.py annual-report-300p.pdf --pages 0-29 > range-1-30.txt
    ```
    Output begins each page with `--- Page 1/300 ---`, `--- Page 2/300 ---`, and so on through `--- Page 30/300 ---`.
 
@@ -104,6 +104,6 @@ After compaction, reading `annual-report-300p-ledger.md` shows immediately that 
 
 - **Off-by-one `--pages` flags.** `scripts/extract_pymupdf.py --pages` is 0-indexed (`0-29` extracts pages 1 to 30), while its `--- Page N/TOTAL ---` headers, `scripts/pdf_read.py`, and `scripts/pdf_split.py` are 1-indexed. Always write both forms in the ledger.
 - **Missing anchors with `--markdown`.** Default plain-text mode in `scripts/extract_pymupdf.py` prints `--- Page N/TOTAL ---` before every page. `--markdown` omits those headers, so use default plain text when exact page citations matter.
-- **Silent `terminal` truncation.** `terminal` also truncates tool results at 100,000 characters. When a range runs close to the cap, redirect output to a file and read it with `read_file`, or split the range in half.
+- **Silent `terminal` truncation.** `terminal` keeps only the head and tail of output over 50,000 characters by default, so a range printed to stdout loses its middle without an error. Always redirect range text to a file and read it with `read_file`; split a range that approaches 100,000 characters.
 - **Blank text under a page header.** An empty body after `--- Page N/TOTAL ---` usually indicates a scanned image or figure, not an empty page. Log the page under `Missing` instead of skipping it.
 - **Concurrent ledger edits.** Never let parallel `delegate_task` workers write to the same ledger file. Collect their summaries in the parent and update the ledger in one pass per wave.
