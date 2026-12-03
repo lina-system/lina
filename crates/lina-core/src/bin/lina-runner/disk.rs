@@ -9,8 +9,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use lina_core::large_files::Sha256;
-
 use crate::folder::LOG;
 
 /// A fetched file that no run linked for this long is dropped whatever the disk holds: the forgetting rule's time.
@@ -107,8 +105,8 @@ pub fn sweep(folder: &Path, limit: u64, extra: u64) -> io::Result<bool> {
     Ok(!over(used))
 }
 
-/// Drops what files/ holds unused for UNUSED, partial files too, and while over, fetched files, least recently used
-/// first: they cost only a fetch to get back. Returns the bytes still used.
+/// Drops what files/ holds unused for UNUSED, and while over, fetched and partial files, least recently used first:
+/// they cost only a fetch to get back. Returns the bytes still used.
 fn drop_files(
     files: &Path,
     kept: &HashSet<OsString>,
@@ -132,12 +130,8 @@ fn drop_files(
         let unused = now
             .duration_since(modified)
             .is_ok_and(|unused| unused > UNUSED);
-        // A partial file is not named by a sha256: a fetch may be writing it.
-        let fetched = path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .is_some_and(|name| name.parse::<Sha256>().is_ok());
-        if unused || (fetched && over(used)) {
+        // A partial file goes too: under the gate no fetch is writing one, so it is left by a fetch that was cut off.
+        if unused || over(used) {
             present(fs::remove_file(&path))?;
             used = used.saturating_sub(len);
         }
@@ -271,13 +265,13 @@ mod tests {
         let machine = Machine::new("unused");
         let (old, young) = (machine.fetched('a', 31), machine.fetched('b', 29));
         let abandoned = machine.file(&format!("files/.{}.7", "c".repeat(64)), 100, 31);
-        let writing = machine.file(&format!("files/.{}.8", "d".repeat(64)), 100, 0);
+        let cut_off = machine.file(&format!("files/.{}.8", "d".repeat(64)), 100, 0);
 
         assert!(sweep(&machine.0, u64::MAX, 0).unwrap());
         assert!(!old.exists() && !abandoned.exists());
-        assert!(young.exists() && writing.exists());
-        // Over the limit, a partial file that may still be written stays.
-        assert!(!sweep(&machine.0, 50, 0).unwrap());
-        assert!(!young.exists() && writing.exists());
+        assert!(young.exists() && cut_off.exists());
+        // Over the limit, a partial file a cut-off fetch left goes, so a new fetch of it finds room.
+        assert!(sweep(&machine.0, 50, 0).unwrap());
+        assert!(!young.exists() && !cut_off.exists());
     }
 }
