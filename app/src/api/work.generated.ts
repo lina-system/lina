@@ -47,7 +47,7 @@ export interface paths {
         };
         /**
          * The bytes of one file a run uploaded; the one read path of a run's files.
-         * @description `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in `artifacts`; a report of the run lists those names.
+         * @description `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in `artifacts`; the task's item lists those names under the run's `artifacts`.
          */
         get: operations["getRunArtifact"];
         put?: never;
@@ -73,7 +73,7 @@ export interface paths {
         put?: never;
         /**
          * Add an item of the person's own, a to-do that an agent keeps.
-         * @description Opens a to-do with no goal, kept by `agent`, with `text` as what is asked. It answers the new item. The store wakes every events socket with one `work` event of kind `todo`.
+         * @description Opens a to-do with no goal, with `text` as what is asked. `agent` keeps it. Omit `agent` and `lina_agent` keeps the to-do. It answers the new item. The store wakes every events socket with one `work` event of kind `todo`.
          */
         post: operations["addItem"];
         delete?: never;
@@ -349,8 +349,8 @@ export interface components {
             items: components["schemas"]["Item"][];
         };
         NewItem: {
-            /** @description The agent that keeps the item. */
-            agent: string;
+            /** @description The agent that keeps the item. Omit it and `lina_agent` keeps the to-do. */
+            agent?: string;
             /**
              * Format: date
              * @description YYYY-MM-DD.
@@ -987,7 +987,7 @@ export interface operations {
                     "application/json": components["schemas"]["Item"];
                 };
             };
-            /** @description `empty_text`: the text is empty after trimming. `invalid_due`: `due` is not a date as YYYY-MM-DD. */
+            /** @description `empty_text`: the text is empty after trimming. `invalid_due`: `due` is not a date as YYYY-MM-DD. `no_agent`: no agent named and `lina_agent` is not set, nothing written. */
             400: {
                 headers: {
                     [name: string]: unknown;

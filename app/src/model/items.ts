@@ -1,4 +1,4 @@
-import type { AgentCard, DevicesView, DueGroups, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemRow, ItemSummary, Machine, MachinesView, MineRow, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
+import type { DevicesView, DueGroups, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemRow, ItemSummary, Machine, MachinesView, MineRow, Person, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
 import { openTodos } from "./todos";
 
 /**
@@ -204,7 +204,7 @@ function goalRow(goal: GoalItem, tasks: readonly TaskItem[]): ItemSummary {
  * once); `agents` are the core's `GET /agents`; `at` is when the rows were read (epoch seconds), what each card's
  * `elapsedSeconds` counts to. Dropped rows are not listed.
  */
-export function recordView(rows: readonly Item[], agents: readonly AgentCard[], at: number): RecordView {
+export function recordView(rows: readonly Item[], agents: readonly Person[], at: number): RecordView {
   const every = [...new Map(rows.map((item) => [item.id, item])).values()];
   const items = every.filter((item) => item.state !== "dropped");
   const goals = items.filter((item): item is GoalItem => item.kind === "goal");
@@ -228,7 +228,7 @@ export function recordView(rows: readonly Item[], agents: readonly AgentCard[], 
       .sort((a, b) => b.since - a.since)
       .map((item) => ({ id: item.id, item, title: item.title, keeper: item.kind === "todo" ? item.agent : agentOf(item), done: item.state === "done", at: item.since })),
     items: {
-      agents: agents.map((agent) => ({ id: agent.id, name: agent.name })),
+      agents: agents.map((agent) => ({ id: agent.id, name: agent.name, ...(agent.avatar ? { avatar: true as const } : {}) })),
       at,
       errors: [],
       items: goals.map((goal) => goalRow(goal, tasks)),

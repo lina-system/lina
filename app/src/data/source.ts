@@ -39,7 +39,6 @@ export interface Source {
   read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>>;
   /** Answers one wait on the person (`id` is the wait's id); the core answers the open items. */
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
-  /** Adds one item for `body.agent` to keep; the core answers the new row (201). */
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   /** One turn with the agent that owns the item, in that agent's app conversation; `signal` stops reading the reply. */
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult>;
@@ -78,6 +77,11 @@ export interface Source {
    * page may draw until `release` is called, or the status it was refused with (0: no answer).
    */
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
+  /**
+   * A picture the core serves behind the session token (the person, or an agent). Same answer as a report image:
+   * an address the page may draw until `release`, never the core's own address in an img tag.
+   */
+  picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
 }
 
 /** A report image loaded for drawing: an object or data address, released when nothing draws it any more. */

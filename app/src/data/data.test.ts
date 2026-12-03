@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { bootstrapLabel, HttpSource } from "./http-source";
 import { chooseSource } from "./select";
 import { Store } from "./store";
-import type { ChangeMessage, TalkEvent } from "../api/client";
+import { BOARD_BASE, type ChangeMessage, type TalkEvent } from "../api/client";
 import { SCENE_COUNTS } from "../fixtures/synthetic";
 import { STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS } from "./synthetic-source";
 
@@ -516,6 +516,20 @@ describe("a report image", () => {
     } finally {
       created.mockRestore();
       revoked.mockRestore();
+    }
+  });
+
+  test("a person picture carries the session token in its header, never in the address, and draws from an object address", async () => {
+    const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:person-picture");
+    try {
+      const { calls, fetchImpl } = record(png);
+      const image = await new HttpSource({ fetch: fetchImpl, token: () => "token-a" }).picture(`${BOARD_BASE}/person/avatar`);
+      expect(calls).toEqual([{ url: `${BOARD_BASE}/person/avatar`, headers: { Accept: "image/*", "X-Hermes-Session-Token": "token-a" }, credentials: "same-origin" }]);
+      expect(calls[0].url).not.toContain("token");
+      expect(image).toMatchObject({ ok: true, url: "blob:person-picture" });
+      expect(created).toHaveBeenCalledTimes(1);
+    } finally {
+      created.mockRestore();
     }
   });
 

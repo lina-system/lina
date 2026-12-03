@@ -26,7 +26,7 @@ export function settingsView(scene: SettingsScene, at: number): SettingsView {
     settings,
     warnings: validate(settings),
     writable: scene.writable,
-    ...(scene.frontAgent !== undefined ? { front_agent: scene.frontAgent } : {}),
+    ...(scene.linaAgent !== undefined ? { lina_agent: scene.linaAgent } : {}),
     ...(scene.personName !== undefined ? { person_name: scene.personName } : {}),
     ...(scene.personPicture ? { person_picture: true as const } : {}),
   };

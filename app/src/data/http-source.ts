@@ -159,16 +159,15 @@ export class HttpSource implements Source {
   }
 
   /**
-   * A report image read like every other route, with the session token in its header. An `<img>` pointed at the
-   * image route could not send that header: the bytes come here and are drawn from an object address, never with the
-   * token in an address.
+   * Bytes of an image the core serves behind the session token. An `<img>` pointed at the route could not send that
+   * header: the bytes come here and are drawn from an object address, never with the token in an address.
    */
-  async reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage> {
+  private async loadImage(path: string, signal?: AbortSignal): Promise<ReportImage> {
     const headers = this.withToken({ Accept: "image/*" });
     if (!headers) return { ok: false, status: 401 };
     let response: Response;
     try {
-      response = await this.fetchImpl(reportImagePath(id, position), { headers, credentials: "same-origin", signal });
+      response = await this.fetchImpl(path, { headers, credentials: "same-origin", signal });
     } catch {
       return { ok: false, status: 0 };
     }
@@ -181,6 +180,14 @@ export class HttpSource implements Source {
     }
     const url = URL.createObjectURL(blob);
     return { ok: true, url, release: () => URL.revokeObjectURL(url) };
+  }
+
+  reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage> {
+    return this.loadImage(reportImagePath(id, position), signal);
+  }
+
+  picture(path: string, signal?: AbortSignal): Promise<ReportImage> {
+    return this.loadImage(path, signal);
   }
 
   pushKey(): Promise<ReadResult<PushKey>> {

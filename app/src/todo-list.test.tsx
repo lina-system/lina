@@ -1,4 +1,4 @@
-import { render, waitFor, within } from "@testing-library/preact";
+import { fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./app";
 import { routesFor } from "./data/live";
@@ -8,7 +8,7 @@ import { Store } from "./data/store";
 import type { StoredCopy, StoredSnapshot } from "./data/stored";
 import { REPORT_IDS } from "./fixtures/reports";
 import { buildModel } from "./model";
-import { STATE_WORD } from "./words";
+import { STATE_WORD, W } from "./words";
 
 function setWide(wide: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
@@ -110,6 +110,53 @@ test("a to-do's row says why its tick was refused", async () => {
   await waitFor(() => expect(within(row).getByTestId("write-error").textContent).not.toBe(""), { timeout: 5000 });
   expect(row.querySelector(".item-card-mark.is-checkbox")?.getAttribute("aria-pressed")).toBe("false");
 }, 10000);
+
+test("a line with no @ is kept by the agent the settings name, and @name sends that agent without leaving the mention", async () => {
+  class Recording extends SyntheticSource {
+    readonly bodies: Parameters<SyntheticSource["addItem"]>[0][] = [];
+    override async addItem(body: Parameters<SyntheticSource["addItem"]>[0]) {
+      this.bodies.push(body);
+      return super.addItem(body);
+    }
+  }
+  const source = new Recording({ todoList: true });
+  const second = source.scene.agents.agents[1];
+  Object.assign(source.scene.settings, { linaAgent: second.id });
+  const view = await open("#/todos", source);
+  const form = () => view.getByTestId("todo-quick-add");
+  const type = (text: string) => {
+    const field = within(form()).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
+    field.value = text;
+    fireEvent.input(field);
+  };
+  const save = () => fireEvent.click(within(form()).getByRole("button", { name: "저장" }));
+  const rowOf = (title: string) => view.getAllByTestId("todo-row").find((each) => each.querySelector(".title")?.textContent === title);
+
+  type("우유 사기");
+  save();
+  const plain = await waitFor(() => {
+    const row = rowOf("우유 사기");
+    if (!row) throw new Error("missing row");
+    return row;
+  });
+  expect(source.bodies[0]).toEqual({ text: "우유 사기", due: null });
+  expect(source.bodies[0]).not.toHaveProperty("agent");
+  fireEvent.click(plain.querySelector(".row-button") as HTMLElement);
+  expect(within(plain).getByText(W.kept(second.name))).toBeTruthy();
+  await waitFor(() => expect((within(form()).getByRole("textbox", { name: "할 일" }) as HTMLInputElement).value).toBe(""));
+
+  type(`@${second.name} 빵 사기`);
+  save();
+  const named = await waitFor(() => {
+    const row = rowOf("빵 사기");
+    if (!row) throw new Error("missing row");
+    return row;
+  });
+  expect(source.bodies[1]).toEqual({ agent: second.id, text: "빵 사기", due: null });
+  expect(named.querySelector(".title")?.textContent).toBe("빵 사기");
+  fireEvent.click(named.querySelector(".row-button") as HTMLElement);
+  expect(within(named).getByText(W.kept(second.name))).toBeTruthy();
+});
 
 /** A copy the page keeps, in memory, so a second store is the same page opened again. */
 function keptCopy(): StoredCopy {

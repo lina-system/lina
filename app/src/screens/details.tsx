@@ -15,7 +15,7 @@ import { back, baseOf, href, isFrame, navigate, parse, tabOf, type Route } from 
 import { ago, clockAt, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progress, StateTime, cardTime, stateWords, useApp } from "../ui/parts";
-import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, W, waitWord } from "../words";
+import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, W, todoWord } from "../words";
 import { FoldLine, SendButton } from "./comments";
 import { FinishedLine } from "./lists";
 import { Talk } from "./talk";
@@ -573,7 +573,7 @@ function HeadState({ state, reason, row, time, readOnly = false }: { state: Work
  * than its row says (`whole`) is said once, all of it, wrapped, under the words before it (lina-app#171).
  */
 function StopWhy({ reason, words, whole = null, carried, stoppedAt, card }: { reason: string | null; words: string | null | undefined; whole?: StopReasonText | null; carried: boolean; stoppedAt: number | null; card?: CardRow }) {
-  const word = waitWord(reason) ?? reasonWord(reason);
+  const word = todoWord(reason) ?? reasonWord(reason);
   return (
     <>
       {carried ? null : (

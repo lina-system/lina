@@ -1,4 +1,4 @@
-import { SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeviceAction, type DeviceService, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
@@ -491,6 +491,19 @@ export class SyntheticSource implements Source {
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
 
+  async picture(path: string): Promise<ReportImage> {
+    const drawn = { ok: true as const, url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", release: () => {} };
+    if (path === `${BOARD_BASE}/person/avatar`) return this.scene.settings.personPicture ? drawn : { ok: false, status: 404 };
+    const prefix = `${BOARD_BASE}/agents/`;
+    const suffix = "/avatar";
+    if (path.startsWith(prefix) && path.endsWith(suffix)) {
+      const id = decodeURIComponent(path.slice(prefix.length, -suffix.length));
+      const agent = this.scene.agents.agents.find((each) => each.id === id);
+      if (agent && (agent as { avatar?: true }).avatar === true) return drawn;
+    }
+    return { ok: false, status: 404 };
+  }
+
   /**
    * The report's image files change and nothing else (verify.mjs, `window.__linaReportElsewhere`): the core's `reports`
    * event as a Desk sync sends it, with the same version, time and body.
@@ -562,13 +575,20 @@ export class SyntheticSource implements Source {
     return { ok: true, data: structuredClone(itemsBody(this.scene.rows)) };
   }
 
-  /** One item for `body.agent` to keep: on the person's own list (a wait with no goal), listed with a work event, answered 201. */
   async addItem(body: NewItem): Promise<WriteResult<Item>> {
     const text = body.text.trim();
     if (!text) return fail(400, "text is required");
     if (text.length > 2000) return fail(400, "text must be 1-2000 characters after trimming");
     if (body.due != null && !/^\d{4}-\d{2}-\d{2}$/.test(body.due)) return fail(400, `due must be YYYY-MM-DD, not ${body.due}`);
-    if (!this.scene.agents.agents.some((agent) => agent.id === body.agent)) return fail(404, `no agent ${body.agent}`);
+    const named = body.agent;
+    const listed = (id: string) => this.scene.agents.agents.some((agent) => agent.id === id);
+    let keeper: string;
+    if (named === undefined) {
+      const lina = this.scene.settings.linaAgent;
+      if (!lina || !listed(lina)) return fail(400, "no_agent");
+      keeper = lina;
+    } else if (!listed(named)) return fail(404, `no agent ${named}`);
+    else keeper = named;
     const numbers = this.scene.rows.flatMap((row) => (/^T\d+$/.test(row.id) ? [Number(row.id.slice(1))] : []));
     const id = `T${Math.max(0, ...numbers) + 1}`;
     const row: TodoItem = {
@@ -579,7 +599,7 @@ export class SyntheticSource implements Source {
       detail: [],
       since: Math.floor(nowSeconds()),
       line: "",
-      agent: body.agent,
+      agent: keeper,
       doer: null,
       on_person: true,
       goal_id: null,

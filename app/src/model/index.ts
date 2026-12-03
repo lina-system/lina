@@ -593,8 +593,8 @@ export function isRetryRequest(comment: Pick<WorkCardDetail["comments"][number],
   return (comment.author === "owner" || comment.author === ownerId) && comment.body === W.retryText;
 }
 
-export function firstChat(model: Pick<Model, "agents">, front?: string): string | null {
-  if (front && model.agents.some((agent) => agent.id === front)) return front;
+export function firstChat(model: { readonly agents: readonly { readonly id: string }[] }, id?: string): string | null {
+  if (id && model.agents.some((agent) => agent.id === id)) return id;
   return model.agents[0]?.id ?? null;
 }
 
@@ -618,8 +618,7 @@ export function buildModel(input: ModelInput, now: number): Model {
     id: person.id,
     name: person.name,
     letter: Array.from(person.name)[0]?.toUpperCase() ?? "",
-    // Optional in the core's contract and not in the copied schema until lina#738 lands: read only when present.
-    avatar: "avatar" in person && person.avatar === true,
+    avatar: person.avatar === true,
     index,
     href: href({ name: "agent", id: person.id }),
   }));
@@ -977,7 +976,7 @@ export function cardCount(lines: readonly CardRow[]): number {
  * word (결정 대기, 피드백 대기); another to-do, an agent, a review, a gate or a set time reads what it waits for. Null
  * for any other: what the card does is never guessed.
  */
-function waitLine(card: Pick<CardSummary, "reason" | "waitingOn" | "retry">, asked: boolean): string | null {
+function todoLine(card: Pick<CardSummary, "reason" | "waitingOn" | "retry">, asked: boolean): string | null {
   const { reason, waitingOn, retry } = card;
   if (waitingOn === "owner" || asked) return (reason && STOP_WAIT[reason]) || (asked ? STOP_WAIT.decision : W.needsCheck);
   if (waitingOn?.startsWith("agent:")) return NOW_WORD.agent;
@@ -990,7 +989,7 @@ function waitLine(card: Pick<CardSummary, "reason" | "waitingOn" | "retry">, ask
 
 /**
  * Whether a now line only says again, in other words, the reason the row's state line already reads (lina-app#273): the
- * wait sentences waitLine makes from a review, another to-do or the owner's answer (검증 중). A
+ * wait sentences todoLine makes from a review, another to-do or the owner's answer (검증 중). A
  * row shows one of the two; the detail's 지금 keeps the sentence. A line of the core's own, or one that adds what the
  * reason does not say (a set time), is not a restatement.
  */
@@ -1004,7 +1003,7 @@ export function restatesReason(reason: string | null, now: string | null | undef
 /**
  * What a card does now, as one short line (G138): its row's second line, its detail's 지금 and its going round's line in
  * 기록 read it from here, so they never say two things. Only a card at work, waiting or stopped has one: the core's checked
- * now line when it passes the 40-letter gate (nowMayShow), else what its state says it waits for (waitLine). A stopped
+ * now line when it passes the 40-letter gate (nowMayShow), else what its state says it waits for (todoLine). A stopped
  * card's wait is its head's already, so it reads only the core's line. No bot comment, block reason or ask is read: with
  * neither, null, and the screens say its state alone.
  */
@@ -1012,7 +1011,7 @@ export function cardNow(card: Pick<WorkCardSummary, "state" | "plain"> & Pick<Ca
   if (card.state !== "in_progress" && card.state !== "waiting" && card.state !== "stopped") return null;
   if (card.plain.now && nowMayShow(card.plain.now)) return { text: card.plain.now.trim(), from: "plain" };
   if (card.state === "stopped") return null;
-  const wait = waitLine(card, asked);
+  const wait = todoLine(card, asked);
   return wait ? { text: wait, from: "state" } : null;
 }
 

@@ -21,11 +21,11 @@ test("generates the same scene from the same seed and moves names with the seed"
 test("the scene holds what every screen needs: one list of goals, tasks and waits, and a body for every other route", () => {
   const goals = scene.rows.filter((row) => row.kind === "goal");
   const tasks = scene.rows.filter((row) => row.kind === "task");
-  const waits = scene.rows.filter((row) => row.kind === "todo");
+  const todos = scene.rows.filter((row) => row.kind === "todo");
   expect(scene.agents.agents).toHaveLength(SCENE_COUNTS.agents);
   expect(goals).toHaveLength(SCENE_COUNTS.goals);
   expect(tasks).toHaveLength(SCENE_COUNTS.tasks);
-  expect(waits).toHaveLength(SCENE_COUNTS.waits);
+  expect(todos).toHaveLength(SCENE_COUNTS.todos);
   // Every row has a unique id, an owner among the agents, and a goal that is a row of the list.
   expect(new Set(scene.rows.map((row) => row.id)).size).toBe(scene.rows.length);
   const agents = new Set(scene.agents.agents.map((agent) => agent.id));
@@ -34,8 +34,8 @@ test("the scene holds what every screen needs: one list of goals, tasks and wait
     expect(agents.has(row.agent), row.id).toBe(true);
     if (row.goal_id !== null) expect(ids.has(row.goal_id), row.id).toBe(true);
   }
-  expect(waits.filter((row) => row.on_person && row.goal_id !== null)).toHaveLength(SCENE_COUNTS.questions);
-  expect(waits.filter((row) => row.on_person && row.goal_id === null)).toHaveLength(SCENE_COUNTS.mine);
+  expect(todos.filter((row) => row.on_person && row.goal_id !== null)).toHaveLength(SCENE_COUNTS.questions);
+  expect(todos.filter((row) => row.on_person && row.goal_id === null)).toHaveLength(SCENE_COUNTS.mine);
   expect(scene.devices.machines).toHaveLength(SCENE_COUNTS.machines);
   expect(scene.modelsState.enabled).toBe(SCENE_COUNTS.modelsEnabled);
   expect(scene.checks.checks).toHaveLength(SCENE_COUNTS.checks);
@@ -49,7 +49,7 @@ test("the scene holds what every screen needs: one list of goals, tasks and wait
 
 test("the model's counts on the scene are the numbers doctor and the drivers expect", () => {
   const built = model(scene);
-  expect(built.counts).toMatchObject({ inbox: SCENE_COUNTS.waits, running: SCENE_COUNTS.running, stopped: SCENE_COUNTS.stopped, due: SCENE_COUNTS.due, goals: SCENE_COUNTS.goals });
+  expect(built.counts).toMatchObject({ inbox: SCENE_COUNTS.todos, running: SCENE_COUNTS.running, stopped: SCENE_COUNTS.stopped, due: SCENE_COUNTS.due, goals: SCENE_COUNTS.goals });
   expect(built.checks).toMatchObject({ ok: SCENE_COUNTS.checksOk, total: SCENE_COUNTS.checks });
   expect(built.checks.open).toHaveLength(SCENE_COUNTS.checksOpen);
   expect(built.ocx?.enabled).toBe(SCENE_COUNTS.modelsEnabled);

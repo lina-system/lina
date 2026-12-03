@@ -59,7 +59,6 @@ export type GoalItem = Work["schemas"]["GoalItem"];
 export type TaskItem = Work["schemas"]["TaskItem"];
 export type TodoItem = Work["schemas"]["TodoItem"];
 export type Run = Work["schemas"]["Run"];
-/** POST /work/items: the agent that keeps the item, what is asked, and a due day or null. */
 export type NewItem = Work["schemas"]["NewItem"];
 /** POST /work/items/{id}/answer: exactly one of an option, the person's words, or the rest as recommended. */
 export type Answer = Work["schemas"]["Answer"];

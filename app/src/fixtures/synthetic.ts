@@ -104,7 +104,7 @@ export interface SettingsScene {
   readonly models: SettingsModel[];
   /** `&settings=ocx-down`: OCX does not answer, and the models are the last good list, read at this time. */
   readonly ocxReadAt: number | null;
-  readonly frontAgent?: string;
+  readonly linaAgent?: string;
   readonly personName?: string;
   readonly personPicture?: boolean;
 }
@@ -181,7 +181,7 @@ const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts }): G
 const taskRow = (fields: Fields & { n: number; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });
 
 /** An open wait on the person: a question with its options, or a to-do of their own (no options). */
-const waitRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({
+const todoRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({
   ...common({ ...fields, state: "waiting" }, true),
   kind: "todo",
   todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", awaited: "person", answer: null, answered_by: null },
@@ -263,30 +263,30 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   ];
 
   // The owner's questions (a wait with a goal) and own to-dos (a wait with none). Another agent's wait under G5: an agent's goals count only its own.
-  const waits: TodoItem[] = [
-    waitRow({ id: "T2", goal: "G1", owner: delegate ?? agentId(0), title: "배포를 금요일 오후에 할지 결정 필요", since: now - 3 * DAY, options: ["금요일 오후", "월요일 오전"], recommend: "금요일 오후", reason: "금요일 오후가 사용량이 가장 적어요." }),
+  const todos: TodoItem[] = [
+    todoRow({ id: "T2", goal: "G1", owner: delegate ?? agentId(0), title: "배포를 금요일 오후에 할지 결정 필요", since: now - 3 * DAY, options: ["금요일 오후", "월요일 오전"], recommend: "금요일 오후", reason: "금요일 오후가 사용량이 가장 적어요." }),
     // Raised by the closed task k-105, which k-106 follows: the one to-do the person is to check.
-    waitRow({ id: "G3-ask", goal: "G3", task: "k-105", owner: agentId(2), title: "복구 연습에 쓸 두 시간 확인 필요", since: now - 2 * HOUR, material: "이번 주 후보 시간 두 개를 골라 둠" }),
-    waitRow({ id: "T12", goal: "G5", owner: agentId(2), title: "자주 쓰는 검색어 열 개 확인 필요", since: now - DAY }),
-    waitRow({ id: "k-102-ask", goal: "G2", task: "k-102", owner: agentId(1), title: "카드 번호를 앞 여섯 자리까지 표시할지 결정 필요", since: now - DAY - 4 * HOUR }),
-    waitRow({ id: "T3", owner: agentId(0), title: "공지 문구 확인", since: now - DAY, due: day(now, weekOffset) }),
-    waitRow({ id: "T9", owner: agentId(2), title: "저장소 접근 권한 주기", since: now - 2 * DAY, due: day(now, 30) }),
+    todoRow({ id: "G3-ask", goal: "G3", task: "k-105", owner: agentId(2), title: "복구 연습에 쓸 두 시간 확인 필요", since: now - 2 * HOUR, material: "이번 주 후보 시간 두 개를 골라 둠" }),
+    todoRow({ id: "T12", goal: "G5", owner: agentId(2), title: "자주 쓰는 검색어 열 개 확인 필요", since: now - DAY }),
+    todoRow({ id: "k-102-ask", goal: "G2", task: "k-102", owner: agentId(1), title: "카드 번호를 앞 여섯 자리까지 표시할지 결정 필요", since: now - DAY - 4 * HOUR }),
+    todoRow({ id: "T3", owner: agentId(0), title: "공지 문구 확인", since: now - DAY, due: day(now, weekOffset) }),
+    todoRow({ id: "T9", owner: agentId(2), title: "저장소 접근 권한 주기", since: now - 2 * DAY, due: day(now, 30) }),
   ];
 
   if (options.manyTodos) {
     const topics = ["연말 행사 촬영 장소와 소품 목록을 정리하고 담당자 확인", "계약서 검토", "사진 고르기", "월간 정산 자료 모으기", "회의 일정 잡기"];
-    waits.push(...Array.from({ length: 50 }, (_, index) => waitRow({ id: `T${100 + index}`, owner: agentId(index % 3), title: `${topics[index % topics.length]} ${index + 1}`, since: now - DAY })));
+    todos.push(...Array.from({ length: 50 }, (_, index) => todoRow({ id: `T${100 + index}`, owner: agentId(index % 3), title: `${topics[index % topics.length]} ${index + 1}`, since: now - DAY })));
   }
 
   if (options.todoList) {
     goals.push(goalRow({ id: "G6", owner: agentId(2), title: "팀 회고 준비", state: "not_started", since: now - 3 * HOUR, direction: "회고 날짜와 안건이 정해짐" }));
-    waits.push(
-      waitRow({ id: "T14", owner: agentId(0), title: "회의실 예약하기", since: now - DAY - 2 * HOUR, due: day(now, 0) }),
-      waitRow({ id: "T15", owner: agentId(1), title: "명함 새로 주문하기", since: now - 2 * DAY }),
+    todos.push(
+      todoRow({ id: "T14", owner: agentId(0), title: "회의실 예약하기", since: now - DAY - 2 * HOUR, due: day(now, 0) }),
+      todoRow({ id: "T15", owner: agentId(1), title: "명함 새로 주문하기", since: now - 2 * DAY }),
     );
   }
 
-  const rows: Item[] = [...goals, ...tasks.filter((task) => !(options.noRunning && task.state === "running")), ...waits];
+  const rows: Item[] = [...goals, ...tasks.filter((task) => !(options.noRunning && task.state === "running")), ...todos];
 
   if (options.cards) {
     // One goal of each look: before its plan, with a plan, stuck, done with a file; the person's to-do; three questions.
@@ -301,10 +301,10 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       taskRow({ id: "k-202", goal: "G7", owner: keeper, doer: keeper, title: "날짜별로 나누기", state: "running", since: now - HOUR, line: "사진을 날짜별로 나누고 있어요.", n: 2, doneWhen: "사진이 모두 날짜별 앨범에 있음", runs: [run(1, "running", now - HOUR, machines[0])] }),
       taskRow({ id: "k-203", goal: "G7", owner: keeper, doer: keeper, title: "공유 링크 만들기", state: "not_started", since: now - HOUR, n: 3, doneWhen: "가족이 앨범을 열어 봄", runs: [] }),
       taskRow({ id: "k-204", goal: "G9", owner: keeper, doer: keeper, title: "체크리스트 쓰기", state: "done", since: now - 3 * HOUR, line: "체크리스트를 공유 폴더에 올렸어요.", n: 1, doneWhen: "할 일이 날짜순으로 한 장에 있음", runs: [done(now - 3 * HOUR - 10 * MIN, ["이사 체크리스트.pdf"])] }),
-      waitRow({ id: CARD_IDS.todo, owner: keeper, title: "세탁소 옷 찾기", since: now - DAY, due: day(now, weekOffset) }),
-      waitRow({ id: "c-ask-1", goal: "G7", owner: keeper, title: "가족 앨범을 누구까지 볼 수 있게 할까요?", since: now - 40 * MIN, options: ["가족만", "친구까지", "링크 받은 사람 모두"], recommend: "가족만", reason: "아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요." }),
-      waitRow({ id: "c-ask-2", goal: "G7", owner: keeper, title: "앨범 표지는 어느 사진으로 할까요?", since: now - 30 * MIN, options: [SEA, HILL], recommend: SEA, reason: "바다 사진이 가장 많이 나온 여행이에요." }),
-      waitRow({ id: "c-ask-3", owner: keeper, title: "정기 점검은 어느 요일에 할까요?", since: now - 20 * MIN, options: ["화요일 오전", "목요일 오후"], reason: "두 날 모두 비어 있어요." }),
+      todoRow({ id: CARD_IDS.todo, owner: keeper, title: "세탁소 옷 찾기", since: now - DAY, due: day(now, weekOffset) }),
+      todoRow({ id: "c-ask-1", goal: "G7", owner: keeper, title: "가족 앨범을 누구까지 볼 수 있게 할까요?", since: now - 40 * MIN, options: ["가족만", "친구까지", "링크 받은 사람 모두"], recommend: "가족만", reason: "아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요." }),
+      todoRow({ id: "c-ask-2", goal: "G7", owner: keeper, title: "앨범 표지는 어느 사진으로 할까요?", since: now - 30 * MIN, options: [SEA, HILL], recommend: SEA, reason: "바다 사진이 가장 많이 나온 여행이에요." }),
+      todoRow({ id: "c-ask-3", owner: keeper, title: "정기 점검은 어느 요일에 할까요?", since: now - 20 * MIN, options: ["화요일 오전", "목요일 오후"], reason: "두 날 모두 비어 있어요." }),
     );
   }
 
@@ -373,7 +373,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     devices,
     modelsState,
     checks,
-    settings: { ...settingsScene(now, options.settings ?? null), frontAgent: agents[0].id, personName: OWNER.name, personPicture: true },
+    settings: { ...settingsScene(now, options.settings ?? null), linaAgent: agents[0].id, personName: OWNER.name, personPicture: true },
     reports: {},
   };
 }
@@ -440,7 +440,7 @@ export const SCENE_COUNTS = {
   goals: 5,
   tasks: 8,
   // Waits on the person: four questions (under a goal) and two to-dos of their own (none).
-  waits: 6,
+  todos: 6,
   questions: 4,
   mine: 2,
   running: 2,
