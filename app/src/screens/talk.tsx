@@ -244,6 +244,11 @@ function dayWord(at: number, now: number): string {
   return W.talkDate(date.getMonth() + 1, date.getDate(), date.getFullYear() === new Date(now * 1000).getFullYear() ? null : date.getFullYear());
 }
 
+/** A line drawn as a card of its own: one that stands for an item or a report, with no words of the person's (lina-app#336). */
+function drawnAsCard(line: ThreadLine): line is ThreadLine & { readonly ref: MessageRef } {
+  return line.ref !== undefined && !(line.mine && line.text.trim());
+}
+
 /**
  * The window's messages as a chat app lays them out (lina-app#187): a date before each day's first message, and the
  * consecutive messages of one sender (of one agent, for the agent's) in one group unless more than GROUP_GAP_S passed. A message with no time joins
@@ -265,11 +270,13 @@ export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[
       group = null;
       continue;
     }
-    if (line.ref && !(line.mine && line.text.trim())) {
-      parts.push({ kind: "card", key: `card-${line.key}`, line: { ...line, ref: line.ref } });
+    if (drawnAsCard(line)) {
+      parts.push({ kind: "card", key: `card-${line.key}`, line });
       group = null;
       continue;
     }
+    // An answer whose card is already in the chat ends the turn before it and draws nothing (lina-app#380).
+    if (line.mine && !line.text) continue;
     const joins = group && group.mine === line.mine && group.agent === line.agent && (line.at === null || group.at === null || line.at - group.at <= GROUP_GAP_S);
     if (!group || !joins) {
       group = { kind: "group", key: `group-${line.key}`, mine: line.mine, agent: line.agent, lines: [], at: null };
@@ -1107,16 +1114,22 @@ function approvalWords(approval: Approval | undefined): string {
 
 /**
  * The earlier turns the core's history holds, as lines. An interrupted turn's message keeps 중단됨 (lina-app#353). The
- * message of a to-do's answer turn is that to-do's folded card: none when its card is already in the chat (lina-app#374).
+ * message of a to-do's answer turn is that to-do's folded card (lina-app#374), the owner's line, so the turn before it ends
+ * there. It draws nothing when a card of the to-do is already in the chat; a text message of the person's is not one (lina-app#380).
  */
-function keptLines(history: AgentTalkHistory, store: Store): ThreadLine[] {
-  const carded = new Set(history.messages.flatMap((message) => (message.ref?.kind === "item" ? [message.ref.id] : [])));
-  return history.messages.flatMap((message, index): ThreadLine[] => {
-    if (message.answers) return carded.has(message.answers) ? [] : [{ key: `h${index}`, mine: false, text: "", at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ref: { kind: "item", id: message.answers } }];
+export function keptLines(history: AgentTalkHistory, store: Store): ThreadLine[] {
+  const lines = history.messages.map((message, index): ThreadLine => {
+    if (message.answers) return { key: `h${index}`, mine: true, text: "", at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ref: { kind: "item", id: message.answers } };
     const { question } = message;
     const words = message.role === "approval" ? approvalWords(store.seenApproval(history.agent, message.content)) : message.content;
     const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: words, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
-    return [{ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : words, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) }];
+    return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : words, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
+  });
+  const carded = new Set(lines.flatMap((line, index) => (!history.messages[index].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
+  return lines.map((line, index) => {
+    if (!history.messages[index].answers || !line.ref || !carded.has(line.ref.id)) return line;
+    const { ref: _shown, ...answer } = line;
+    return answer;
   });
 }
 
