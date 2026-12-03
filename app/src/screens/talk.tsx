@@ -2,10 +2,9 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentTalkEvent, AgentTalkHistory, Approval, ItemDetail, TalkEvent } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
-import type { Store } from "../data/store";
 import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
-import { approvalTitle } from "../model/todos";
+import { approvalLabel, approvalTitle } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { ReportCard, reportLinkClick } from "../report/viewer";
 import { href, linkClick } from "../router";
@@ -592,7 +591,7 @@ function useItemHistory(id: string): ItemHistoryRead & { readonly release: () =>
     let live = true;
     void store.source.itemTalkHistory(id).then((result) => {
       if (!live || token !== gen.current) return;
-      if (result.kind === "data") setHistory({ lines: keptLines(result.data, store), agent: result.data.agent, error: undefined, flight: historyFlight(result.data) });
+      if (result.kind === "data") setHistory({ lines: keptLines(result.data), agent: result.data.agent, error: undefined, flight: historyFlight(result.data) });
       else if (result.kind === "failed") setHistory({ lines: [], agent: null, error: W.historyFailed, flight: NO_FLIGHT });
     });
     return () => {
@@ -606,7 +605,7 @@ function useItemHistory(id: string): ItemHistoryRead & { readonly release: () =>
     void store.source.itemTalkHistory(id).then((result) => {
       if (token !== gen.current || result.kind !== "data") return;
       const flight = historyFlight(result.data);
-      setHistory({ lines: keptLines(result.data, store), agent: result.data.agent, error: undefined, flight: flight.streaming || flight.queued ? NO_FLIGHT : flight });
+      setHistory({ lines: keptLines(result.data), agent: result.data.agent, error: undefined, flight: flight.streaming || flight.queued ? NO_FLIGHT : flight });
     });
   };
   return { ...history, release };
@@ -1105,11 +1104,15 @@ function approvalWords(approval: Approval | undefined): string {
   return approval ? approvalTitle(approval) : W.approvalAsked;
 }
 
+function historyApprovalWords(entry: { readonly code?: string; readonly target?: string }): string {
+  return approvalLabel(entry) ?? entry.target ?? W.approvalAsked;
+}
+
 /** The earlier turns the core's history holds, as lines. An interrupted turn's message keeps 중단됨 (lina-app#353). */
-function keptLines(history: AgentTalkHistory, store: Store): ThreadLine[] {
+function keptLines(history: AgentTalkHistory): ThreadLine[] {
   return history.messages.map((message, index) => {
     const { question } = message;
-    const words = message.role === "approval" ? approvalWords(store.seenApproval(history.agent, message.content)) : message.content;
+    const words = message.role === "approval" ? historyApprovalWords(message) : message.content;
     const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: words, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
     return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : words, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
   });
@@ -1474,7 +1477,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
         }
         return;
       }
-      const kept = keptLines(result.data, store);
+      const kept = keptLines(result.data);
       // A history that began before the core took a turn this page sent, with no earlier history to tell by, may hold
       // the turn or an earlier exchange that reads the same, and nothing says which: it is not applied, the read the
       // turn started when the core took it is (`Sent.from`).
