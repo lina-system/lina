@@ -77,6 +77,7 @@ in Latin, such as `API 개선 완료`, passes. A Spanish sentence does not pass 
 only when it is one line and one sentence. A failed request, an empty reply, a reply of another shape, or a reply
 in another language leaves the line empty, and the next pass does not ask again. An error
 in one goal's transaction is reported and the pass goes on with the next goal.
+`serve --goal-driver off` is for tests: a core started with it drives no goal.
 
 | Rule | When | Action |
 | --- | --- | --- |

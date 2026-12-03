@@ -15,6 +15,10 @@ use crate::support::Database;
 
 pub const TOKEN: &str = "synthetic-app-token";
 pub const KEY: &str = "synthetic-magpie-key";
+/// The serve arguments of a test that asserts what the goal driver does. Every other test core runs without it, so it
+/// does not queue, wake or judge between a test's steps.
+#[allow(dead_code, reason = "only the binaries that test the driver read it")]
+pub const GOAL_DRIVER_ON: &[&str] = &["--goal-driver", "on"];
 
 /// A tailnet address whois names the owner's `phone`, which [`owner_args`] lists. A test sends it as
 /// `X-Forwarded-For`: its direct peer is loopback, so the gate checks that entry.
@@ -65,12 +69,21 @@ pub struct Core {
     stderr: Arc<Mutex<Vec<String>>>,
 }
 
-/// `lina-core serve` against this database and magpie, with nothing set on where its output goes.
+/// `lina-core serve` against this database and magpie, with the goal driver off and nothing set on where its output
+/// goes. A later `--goal-driver on` wins.
 pub fn command(database: &Database, magpie: &Magpie) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     command
         // A test core never reaches the internet, so no home of a test gets the default web servers.
-        .args(["serve", "--listen", "127.0.0.1:0", "--web-seed", "off"])
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--web-seed",
+            "off",
+            "--goal-driver",
+            "off",
+        ])
         .env("LINA_HOME", home())
         .env("LINA_STORE_DSN", database.app_dsn())
         .env("LINA_APP_TOKEN", TOKEN)
@@ -91,11 +104,19 @@ fn home() -> PathBuf {
 }
 
 impl Core {
+    #[allow(
+        dead_code,
+        reason = "the binaries that test the goal driver start with arguments"
+    )]
     pub fn start(database: &Database, magpie: &Magpie) -> Self {
         Self::start_with(database, magpie, &[])
     }
 
     /// A core with these variables set on top of the test's own environment.
+    #[allow(
+        dead_code,
+        reason = "the binaries that test the goal driver start with arguments"
+    )]
     pub fn start_with(database: &Database, magpie: &Magpie, vars: &[(&str, &str)]) -> Self {
         Self::launch(database, magpie, vars, &[])
     }
