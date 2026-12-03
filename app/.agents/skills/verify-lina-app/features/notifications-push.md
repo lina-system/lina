@@ -11,7 +11,7 @@ The owner can get a notification on the iPhone Home Screen web app or a desktop 
 ## Intended behavior
 
 - The bell's dialog ends with the row `알림 받기`. Nothing asks for notification permission on load; only the row's switch asks, once.
-- Push off in the core (no VAPID key): the row reads `푸시 설정 안 됨`, with no switch.
+- Push off in the core (no VAPID key): the row keeps `알림 받기` and draws no line under it, and no switch.
 - iPhone or iPad Safari outside the Home Screen: the row reads `공유 › 홈 화면에 추가 후 켤 수 있음`, with no switch. Opened from the Home Screen, it shows the switch.
 - A browser without Web Push reads `이 브라우저는 받을 수 없음`; notifications blocked in the browser read `브라우저에서 알림 차단됨`; neither has a switch.
 - Ready: the switch `알림 받기`, off. Turning it on asks for permission if the browser has not been asked, subscribes with the core's public key and sends the subscription to the core; the switch is on. Turning it off removes the subscription in the core, then in the browser.
@@ -48,7 +48,7 @@ Preconditions:
 - The driver starts its own full Chromium (`channel: "chromium"`, installed by `npx playwright install chromium`), because the headless shell the other drivers use denies notifications.
 - The page is `/app/?source=synthetic`; `&push=off` is the core without push. The synthetic push service stands in for Google's (headless Chromium has none): the endpoint is on `fcm.googleapis.com`, and `window.__linaPush` reads the synthetic core's subscriptions.
 
-- **Off in the core.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive notifications-push`. On `&push=off`, the bell's row reads `푸시 설정 안 됨` and has no switch.
+- **Off in the core.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive notifications-push`. On `&push=off`, the bell's row keeps `알림 받기`, draws no line under it, and has no switch.
 - **Not on the Home Screen.** With an iPhone Safari user agent, the row reads `공유 › 홈 화면에 추가 후 켤 수 있음` and has no switch.
 - **Ready.** With `navigator.standalone` true (the Home Screen app), and on a desktop browser, the row has the switch `알림 받기`, `aria-checked="false"`, and `Notification.requestPermission` was called 0 times on load. On the desktop, the switch calls it once; the headless prompt answers denied and the row reads `브라우저에서 알림 차단됨`.
 - **On and off.** With notifications granted, the switch turns on, `aria-checked="true"`, and `__linaPush.subscriptions` holds one `https://fcm.googleapis.com/…` endpoint; the switch again turns it off, the core keeps 0 and counted 1 removal.

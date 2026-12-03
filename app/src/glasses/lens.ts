@@ -43,7 +43,7 @@ export function pageOf(view: View, me: string): Page {
   const room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
   const { lines, question } = conversation;
   if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: question.options.map(optionLabel) };
-  if (!lines.length) return { text: head + W.noTurns, options: null };
+  if (!lines.length) return { text: status ? status : W.empty, options: null };
   return { text: head + windowText(lines, Math.min(view.end ?? Infinity, lines.length - 1), room(ROWS), me), options: null };
 }
 

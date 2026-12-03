@@ -53,7 +53,7 @@ export function ReportCard({ id, reference, known, action }: { id: string; refer
   const { model } = useApp();
   const report = useReport(id, known);
   const title = report?.summary || report?.title || reference?.summary || REPORT_WORD.report;
-  const status = action || (report ? agentName(model, report.agent) || report.agent : "");
+  const status = action || (report ? agentName(model, report.agent) : "");
   return (
     <a
       class="item-card report-card"
@@ -198,7 +198,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
       <header class="report-head">
         <h1 class="report-title">{report.title}</h1>
         <p class="report-meta">
-          <span>{agentName(model, report.agent) || report.agent}</span>
+          <span>{agentName(model, report.agent)}</span>
           {SEP}
           <time dateTime={new Date(shownAt * 1000).toISOString()} title={dateClock(shownAt)} data-testid="report-time">
             {`${REPORT_WORD.updated} ${ago(Math.max(0, now - shownAt))}`}

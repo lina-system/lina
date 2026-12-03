@@ -3,7 +3,6 @@ import { KoreanInput } from "../korean-input";
 import { quickAddKeeper } from "../model/todos";
 import { writeError } from "../screens/write-error";
 import { W } from "../words";
-import { useActions } from "./actions";
 import { ErrorLine, useApp } from "./parts";
 
 /** 할 일 추가 at the head of 내 할 일 (lina-app#95): opens the one-line form under the head, or closes it. */
@@ -17,7 +16,6 @@ export function QuickAddButton({ open, onToggle }: { open: boolean; onToggle: ()
 
 export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdded?: () => void }) {
   const { store } = useApp();
-  const actions = useActions();
   const [text, setText] = useState("");
   const [due, setDue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -46,7 +44,6 @@ export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdd
     setText("");
     setDue("");
     onAdded?.();
-    actions.note(W.todoAdded);
   };
 
   return (
