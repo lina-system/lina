@@ -14,7 +14,7 @@ use lina_core::store::{AgentId, Store};
 use lina_core::work::{GoalId, RunId};
 use magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
-use server::{Core, TOKEN};
+use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use tokio_postgres::NoTls;
 
@@ -220,7 +220,12 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
             ("goal", text("The known skill is planned.")),
         ],
     );
-    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
+    let core = Core::launch(
+        &database,
+        &magpie,
+        &[("LINA_HOME", home.to_str().unwrap())],
+        GOAL_DRIVER_ON,
+    );
     post(&core, "alpha", "Find the line and plan from it.").await;
     until("the goal turn did not finish", async || {
         asked(&magpie, "goal").len() >= 5

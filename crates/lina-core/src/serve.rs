@@ -62,6 +62,8 @@ pub struct Core {
     /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
     /// home and indexes no page.
     pub forge: Option<Git>,
+    /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
+    pub goal_driver: bool,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     /// The shell hooks of the home, read once when the core starts.
@@ -151,6 +153,7 @@ impl IntoResponse for Refusal {
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let cors = core.cors;
+    let goal_driver = core.goal_driver;
     let vapid = push::Vapid::from_env();
     let inbox = core.forge.as_ref().map(|forge| forge.inbox.clone());
     let app = Arc::new(App {
@@ -210,7 +213,11 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     tokio::spawn(runner::leases(Arc::clone(&app)));
     tokio::spawn(runner::verifying(Arc::clone(&app)));
-    tokio::spawn(talk::goals(Arc::clone(&app)));
+    if goal_driver {
+        tokio::spawn(talk::goals(Arc::clone(&app)));
+    } else {
+        eprintln!("lina-core: the goal driver is off; no goal is driven");
+    }
     if app.forge.is_some() {
         tokio::spawn(artifacts::committing(Arc::clone(&app)));
         tokio::spawn(brain::indexing(Arc::clone(&app)));

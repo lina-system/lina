@@ -14,7 +14,7 @@ use lina_core::store::{AgentId, Store};
 use lina_core::work::{self, GoalId, NewTask, TaskId, TaskKind};
 use lina_mock_magpie as magpie;
 use magpie::{Magpie, Reply, Request};
-use server::Core;
+use server::{Core, GOAL_DRIVER_ON};
 use support::Database;
 use uuid::Uuid;
 
@@ -507,7 +507,7 @@ async fn a_stuck_or_stopped_goal_asks_with_data_and_its_agent_writes_the_sentenc
     let (database, store) = store("goal_ask").await;
     let goals = prepare(&store).await;
     let magpie = Magpie::keyed(ask_key, replies());
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {
         match check(&store, &magpie, &goals).await {
@@ -558,7 +558,7 @@ async fn a_stalled_sentence_does_not_delay_another_goals_pass() {
             Reply::Gated(vec![NO_PROGRESS.to_owned()], gate),
         )],
     );
-    let core = Core::start(&database, &magpie);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let started = Instant::now();
     while !magpie
         .requests()

@@ -31,7 +31,7 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
-                       [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
+                       [--goal-driver on|off] [--lease <seconds>] [--owner-agents <a,b>] [--owner-devices <a,b>]
                        [--owner-login <login>] [--question-limit <seconds>] [--safe-mode on|off]
                        [--tailscale <command>] [--ticket-life <seconds>] [--tool-limit <seconds>]
                        [--web-seed on|off]
@@ -121,6 +121,8 @@ struct ServeFlags<'a> {
     cors: Option<Origin>,
     /// The git URL of each area's repository, with `{repo}` for its name.
     forge: Option<&'a str>,
+    /// Whether the core drives the goals (crate::drive).
+    goal_driver: bool,
     lease: Duration,
     listen: &'a str,
     owner: Owner,
@@ -153,6 +155,7 @@ fn switch(value: &str) -> Result<bool, Error> {
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut cors = None;
     let mut forge = None;
+    let mut goal_driver = true;
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
     let mut owner = Owner {
@@ -173,6 +176,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         match flag {
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--forge" => forge = Some(value),
+            "--goal-driver" => goal_driver = switch(value)?,
             "--lease" => {
                 lease = value
                     .parse::<f64>()
@@ -206,6 +210,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     Ok(ServeFlags {
         cors,
         forge,
+        goal_driver,
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
@@ -249,6 +254,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let core = Core {
         cors: flags.cors,
         forge,
+        goal_driver: flags.goal_driver,
         home,
         hooks,
         lease: flags.lease,
