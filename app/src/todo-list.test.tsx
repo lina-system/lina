@@ -5,6 +5,7 @@ import { routesFor } from "./data/live";
 import { nowSeconds } from "./data/source";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
+import type { StoredCopy, StoredSnapshot } from "./data/stored";
 import { REPORT_IDS } from "./fixtures/reports";
 import { buildModel } from "./model";
 import { STATE_WORD } from "./words";
@@ -109,3 +110,73 @@ test("a to-do's row says why its tick was refused", async () => {
   await waitFor(() => expect(within(row).getByTestId("write-error").textContent).not.toBe(""), { timeout: 5000 });
   expect(row.querySelector(".item-card-mark.is-checkbox")?.getAttribute("aria-pressed")).toBe("false");
 }, 10000);
+
+/** A copy the page keeps, in memory, so a second store is the same page opened again. */
+function keptCopy(): StoredCopy {
+  let snapshot: StoredSnapshot | null = null;
+  return {
+    load: () => snapshot,
+    save(next) {
+      snapshot = next;
+    },
+    clear() {
+      snapshot = null;
+    },
+  };
+}
+
+/** The cards scene, plus the done task k-204 in the first agent's chat. An answered question is already a card there. */
+class ChatWithDoneTask extends SyntheticSource {
+  override async agentTalkHistory(agent: string) {
+    const result = await super.agentTalkHistory(agent);
+    if (result.kind !== "data") return result;
+    if (!result.data.messages.some((message) => message.ref?.kind === "item" && message.ref.id === "k-204")) {
+      result.data.messages.push({ id: "card-k-204", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "k-204" } });
+    }
+    return result;
+  }
+}
+
+function drawnCard(view: ReturnType<typeof render>, id: string): HTMLElement | null {
+  return view.container.querySelector(`[data-testid=item-card][data-item=${id}]`);
+}
+
+async function openKept(source: SyntheticSource, stored: StoredCopy) {
+  setWide(true);
+  window.history.replaceState(null, "", "/app/#/todos?chat=ag-1");
+  const view = render(<App store={new Store(source, { stored })} />);
+  await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
+  return view;
+}
+
+// lina-app#318: an answered question and a done task stay in the chat after 더 보기 of the finished rows, and a reload
+// draws both from the copy the page kept.
+test("an answered question and a done task stay in the chat after 더 보기, and after a reload", async () => {
+  const source = new ChatWithDoneTask({ cards: true, manyFinished: true });
+  const answered = await source.answer("c-ask-1", { option: "가족만" });
+  expect(answered.ok).toBe(true);
+  const stored = keptCopy();
+  const view = await openKept(source, stored);
+  await waitFor(() => {
+    expect(drawnCard(view, "c-ask-1")?.textContent).toContain("가족만");
+    expect(drawnCard(view, "k-204")?.textContent).toContain("체크리스트 쓰기");
+  });
+  (await waitFor(() => view.getByTestId("todo-finished-toggle"))).click();
+  (await waitFor(() => within(view.getByTestId("todo-finished")).getByText("더 보기"))).click();
+  await waitFor(() => expect(view.getByTestId("todo-finished-toggle").textContent).not.toContain("+"));
+  await waitFor(() => {
+    expect(drawnCard(view, "c-ask-1")?.textContent).toContain("가족만");
+    expect(drawnCard(view, "k-204")?.textContent).toContain("체크리스트 쓰기");
+  });
+
+  view.unmount();
+  // The stream stays down, so a reload draws the chat from the kept copy alone.
+  const again = new ChatWithDoneTask({ scene: source.scene, cards: true, manyFinished: true, live: "down" });
+  setWide(true);
+  window.history.replaceState(null, "", "/app/#/todos?chat=ag-1");
+  const reloaded = render(<App store={new Store(again, { stored })} />);
+  await waitFor(() => {
+    expect(drawnCard(reloaded, "c-ask-1")?.textContent).toContain("가족만");
+    expect(drawnCard(reloaded, "k-204")?.textContent).toContain("체크리스트 쓰기");
+  });
+});
