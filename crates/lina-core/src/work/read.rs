@@ -5,15 +5,10 @@ use std::time::SystemTime;
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{GoalId, TaskId, TodoId};
+use super::{GoalId, TodoId};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM work.goal_stand WHERE goal_id = $1";
-
-const PERSON_TODOS: &str =
-    "SELECT todo_id, keeper, what, why, recommend, material, awaited, goal_id, task_id,
-        created_at
-    FROM work.person_todos";
 
 /// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model. A
 /// goal counts its tasks done of those not dropped, so a proven task moves the goal's item and writes no message.
@@ -36,7 +31,27 @@ macro_rules! item_select {
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
-                                'attempt', r.attempt, 'state', r.state, 'cause', r.cause, 'machine', m.name,
+                                'attempt', r.attempt, 'state', r.state,
+                                'no_machine', r.state = 'queued'
+                                    AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
+                                    AND NOT EXISTS (
+                                        SELECT 1 FROM work.machines able
+                                        WHERE able.removed_at IS NULL
+                                          AND able.token_sha256 IS NOT NULL
+                                          AND able.room > (
+                                              SELECT count(*) FROM work.runs taken
+                                              WHERE taken.machine_id = able.machine_id
+                                                AND taken.state = 'running')
+                                          AND CASE
+                                                WHEN jsonb_typeof(able.tools) = 'object'
+                                                 AND able.tools <> '{}'::jsonb
+                                                THEN r.tool IS NULL OR able.tools ? r.tool
+                                                ELSE false
+                                              END
+                                          AND (r.pin IS NULL OR r.pin = able.machine_id
+                                               OR r.state_at < now() - interval '5 minutes')
+                                    ),
+                                'cause', r.cause, 'machine', m.name,
                                 'tool', r.tool, 'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'pull_request', r.pull_request,
                                 'artifacts', ARRAY(SELECT a.name FROM work.artifacts a
@@ -189,21 +204,6 @@ pub struct Stand {
     pub since: SystemTime,
 }
 
-/// One of the person's to-dos.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PersonTodo {
-    pub todo: TodoId,
-    pub keeper: AgentId,
-    pub what: String,
-    pub why: String,
-    pub recommend: String,
-    pub material: String,
-    pub awaited: String,
-    pub goal: Option<GoalId>,
-    pub task: Option<TaskId>,
-    pub created_at: SystemTime,
-}
-
 /// The goal's reading, or None when there is no such goal.
 pub async fn stand(
     transaction: &Transaction<'_>,
@@ -225,26 +225,6 @@ pub async fn stand(
         detail: row.get(1),
         since: row.get(2),
     }))
-}
-
-/// Every open to-do, by keeper and then oldest first.
-pub async fn person_todos(transaction: &Transaction<'_>) -> Result<Vec<PersonTodo>, StoreError> {
-    let rows = transaction.query(PERSON_TODOS, &[]).await?;
-    Ok(rows
-        .iter()
-        .map(|row| PersonTodo {
-            todo: TodoId(row.get(0)),
-            keeper: AgentId::new(row.get::<_, String>(1)),
-            what: row.get(2),
-            why: row.get(3),
-            recommend: row.get(4),
-            material: row.get(5),
-            awaited: row.get(6),
-            goal: row.get::<_, Option<Uuid>>(7).map(GoalId),
-            task: row.get::<_, Option<Uuid>>(8).map(TaskId),
-            created_at: row.get(9),
-        })
-        .collect())
 }
 
 /// The items the filter holds, in the one order of the list, or newest first for the finished ones.

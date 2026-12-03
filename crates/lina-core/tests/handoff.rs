@@ -210,7 +210,7 @@ async fn talk(core: &Core, message: &str) {
 async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() {
     let (database, store) = store("handoff_done").await;
     let (gate, held) = mpsc::channel();
-    // beta's own part is not code, so the core runs it with its plain subagent and judges it like any run.
+    // beta's own part is not code, so the core runs it with its plain subagent and verifies it like any run.
     let own = json!({"add": [{
         "title": "Read the vendor sites",
         "done_when": "RESULT.md names vendors.md",
@@ -219,8 +219,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
         "tool": "subagent",
     }]});
     let line = "Five vendors are in vendors.md.";
-    let result =
-        "result: done\nstands: Five vendors are listed.\nartifacts: vendors.md\n\nSee the file.";
+    let result = "result: done\nstands: Five vendors are listed.\nnext: Pick one.\nartifacts: vendors.md\n\nSee the file.";
     let mut replies = Vec::from(opening());
     replies.extend([
         ("alpha", call("plan", handing("beta"))),
@@ -326,7 +325,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let run: Vec<String> = column(
         &store,
         "beta",
-        "SELECT concat_ws(' ', r.tool, r.state, r.judged_by)
+        "SELECT concat_ws(' ', r.tool, r.state, r.verified_by)
          FROM work.runs r JOIN work.tasks t USING (task_id) JOIN work.goals g USING (goal_id)
          WHERE g.agent = 'beta'",
     )

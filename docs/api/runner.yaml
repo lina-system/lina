@@ -293,6 +293,7 @@ components:
           description: The task's tool, else the first of the runner's tools.
         brief:
           type: string
+          description: The run's brief, ending with the rules of its task's kind.
         repo:
           type: string
           nullable: true
@@ -368,7 +369,7 @@ components:
           description: >
             When the tool stopped on its usage limit: the time the limit resets, in seconds since the epoch. The core
             then puts the same run back to queued with no claim, not before that time, with cause `usage limit`; it
-            is not judged and no new attempt is made. Left out or null, the run moves to checking. `lina-runner` sets
+            is not verified and no new attempt is made. Left out or null, the run moves to checking. `lina-runner` sets
             it when the tool exited with a code other than 0, or with none, and what the run added to its log names a
             usage limit (docs/core/runner.md).
     Error:

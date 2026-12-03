@@ -1,7 +1,7 @@
 use std::process::Command;
 
 use chrono::{DateTime, Utc};
-use lina_core::schedule::{ScheduleError, next_slot};
+use lina_core::routine::{RoutineError, next_slot};
 
 fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().to_utc()
@@ -49,10 +49,10 @@ fn fixed_cases() {
 fn bad_input_names_its_part() {
     for cron in ["0 0 * *", "0 0 0 * * *", "@daily", "61 * * * *"] {
         let err = next_slot(cron, "UTC", instant("2026-12-01T00:00:00Z")).unwrap_err();
-        assert!(matches!(err, ScheduleError::Cron(..)), "{cron:?}: {err}");
+        assert!(matches!(err, RoutineError::Cron(..)), "{cron:?}: {err}");
     }
     let err = next_slot("0 0 * * *", "Mars/Olympus", instant("2026-12-01T00:00:00Z")).unwrap_err();
-    assert!(matches!(err, ScheduleError::Zone(..)), "{err}");
+    assert!(matches!(err, RoutineError::Zone(..)), "{err}");
 }
 
 #[test]
