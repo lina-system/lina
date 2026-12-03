@@ -45,11 +45,14 @@ const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
     ORDER BY created_at, todo_id";
 
 /// Two open to-dos are the same decision when one agent keeps both, outside any `once_key`, and they ask the same `what`
-/// with the same options.
+/// with the same options. An open reuses one only when neither names another goal or another task than it: a task holds
+/// only on a to-do that names it.
 const TWIN: &str = "SELECT todo_id FROM work.todos
     WHERE keeper = $1 AND what = $2 AND options = $3 AND cardinality(options) > 0 AND once_key IS NULL
         AND state = 'open' AND (goal_id IS NULL OR $4::uuid IS NULL OR goal_id = $4)
-    ORDER BY goal_id IS NOT DISTINCT FROM $4 DESC, created_at, todo_id LIMIT 1";
+        AND (task_id IS NULL OR $5::uuid IS NULL OR task_id = $5)
+    ORDER BY goal_id IS NOT DISTINCT FROM $4 DESC, task_id IS NOT DISTINCT FROM $5 DESC, created_at, todo_id
+    LIMIT 1";
 
 /// The twin a goal's open finds outside any goal becomes that goal's, on its task, and a judgement opened again stays
 /// one, so `rest` never ends it. No row when nothing changes.
@@ -196,7 +199,7 @@ pub async fn todo_open(
 }
 
 /// The open to-do of `keeper` that is the same decision as `new`, if one is: of `new`'s goal, else of no goal, and of
-/// any goal when `new` has none. A goal's open makes a twin of no goal the goal's, on its task; a judgement's open makes
+/// any goal when `new` has none; on `new`'s task, else on no task, and on any task when `new` has none. A goal's open makes a twin of no goal the goal's, on its task; a judgement's open makes
 /// it a judgement.
 pub async fn todo_twin(
     transaction: &Transaction<'_>,
@@ -204,15 +207,17 @@ pub async fn todo_twin(
     new: NewTodo<'_>,
 ) -> Result<Option<TodoId>, StoreError> {
     lock(transaction).await?;
-    let goal = new.goal.map(|goal| goal.0);
+    let (goal, task) = (new.goal.map(|goal| goal.0), new.task.map(|task| task.0));
     let Some(row) = transaction
-        .query_opt(TWIN, &[&keeper.as_str(), &new.what, &new.options, &goal])
+        .query_opt(
+            TWIN,
+            &[&keeper.as_str(), &new.what, &new.options, &goal, &task],
+        )
         .await?
     else {
         return Ok(None);
     };
     let twin = TodoId(row.get(0));
-    let task = new.task.map(|task| task.0);
     if let Some(row) = transaction
         .query_opt(ADOPT, &[&twin.0, &goal, &task, &new.judgement])
         .await?
