@@ -197,7 +197,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
         .merge(artifacts::routes())
-        .merge(desk::routes())
+        .merge(desk::routes(large_files::file_limit(&app)))
         .merge(devices::routes())
         .merge(events::routes())
         .merge(items::routes())
@@ -223,7 +223,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         // Beside the layer above: a work machine holds its machine token, not the app's.
         .nest(
             "/api/lina/runner",
-            runner::routes(large_files::artifact_limit(&app)).merge(large_files::routes()),
+            runner::routes(large_files::file_limit(&app)).merge(large_files::routes()),
         )
         .with_state(Arc::clone(&app));
     if let Some(vapid) = vapid {

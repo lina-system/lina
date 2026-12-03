@@ -2,7 +2,9 @@
 //! through the real `lina-core serve` and the real `lina-runner` against a fake store: a file over 8 MiB goes from the
 //! work machine to the store, the forge holds its pointer and the read path hands out a signed address; a work machine
 //! fetches one and keeps it (lina#1594); the core's refusals; a core with no store keeps the old way; a runner is never
-//! handed an address of the brain's bucket; and the core's list and delete of a bucket.
+//! handed an address of the brain's bucket; and the core's list and delete of a bucket. The Desk's large files
+//! (lina#1591, build issue 2) go the same way, signed for the app's address, and an opt-in test asks a real store for
+//! its CORS answer.
 
 #[expect(
     dead_code,
@@ -33,13 +35,13 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
-use lina_core::large_files::{Address, Bucket, LARGEST, LargeFiles, Object, POINTER_LIMIT};
+use lina_core::large_files::{Address, Bucket, For, LARGEST, LargeFiles, Object, POINTER_LIMIT};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind};
 use lina_runner::{Scratch, git};
 use magpie::Magpie;
 use serde_json::{Value, json};
-use server::{Core, TOKEN};
+use server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -407,6 +409,40 @@ fn sizes(folder: &Path) -> Vec<u64> {
         .collect()
 }
 
+/// A write of the app's from the owner's phone, which the gate lets through.
+fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .request(
+            method,
+            format!("{}/api/lina{path}", lina_runner::base(core)),
+        )
+        .header("x-hermes-session-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+}
+
+/// `GET /api/lina<path>` with the app's token; it must be 200.
+async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
+    let response = reqwest::Client::new()
+        .get(format!("{}/api/lina{path}", lina_runner::base(core)))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    response
+}
+
+/// The status of the PUT of `body` to the signed upload `answer`, with exactly its headers.
+async fn put_signed(answer: &Value, body: &[u8]) -> StatusCode {
+    let mut request = reqwest::Client::new()
+        .put(answer["url"].as_str().unwrap())
+        .body(body.to_vec());
+    for (header, value) in answer["headers"].as_object().unwrap() {
+        request = request.header(header, value.as_str().unwrap());
+    }
+    request.send().await.unwrap().status()
+}
+
 /// A little over the pointer limit.
 const BIG_SIZE: u64 = POINTER_LIMIT + 100;
 
@@ -619,22 +655,13 @@ async fn the_core_refuses_what_is_not_a_large_file_and_records_one_only_once_the
         assert!(answer["expires_at"].is_i64(), "{answer}");
         answer
     };
-    let put = async |answer: &Value, body: &[u8]| {
-        let mut request = reqwest::Client::new()
-            .put(answer["url"].as_str().unwrap())
-            .body(body.to_vec());
-        for (header, value) in answer["headers"].as_object().unwrap() {
-            request = request.header(header, value.as_str().unwrap());
-        }
-        request.send().await.unwrap().status()
-    };
     let first = upload().await;
     let mut wrong = bytes.clone();
     wrong[0] ^= 1;
-    assert_eq!(put(&first, &wrong).await, StatusCode::BAD_REQUEST);
+    assert_eq!(put_signed(&first, &wrong).await, StatusCode::BAD_REQUEST);
     assert!(fake.keys("files").is_empty());
     let again = upload().await;
-    assert_eq!(put(&again, &bytes).await, StatusCode::OK);
+    assert_eq!(put_signed(&again, &bytes).await, StatusCode::OK);
     let recorded = machine.ask(&run, &claim, name, &sha256, size).await;
     assert_eq!(recorded.status(), StatusCode::NO_CONTENT);
 
@@ -654,7 +681,13 @@ async fn a_core_with_no_store_takes_a_file_over_8_mib_as_before_and_one_without_
     let (database, store, magpie) = store("large_files_off").await;
     queued_task(&store, "sleep 20").await;
     let token = machine(&store, "plain").await;
-    let core = Core::launch(&database, &magpie, &[], &[]);
+    let scratch = Scratch::new("large-files-off");
+    git(&scratch.0, &["init", "--quiet", "--bare", "inbox.git"]);
+    let forge_url = format!("file://{}/{{repo}}.git", scratch.0.display());
+    let mut args = vec!["--forge".to_owned(), forge_url];
+    args.extend(owner_args(&scratch.0));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::launch(&database, &magpie, &[], &args);
     let line = "lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before";
     eventually(async || core.stderr().iter().any(|said| said == line).then_some(())).await;
     let machine = Machine::of(&core, token);
@@ -668,8 +701,25 @@ async fn a_core_with_no_store_takes_a_file_over_8_mib_as_before_and_one_without_
     let download = machine.download(&sha256).await;
     refused(download, StatusCode::SERVICE_UNAVAILABLE, "large_files_off").await;
     let big = vec![b'x'; BIG_SIZE as usize];
-    let sent = machine.send(&run, &claim, "big.bin", big).await;
+    let sent = machine.send(&run, &claim, "big.bin", big.clone()).await;
     assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+
+    let ask = desk_write(
+        &core,
+        Method::POST,
+        "/desk/large-file?repo=inbox&path=talk.mp4",
+    )
+    .json(&json!({"sha256": sha256, "size": BIG_SIZE}))
+    .send()
+    .await
+    .unwrap();
+    refused(ask, StatusCode::SERVICE_UNAVAILABLE, "large_files_off").await;
+    let saved = desk_write(&core, Method::PUT, "/desk/file?repo=inbox&path=big.bin")
+        .body(big)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
 
     let output = server::command(&database, &magpie)
         .args(["--large-files", "http://127.0.0.1:9/files"])
@@ -684,6 +734,131 @@ async fn a_core_with_no_store_takes_a_file_over_8_mib_as_before_and_one_without_
             .any(|line| line == "lina-core: LINA_LARGE_FILES_KEY_ID must be set"),
         "{said}"
     );
+}
+
+#[tokio::test]
+async fn a_desk_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointer() {
+    let (database, _, magpie) = store("large_files_desk").await;
+    let scratch = Scratch::new("large-files-desk");
+    for repo in ["inbox.git", "brain.git"] {
+        git(&scratch.0, &["init", "--quiet", "--bare", repo]);
+        git(
+            &scratch.0.join(repo),
+            &["config", "uploadpack.allowFilter", "true"],
+        );
+    }
+    let forge_url = format!("file://{}/{{repo}}.git", scratch.0.display());
+    let fake = Fake::start().await;
+    // The same fake under another host name, as the app reaches it.
+    let app_base = fake.base.replace("127.0.0.1", "localhost");
+    let app_address = format!("{app_base}/files");
+    let mut args = vec![
+        "--forge".to_owned(),
+        forge_url,
+        "--large-files-app".to_owned(),
+        app_address,
+    ];
+    args.extend(owner_args(&scratch.0));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = with_store(&database, &magpie, &fake, &args);
+
+    let bytes: Vec<u8> = (0..9 * 1024 * 1024).map(|at| (at % 251) as u8).collect();
+    let size = bytes.len() as u64;
+    let sha256 = hex(&Sha256::digest(&bytes));
+    let path = "media/talk.mp4";
+    let ask = async |repo: &str, size: u64| {
+        let to = format!("/desk/large-file?repo={repo}&path={path}");
+        desk_write(&core, Method::POST, &to)
+            .json(&json!({"sha256": sha256, "size": size}))
+            .send()
+            .await
+            .unwrap()
+    };
+    let at_limit = ask("inbox", POINTER_LIMIT).await;
+    refused(at_limit, StatusCode::UNPROCESSABLE_ENTITY, "small_file").await;
+
+    let pointer = format!("lina-large-file 1\nsha256 {sha256}\nsize {size}\n");
+    for (repo, bucket) in [("inbox", "files"), ("brain", "files-brain")] {
+        // The brain's own bucket does not hold what the inbox's upload put in the other.
+        let first = ask(repo, size).await;
+        assert_eq!(first.status(), StatusCode::ACCEPTED, "{repo}");
+        let upload: Value = first.json().await.unwrap();
+        let signed = format!("{app_base}/{bucket}/{sha256}?");
+        let url = upload["url"].as_str().unwrap();
+        assert!(url.starts_with(&signed), "{url}");
+        assert_eq!(
+            upload["headers"],
+            json!({"content-type": "video/mp4", "x-amz-checksum-sha256": base64_sha256(&bytes)})
+        );
+        assert!(upload["expires_at"].is_i64(), "{upload}");
+        assert_eq!(put_signed(&upload, &bytes).await, StatusCode::OK);
+        assert_eq!(fake.keys(bucket), std::slice::from_ref(&sha256));
+
+        let saved = ask(repo, size).await;
+        assert_eq!(saved.status(), StatusCode::OK, "{repo}");
+        let saved: Value = saved.json().await.unwrap();
+        let bare = scratch.0.join(format!("{repo}.git"));
+        let head = git(&bare, &["rev-parse", "HEAD"]);
+        assert_eq!(saved, json!({"commit": head}));
+        // `git` trims what it reads, and the pointer's last newline counts.
+        let held = std::process::Command::new("git")
+            .current_dir(&bare)
+            .args(["show", &format!("HEAD:{path}")])
+            .output()
+            .unwrap();
+        assert_eq!(held.stdout, pointer.as_bytes());
+
+        let read = desk_read(&core, &format!("/desk/file?repo={repo}&path={path}")).await;
+        assert_eq!(
+            read.headers()["content-type"],
+            "application/vnd.lina.large-file+json"
+        );
+        let answer: Value = read.json().await.unwrap();
+        let url = answer["url"].as_str().unwrap();
+        assert!(url.starts_with(&signed), "{url}");
+        assert!(answer["expires_at"].is_i64(), "{answer}");
+        assert_eq!(
+            answer,
+            json!({"sha256": sha256, "size": size, "url": url, "expires_at": answer["expires_at"]})
+        );
+        assert_eq!(
+            reqwest::get(url).await.unwrap().bytes().await.unwrap(),
+            bytes
+        );
+    }
+
+    // The search matches the large file's name and none of its pointer's lines, and still reads a short file's.
+    let note = desk_write(&core, Method::PUT, "/desk/file?repo=inbox&path=note.txt")
+        .body("check the sha256\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(note.status(), StatusCode::OK);
+    let search = async |q: &str| {
+        let found = desk_read(&core, &format!("/desk/search?q={q}")).await;
+        found.json::<Value>().await.unwrap()["hits"].clone()
+    };
+    let by_name = |repo: &str| json!({"repo": repo, "path": path, "line": null, "text": null});
+    assert_eq!(
+        search("talk").await,
+        json!([by_name("inbox"), by_name("brain")])
+    );
+    assert_eq!(search("lina-large-file").await, json!([]));
+    assert_eq!(
+        search("sha256").await,
+        json!([{"repo": "inbox", "path": "note.txt", "line": 1, "text": "check the sha256"}])
+    );
+
+    let through_core = desk_write(
+        &core,
+        Method::PUT,
+        &format!("/desk/file?repo=inbox&path={path}"),
+    )
+    .body(bytes.clone())
+    .send()
+    .await
+    .unwrap();
+    refused(through_core, StatusCode::PAYLOAD_TOO_LARGE, "large_file").await;
 }
 
 #[tokio::test]
@@ -720,11 +895,22 @@ async fn a_brain_pointer_is_refused_on_a_runners_download_path() {
 async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
     let fake = Fake::start().await;
     let address = Address::parse(&fake.address()).unwrap();
-    let large_files = LargeFiles::new(address, "us-east-1", KEY_ID.to_owned(), SECRET.to_owned());
+    let large_files = LargeFiles::new(
+        address,
+        None,
+        "us-east-1",
+        KEY_ID.to_owned(),
+        SECRET.to_owned(),
+    );
     for size in 1..=5 {
         let bytes = vec![b'a'; size * 10];
         let sha256 = lina_core::large_files::Sha256(Sha256::digest(&bytes).into());
-        let upload = large_files.upload(Bucket::Files, &sha256, "application/octet-stream");
+        let upload = large_files.upload(
+            For::Machine,
+            Bucket::Files,
+            &sha256,
+            "application/octet-stream",
+        );
         let mut request = reqwest::Client::new().put(upload.url).body(bytes);
         for (header, value) in upload.headers {
             request = request.header(header, value);
@@ -752,4 +938,79 @@ async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
     assert_eq!(listed.len(), 4);
     assert!(listed.iter().all(|object| object.key != gone));
     assert_eq!(listed, held());
+}
+
+/// Whether a real store lets the app's page upload and download across origins, which no fake can say. Run it with
+/// `LINA_TEST_LARGE_FILES=<url>/<bucket> LINA_TEST_APP_ORIGIN=<origin> [LINA_TEST_LARGE_FILES_APP=<url>/<bucket>]
+/// LINA_LARGE_FILES_KEY_ID=.. LINA_LARGE_FILES_SECRET=.. cargo test -p lina-core --test large_files -- --ignored cors`
+#[tokio::test]
+#[ignore = "needs a real large-file store: LINA_TEST_LARGE_FILES, LINA_TEST_APP_ORIGIN and its key"]
+async fn a_real_stores_cors_answer_lets_the_app_upload_and_download() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set"));
+    let address = |text: String| Address::parse(&text).expect("<url>/<bucket>");
+    let large_files = LargeFiles::new(
+        address(var("LINA_TEST_LARGE_FILES")),
+        std::env::var("LINA_TEST_LARGE_FILES_APP").ok().map(address),
+        "us-east-1",
+        var("LINA_LARGE_FILES_KEY_ID"),
+        var("LINA_LARGE_FILES_SECRET"),
+    );
+    let origin = var("LINA_TEST_APP_ORIGIN");
+    let bytes = b"a CORS probe of lina-core's tests";
+    let sha256 = lina_core::large_files::Sha256(Sha256::digest(bytes).into());
+    let upload = large_files.upload(For::App, Bucket::Files, &sha256, "text/plain");
+    let client = reqwest::Client::new();
+    let allowed = |response: &reqwest::Response| {
+        let status = response.status();
+        assert!(status.is_success(), "{status}");
+        let allow = response.headers().get("access-control-allow-origin");
+        let allow = allow.and_then(|value| value.to_str().ok());
+        assert!(
+            allow == Some(origin.as_str()) || allow == Some("*"),
+            "Access-Control-Allow-Origin: {allow:?}"
+        );
+    };
+
+    let preflight = client
+        .request(Method::OPTIONS, upload.url.clone())
+        .header("origin", &origin)
+        .header("access-control-request-method", "PUT")
+        .header(
+            "access-control-request-headers",
+            "content-type,x-amz-checksum-sha256",
+        )
+        .send()
+        .await
+        .unwrap();
+    allowed(&preflight);
+    let listed = |name: &str| {
+        let values = preflight.headers().get_all(name).iter();
+        values
+            .flat_map(|value| value.to_str().unwrap().split(','))
+            .map(|item| item.trim().to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    let covers = |name: &str, wanted: &str| {
+        let items = listed(name);
+        assert!(
+            items.iter().any(|item| item == wanted || item == "*"),
+            "{name}: {items:?} does not cover {wanted}"
+        );
+    };
+    covers("access-control-allow-methods", "put");
+    covers("access-control-allow-headers", "content-type");
+    covers("access-control-allow-headers", "x-amz-checksum-sha256");
+
+    let mut put = client
+        .put(upload.url)
+        .header("origin", &origin)
+        .body(bytes.to_vec());
+    for (header, value) in upload.headers {
+        put = put.header(header, value);
+    }
+    allowed(&put.send().await.unwrap());
+
+    let download = large_files.download(For::App, Bucket::Files, &sha256);
+    let get = client.get(download.url).header("origin", &origin);
+    allowed(&get.send().await.unwrap());
 }

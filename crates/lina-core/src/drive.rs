@@ -83,6 +83,8 @@ const SAID: &str = "the person said something about this goal";
 
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
 
+const ANSWERED_OPEN: &str = "a to-do of this goal was answered";
+
 /// What the caller asks the goal's agent to say about a to-do this pass opened.
 pub(crate) struct Say {
     pub todo: TodoId,
@@ -282,24 +284,30 @@ async fn drive(
         .query_one(PENDING, &[&goal.conversation])
         .await?
         .get(0);
-    // The person's word is the one rule a stopped goal gets, so it can resume it: what they said about it elsewhere,
-    // or an answer to its to-do, through the record or in the chat. Words whose turn failed come again, but this wake
-    // counts none, so `tries` bounds it.
+    let answered = if pending {
+        false
+    } else {
+        transaction
+            .query_one(ANSWERED, &[&goal.id.0, &goal.conversation])
+            .await?
+            .get(0)
+    };
     if !pending && goal::untold(transaction, goal).await? {
         return Ok(Driven::turn(
             goal::admit_wake(transaction, goal, &row, SAID).await?,
         ));
     }
+    if answered {
+        let why = if goal.state == "open" {
+            ANSWERED_OPEN
+        } else {
+            ANSWER
+        };
+        return Ok(Driven::turn(
+            goal::admit_wake(transaction, goal, &row, why).await?,
+        ));
+    }
     if goal.state != "open" {
-        let answered: bool = transaction
-            .query_one(ANSWERED, &[&goal.id.0, &goal.conversation])
-            .await?
-            .get(0);
-        if !pending && answered {
-            return Ok(Driven::turn(
-                goal::admit_wake(transaction, goal, &row, ANSWER).await?,
-            ));
-        }
         return Ok(Driven::none());
     }
     if let Bound::Past(say) = limited(transaction, goal, &row, wakes).await? {
