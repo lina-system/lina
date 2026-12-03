@@ -28,6 +28,13 @@ const CLOSE: &str =
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement";
 
+const REOPEN: &str =
+    "UPDATE work.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
+    RETURNING goal_id";
+
+const ROW: &str = "SELECT state FROM work.todos WHERE todo_id = $1";
+
 const REVISE: &str =
     "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         state = 'open', answer = NULL, ended_by = NULL, state_at = now()
@@ -245,6 +252,37 @@ pub async fn todo_line(
     }
     event(transaction, Kind::Todo, todo.0).await?;
     Ok(true)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reopened {
+    Open,
+    /// No to-do has the id.
+    Unknown,
+    /// It is open, or an answer or the core ended it.
+    Refused,
+}
+
+/// Opens again a to-do the person ended. The answer and who ended it are cleared, and the change is one `todo` event.
+/// A to-do of a goal marks that goal changed, as closing it did.
+pub async fn todo_reopen(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+) -> Result<Reopened, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction.query_opt(REOPEN, &[&todo.0]).await? else {
+        let known = transaction.query_opt(ROW, &[&todo.0]).await?.is_some();
+        return Ok(if known {
+            Reopened::Refused
+        } else {
+            Reopened::Unknown
+        });
+    };
+    event(transaction, Kind::Todo, todo.0).await?;
+    if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+        touch(transaction, GoalId(goal)).await?;
+    }
+    Ok(Reopened::Open)
 }
 
 /// Ends an open to-do with the answer and who ended it. On a goal, the person's or an agent's answer is also a decision
