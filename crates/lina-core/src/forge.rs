@@ -280,7 +280,54 @@ impl Git {
         let _ = tokio::fs::remove_dir_all(&folder).await;
         result
     }
+
+    /// Every pointer in any commit of any ref of `repo`. The clone fetches only blobs of a pointer's size, so a large
+    /// blob already in the history costs nothing here.
+    pub async fn pointers(&self, repo: &str) -> Result<Vec<Pointer>, ForgeError> {
+        let url = self.url(repo);
+        self.scratched(async |scratch| {
+            let filter = format!("--filter=blob:limit={POINTER_MAX}");
+            let args = ["clone", "--quiet", "--mirror", &filter, "--", &url, "repo"];
+            git(scratch, &args, None, &[]).await?;
+            let dir = scratch.join("repo");
+            let check = "--batch-check=%(objectname) %(objecttype) %(objectsize)";
+            let listed = git(&dir, &["cat-file", "--batch-all-objects", check], None, &[]).await?;
+            let small: String = String::from_utf8_lossy(&listed)
+                .lines()
+                .filter_map(|listed| {
+                    let (object, rest) = listed.split_once(' ')?;
+                    let size: u64 = rest.strip_prefix("blob ")?.parse().ok()?;
+                    (size <= POINTER_MAX).then(|| format!("{object}\n"))
+                })
+                .collect();
+            let mut pointers = Vec::new();
+            if small.is_empty() {
+                return Ok(pointers);
+            }
+            // `<object> blob <size>\n<bytes>\n` for each blob named.
+            let batch = git(&dir, &["cat-file", "--batch"], Some(small.as_bytes()), &[]).await?;
+            let mut rest = &batch[..];
+            while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+                let header = String::from_utf8_lossy(&rest[..end]);
+                let size: usize = header
+                    .rsplit(' ')
+                    .next()
+                    .and_then(|size| size.parse().ok())
+                    .ok_or_else(|| ForgeError::Git("cat-file".to_owned(), header.to_string()))?;
+                let bytes = rest
+                    .get(end + 1..end + 1 + size)
+                    .ok_or(ForgeError::Missing)?;
+                pointers.extend(Pointer::parse(bytes));
+                rest = rest.get(end + 2 + size..).unwrap_or_default();
+            }
+            Ok(pointers)
+        })
+        .await
+    }
 }
+
+/// A pointer is at most this many bytes: its three lines with the largest size in decimal.
+const POINTER_MAX: u64 = 128;
 
 /// One git command in `dir` with `input` on its stdin and `envs` over the core's own; its stdout.
 async fn git(
@@ -314,17 +361,26 @@ async fn git(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn()?;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        stdin.write_all(input).await?;
-    }
-    let output = tokio::time::timeout(GIT_LIMIT, child.wait_with_output())
-        .await
-        .map_err(|_| ForgeError::Timeout(name.clone()))??;
+    let stdin = child.stdin.take();
+    // Written while the output is read: a command that answers each line, such as `cat-file --batch`, stops reading
+    // once its output fills the pipe. Dropping stdin at the end is the end of the input.
+    let write = async {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            stdin.write_all(input).await?;
+        }
+        Ok::<(), io::Error>(())
+    };
+    let (written, output) = tokio::time::timeout(GIT_LIMIT, async {
+        tokio::join!(write, child.wait_with_output())
+    })
+    .await
+    .map_err(|_| ForgeError::Timeout(name.clone()))?;
+    let output = output?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(ForgeError::Git(name, stderr));
     }
+    written?;
     Ok(output.stdout)
 }
 
