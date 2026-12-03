@@ -802,18 +802,24 @@ export function Talk({ detail }: { detail: ItemDetail }) {
 
   const last = turns.at(-1);
   const replyKey = (turn: Turn, index: number) => (turn.bubbles.length === 1 ? `${turn.key}-reply` : `${turn.key}-reply-${turn.bubbles[index].id ?? index}`);
-  // A history that lands after a send may hold this page's messages: the page's own turn is the one drawn.
-  const sentIds = new Set(turns.flatMap((turn) => [turn.id, ...turn.bubbles.map((bubble) => bubble.id)]).filter(Boolean));
-  const earlier = history.lines.filter((line) => !sentIds.has(line.id));
-  const sent = turns.flatMap((turn): ThreadLine[] => [
-    { key: `${turn.key}-mine`, mine: true, text: turn.mine, at: turn.at, state: turn.state === "stopped" ? "stopped" : "done" },
-    ...turn.bubbles.flatMap((bubble, index) =>
-      bubble.text || (bubble.open && turn.state === "streaming")
-        ? [{ key: replyKey(turn, index), mine: false as const, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), agent: turn.agent ?? undefined }]
-        : [],
-    ),
-  ]);
-  const lines = [...earlier, ...sent];
+  // A history that lands after a send may hold this page's messages. Each turn is drawn where that history puts it,
+  // or by the time it was sent when the history does not hold it yet (lina-app#353).
+  const lines = mergeItemTurns(
+    history.lines,
+    turns.map((turn) => ({
+      id: turn.id,
+      at: turn.at,
+      bubbleIds: turn.bubbles.flatMap((bubble) => (bubble.id ? [bubble.id] : [])),
+      lines: [
+        { key: `${turn.key}-mine`, mine: true, text: turn.mine, at: turn.at, state: turn.state === "stopped" ? "stopped" : "done" },
+        ...turn.bubbles.flatMap((bubble, index) =>
+          bubble.text || (bubble.open && turn.state === "streaming")
+            ? [{ key: replyKey(turn, index), mine: false as const, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), agent: turn.agent ?? undefined }]
+            : [],
+        ),
+      ],
+    })),
+  );
   const name = agentName(model, last?.agent ?? null) || "";
   return (
     <Box title={W.talk} testid="talk">
@@ -1041,6 +1047,55 @@ function historyFlight(history: AgentTalkHistory): HistoryFlight {
     else if (message.state === "queued") queued = true;
   }
   return { streaming, queued };
+}
+
+/** One turn this page sent, as the lines it draws, to set into a history that has since moved. */
+interface ItemTurnDraw {
+  /** The owner's message id, once `talk.started` named it. */
+  readonly id?: string;
+  /** When the message went out, in seconds. */
+  readonly at: number;
+  readonly lines: readonly ThreadLine[];
+  /** Assistant message ids these lines already show, so the history's copy is left out. */
+  readonly bubbleIds: readonly string[];
+}
+
+/**
+ * An item's thread: the history, with this page's turns in conversation order. A turn the history holds stays at that
+ * message, so the reply after it stays after it. A turn the history does not hold yet goes by the time it was sent,
+ * so a later turn stays below it (lina-app#353).
+ */
+export function mergeItemTurns(history: readonly ThreadLine[], turns: readonly ItemTurnDraw[]): ThreadLine[] {
+  const owned = new Map<string, number>();
+  const bubbles = new Set<string>();
+  turns.forEach((turn, index) => {
+    if (turn.id) owned.set(turn.id, index);
+    for (const id of turn.bubbleIds) bubbles.add(id);
+  });
+  const placed = new Set<number>();
+  const lines: ThreadLine[] = [];
+  for (const line of history) {
+    const index = line.id !== undefined ? owned.get(line.id) : undefined;
+    if (index !== undefined && !placed.has(index)) {
+      lines.push(...turns[index].lines);
+      placed.add(index);
+      continue;
+    }
+    if (line.id !== undefined && (owned.has(line.id) || bubbles.has(line.id))) continue;
+    lines.push(line);
+  }
+  let cursor = 0;
+  turns.forEach((turn, index) => {
+    if (placed.has(index)) return;
+    while (cursor < lines.length) {
+      const line = lines[cursor];
+      if (!line || (line.at !== null && line.at > turn.at)) break;
+      cursor += 1;
+    }
+    lines.splice(cursor, 0, ...turn.lines);
+    cursor += turn.lines.length;
+  });
+  return lines;
 }
 
 /** The earlier turns the core's history holds, as lines. An interrupted turn's message keeps 중단됨 (lina-app#353). */

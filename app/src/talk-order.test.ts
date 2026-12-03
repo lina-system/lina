@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { withTurns, type Sent, type ThreadLine } from "./screens/talk";
+import { mergeItemTurns, withTurns, type Sent, type ThreadLine } from "./screens/talk";
 
 // lina-app#210: a turn the gateway did not keep stays where it was sent, matched to the history by the core's message
 // ids (lina#753), when a later turn of the same window comes back in the history.
@@ -95,4 +95,29 @@ test("two turns in a row that failed after one whose read had not landed stay in
   const third = turn("t3", "대답이 없네요", { state: "failed", reply: "", id: "m_u5", after: "m_a1", prior: "m_u4", base: 2, from: 4 });
   const shown = withTurns(kept, 5, [second, third]);
   expect(said(shown.lines)).toEqual(["me:어디까지 왔어요?", "agent:변경 목록을 모으는 중이에요.", "me:다시 알려 주세요", "agent:금요일 오후예요.", "me:그럼 롤백은요?", "agent:롤백은", "me:대답이 없네요", "agent:"]);
+});
+
+// lina-app#353: an item page keeps its own turns and used to draw them after every history line, so a refresh put a
+// later turn above the one just sent, and a steer below the reply that followed it.
+const row = (key: string, mine: boolean, text: string, id: string, at: number): ThreadLine => ({ key, mine, text, at, state: "kept", id });
+const own = (key: string, text: string, at: number): ThreadLine => ({ key, mine: true, text, at, state: "done" });
+
+test("an item history keeps this page's turn below a later one and a steer above the reply it prompted", () => {
+  const later = mergeItemTurns(
+    [row("h0", true, "이전", "m0", 1), row("h1", true, "내가 보냄", "m1", 2), row("h2", false, "내 답", "m2", 3), row("h3", true, "다른 기기", "m3", 4), row("h4", false, "다른 답", "m4", 5)],
+    [{ id: "m1", at: 2, bubbleIds: ["m2"], lines: [own("t1", "내가 보냄", 2), { key: "t1-reply", mine: false, text: "내 답", at: 3, state: "done" }] }],
+  );
+  expect(said(later)).toEqual(["me:이전", "me:내가 보냄", "agent:내 답", "me:다른 기기", "agent:다른 답"]);
+
+  const pending = mergeItemTurns(
+    [row("h0", true, "이전", "m0", 1), row("h3", true, "다른 기기", "m3", 5)],
+    [{ at: 3, bubbleIds: [], lines: [own("t1", "내가 보냄", 3)] }],
+  );
+  expect(said(pending)).toEqual(["me:이전", "me:내가 보냄", "me:다른 기기"]);
+
+  const steer = mergeItemTurns(
+    [row("h0", true, "진행", "m0", 1), row("h1", true, "방향", "m1", 2), row("h2", false, "그렇게 할게요", "m2", 3)],
+    [{ id: "m1", at: 2, bubbleIds: [], lines: [own("s1", "방향", 2)] }],
+  );
+  expect(said(steer)).toEqual(["me:진행", "me:방향", "agent:그렇게 할게요"]);
 });
