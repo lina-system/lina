@@ -18,14 +18,15 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::gate::Device;
-use super::large_files::pointer_as_file;
+use super::large_files::{
+    Ask, FileBody, large_answer, large_files_error, pointer_as_file, store, store_for,
+    upload_answer,
+};
 use super::{App, Refusal, query};
 use crate::artifacts;
 use crate::forge::{self, Change, Entry, EntryKind, Forge as _, ForgeError, Git};
-use crate::large_files::Pointer;
+use crate::large_files::{Bucket, For, Pointer};
 use crate::work;
-
-const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 const MAX_HITS: usize = 200;
 
@@ -64,15 +65,17 @@ const MEDIA_TYPES: &[(&str, &str)] = &[
     ),
 ];
 
-pub(super) fn routes() -> Router<Arc<App>> {
+/// `file_limit` is the largest body of a save.
+pub(super) fn routes(file_limit: usize) -> Router<Arc<App>> {
     Router::new()
         .route("/desk/accept", post(accept))
         .route("/desk/diff", get(diff))
         .route(
             "/desk/file",
-            get(file).merge(put(save).layer(DefaultBodyLimit::max(MAX_FILE_BYTES))),
+            get(file).merge(put(save).layer(DefaultBodyLimit::max(file_limit))),
         )
         .route("/desk/history", get(history))
+        .route("/desk/large-file", post(save_large))
         .route("/desk/lookup", get(lookup))
         .route("/desk/restore", post(restore))
         .route("/desk/search", get(search))
@@ -207,6 +210,15 @@ async fn brain_present(app: &App) -> Result<bool, Refusal> {
     }
 }
 
+/// The brain's objects live in a bucket of their own, so no file of an area keeps a forgotten one alive.
+fn bucket(repo: &str) -> Bucket {
+    if repo == forge::BRAIN {
+        Bucket::Brain
+    } else {
+        Bucket::Files
+    }
+}
+
 pub(super) fn media_type(path: &str) -> &'static str {
     let extension = std::path::Path::new(path)
         .extension()
@@ -264,6 +276,9 @@ async fn file(State(app): State<Arc<App>>, uri: Uri) -> Result<Response, Refusal
         .read(&repo, commit.as_deref(), &path)
         .await
         .map_err(refused)?;
+    if let Some(pointer) = Pointer::parse(&bytes) {
+        return large_answer(&app, bucket(&repo), &pointer.sha256, pointer.size);
+    }
     Ok(([(header::CONTENT_TYPE, media_type(&path))], bytes).into_response())
 }
 
@@ -271,7 +286,7 @@ async fn save(
     State(app): State<Arc<App>>,
     device: Device,
     uri: Uri,
-    body: Bytes,
+    FileBody(body): FileBody,
 ) -> Result<Json<Value>, Refusal> {
     let path = file_path(query(&uri, "path"))?;
     if Pointer::parse(&body).is_some() {
@@ -290,6 +305,45 @@ async fn save(
         .await
         .map_err(refused)?;
     Ok(Json(json!({"commit": commit})))
+}
+
+/// A large file's save, asked twice: a signed upload until the store holds the named bytes, then the pointer committed
+/// as `Save <path>`, the same write as the PUT's. The core keeps nothing between the two asks.
+async fn save_large(
+    State(app): State<Arc<App>>,
+    device: Device,
+    uri: Uri,
+    Json(ask): Json<Ask>,
+) -> Result<Response, Refusal> {
+    store(&app)?;
+    let path = file_path(query(&uri, "path"))?;
+    let large_files = store_for(&app, ask.size)?;
+    let forge = forge(&app)?;
+    let repo = desk_repo(&app, query(&uri, "repo")).await?;
+    let bucket = bucket(&repo);
+    let holds = large_files
+        .holds(bucket, &ask.sha256, ask.size)
+        .await
+        .map_err(|error| large_files_error(&error))?;
+    if !holds {
+        let upload = large_files.upload(For::App, bucket, &ask.sha256, media_type(&path));
+        return Ok(upload_answer(upload));
+    }
+    let pointer = Pointer {
+        sha256: ask.sha256,
+        size: ask.size,
+    };
+    let message = format!("Save {path}");
+    let commit = forge
+        .commit(
+            &repo,
+            Change::Write(&[(path, pointer.bytes())]),
+            &device.author(),
+            &message,
+        )
+        .await
+        .map_err(refused)?;
+    Ok(Json(json!({"commit": commit})).into_response())
 }
 
 async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {

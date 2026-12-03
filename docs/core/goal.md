@@ -82,7 +82,7 @@ in one goal's transaction is reported and the pass goes on with the next goal.
 | Rule | When | Action |
 | --- | --- | --- |
 | 1. Agent | the core does not serve the goal's agent | skip the goal |
-| 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or a turn that carried them failed and the conversation's last `tries` turns did not all fail or end interrupted, or the goal is stopped and a to-do of it was answered since its session last read the record | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
+| 2. Words | no turn of the goal's conversation is queued or running, and the person's words about it are untold, or a turn that carried them failed and the conversation's last `tries` turns did not all fail or end interrupted, or a to-do of it was answered since its session last read the record | admit a wake that counts no wake; it is the only rule a stopped goal gets, so the person's word can resume it |
 | 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal (the reason is the cause `runs` or `wakes`) and open one to-do (`limit:<goal>`) carrying state `stopped`, that cause, and the options `continue` and `stop` with `continue` recommended. The card has no text. The goal's agent then writes the sentence in one request; a failed request, an empty reply, a reply that is not one line and one sentence, or a reply in another language leaves it empty |
 | 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
 | 5. Start | a task is ready: planned, not handed, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
@@ -93,8 +93,8 @@ In rule 2 a to-do is answered when it is `done` and the person ended it through 
 turn was admitted, or an agent ended it with `todo_close`, as the conversation session does on the person's answer in
 the chat, after that turn ended. The person's answer during a turn came after that turn's digest, so it wakes the
 session again; a to-do the session closes itself is older than its own turn's end, so it wakes nothing. A to-do the
-core ended never counts. One answer is missed: an agent's close from the chat while a turn of the stopped goal's
-session is queued or running, since that turn's digest was written when it was admitted.
+core ended never counts. One answer is missed: an agent's close from the chat while a turn of the goal's session is
+queued or running, since that turn's digest was written when it was admitted.
 
 | Limit | Value | Counts |
 | --- | --- | --- |
@@ -155,7 +155,7 @@ person. The to-do's cause is the error of the latest failed turn of the goal's c
 `no_progress` when that error is empty. The goal's agent writes the sentence; the core writes none of its own. A to-do
 the core raises does not reset the count, and neither does that sentence. While it is open the goal reads `waiting`
 on the person, or still `stuck` when a run waits for the session's verdict, and it is not woken. The answer changes
-the goal, which resets the count, and rule 6 wakes the session again.
+the goal, which resets the count, and rule 2 wakes the session.
 
 ## A usage limit
 
