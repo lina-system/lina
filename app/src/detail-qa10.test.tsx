@@ -11,11 +11,11 @@ import { stateLabel } from "./words";
 const twice = /대기.*대기/;
 
 test("a record waiting on feedback, another to-do, a decision or a hold reads one wait word, never 대기 twice", () => {
-  expect(stateLabel("waiting", "feedback")).toBe("결정 필요");
+  expect(stateLabel("waiting", "feedback")).toBe("승인 필요");
   expect(stateLabel("waiting", "decision")).toBe("결정 필요");
   expect(stateLabel("waiting", "blocked_by_item")).toBe("다른 일 대기");
   expect(stateLabel("waiting", "hold")).toBe("대기 · 보류");
-  expect(stateLabel("stopped", "feedback")).toBe("중단됨 · 결정 필요");
+  expect(stateLabel("stopped", "feedback")).toBe("중단됨 · 승인 필요");
   for (const reason of ["feedback", "decision", "blocked_by_item", "hold", "review", null])
     for (const state of ["planned", "in_progress", "waiting", "stopped", "done"] as const) expect(stateLabel(state, reason), `${state} ${reason}`).not.toMatch(twice);
 });

@@ -82,8 +82,8 @@ afterEach(() => {
 const STATES = ["예정", "진행 중", "대기", "중단됨", "완료"];
 const REASONS = ["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락"];
 // A wait's word stands for 대기 on a waiting record, and follows another state's word (lina-app#174). What the person has
-// to do reads 결정 필요, never a wait (lina-app#337).
-const WAITS = ["결정 필요", "다른 일 대기"];
+// to do reads 결정 필요, never a wait (lina-app#337). An approval reads 승인 필요.
+const WAITS = ["결정 필요", "승인 필요", "다른 일 대기"];
 // A task read by its latest run says one word alone (lina-app#337, #355).
 const READINGS = ["대기열", "기기 없음", "검증 중"];
 // Latin words the term table allows on screen: the app name, CPU and the services' display names.
@@ -294,26 +294,13 @@ describe("freshness", () => {
 });
 
 describe("phone navigation", () => {
-  test("a list's back names the first chat it returns to; a detail rises as a sheet over its list", async () => {
+  test("a list's back names the first chat it returns to", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const view = await open("#/running", { wide: false, source });
-    expect(view.getByTestId("screen-title").textContent).toBe("작업");
+    expect(view.queryByTestId("screen-running")).toBeNull();
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
+    expect(view.getByTestId("screen-title").textContent).toBe("할 일");
     expect(view.getByTestId("back").textContent).toBe(source.scene.agents.agents[0].name);
-    const row = view.getByTestId("screen-running").querySelector("[data-testid=row] a") as HTMLElement;
-    fireEvent.click(row);
-    await waitFor(() => expect(view.container.querySelector("[data-testid=detail-frame] :is([data-testid=screen-card], [data-testid=screen-run])")).not.toBeNull());
-    // The list it came from stays under the sheet with its own title and back (lina-app#142).
-    expect(view.getByTestId("detail-frame").getAttribute("data-frame")).toBe("sheet");
-    expect(view.getByTestId("screen-title").textContent).toBe("작업");
-    // While the sheet is open, back reads the screen it returns to: the list under it, by the one name 작업 (lina-app#148).
-    expect(view.getByTestId("back").textContent).toBe("작업");
-    expect((window.history.state as { stack: string[] }).stack).toEqual(["#/running", window.location.hash]);
-    await act(async () => {
-      window.history.back();
-      await new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
-    });
-    await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
-    expect(view.getByTestId("screen-title").textContent).toBe("작업");
   });
 });
 
@@ -324,11 +311,12 @@ describe("wide split view", () => {
     expect(view.queryByTestId("detail-pane")).toBeNull();
   });
 
-  test("opening a row brings the detail pane back", async () => {
+  test("#/running shows the to-do list with the detail pane folded", async () => {
     const view = await open("#/running", { wide: true });
-    fireEvent.click(view.getByTestId("screen-running").querySelector("[data-testid=row] a") as HTMLElement);
-    await waitFor(() => expect(view.getByTestId("detail-pane")).toBeTruthy());
-    expect(view.getByTestId("panes").classList.contains("is-folded")).toBe(false);
+    expect(view.queryByTestId("screen-running")).toBeNull();
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
+    expect(view.getByTestId("panes").classList.contains("is-folded")).toBe(true);
+    expect(view.queryByTestId("detail-pane")).toBeNull();
   });
 });
 
@@ -457,20 +445,10 @@ describe("answers", () => {
 
 describe("lists while a write is in flight", () => {
 
-  test("with no running card the 진행 중 group is its head alone, 0: the stopped one is under 중단됨 with one number", async () => {
+  test("with no running card, #/running shows the to-do list", async () => {
     const view = await open("#/running", { wide: true, source: new SyntheticSource({ noRunning: true }) });
-    expect(view.queryByText("없음")).toBeNull();
-    // Something is stopped, so 진행 중 0 says the tab is alive (lina-app#148); it has no rows.
-    expect(view.getByTestId("head-active").textContent).toBe("진행 중0");
-    expect(view.getByTestId("section-active").querySelectorAll("[data-testid=row]")).toHaveLength(0);
-    expect(view.queryByRole("list", { name: "진행 중인 작업" })).toBeNull();
-    const head = view.getByTestId("head-stopped");
-    expect(head.querySelector("span")?.textContent).toBe("중단됨");
-    expect(head.querySelector("[data-testid=count]")).toBeNull();
-    expect(head.querySelector("[data-testid=stopped-count]")?.textContent).toBe("2");
-    const rows = view.getByRole("list", { name: "중단됨" }).querySelectorAll("[data-testid=row]");
-    expect(rows).toHaveLength(2);
-    expect(rows[0].classList.contains("is-stopped")).toBe(true);
+    expect(view.queryByTestId("screen-running")).toBeNull();
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
   });
 });
 
@@ -478,7 +456,7 @@ describe("today", () => {
   test("오늘 under 작업 reads the counts of the lists it links to", async () => {
     const view = await open("#/today", { wide: true });
     const screen = view.getByTestId("screen-today");
-    expect(within(screen).getByTestId("today-decide").querySelector("a")?.getAttribute("href")).toBe("#/inbox");
+    expect(within(screen).getByTestId("today-decide").querySelector("a")?.getAttribute("href")).toBe("#/todos");
     expect(within(screen).getByTestId("today-running").textContent).toBe(`진행 중 ${SCENE_COUNTS.running} · 중단됨 ${SCENE_COUNTS.stopped}`);
     expect(within(screen).getByTestId("today-decide").textContent).toMatch(/^결정 필요 [1-9]/);
   });
@@ -1677,12 +1655,13 @@ describe("live updates", () => {
 describe("work cards", () => {
   beforeEach(() => setWide(true));
 
-  test("a finished worker run is no row in 완료; three rounds of one card stay one card", async () => {
+  test("a finished worker run is no row in 완료", async () => {
     const view = await open("#/done", { wide: true });
     expect(view.getByTestId("screen-done").querySelectorAll('a[href^="#/runs/"]')).toHaveLength(0);
     view.unmount();
     const home = await open("#/running", { wide: true });
-    expect(within(home.getByTestId("screen-running")).getAllByRole("link", { name: /릴리스 노트 정리/ })).toHaveLength(1);
+    expect(home.queryByTestId("screen-running")).toBeNull();
+    expect(home.getByTestId("screen-todos")).toBeTruthy();
     expect(home.container.querySelectorAll('a[href="#/runs/r9"], a[href="#/runs/r10"]')).toHaveLength(0);
   });
 });
@@ -1703,20 +1682,10 @@ describe("work cards, round 4", () => {
 describe("work cards, round 5", () => {
   beforeEach(() => setWide(true));
 
-  test("the running group and the stopped group under it each have their heading and their own rows' number (lina-app#152)", async () => {
+  test("#/running shows the to-do list", async () => {
     const view = await open("#/running", { wide: true });
-    const head = view.getByTestId("head-active");
-    expect(head.querySelector("span")?.textContent).toBe("진행 중");
-    expect(count(head.querySelector("[data-testid=count]"))).toBe(SCENE_COUNTS.running);
-    expect(head.querySelector("[data-testid=stopped-count]")).toBeNull();
-    const section = view.getByTestId("section-active");
-    expect(rowsIn(section)).toBe(SCENE_COUNTS.running);
-    expect(stoppedRows(section)).toBe(0);
-    expect(within(section).getByRole("list").getAttribute("aria-label")).toBe("진행 중인 작업");
-    const stopped = view.getByTestId("section-stopped");
-    expect(view.getByTestId("head-stopped").textContent).toBe(`중단됨${SCENE_COUNTS.stopped}`);
-    expect(stoppedRows(stopped)).toBe(SCENE_COUNTS.stopped);
-    expect(section.compareDocumentPosition(stopped) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(view.queryByTestId("screen-running")).toBeNull();
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
   });
 });
 
@@ -1742,95 +1711,16 @@ describe("#13 audit, round 7", () => {
   });
 });
 
-describe("할 일 추가 on the work list", () => {
+describe("#/running is the to-do list", () => {
   describe.each([
     ["1280", true],
     ["390", false],
   ])("at %s", (_width, wide) => {
-    test("할 일 추가 in the 내 할 일 head opens one line and a date in place; saving lists the to-do there at once (lina-app#95)", async () => {
-      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-      const view = await open("#/running", { wide, source });
-      const mine = view.getByTestId("home-mine");
-      expect(within(mine).queryByRole("textbox", { name: "할 일" })).toBeNull();
-      fireEvent.click(within(mine).getByRole("button", { name: "할 일 추가" }));
-      const field = within(mine).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
-      const date = within(mine).getByLabelText("마감일") as HTMLInputElement;
-      expect(date.type).toBe("date");
-      expect(document.activeElement).toBe(field);
-      const save = within(mine).getByRole("button", { name: "저장" }) as HTMLButtonElement;
-      expect(save.disabled).toBe(true);
-      field.value = "영수증 정리";
-      fireEvent.input(field);
-      date.value = "2026-12-01";
-      fireEvent.input(date);
-      expect(save.disabled).toBe(false);
-      fireEvent.click(save);
-      await waitFor(() => expect(within(view.getByRole("list", { name: "내 할 일" })).getByRole("link", { name: containsText("영수증 정리") })).toBeTruthy());
-      await waitFor(() => expect(within(mine).queryByRole("textbox", { name: "할 일" })).toBeNull());
-      expect(view.queryByTestId("toast")).toBeNull();
-      expect(view.container.textContent).not.toContain("할 일 추가함");
-      expect(count(within(mine).getByTestId("head-mine").querySelector("[data-testid=count]"))).toBe(3);
-      expect(source.scene.rows.find((row) => row.title === "영수증 정리")).toMatchObject({ kind: "todo", due: "2026-12-01", on_person: true, goal_id: null, agent: source.scene.agents.agents[0].id });
+    test("#/running shows the to-do list", async () => {
+      const view = await open("#/running", { wide });
+      expect(view.queryByTestId("screen-running")).toBeNull();
+      expect(view.getByTestId("screen-todos")).toBeTruthy();
     });
-
-    test("a home with no work still offers 할 일 추가, so the first to-do can be written (lina-app#95)", async () => {
-      const { scene } = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-      const empty = new SyntheticSource({
-        scene: { ...scene, rows: [] },
-      });
-      Element.prototype.scrollIntoView = () => {}; // jsdom has none; the field scrolls itself into view on focus
-      const view = await open("#/running", { wide, source: empty });
-      const mine = view.getByTestId("home-mine");
-      expect(view.container.querySelector("p.empty")).not.toBeNull();
-      fireEvent.click(within(mine).getByRole("button", { name: "할 일 추가" }));
-      expect(within(mine).getByRole("textbox", { name: "할 일" })).toBeTruthy();
-    });
-
-    test("a refused to-do's line does not wait on the home for the next visit (lina-app#154)", async () => {
-      class Refusing extends SyntheticSource {
-        override async addItem() {
-          return { ok: false as const, status: 400, detail: "text must be 1-25 characters after trimming" };
-        }
-      }
-      Element.prototype.scrollIntoView = () => {}; // jsdom has none; the field scrolls itself into view on focus
-      const view = await open("#/running", { wide, source: new Refusing({ now: Math.floor(Date.now() / 1000) }) });
-      fireEvent.click(within(view.getByTestId("home-mine")).getByRole("button", { name: "할 일 추가" }));
-      const field = within(view.getByTestId("home-mine")).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
-      field.value = "영수증 정리";
-      fireEvent.input(field);
-      fireEvent.click(within(view.getByTestId("home-mine")).getByRole("button", { name: "저장" }));
-      await waitFor(() => expect(within(view.getByTestId("home-mine")).getByTestId("write-error")).toBeTruthy());
-      // Away to a card's page and back, the way the owner leaves the home and returns to it.
-      fireEvent.click(view.getAllByRole("link").find((link) => /^#\/(cards|runs)\//.test(link.getAttribute("href") ?? "")) as HTMLElement);
-      await waitFor(() => expect(window.location.hash).toMatch(/^#\/(cards|runs)\//));
-      await act(async () => {
-        window.history.back();
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      });
-      await waitFor(() => expect(window.location.hash).toBe("#/running"));
-      await waitFor(() => expect(view.getByTestId("home-mine")).toBeTruthy());
-      expect(view.queryByTestId("write-error")).toBeNull();
-    });
-
-    test("a refused to-do keeps its text and shows one neutral line, never the core's own words (lina-app#95, #154)", async () => {
-      class Refusing extends SyntheticSource {
-        override async addItem() {
-          return { ok: false as const, status: 409, detail: "기록이 읽기 전용이다" };
-        }
-      }
-      const view = await open("#/running", { wide, source: new Refusing({ now: Math.floor(Date.now() / 1000) }) });
-      const mine = view.getByTestId("home-mine");
-      fireEvent.click(within(mine).getByRole("button", { name: "할 일 추가" }));
-      const field = within(mine).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
-      field.value = "영수증 정리";
-      fireEvent.input(field);
-      fireEvent.click(within(mine).getByRole("button", { name: "저장" }));
-      await waitFor(() => expect(within(mine).getByTestId("write-error").textContent).toBe("저장하지 못함 · 다시 시도"));
-      expect((within(mine).getByRole("textbox", { name: "할 일" }) as HTMLInputElement).value).toBe("영수증 정리");
-      expect(view.queryByTestId("toast")).toBeNull();
-      expect(count(within(mine).getByTestId("head-mine").querySelector("[data-testid=count]"))).toBe(2);
-    });
-
   });
 });
 

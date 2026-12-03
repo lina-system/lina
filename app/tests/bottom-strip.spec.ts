@@ -138,7 +138,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         const fold = page.getByRole("button", { name: /^내 할 일/ });
         if (await fold.count()) await fold.first().click();
         await page.locator(".phone-main").evaluate((main) => (main.scrollTop = main.scrollHeight));
-        const row = (await page.locator(".phone-main [data-testid=row]").last().boundingBox())!;
+        const row = (await page.locator(".phone-main .list > *").last().boundingBox())!;
         const top = await stripTop(page);
         expect(row.y + row.height, query || "quiet").toBeLessThanOrEqual(top);
         expect(top - (row.y + row.height), query || "quiet").toBeLessThanOrEqual(40);

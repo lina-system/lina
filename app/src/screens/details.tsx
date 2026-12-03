@@ -575,7 +575,7 @@ function HeadState({ state, reason, row, time, readOnly = false }: { state: Work
 
 /**
  * Why a stopped card stopped, one line under its state line (lina-app#157): what it waits for by the core's reason
- * (결정 대기, 피드백 대기, else the reason's own word) and its ask; 이유 없음 when the card gives neither. A reason longer
+ * (결정 필요, 승인 필요, else the reason's own word) and its ask; 이유 없음 when the card gives neither. A reason longer
  * than its row says (`whole`) is said once, all of it, wrapped, under the words before it (lina-app#171).
  */
 function StopWhy({ reason, words, whole = null, carried, stoppedAt, card }: { reason: string | null; words: string | null | undefined; whole?: StopReasonText | null; carried: boolean; stoppedAt: number | null; card?: CardRow }) {

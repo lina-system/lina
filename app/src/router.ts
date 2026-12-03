@@ -39,7 +39,7 @@ const SEGMENT: Record<string, string> = { agent: "agents", goal: "goals", item: 
  * Talk, status, agent-ops and worker-card routes: a work-only build has no screens for them, so their addresses
  * open the work home. Default builds never pass this set.
  */
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "group", "report", "todos", "desk"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "group", "report", "desk"]);
 
 /** Whether a route is gone from a work-only install (talk, status, running cards, worker runs). */
 export function isHiddenInWork(name: Route["name"]): boolean {
@@ -64,8 +64,8 @@ export function tabOf(route: Route): Tab {
 }
 
 export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
-  // Only a work-only build has a home; the default build's empty, `#/` and unknown addresses open a chat.
-  const root: Route = { name: workOnly ? "home" : "talks" };
+  // A work-only build's empty address is the to-do list. The default build's empty, `#/` and unknown addresses open a chat.
+  const root: Route = { name: workOnly ? "todos" : "talks" };
   if (hash === "") return root;
   const [path, query = ""] = hash.replace(/^#\/?/, "").split("?");
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
@@ -79,7 +79,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
     const agent = scope.get("agent");
     const goal = scope.get("goal");
     route = { name: "group", id: parts[1], ...(agent ? { agent } : {}), ...(goal ? { goal } : {}) };
-  } else if (parts.length === 1 && parts[0] === "todos") {
+  } else if (parts.length === 1 && (parts[0] === "todos" || parts[0] === "home" || parts[0] === "running")) {
     const panel = new URLSearchParams(query);
     const [chat, card, detail] = [panel.get("chat"), panel.get("card"), panel.get("detail")];
     route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : { name: "todos" };
@@ -96,7 +96,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
     const name = PATHS[parts[0]];
     if (parts.length === 2 && name && name !== "home") route = { name, id: parts[1] } as Route;
   }
-  return workOnly && isHiddenInWork(route.name) ? { name: "home" } : route;
+  return workOnly && isHiddenInWork(route.name) ? { name: "todos" } : route;
 }
 
 export function href(route: Route): string {
@@ -157,20 +157,20 @@ export function defaultListFor(route: Route): Route {
   switch (route.name) {
     case "card":
     case "report":
-      return { name: "running" };
+      return { name: "todos" };
     case "goal":
       return { name: "goals" };
     case "group":
       if (route.goal) return { name: "goals" };
       return route.agent ? { name: "done", agent: route.agent } : { name: "done" };
     case "item":
-      return { name: "inbox" };
+      return { name: "todos" };
     case "setting":
       return { name: "settings" };
     case "talk":
       return { name: "talks" };
     default:
-      return { name: "inbox" };
+      return { name: "todos" };
   }
 }
 

@@ -14,7 +14,8 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   await expect(page.getByTestId("tabs")).toHaveCount(0);
   await expect(page.getByTestId("tab-talk")).toHaveCount(0);
   await expect(page.getByTestId("tab-status")).toHaveCount(0);
-  await expect(page.getByTestId("screen-running")).toBeVisible();
+  await expect(page.getByTestId("screen-todos")).toBeVisible();
+  await expect(page.getByTestId("screen-running")).toHaveCount(0);
   await expect(page.getByTestId("retry")).toHaveCount(0);
 
   // On a phone the lists live in the header 메뉴 sheet (chrome-qa9); wide keeps the sidebar on screen.
@@ -26,7 +27,7 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   await expect(nav.getByTestId("nav-settings")).toHaveCount(0);
   await expect(nav.locator("[data-testid^=nav-agent-]")).toHaveCount(0);
   await expect(nav.locator("[data-testid^=nav-talk-]")).toHaveCount(0);
-  await expect(nav.getByTestId("nav-inbox")).toBeVisible();
+  await expect(nav.getByTestId("nav-inbox")).toHaveCount(0);
   await expect(nav.getByTestId("nav-due")).toBeVisible();
   await expect(nav.getByTestId("nav-today")).toBeVisible();
   await expect(nav.getByTestId("nav-done")).toBeVisible();
@@ -34,7 +35,8 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
 
   await page.goto(`${APP}#/talk`);
   await expect(page.locator("[data-lina-mode=work]")).toBeVisible();
-  await expect(page.getByTestId("screen-running")).toBeVisible();
+  await expect(page.getByTestId("screen-todos")).toBeVisible();
+  await expect(page.getByTestId("screen-running")).toHaveCount(0);
   await expect(page.getByTestId("screen-status")).toHaveCount(0);
   expect(new URL(page.url()).hash).toBe("#/");
 });

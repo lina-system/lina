@@ -42,18 +42,10 @@ describe.each([
   ["1280", true, "panel"],
   ["390", false, "sheet"],
 ] as const)("the detail frame at %s", (_width, wide, kind) => {
-  test("a to-do on the work list opens in the frame; the header and the list stay", async () => {
+  test("#/running shows the to-do list", async () => {
     const view = await open("#/running", { wide });
-    const title = view.getByTestId("screen-title").textContent;
-    // The owner's first to-dos read on the work list without a tap (lina-app#152).
-    await waitFor(() => expect(view.getByTestId("screen-running").querySelector("a[href^='#/items/']")).not.toBeNull());
-    const todo = view.getByTestId("screen-running").querySelector("a[href^='#/items/']") as HTMLElement;
-    fireEvent.click(todo);
-    const shown = await frame(view);
-    expect(shown.getAttribute("data-frame")).toBe(kind);
-    expect(view.getByTestId("screen-title").textContent).toBe(title);
-    expect(view.container.querySelector("[data-testid=screen-running]")).not.toBeNull();
-    expect(view.container.querySelector("[data-testid=screen-inbox]")).toBeNull();
+    expect(view.queryByTestId("screen-running")).toBeNull();
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
   });
 
   test("a goal opens in the frame over 목표; back closes the frame and the tapped row stays highlighted", async () => {

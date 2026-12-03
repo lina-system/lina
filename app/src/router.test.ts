@@ -75,20 +75,19 @@ describe("the default build has no home", () => {
     expect(WORK_ONLY).toBe(false);
     expect(parse("#/talk")).toEqual({ name: "talks" });
     expect(parse("#/status")).toEqual({ name: "status" });
-    expect(parse("#/running")).toEqual({ name: "running" });
+    expect(parse("#/running")).toEqual({ name: "todos" });
     expect(parse("#/cards/k-1")).toEqual({ name: "card", id: "k-1" });
     expect(parse("#/reports/rep_1")).toEqual({ name: "report", id: "rep_1" });
     expect(parse("#/reports/rep_1?v=2")).toEqual({ name: "report", id: "rep_1", version: 2 });
   });
 });
 
-describe("a work-only build lands hidden addresses on the work home", () => {
-  test("talk, status, running, cards, groups and settings parse as home; work screens stay", () => {
-    for (const hash of ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/status", "#/settings", "#/settings/runner/codex", "#/running", "#/agents/ag-1", "#/cards/k-1", "#/group/k-1", "#/reports/rep_1", "#/reports/rep_1?v=2"]) {
-      expect(parse(hash, true), hash).toEqual({ name: "home" });
-      expect(isHiddenInWork(parse(hash, false).name), hash).toBe(true);
-    }
-    expect(parse("#/", true)).toEqual({ name: "home" });
+describe("a work-only build lands hidden addresses on the to-do list", () => {
+  test("talk, status, cards, groups and settings parse as the to-do list; running does too", () => {
+    const hidden = ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/status", "#/settings", "#/settings/runner/codex", "#/agents/ag-1", "#/cards/k-1", "#/group/k-1", "#/reports/rep_1", "#/reports/rep_1?v=2"];
+    for (const hash of [...hidden, "#/running"]) expect(parse(hash, true), hash).toEqual({ name: "todos" });
+    for (const hash of hidden) expect(isHiddenInWork(parse(hash, false).name), hash).toBe(true);
+    expect(parse("#/", true)).toEqual({ name: "todos" });
     expect(parse("#/inbox", true)).toEqual({ name: "inbox" });
     expect(parse("#/due", true)).toEqual({ name: "due" });
     expect(parse("#/today", true)).toEqual({ name: "today" });

@@ -38,7 +38,7 @@ for (const hash of ["#/running", "#/inbox"]) {
     await expect(page.getByTestId("freshness-line")).toHaveText("");
     const fold = page.getByRole("button", { name: /^내 할 일/ });
     if (await fold.count()) await fold.first().click();
-    const last = page.locator(".phone-main [data-testid=row]").last();
+    const last = page.locator(hash === "#/running" ? ".phone-main [data-testid=todo-row], .phone-main [data-testid=goal-row]" : ".phone-main [data-testid=row]").last();
     for (const bring of [() => last.evaluate((row) => row.scrollIntoView({ block: "end" })), () => page.locator(".phone-main").evaluate((main) => (main.scrollTop = main.scrollHeight))]) {
       await bring();
       const row = (await last.boundingBox())!;
@@ -49,9 +49,15 @@ for (const hash of ["#/running", "#/inbox"]) {
 }
 
 for (const { kind, list, row: rowSelector, prepare } of KINDS) {
-  test(`a ${kind} far down its list opens in the one frame at the viewport, and back keeps the list's place`, async ({ page }, info) => {
+  test(list === "#/running" ? `#/running shows the to-do list (${kind})` : `a ${kind} far down its list opens in the one frame at the viewport, and back keeps the list's place`, async ({ page }, info) => {
     const wide = (page.viewportSize()?.width ?? 0) >= 900;
     await page.setViewportSize({ width: page.viewportSize()?.width ?? 1280, height: HEIGHT });
+    if (list === "#/running") {
+      await ready(page, list);
+      await expect(page.getByTestId("screen-todos")).toBeVisible();
+      await expect(page.getByTestId("screen-running")).toHaveCount(0);
+      return;
+    }
     await ready(page, list);
     if (prepare) await prepare(page);
     const scroller = page.locator(wide ? ".list-pane" : ".phone-main");

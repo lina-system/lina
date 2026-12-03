@@ -29,7 +29,7 @@ test("a card's top line reads the core's now line first, else the wait its state
   expect(cardNow({ state: "waiting", plain: plain("가".repeat(41)), reason: "review" })).toEqual({ text: "검증 중", from: "state" });
   // The owner's answer: a question in the work inbox, or the core saying so.
   expect(cardNow(going, true)).toEqual({ text: "결정 필요", from: "state" });
-  expect(cardNow({ state: "waiting", plain: plain(null), reason: "feedback", waitingOn: "owner" })).toEqual({ text: "결정 필요", from: "state" });
+  expect(cardNow({ state: "waiting", plain: plain(null), reason: "feedback", waitingOn: "owner" })).toEqual({ text: "승인 필요", from: "state" });
   expect(cardNow({ state: "waiting", plain: plain(null), reason: "blocked_by_item" })?.text).toBe("다른 일을 기다리는 중");
   expect(cardNow({ state: "waiting", plain: plain(null), reason: "gate" })?.text).toBe("검사를 기다리는 중");
   expect(cardNow({ state: "waiting", plain: plain(null), reason: null, waitingOn: "agent:ag-2" })?.text).toBe("다른 에이전트를 기다리는 중");

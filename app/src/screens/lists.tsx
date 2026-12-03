@@ -516,8 +516,8 @@ export function TodayScreen() {
   const doneToday = model.finished.all ? model.done.filter((card) => card.endedAt !== null && localDay(card.endedAt) === model.today).length : null;
   const doneItemsToday = WORK_ONLY ? [...model.items.values()].filter((item) => item.state === "done" && item.closedAt !== null && localDay(item.closedAt) === model.today).length : doneToday;
   const rows: { id: string; to: string; text: string; stopped?: number }[] = [
-    { id: "decide", to: href({ name: "inbox" }), text: W.todayDecide(decide) },
-    ...(WORK_ONLY ? [] : [{ id: "running", to: href({ name: "running" }), text: W.todayRunning(model.counts.running), stopped: model.counts.stopped }]),
+    { id: "decide", to: href({ name: "todos" }), text: W.todayDecide(decide) },
+    ...(WORK_ONLY ? [] : [{ id: "running", to: href({ name: "todos" }), text: W.todayRunning(model.counts.running), stopped: model.counts.stopped }]),
     { id: "due", to: href({ name: "due" }), text: W.todayDue(dueToday) },
     { id: "done", to: href({ name: "done" }), text: doneItemsToday === null ? W.loading : W.todayDone(doneItemsToday) },
   ];
