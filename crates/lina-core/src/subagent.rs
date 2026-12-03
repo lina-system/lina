@@ -243,5 +243,9 @@ async fn save(services: &Services, claimed: &Claimed, call: &Call) -> Result<Str
         Err(KeepError::Pointer) => {
             "the text is a large-file pointer, which only the core writes".to_owned()
         }
+        Err(KeepError::StagingFull) => {
+            "the core's staging is full until the forge takes its files; save it again later"
+                .to_owned()
+        }
     })
 }
