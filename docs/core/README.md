@@ -60,6 +60,7 @@ the token check. Unset, or from any other origin, the core sends no CORS header.
 Each part of the core has its own file. A new part adds its file and one line here, in file-name order.
 
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
+- [brain.md](brain.md): the brain's private and shared pages and lines, the index of the page files, the person refiner
 - [desk.md](desk.md): the Desk's repositories on the forge, its paths, who writes, and the inbox the agents read
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends

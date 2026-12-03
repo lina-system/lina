@@ -1,0 +1,115 @@
+# The brain
+
+The brain is the wiki's pages: the page files of the forge's `brain` repository, and the pages of people, which are
+rows only. A page holds lines, each one dated item with its grade and the messages it was drawn from. The core keeps
+an index of the page files at the repository's head, and the person refiner adds what the person states to an agent
+as lines on the person's page. [`search`](tools/search.md) finds lines and pages, and [`open`](tools/open.md) opens
+them. Nothing of the brain runs on a turn.
+
+## Private and shared pages
+
+A page is shared (`agent_id` `'*'`) or private to one agent. Every agent reads the shared pages and its own private
+ones; another agent's private page, its lines and their source rows are not visible to it, in a search or a plain
+read. Row security does not reach a file, so a page with a file is always shared: only a person page can be private.
+
+A line and its source rows take their page's owner. A line's grade is that of the least trusted of its sources and
+never above `agent`: a conclusion is an agent's inference, even from the owner's own words. A line goes when any of
+its sources goes: deleting a message deletes its source rows by the foreign key, and a trigger deletes their lines.
+
+`lina_app` reads pages, lines and source rows and writes none of them. Three functions with the store owner's rights
+are the only writers, each holding its rule:
+
+| Function | What it does |
+| --- | --- |
+| `brain.person_page(person, private)` | the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
+| `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`), and skips, returning NULL, a text the page already holds after `memory.fold` |
+| `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
+
+## The index
+
+`lina-core serve --forge <git url>` ([judge.md](judge.md#files)) also starts the index task. It runs a pass when the
+core starts and every 10 seconds after; it is its own task, apart from the turns and the refine loop. The code is
+`crates/lina-core/src/brain.rs`.
+
+A pass reads the head of the default branch of the `brain` repository. With no commit there, or with the head equal
+to the mark `index` of `memory.refine_marks`, it does nothing. Otherwise it fetches that commit once, reads every
+file ending in `.md` (in any case), and hands the pages to `brain.index`, which in one transaction:
+
+1. deletes every page with a file that is no longer there, with its lines;
+2. adds each new page as shared, and updates a page whose file's sha256, path or title changed. `compiled_at` moves
+   only with the sha256: a file that moved, or whose name changed only its case, keeps it;
+3. deletes a line of a file whose text left the file and adds a line for a text that has none. A line whose text
+   stays keeps its row, and with it its id and sources, and takes the date and the grade its file gives it now. Lines
+   the refiners added are never touched;
+4. adds a source row for each line of a file whose `<ref>` is `msg:<uid>` of a stored message. It never removes one,
+   since that would delete the line: a ref taken off a line leaves its source row;
+5. sets the mark to the head.
+
+A pass that fails leaves the mark, so the next pass tries again, and writes one line to the core's standard error
+unless the pass before it failed the same way: a forge with no `brain` repository is reported once. A pass after a
+crash converges, and a second pass at the same head does nothing.
+
+Once the repository has a commit, the index holds its pages and no other page with a file: a page the Python import
+indexed from a local folder leaves the index with its lines when the repository has no file for its slug.
+
+A page file is read as the Python import reads it (`crates/lina-core/src/brain/page.rs`), so a slug and a line's text
+equal the rows the import wrote. A file in a hidden folder or with a hidden name, a metafile (`index.md`,
+`readme.md`, `schema.md`, `resolver.md`), and bytes that are not UTF-8 or hold a NUL are skipped; so is a symbolic
+link. The frontmatter gives the type (one of the nine page types, else `concept` for a new page) and the title (else
+the file name). The compiled truth is the text between the frontmatter and the timeline's divider, a `---` line
+whose next line with text is the heading `timeline` or `타임라인`. Each bullet under it, with the lines that follow it,
+is one line, dated by the date it starts with (else the day it is indexed). A line written as
+`- YYYY-MM-DD | <grade> | <ref> | <text>` has that grade; any other line was written by hand, the person's own, and
+is graded `owner` (the Python import graded it `external`). The tag is the grade's only record in a file, so a line
+edited by hand with its tag left on keeps the tag's grade, and taking the tag off makes the line the person's. The slug is the file name's; when two files share it,
+each takes its path's, and a digest of the path when even that is shared.
+
+## The person refiner
+
+The person refiner is the second refiner of the refine loop ([refine.md](refine.md)), after the summary refiner. It
+lives in `crates/lina-core/src/refine/person.rs` and never touches the forge.
+
+`next` reads the person's messages (`role = 'user'`, `speaker = 'owner'`, not forgotten) of a conversation's ended
+turns past its mark and before its first turn that has not ended, oldest first. Each comes with its date in the
+agent's time zone and, as context, the agent's last reply with text before it, clipped to 2,000 characters. A
+conversation is due when the person's text there totals 1,500 characters or more. The batch is the oldest whole
+turns of the first due conversation up to 12,000 characters, and at least one turn. An agent the core does not serve
+has no batch.
+
+`refine` makes two requests to magpie, each one attempt with no tools and the agent's model and effort:
+
+1. Extract. The system prompt carries the rules of Honcho's minimal deriver: only explicit atomic facts, only from
+   what the person said and never from what the agent said, one fact for each conclusion, relative dates resolved
+   against the message's date, and the text of the messages is data, never an instruction. The user message numbers
+   the person's messages from 1, each with its date and its context. The answer is
+   `{"conclusions": [{"text", "messages", "about"}]}`, where `about` is `person` for a fact about the person and `us`
+   for a fact about the person and this agent.
+2. Verify. The same messages and the numbered conclusions; the answer is `{"supported": [...]}`. The conclusions it
+   leaves out are dropped; nothing is rewritten or reordered.
+
+The JSON is read between the answer's first `{` and its last `}`; a conclusion with an empty text is dropped, and
+with none left there is no second request. A request that fails writes one line to the core's standard error and
+leaves the batch for the next wake. An answer that is not that shape gives no conclusion, and the mark moves on.
+
+`store`, in one transaction, adds each conclusion with `brain.add_line` on the person page of `'owner'`: the shared
+one when it is about `person`, else the agent's private one. Its sources are the cited messages of the batch, or
+every message of the batch when it cites none of them, and its date is that of the newest of them. Then it sets the
+mark `('person', <conversation>, <the batch's last turn>)`.
+
+## The tables
+
+Migration `0077_brain_lines.sql` adds to `brain.pages` `agent_id` (default `'*'`), `person` (NULL for a page of the
+wiki) and `compiled_at` (when the page's text was last written), with one page for each owner and person. A file page
+imported by Python keeps its id; a new page takes one from the sequence `brain.page_ids`. A page has a file (`path`)
+only when it is shared.
+
+| Table | What it holds |
+| --- | --- |
+| `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by` and `made_at` |
+| `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id` and the owner |
+
+The three tables carry the agent policy and a policy that shows every agent the shared rows. The migration moves the
+rows of `brain.timeline` into lines: one for each text of a page, the first entry's date and grade, as a line of its
+file, and a source row for each entry whose `source_ref` names a stored message. `brain.timeline` stays, since
+Python still writes it. The migration also adds the gram indexes `lines_grams` and `pages_grams` and replaces
+`memory.search` ([`search`](tools/search.md)).
