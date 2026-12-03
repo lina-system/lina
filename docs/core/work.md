@@ -63,8 +63,9 @@ The work view's writes (lina#1367) go through the same functions. `todo_open` ta
 its options, with free text, or, for `rest`, with its recommendation and that of every other open to-do of its goal
 that has one. Each appends one `todo` event for each to-do it ends.
 
-- `POST /api/lina/work/items` takes `{agent, text, due}` and opens a to-do with no goal, kept by that agent. It
-  answers `201` with the item, `400 empty_text` or `invalid_due`, or `404 unknown_agent`.
+- `POST /api/lina/work/items` takes `{agent, text, due}` and opens a to-do with no goal. A to-do added with no
+  `agent` is kept by `lina_agent`. With neither an agent nor `lina_agent`, the answer is `400 no_agent` and nothing
+  is written. It answers `201` with the item, `400 empty_text`, `400 invalid_due`, or `404 unknown_agent`.
 - `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
   It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option` or `no_recommendation`,
   `404 unknown_item`, or `409 not_open` for an item that is not an open to-do. A to-do whose `once_key` starts with

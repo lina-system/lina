@@ -136,7 +136,7 @@ fn tag(
     writable: bool,
 ) -> String {
     let tag = revision.etag_with(
-        person.front_agent.as_deref(),
+        person.lina_agent.as_deref(),
         person.name.as_deref(),
         picture,
     );
@@ -149,8 +149,8 @@ fn tag(
 }
 
 fn with_person(mut view: Value, person: &work::Person, picture: bool) -> Value {
-    if let Some(id) = &person.front_agent {
-        view["front_agent"] = json!(id);
+    if let Some(id) = &person.lina_agent {
+        view["lina_agent"] = json!(id);
     }
     if let Some(name) = &person.name {
         view["person_name"] = json!(name);
