@@ -20,9 +20,9 @@ function asked(source: Source): string[] {
 
 const slowNames = SLOW_ROUTES.map(([name, id]) => (id === undefined ? name : `${name}:${id}`));
 
-test("the default build reads the open and final items, the agents and the slow status routes", () => {
+test("the default build reads the open and final items, the agents and the slow settings route", () => {
   expect(LIST_ROUTES).toEqual([["items"], ["items", "final:50"], ["agents"]]);
-  expect(SLOW_ROUTES.map(([name]) => name)).toEqual(["devices", "modelsState", "checks", "settingsModels"]);
+  expect(SLOW_ROUTES.map(([name]) => name)).toEqual(["settingsModels"]);
 });
 
 test("the first refresh asks for the lists, and the slow routes only after the first paint", async () => {
@@ -44,11 +44,9 @@ test("a slow route the open screen draws is read with the lists, not after the p
   const names = asked(source);
   const store = new Store(source, { afterPaint: () => new Promise(() => {}) });
   void store.refresh();
-  store.want([["checks"]]);
+  store.want([["settingsModels"]]);
   await vi.waitFor(() => expect(store.version).toBeGreaterThan(0));
-  expect(names).toContain("checks");
-  expect(names.filter((name) => name === "checks")).toHaveLength(1);
-  expect(names).not.toContain("devices");
+  expect(names.filter((name) => name === "settingsModels")).toHaveLength(1);
 });
 
 test("what waits on the first paint starts once the lists are drawn, while a slow route is still unanswered", async () => {
@@ -70,16 +68,15 @@ test("a slow route the open screen draws keeps its once-a-minute pace, and is re
     const names = asked(source);
     const store = new Store(source, { afterPaint: async () => {} });
     await store.refresh();
-    store.want([["checks"], ["devices"]]);
+    store.want([["settingsModels"]]);
     names.length = 0;
 
     await store.refresh();
-    expect(names.filter((name) => name === "checks" || name === "devices")).toEqual([]);
+    expect(names.filter((name) => name === "settingsModels")).toEqual([]);
 
     vi.setSystemTime(Date.now() + 61_000);
     await store.refresh();
-    expect(names.filter((name) => name === "checks")).toHaveLength(1);
-    expect(names.filter((name) => name === "devices")).toHaveLength(1);
+    expect(names.filter((name) => name === "settingsModels")).toHaveLength(1);
   } finally {
     vi.useRealTimers();
   }

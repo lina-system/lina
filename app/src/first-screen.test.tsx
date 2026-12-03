@@ -94,14 +94,14 @@ test("on start with no notification the app shows the first agent's chat and no 
 
   const card = items.data.items.find((item) => item.kind === "task" && (item.doer ?? item.agent) !== first);
   if (card?.kind !== "task") throw new Error("no card of another agent");
-  await act(async () => choose({ kind: "blocked", target: card.id, hash: `#/cards/${card.id}`, tag: `blocked:${card.id}` }));
+  await act(async () => choose({ kind: "blocked", target: card.id, hash: `#/items/${card.id}`, tag: `blocked:${card.id}` }));
   expect(window.location.hash).toBe(`#/talk/${card.doer ?? card.agent}`);
 
   // A cold start: the worker opens a new window on its own address, with the core's tag of the notified wait.
   view.unmount();
   const wait = items.data.items.find((item) => item.kind === "todo" && item.on_person && item.agent !== first);
   if (!wait) throw new Error("no wait of another agent");
-  window.history.replaceState(null, "", `/app/?open=${encodeURIComponent(`todo:${wait.id}`)}#/inbox`);
+  window.history.replaceState(null, "", `/app/?open=${encodeURIComponent(`todo:${wait.id}`)}#/todos`);
   render(<App store={new Store(new SyntheticSource())} pushHost={host} />);
   await waitFor(() => expect(window.location.hash).toBe(`#/talk/${wait.agent}`));
   expect(window.location.search).toBe("");

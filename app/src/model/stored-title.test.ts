@@ -53,7 +53,7 @@ test("a task title with Latin letters is shown as the core stored it", () => {
   const record = recordView([goal, task], [agent], NOW);
   const model = buildModel({ record, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
   const row = model.cards.get("t1");
-  const shown = [row?.name, row?.sub, row?.title, row?.own].filter(Boolean);
+  const shown = [row?.name, row?.sub, row?.title, row?.ownName].filter(Boolean);
   expect(shown).toContain(TITLE);
   expect(row?.now).toBe(LINE);
 
@@ -100,7 +100,7 @@ test.each(["ISRC/UPC 발급 방법 조사", "API 문서 정리", "Release notes 
 
   const model = buildModel({ record, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
   const row = model.cards.get("t1");
-  expect([row?.name, row?.sub, row?.own]).toContain(stored);
+  expect([row?.name, row?.sub, row?.ownName]).toContain(stored);
   expect(row?.name).not.toBe(W.untitled);
   expect(itemDetail(named).title).toBe(stored);
   expect(storedTitle(named.title)).toBe(stored);

@@ -39,7 +39,7 @@ test("a kept copy two minutes old draws its rows at once, reads 갱신 지연 wh
   kept.routes.items.receivedAt -= 120;
   items.set(key, JSON.stringify(kept));
 
-  window.history.replaceState(null, "", "/app/#/inbox");
+  window.history.replaceState(null, "", "/app/#/todos");
   const source = new SyntheticSource({ scene: first.scene, live: "down" });
   const read = vi.spyOn(source, "read");
   const view = render(<App store={new Store(source, { stored: copyIn(items) })} />);
@@ -48,7 +48,7 @@ test("a kept copy two minutes old draws its rows at once, reads 갱신 지연 wh
   new MutationObserver(() => {
     if (words.at(-1) !== line()) words.push(line());
   }).observe(view.container, { subtree: true, childList: true, characterData: true });
-  expect(view.getByRole("list", { name: "결정 필요" }).children.length).toBeGreaterThan(0);
+  expect(view.getAllByTestId("goal-row").length).toBeGreaterThan(0);
   expect(read).not.toHaveBeenCalled();
 
   await act(async () => {

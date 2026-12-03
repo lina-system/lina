@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import { cardNow } from "./index";
 import { nowMayShow } from "./fold";
-import { isMachineNotice } from "./timeline";
 
 // G138: a card's top line is the core's now line when it passes the 40-letter gate, else what its state says it waits for,
 // else none; never a bot's comment.
@@ -41,15 +40,6 @@ test("a card's top line reads the core's now line first, else the wait its state
   expect(cardNow({ state: "stopped", plain: plain(null), reason: "decision", waitingOn: "owner" })).toBeNull();
   expect(cardNow({ state: "stopped", plain: plain("가짜 기기를 다시 잇는 중"), reason: "feedback" })).toEqual({ text: "가짜 기기를 다시 잇는 중", from: "plain" });
   expect(cardNow({ state: "done", plain: plain("가짜 목록 셋을 차례로 맞추는 중"), reason: null })).toBeNull();
-});
-
-test("an English worker hand-out line is a machine notice, as a receipt is; an English report of the work is not", () => {
-  expect(isMachineNotice("Assigned worker w-4601 to run 1 (lane A)", "ag-1")).toBe(true);
-  expect(isMachineNotice("Dispatched 3 workers for lanes A, B and C", "ag-1")).toBe(true);
-  expect(isMachineNotice("[받음] 가짜 묶음을 넘겨받음", "ag-1")).toBe(true);
-  expect(isMachineNotice("Fake review merged via fake#12.", "ag-1")).toBe(false);
-  expect(isMachineNotice("가짜 묶음을 맡김 (assigned to workers)", "ag-1")).toBe(false);
-  expect(isMachineNotice("Assigned worker w-1 to run 1", "owner")).toBe(false);
 });
 
 // lina-app#273: a row shows its reason once; a now line that only rewords it is left to the detail's 지금.

@@ -28,7 +28,7 @@ afterEach(() => {
 
 // lina-app#295: a run's `at` is its last state change, not its start, so the contract never says how long a finished
 // task took. Its page says when it ended and no time taken (k-105 ran 9 minutes by its run's `at` alone).
-test.each(["#/home", "#/running"])("%s shows the to-do list, and a goal opened from it stays beside that list", async (hash) => {
+test.each(["#/home", "#/todos"])("%s shows the to-do list, and a goal opened from it stays beside that list", async (hash) => {
   const view = await open(hash, new SyntheticSource());
   expect(view.queryByTestId("screen-running")).toBeNull();
   const list = view.getByTestId("screen-todos");
@@ -39,8 +39,8 @@ test.each(["#/home", "#/running"])("%s shows the to-do list, and a goal opened f
 });
 
 test("a finished task's page says when it ended and no time taken", async () => {
-  const view = await open("#/cards/k-105", new SyntheticSource());
-  const card = await waitFor(() => view.getByTestId("screen-card"));
+  const view = await open("#/items/k-105", new SyntheticSource());
+  const card = await waitFor(() => view.getByTestId("screen-item"));
   const state = within(card).getAllByTestId("state")[0];
   expect(state.textContent).toBe(STATE_WORD.done);
   expect(state.parentElement?.textContent).not.toContain("소요");
@@ -95,7 +95,7 @@ test("the to-do entry opens one list: a quick-add row, the person's to-dos under
 test("a finished task opened in the to-do list's panel shows the report that belongs to it", async () => {
   const view = await open("#/todos?detail=k-101", new SyntheticSource({ delegatedTodos: true, reports: true }));
   const panel = await waitFor(() => view.getByTestId("todo-panel"));
-  await waitFor(() => expect(within(panel).getByTestId("screen-card")).not.toBeNull());
+  await waitFor(() => expect(within(panel).getByTestId("screen-item")).not.toBeNull());
   expect(within(panel).getAllByTestId("state")[0].textContent).toBe(STATE_WORD.done);
   const box = await waitFor(() => within(panel).getByTestId("card-reports"));
   await waitFor(() => expect(within(box).getByTestId("report-card").getAttribute("data-report")).toBe(REPORT_IDS.long));

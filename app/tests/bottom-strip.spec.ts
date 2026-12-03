@@ -133,7 +133,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 
     test("a list screen ends above the strip whether it shows or not", async ({ page }) => {
       for (const query of ["", "&live=down"]) {
-        await page.goto(`/app/?source=synthetic&todos=many${query}#/running`);
+        await page.goto(`/app/?source=synthetic&todos=many${query}#/todos`);
         await expect(page.getByTestId("freshness-line")).toHaveText(query ? "연결 중" : "");
         const fold = page.getByRole("button", { name: /^내 할 일/ });
         if (await fold.count()) await fold.first().click();

@@ -79,9 +79,6 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
 /** A task's reading by its latest run (lina-app#337, #355): the word is said alone, with no state word before it. */
 export const READING_WORD = { queued: "대기열", no_machine: "머신 없음", verifying: "검증 중" } as const;
 
-export const STATE_WORDS = Object.values(STATE_WORD);
-export const REASON_WORDS = [...new Set(Object.values(REASON_WORD))];
-
 export function reasonWord(reason: string | null | undefined): string | null {
   if (!reason) return null;
   return Object.hasOwn(REASON_WORD, reason) ? REASON_WORD[reason] : null;
@@ -107,12 +104,10 @@ export function stateLabel(state: WorkState, reason?: string | null): string {
 }
 
 export const SEP = " · ";
-const NONE = "—";
 const JUST_NOW = "방금";
 export const CRUMB = " › ";
 
 export const W = {
-  app: "LINA",
   appToken: "앱 토큰",
   appTokenUnkept: "이 브라우저에는 보관할 수 없습니다",
   appTokenRefused: "이 토큰은 거절되었습니다",
@@ -123,121 +118,30 @@ export const W = {
   enter: "들어가기",
   thisDevice: "이 기기",
   forgetDevice: "이 기기에서 잊기",
-  inbox: "수신함",
-  running: "진행 중인 작업",
   due: "마감일",
   done: "완료",
   notDone: "완료 안 됨",
   agents: "에이전트",
   goals: "목표",
-  status: "상태",
-  back: "뒤로",
   sidebar: "메뉴",
 
-  decide: "결정 필요",
-  review: "검증 중",
-  mine: "내 할 일",
   ask: "질문",
   act: "승인",
 
   dueOverdue: "지남",
   dueToday: "오늘",
   dueWeek: "이번 주",
-  dueLater: "이후",
-
-  agentRunning: "진행 중",
-  agentReview: "검증 중",
   agentGoals: "목표",
-  doneToday: (n: number) => `완료 · 오늘 ${n}`,
-
   why: "왜",
   follows: "이어서",
   ownerWords: "내 말",
   todos: "할 일",
   cards: "작업",
   runs: "실행",
-  comments: "댓글",
-  evidence: "완료 근거",
-  now: "지금",
   todo: "할 일",
 
   devices: "기기",
-  quota: "쿼터",
   stoppedCount: (n: number) => `중단됨 ${n}`,
-  machineState: { ok: "정상", warn: "경고", down: "꺼짐" } as Record<string, string>,
-  load: (running: number | null, cap: number) => `작업 ${running ?? NONE}/${cap}`,
-  runnerWhy: {
-    update: "업데이트 필요",
-    prepare: "준비 필요",
-    sign_in: "로그인 필요",
-    unreachable: "연결 끊김",
-    unknown: "확인 중",
-  } as Readonly<Record<string, string>>,
-  /** A runner the core reports nothing on: no version, no state (lina-app#150). */
-  runnerUnchecked: "확인 안 됨",
-  signedIn: "로그인됨",
-  signIn: "로그인",
-  signingIn: "로그인 중",
-  deviceMissing: "기기를 찾을 수 없음",
-  deviceBusy: "이미 진행 중",
-  deviceUnsupported: "아직 지원하지 않음",
-  deviceRefused: "기기가 거절함",
-  restart: "다시 시작",
-  restartOf: (name: string) => `${name} 다시 시작`,
-  /** The row's restart control names what it restarts: the services on that node, the worker or the model link. */
-  restartService: "서비스 다시 시작",
-  restartServiceOf: (name: string) => `${name} 서비스 다시 시작`,
-  /** Each status block counts what it lists: the nodes, then the owner's own Macs, which the nodes' count leaves out. */
-  workDeviceHead: (all: number, ok: number, warn: number, down: number) => [`작업 기기 ${all}`, `정상 ${ok}`, warn ? `경고 ${warn}` : "", down ? `꺼짐 ${down}` : ""].filter(Boolean).join(SEP),
-  personHead: (all: number, connected: number, offline: number) => [`내 기기 ${all}`, connected ? `연결됨 ${connected}` : "", offline ? `연결 끊김 ${offline}` : ""].filter(Boolean).join(SEP),
-  /** A runner's update: the version the node has, then the fleet's. */
-  versionGap: (installed: string, fleet: string) => `${installed} → ${fleet}`,
-  restartWorker: "작업 실행기",
-  restartOcx: "모델 연결",
-  /** The sheet's confirmation names the node, so a mis-tap on a phone is seen before anything restarts (lina-app#200). */
-  restartWorkerConfirm: (name: string) => `${name}의 작업 실행기를 다시 시작합니다.`,
-  restartOcxConfirm: (name: string) => `${name}의 모델 연결을 다시 시작합니다.`,
-  connected: "연결됨",
-  cpu: "CPU",
-  memory: "메모리",
-  disk: "디스크",
-  meter: (label: string, n: number | null) => `${label} ${n === null ? NONE : `${Math.round(n)}%`}`,
-  none: NONE,
-  percent: (n: number) => `${Math.round(n)}%`,
-  rateTitle: "최근 5시간 평균",
-  /** The model proxy's own row last in the quota list, never named: the models on, then only the links that are down. */
-  ocxLine: (enabled: number, down: readonly string[]) => [`모델 ${enabled}개 켜짐`, ...(down.length ? [`연결 끊김: ${down.join(", ")}`] : [])].join(SEP),
-
-  power: "전원",
-  powerFresh: (ago: string) => `갱신 ${ago}`,
-  powerWhy: { stopped: "감시 끊김", cloud: "클라우드 읽기 실패" } as Readonly<Record<string, string>>,
-  powerMissing: "전원 기록 없음",
-  powerBroken: "전원 기록 읽기 오류",
-  powerCharge: { charging: "충전 중", on_battery: "배터리 사용", full: "완충", idle: "대기" } as Readonly<Record<string, string>>,
-  powerIn: (watts: number) => `입력 ${Math.round(watts)}W`,
-  powerOut: (watts: number) => `출력 ${Math.round(watts)}W`,
-  temperature: (celsius: number) => `${Math.round(celsius)}°C`,
-  powerRunsOut: (until: string) => `${until} 방전`,
-  powerAlerts: (alerts: readonly string[]) => `경고: ${alerts.join(SEP)}`,
-  powerAlert: {
-    outage: "정전",
-    temp: (name: string) => `${name} 온도`,
-    offline: (name: string) => `${name} 연결 끊김`,
-    cloud: "클라우드 읽기 실패",
-    mqtt: (name: string) => `${name} 실시간 연결 끊김`,
-    device: "전원 장비",
-    other: "기타 경고",
-  },
-  hub: "허브",
-  wallAdapter: (on: boolean) => (on ? "벽 전원 연결됨" : "벽 전원 끊김"),
-  hubBattery: (percent: number) => `배터리 ${Math.round(percent)}%`,
-  uplink: { wired: "유선", hotspot: "핫스팟" } as Readonly<Record<string, string>>,
-
-  checks: "점검",
-  checksEmpty: "점검 없음",
-  checksOk: (n: number) => `정상 ${n}`,
-  checkState: { failing: "실패", stale: "갱신 지연", error: "읽기 오류" } as Record<string, string>,
-
   /** 방금 in its first seconds, never `갱신 0초 전` (lina-app#33). */
   fresh: (seconds: number) => `갱신 ${seconds < 5 ? JUST_NOW : `${seconds}초 전`}`,
   connecting: "연결 중",
@@ -248,13 +152,10 @@ export const W = {
   notFound: "찾을 수 없음",
   empty: "없음",
 
-  commentField: "댓글 달기",
   send: "보내기",
   /** Why 보내기 under 댓글 and 답 cannot send yet, one line beside it (lina-app#142, #158): an empty field, or the last one on its way. */
   sendWhyBusy: "보내는 중",
-  sentTo: (agent: string) => `${agent}에게 보냄`,
   justNow: JUST_NOW,
-  resolved: "해결됨",
   writeFailed: "보내지 못함",
 
   answerField: "답 달기",
@@ -262,9 +163,6 @@ export const W = {
   waitingOn: (titles: string) => `진행 대기: ${titles}`,
   answered: "답함",
   undo: "되돌리기",
-  isDone: (title: string) => `${title} 완료됨`,
-  withOpenQuestion: (n: number) => `열린 할 일 ${n}개도 함께 완료할까요?`,
-  withOpen: "함께 완료",
   cancel: "취소",
   retry: "다시 시도",
   /** A row the core cannot describe: no checked title, no goal or card, no own name that may be drawn. */
@@ -275,16 +173,10 @@ export const W = {
   agentsCount: (n: number) => `에이전트 ${n}명`,
   /** The time of the newest card a line of many stands for, said as such (lina-app#237). */
   newest: (time: string) => `가장 최근 ${time}`,
-  /** One agent's share of a line of many, in the detail it opens (lina-app#237). */
-  cardsCount: (n: number) => `${n}건`,
   /** A goal the record closed with to-dos still open, in its own count: how many (lina-app#237). */
   todosLeft: (n: number) => `할 일 ${n}개 남음`,
   /** A goal the record still plans while every card under it is finished: how many (lina-app#237). */
   workDone: (n: number) => `작업 ${n}건 완료`,
-  /** A lone stopped run whose only name is an internal one in Latin, never shown (lina-app#134). */
-  unnamedRun: "이름 없는 실행",
-  /** A stopped card with no title or goal left once its references go: whose it is (lina-app#148). */
-  stoppedCardOf: (agent: string | null) => (agent ? `${agent}의 중단 카드` : "중단 카드"),
   /** A stopped row's words for who it waits on (lina-app#116). */
   needsCheck: "확인 필요",
   waitReview: "검증 중",
@@ -336,14 +228,7 @@ export const W = {
   deskInbox: "인박스",
   deskAreas: "영역",
   today: "오늘",
-  todayDecide: (n: number) => `결정 필요 ${n}`,
-  todayRunning: (n: number) => `진행 중 ${n}`,
-  todayDue: (n: number) => `오늘 마감 ${n}`,
-  todayDone: (n: number) => `오늘 완료 ${n}`,
-
   bell: "알림",
-  readAll: "모두 읽음",
-  unread: (n: number) => `안 읽음 ${n}`,
   close: "닫기",
   /** The to-do list (lina-app#295): its group after 오늘 and 이번 주, the dated ones after this week and the person's own with no date. */
   todoLater: "나중",
@@ -363,8 +248,6 @@ export const W = {
   quickAdd: "할 일 추가",
   quickAddField: "할 일",
   save: "저장",
-  /** lina-app#154: the to-do field's own limit, a refusal that names the core's number, any other refusal, the window's state. */
-  quickAddLeft: (n: number) => `${n}자 남음`,
   errTextMax: (n: number) => `글은 ${n}자까지`,
   saveFailed: "저장하지 못함 · 다시 시도",
   /** lina-app#183: a text the writing guide refuses, by the rules the core says it hit, or every rule when it names none. No retry: the same text is refused again. */
@@ -384,34 +267,10 @@ export const W = {
   talkMissing: "찾을 수 없는 대화",
   markDone: (title: string) => `${title} 완료로 표시`,
   progress: (done: number, total: number) => `${done}/${total}`,
-  runningCount: (n: number) => `진행 중 ${n}`,
-
-  doneSoFar: "완료된 것",
-  round: (n: number) => `라운드 ${n}`,
-  summariesStopped: "요약 중단됨",
-  folded: "접힌 댓글",
-  /** A run of comments with nothing left to read, one line (lina-app#149). */
-  foldedRun: (n: number) => (n > 1 ? `접힌 댓글 ${n}건` : "접힌 댓글"),
-  /** An old done card whose history the core does not keep (`detail: false`). */
-  noHistory: "기록 보관 안 됨",
-  noStart: "시작 기록 없음",
-  runStarted: "작업 시작",
-  untitledRun: "제목 없음",
-  latest: (time: string) => `최근 활동 ${time}`,
-  allAgents: "전체",
   todoProgress: (done: number, total: number) => `할 일 ${done}/${total}`,
   record: "기록",
-  toolSteps: (n: number) => `도구 사용 ${n}번`,
   repeated: (n: number) => `×${n}`,
-  result: "결과",
-  outcome: { accepted: "검증 통과", rejected: "검증 실패", stopped: "중단됨", ended: "완료", unknown: "완료 기록 없음", going: "진행 중" },
-  /** A closed round's one sentence when nothing it left stands whole (criterion 2): what its outcome says, never its word alone. */
-  /**
-   * A closed round's verdict as a mark beside a card's history line (G138), after its time: that round's event, so never a
-   * word a card's state or reason reads (중단됨, 완료), which would read as the card's state now.
-   */
-  mark: { stopped: "작업 중단", ended: "작업 완료", unknown: "완료 기록 없음" },
-  outcomeSaid: { stopped: "작업이 중단됐다", ended: "작업을 마쳤다", unknown: "완료 기록이 없다" },
+  outcome: { accepted: "검증 통과", rejected: "검증 실패", stopped: "중단됨" },
   yesterday: "어제",
 
   pushRow: "알림 받기",
@@ -541,9 +400,6 @@ export const REPORT_WORD = {
   resize: "보고서 폭 조절",
   textSize: "글자 크기",
   sizes: { s: "작게", m: "보통", l: "크게" } as const,
-  /** The sheet on a phone: drag up for the whole screen. */
-  sheetFull: "크게 보기",
-  sheetHalf: "반만 보기",
   missing: "보고서를 찾을 수 없음",
   failed: "보고서를 읽지 못함",
   /** An image whose address is not one of the report's own files is not drawn. */
@@ -587,63 +443,8 @@ export const REPORT_WORD = {
  */
 export const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
 
-/** The kind word beside a work card's icon in its detail. */
-export const KIND_WORD = { code: "코드", docs: "문서", research: "조사", device: "기기" } as const;
-
 /** What a card is called when the core has no checked title for it: its kind of work, never its raw title. */
 export const KIND_TITLE = { code: "코드 작업", docs: "문서 작업", research: "조사", device: "기기 작업" } as const;
-
-/** The one reason word after a machine's state, from the core's `why`. `down` is the state itself and shows none. */
-export const MACHINE_WHY: Readonly<Record<string, string>> = {
-  unreachable: "연결 끊김",
-  disk: "디스크",
-  memory: "메모리",
-  cpu: "CPU",
-  temp: "온도",
-  runner: "실행기",
-  service: "실행기",
-  over: "작업 초과",
-  quiet: "응답 없음",
-  pending: "응답 없음",
-};
-
-export function machineWhy(why: string | null | undefined): string | null {
-  return why && Object.hasOwn(MACHINE_WHY, why) ? MACHINE_WHY[why] : null;
-}
-
-/** The one reason word in a runner cell. A reason the table does not know yet reads as 확인 중. */
-export function runnerReason(why: string | null | undefined): string {
-  return why && Object.hasOwn(W.runnerWhy, why) ? W.runnerWhy[why] : W.runnerWhy.unknown;
-}
-
-/** Why a node shows no CPU, memory or disk reading, from the core's `metricsWhy` (lina-app#144). */
-export const METRICS_WHY: Readonly<Record<string, string>> = {
-  no_source: "측정 원본 없음",
-  unknown: "측정 기록 없음",
-  down: "기기 응답 없음",
-};
-
-/** One reason for missing readings. A value the table does not know, or none, reads by whether the node answered. */
-export function metricsReason(why: string | null | undefined, reachable: boolean): string {
-  if (why && Object.hasOwn(METRICS_WHY, why)) return METRICS_WHY[why];
-  return reachable ? METRICS_WHY.unknown : METRICS_WHY.down;
-}
-
-/** The version number in what a node reports installed (`omo 5.1.51 (engine: …)` reads `5.1.51`), or null. */
-export function versionOf(installed: string | null | undefined): string | null {
-  if (!installed) return null;
-  return /\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?/.exec(installed)?.[0] ?? null;
-}
-
-export type CheckOutcome = "ok" | "hold" | "fail";
-
-/** A check whose own line is not Korean reads one of these, by the check's id and the line's ok/hold/fail. */
-export const CHECK_LINE: Readonly<Record<string, Readonly<Record<CheckOutcome, string>>>> = {
-  "runner-sync": { ok: "실행기 업데이트 완료", hold: "실행기 업데이트 보류", fail: "실행기 업데이트 실패" },
-};
-
-/** The line for a check the table does not know. */
-export const CHECK_OUTCOME_LINE: Readonly<Record<CheckOutcome, string>> = { ok: "점검 정상", hold: "점검 보류", fail: "점검 실패" };
 
 /** Display names for the services the core knows; any other service shows as the core gives it. */
 export const SERVICE_NAME: Readonly<Record<string, string>> = {
@@ -661,12 +462,9 @@ export const SOURCE_WORD: Readonly<Record<string, string>> = {
   approvals: "승인",
   work: "할 일",
   worker: "작업",
-  devices: "기기",
   metrics: "기기 상태",
   quota: "쿼터",
   usage: "사용량",
-  modelsState: "모델",
-  checks: "점검",
   settings: "설정",
   settingsHistory: "설정 기록",
   settingsModels: "모델",
@@ -674,14 +472,7 @@ export const SOURCE_WORD: Readonly<Record<string, string>> = {
   items: "목표",
   goals: "목표",
   cards: "작업",
-  inbox: "수신함",
   detail: "상세",
-};
-
-export const REPLY_RESULT: Readonly<Record<string, string>> = {
-  applied: "반영함",
-  needs_answer: "답변 필요",
-  not_applied: "반영 안 함",
 };
 
 export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "준 기다림", "멈춤", "막힘", "끝남", "끝난", "샌 것", "심박", "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "OCX"];
@@ -718,24 +509,10 @@ export function toolName(key: string): string {
   return Object.hasOwn(TOOL_NAME, bare) ? TOOL_NAME[bare] : bare;
 }
 
-/** A command runner whose tool another runner of the same device already names. */
-export const toolCommand = (name: string) => `${name} 명령`;
-
-/** The detail frame's words added for lina-app#157: a folded block of history that is no comment. */
 export const DETAIL_WORD = {
-  /** The owner decided after the card stopped, and the card has not moved since. */
-  decidedSinceStop: "결정 기록 있음 · 상태는 아직 중단됨",
-  /** A card's record from before the core kept its history (G138): one fold, closed, that holds it whole. */
-  earlier: "이전 기록",
-  /** A card's worker runs no line of its steps links: one fold, closed, that opens to their rows (G138). */
-  workerRuns: (n: number) => `작업 실행 ${n}건`,
-  /** A worker run's record rows that do not stand whole: one line with their count, which opens to them (lina-app#161, #241). */
-  foldedRecords: (n: number) => `접힌 기록 ${n}건`,
-  /** A stop's reason that the one gate does not pass: one line that opens to all of it (lina-app#241). */
-  foldedReason: "접힌 이유",
   /** Opens a stop's reason longer than its three lines (lina-app#241). */
   more: "더 보기",
-  /** Closes an opened folded line or reason (lina-app#241). */
+  /** Closes an opened reason (lina-app#241). */
   close: "접기",
 };
 
@@ -754,17 +531,8 @@ export const STOP_WORD = {
 
 /** lina-app#160: the status tab's words added in UI QA round 7. */
 export const STATUS_WORD = {
-  /** A warning whose value the core did not send. */
-  noValue: "값 없음",
   /** Tools the glossary (TOOL_NAME) did not name yet: the DeepSeek runner and the Aside app. */
   toolMore: { dsh: "DeepSeek", aside: "Aside" } as Readonly<Record<string, string>>,
-  /** Why an engine's English check line failed, as a few words after the check's own line; any other line says none. */
-  checkCause: [
-    [/no api key/i, "API 키 없음"],
-    [/timed? ?out/i, "시간 초과"],
-    [/not signed in|sign[- ]?in required|login required|unauthori[sz]ed/i, "로그인 필요"],
-    [/permission denied/i, "권한 없음"],
-  ] as readonly (readonly [RegExp, string])[],
 };
 
 /** A tool's display name (toolName), with the names the glossary lacked (STATUS_WORD.toolMore, lina-app#160). */
@@ -773,33 +541,6 @@ export function glossaryToolName(key: string): string {
   return Object.hasOwn(STATUS_WORD.toolMore, bare) ? STATUS_WORD.toolMore[bare] : toolName(key);
 }
 
-/** Whether the glossary names this tool key, so a line may say its name. */
-export function glossaryKnows(key: string): boolean {
-  const bare = key.replace(/-command$/, "");
-  return Object.hasOwn(TOOL_NAME, bare) || Object.hasOwn(STATUS_WORD.toolMore, bare);
-}
-
-/** lina-app#166: the detail's words added in UI QA round 8. */
-export const RUN_LINE_WORD = {
-  /** A card's worker run that ended with no round on record to say how (the screen words table's 결과 누락). */
-  noResult: REASON_WORD.result_missing,
-};
-
-/** lina-app#171: the detail's words added in UI QA round 9. */
 export const ROUND9_WORD = {
-  /** The head of a folded line's cards, in its detail. */
-  foldMembers: (n: number) => `묶인 작업 ${n}건`,
-  /** Where the owner answers a read-only card that waits on them: its agent's 대화. */
-  answerWhere: "답할 곳",
-  /** That agent's conversation, as its link reads. */
   talkWith: (name: string) => `${name} 대화`,
 };
-
-/** lina-app#179: the words added in UI QA round 11. */
-export const ROUND11_WORD = {
-  /** A pending decision's one state word: 수신함's row, its record's head and its goal's 할 일 say it (STOP_WAIT.decision). */
-  decisionWait: STOP_WAIT.decision,
-  /** A card's detail with nothing of its own to show yet (no to-do, run, line or comment), one line under its head. */
-  nothingYet: "아직 기록 없음",
-};
-
