@@ -87,6 +87,8 @@ export interface components {
         AgentTalkHistory: {
             agent: string;
             messages: {
+                /** @description The core only, on an owner's message the person did not type: the message of the turn the core queued when the person answered a to-do on its card (POST /work/items/{id}/answer, `docs/api/work-client.yaml`). It is that to-do's item id. The app draws the message as that item's folded card, `<what> · <answer>`, never as a message the person wrote; `content` stays the words the model was sent. Absent on every other message. */
+                answers?: string;
                 /** @description On an `approval` entry, the code of the terminal danger rule that asked. The codes are the `code` enum of `Approval` in `docs/api/approval-client.yaml`. Absent when no danger rule matched, on every other role, and on an approval kept before this field was stored. */
                 code?: string;
                 /** @description As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the question's words. On `approval`, its `action_summary`, masked as the app was shown it. */

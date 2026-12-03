@@ -1108,13 +1108,18 @@ function historyApprovalWords(entry: { readonly code?: string; readonly target?:
   return approvalLabel(entry) ?? entry.target ?? W.approvalAsked;
 }
 
-/** The earlier turns the core's history holds, as lines. An interrupted turn's message keeps 중단됨 (lina-app#353). */
+/**
+ * The earlier turns the core's history holds, as lines. An interrupted turn's message keeps 중단됨 (lina-app#353). The
+ * message of a to-do's answer turn is that to-do's folded card: none when its card is already in the chat (lina-app#374).
+ */
 function keptLines(history: AgentTalkHistory): ThreadLine[] {
-  return history.messages.map((message, index) => {
+  const carded = new Set(history.messages.flatMap((message) => (message.ref?.kind === "item" ? [message.ref.id] : [])));
+  return history.messages.flatMap((message, index): ThreadLine[] => {
+    if (message.answers) return carded.has(message.answers) ? [] : [{ key: `h${index}`, mine: false, text: "", at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ref: { kind: "item", id: message.answers } }];
     const { question } = message;
     const words = message.role === "approval" ? historyApprovalWords(message) : message.content;
     const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: words, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
-    return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : words, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
+    return [{ key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : words, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) }];
   });
 }
 
