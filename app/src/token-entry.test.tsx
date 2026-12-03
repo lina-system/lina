@@ -16,6 +16,7 @@ test("on first open with no token kept, the app shows one entry screen and nothi
   class FakeSocket {}
   const view = render(<App store={new Store(new HttpSource({ fetch: fetchImpl as typeof fetch, webSocket: FakeSocket as unknown as new (url: string) => WebSocket }))} />);
   expect(view.getByTestId("token-entry")).toBeTruthy();
+  expect(view.getByLabelText("앱 토큰").getAttribute("placeholder")).toBe("앱 토큰");
   expect(view.queryByTestId("sidebar")).toBeNull();
   expect(fetchImpl).not.toHaveBeenCalled();
 });

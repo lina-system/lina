@@ -36,7 +36,7 @@ export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: st
         <input
           type="password"
           value={value}
-          placeholder={W.appTokenAsk}
+          placeholder={W.appToken}
           autoComplete="off"
           autoCapitalize="none"
           spellcheck={false}

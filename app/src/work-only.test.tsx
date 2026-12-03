@@ -222,6 +222,7 @@ describe("work-only mode", () => {
 
   test("a goal or a finished row opened from the home list reads its record and not its reports", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    expect((await source.answer("T3", { text: "" })).ok).toBe(true);
     const spy = asked(source);
     const { view } = await open("#/", source);
     const openRow = async (row: Element) => {

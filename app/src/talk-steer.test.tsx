@@ -385,12 +385,12 @@ test("a live question shows its text and choices, and a tap answers it", async (
   await flush();
   expect(answer).toHaveBeenCalledWith("req-1", "그림");
   expect(box.queryByTestId("talk-question")).toBeNull();
-  expect(box.getByTestId("talk-answered").textContent).toBe("어느 쪽으로 할까요 · 그림");
+  expect(box.getByTestId("talk-answered").textContent).toBe("어느 쪽으로 할까요? · 그림");
   release.open();
   await flush();
   const texts = bubbleText(view.getByTestId("agent-talk"));
-  expect(texts.indexOf("어느 쪽으로 할까요 · 그림")).toBeGreaterThan(texts.indexOf("볼게요."));
-  expect(texts.indexOf("그림으로 갈게요.")).toBeGreaterThan(texts.indexOf("어느 쪽으로 할까요 · 그림"));
+  expect(texts.indexOf("어느 쪽으로 할까요? · 그림")).toBeGreaterThan(texts.indexOf("볼게요."));
+  expect(texts.indexOf("그림으로 갈게요.")).toBeGreaterThan(texts.indexOf("어느 쪽으로 할까요? · 그림"));
 });
 
 test("a typed answer is drawn above the reply it caused", async () => {
@@ -440,9 +440,9 @@ test("a typed answer is drawn above the reply it caused", async () => {
   await flush();
   const texts = bubbleText(view.getByTestId("agent-talk"));
   const at = (part: string) => texts.findIndex((text) => text.includes(part));
-  expect(box.getByTestId("talk-answered").textContent).toBe("어느 쪽으로 할까요 · 제목으로");
-  expect(at("할까요 · 제목으로")).toBeGreaterThan(at("볼게요"));
-  expect(at("제목으로 갈게요.")).toBeGreaterThan(at("할까요 · 제목으로"));
+  expect(box.getByTestId("talk-answered").textContent).toBe("어느 쪽으로 할까요? · 제목으로");
+  expect(at("할까요? · 제목으로")).toBeGreaterThan(at("볼게요"));
+  expect(at("제목으로 갈게요.")).toBeGreaterThan(at("할까요? · 제목으로"));
 });
 
 // lina-app#323. A reply that moved to a steered message ends with that message's own stream.
@@ -628,7 +628,7 @@ test("a second question in the same turn keeps the first answer, tapped or typed
   await flush();
   const ask = box.getByTestId("talk-question");
   expect(ask.textContent).toContain("크기는요?");
-  const picture = box.getAllByTestId("talk-answered").find((folded) => folded.textContent === "어느 쪽으로 할까요 · 그림");
+  const picture = box.getAllByTestId("talk-answered").find((folded) => folded.textContent === "어느 쪽으로 할까요? · 그림");
   expect(picture).toBeTruthy();
   expect(picture!.compareDocumentPosition(ask) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   type(field, "작게 부탁");
@@ -638,10 +638,10 @@ test("a second question in the same turn keeps the first answer, tapped or typed
   await flush();
   const texts = bubbleText(view.getByTestId("agent-talk"));
   const at = (part: string) => texts.findIndex((text) => text.includes(part));
-  expect(at("할까요 · 그림")).toBeGreaterThan(at("볼게요"));
-  expect(at("다음은요")).toBeGreaterThan(at("할까요 · 그림"));
-  expect(at("크기는요 · 작게 부탁")).toBeGreaterThan(at("다음은요"));
-  expect(at("작게 갈게요.")).toBeGreaterThan(at("크기는요 · 작게 부탁"));
+  expect(at("할까요? · 그림")).toBeGreaterThan(at("볼게요"));
+  expect(at("다음은요")).toBeGreaterThan(at("할까요? · 그림"));
+  expect(at("크기는요? · 작게 부탁")).toBeGreaterThan(at("다음은요"));
+  expect(at("작게 갈게요.")).toBeGreaterThan(at("크기는요? · 작게 부탁"));
 });
 
 test("a live question after an assistant bubble keeps the reader at the bottom", async () => {

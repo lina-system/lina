@@ -635,7 +635,7 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
             <aside key={href(frame)} class="pane card-pane is-goal" aria-label={titleOf(frame, model, store)} data-testid="card-pane">
               <button type="button" class="back card-back" onClick={toCard} data-testid="back">
                 <BackIcon />
-                <span class="one-line">{agent ? W.agentCard : W.talk}</span>
+                <span class="one-line">{agent ? W.close : W.talk}</span>
               </button>
               <PanelFrame route={frame} />
             </aside>

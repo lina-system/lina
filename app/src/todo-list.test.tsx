@@ -51,15 +51,18 @@ test("a finished task's page says when it ended and no time taken", async () => 
 test("the finished rows are read page by page, and a change keeps every page read", async () => {
   const store = new Store(new SyntheticSource({ manyFinished: true }));
   await store.refresh();
+  const page = () => store.final()?.items.length ?? 0;
   const finished = () => buildModel(store.input(), nowSeconds()).todoList.finished;
-  expect(finished().rows).toHaveLength(50);
+  expect(page()).toBe(50);
   expect(finished().more).toBe(true);
+  expect(finished().rows.some((row) => row.item.kind !== "todo")).toBe(false);
   expect(await store.readMoreFinal()).toBe(true);
-  const all = finished().rows.length;
-  expect(all).toBeGreaterThan(50);
+  expect(page()).toBeGreaterThan(50);
   expect(finished().more).toBe(false);
+  const shown = finished().rows.length;
   await store.invalidate(routesFor([{ source: "work", kind: "answered", id: "T2", at: 1 }], store));
-  expect(finished().rows).toHaveLength(all);
+  expect(finished().rows).toHaveLength(shown);
+  expect(page()).toBeGreaterThan(50);
 });
 
 // lina-app#295: the to-do entry was a placeholder. It opens one list for everything: the quick-add row, the person's
@@ -106,7 +109,7 @@ test("a finished item's card stays in the chat after the finished rows read a pa
   await waitFor(() => expect(panel.querySelector("[data-testid=item-card][data-item=G9]")).not.toBeNull());
   (await waitFor(() => view.getByTestId("todo-finished-toggle"))).click();
   (await waitFor(() => within(view.getByTestId("todo-finished")).getByText("더 보기"))).click();
-  await waitFor(() => expect(view.getByTestId("todo-finished-toggle").textContent).not.toContain("+"));
+  await waitFor(() => expect(view.queryByText("더 보기")).toBeNull());
   await waitFor(() => expect(panel.querySelector("[data-testid=item-card][data-item=G9]")).not.toBeNull());
 });
 
@@ -166,6 +169,34 @@ test("a line with no @ is kept by the agent the settings name, and @name sends t
   expect(named.querySelector(".title")?.textContent).toBe("빵 사기");
   fireEvent.click(named.querySelector(".row-button") as HTMLElement);
   expect(within(named).getByText(W.kept(second.name))).toBeTruthy();
+
+  const field = () => within(form()).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
+  const mention = `@${second.name} 우유 다시`;
+  vi.spyOn(source, "addItem").mockResolvedValueOnce({ ok: false, status: 400, detail: "refused" });
+  type(mention);
+  save();
+  await waitFor(() => expect(field().value).toBe(mention));
+  expect(within(form()).getByTestId("write-error").textContent).not.toBe("");
+
+  const dueField = () => within(form()).getByLabelText(W.due) as HTMLInputElement;
+  let finish: (result: { ok: false; status: number; detail: string }) => void = () => {};
+  vi.spyOn(source, "addItem").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  type("첫째 항목");
+  fireEvent.input(dueField(), { target: { value: "2026-12-20" } });
+  save();
+  type("둘째 항목");
+  finish({ ok: false, status: 400, detail: "refused" });
+  await waitFor(() => expect(field().value).toBe("둘째 항목"));
+  expect(dueField().value).toBe("");
+
+  vi.spyOn(source, "addItem").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  type("날짜만 바꾼 줄");
+  fireEvent.input(dueField(), { target: { value: "2026-12-01" } });
+  save();
+  fireEvent.input(dueField(), { target: { value: "2026-12-25" } });
+  finish({ ok: false, status: 400, detail: "refused" });
+  await waitFor(() => expect(dueField().value).toBe("2026-12-25"));
+  expect(field().value).toBe("");
 });
 
 /** A copy the page keeps, in memory, so a second store is the same page opened again. */
