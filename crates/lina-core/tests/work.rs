@@ -1056,8 +1056,10 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
             arch: "x86_64".to_owned(),
             cpus: 32,
             memory: 128_000,
+            gpus: Vec::new(),
             permissions: work::Permissions::default(),
             slots: 1,
+            gpu_slots: 1,
             steady: true,
             fast_link: true,
         };
@@ -1132,8 +1134,10 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
         arch: "x86_64".to_owned(),
         cpus: 32,
         memory: 128_000,
+        gpus: Vec::new(),
         permissions: work::Permissions::default(),
         slots: 1,
+        gpu_slots: 1,
         steady: true,
         fast_link: true,
     };

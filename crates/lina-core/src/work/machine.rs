@@ -63,8 +63,8 @@ const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
 /// What a work machine has, sent whole with every poll (docs/design/work-machines.md). The runner reads `os`,
-/// `arch`, `cpus` and `memory` from the system at start, and `permissions` from the screen driver before every poll.
-/// The person sets the last three at join.
+/// `arch`, `cpus` and `memory` from the system at start, and `gpus` and `permissions` before every poll. The person
+/// sets `slots`, `gpu_slots`, `steady` and `fast_link` at join, and which GPUs are offered.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Facts {
     pub os: Os,
@@ -74,15 +74,33 @@ pub struct Facts {
     pub cpus: u32,
     /// In MiB.
     pub memory: u64,
+    /// The offered GPUs whose memory was read. Absent on a poll means none.
+    #[serde(default)]
+    pub gpus: Vec<Gpu>,
     /// Absent on a poll means none. A runner still sends the list before every poll.
     #[serde(default)]
     pub permissions: Permissions,
     /// The runs the machine drives at once.
     pub slots: u32,
+    /// The slots a batch GPU run holds. Absent on a poll reads as 1.
+    #[serde(default = "one_slot")]
+    pub gpu_slots: u32,
     /// False when the machine may go away or restart without warning.
     pub steady: bool,
     /// False when the machine's link is slow.
     pub fast_link: bool,
+}
+
+fn one_slot() -> u32 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Gpu {
+    /// The GPU's number on its machine.
+    pub index: u32,
+    /// In MiB.
+    pub memory: u64,
 }
 
 /// A grant the operating system gives the program that uses it; a task's needs name the same ones.
