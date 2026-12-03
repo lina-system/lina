@@ -350,6 +350,11 @@ export const W = {
   todoLater: "나중",
   /** Who keeps a to-do, on its row opened in place. */
   kept: (name: string) => `${name} 챙김`,
+  /** A to-do's way to its keeper's chat (lina-app#386): 과 after a Hangul final consonant, else 와. */
+  talkTo: (name: string) => {
+    const last = name.charCodeAt(name.length - 1) - 0xac00;
+    return `${name}${last >= 0 && last < 11172 && last % 28 ? "과" : "와"} 대화 ›`;
+  },
   /** The panel's control that opens its chat in the main area. */
   panelWide: "크게 보기",
   /** A count that may not be all: the finished rows while a page more may remain. */

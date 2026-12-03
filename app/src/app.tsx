@@ -161,7 +161,7 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
     case "talk":
       if (route.goal) return <GoalScreen id={route.goal} />;
       return (
-        <AgentTalk key={route.id} agent={route.id} field={field}>
+        <AgentTalk key={route.id} agent={route.id} card={route.card} field={field}>
           {/* Pinned under the bar while the conversation scrolls, so the strip is never out of reach (lina-app#206). */}
           <div class="talk-strip">
             <PinnedBar agent={route.id} />
@@ -619,7 +619,7 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
         </header>
         <div class="talk-panes" data-testid="panes" ref={panes} style={inspected ? { "--inspector": `${inspector.width}px` } : undefined}>
           <section class="pane talk-pane" aria-label={titleOf(windowRoute, model, store)}>
-            {agent ? <AgentTalk key={agent} agent={agent} /> : <NoChat />}
+            {agent ? <AgentTalk key={agent} agent={agent} card={route.name === "talk" ? route.card : undefined} /> : <NoChat />}
           </section>
           {inspected ? (
             // The inspector (lina-app#50): the report beside the conversation, resizable and closeable; a second report
@@ -713,7 +713,9 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   const screenStack = below.length ? below : [href(screen)];
   // The scroll comes from the history entry the router read for this screen, not from whatever entry is current
   // when the swap finally renders.
-  useScrollKeeping({ main: mainRef, detail: sheetRef }, { list: "", detail: sheet ? href(sheet) : "", main: href(screen) }, scroll);
+  // The window opened at a card (`?card=`) is the same window: it keeps the scroll that brought the card into view.
+  const mainKey = href(screen.name === "talk" && screen.card ? { name: "talk", id: screen.id } : screen);
+  useScrollKeeping({ main: mainRef, detail: sheetRef }, { list: "", detail: sheet ? href(sheet) : "", main: mainKey }, scroll);
   const first = firstChat(model, store.get("settings")?.lina_agent);
   const parent = parentOf(screen, screenStack, WORK_ONLY ? { name: "todos" } : first ? { name: "talk", id: first } : { name: "talks" });
   // The work-only to-do list, and before a chat opens: no back control. A panel is a step of its own.
