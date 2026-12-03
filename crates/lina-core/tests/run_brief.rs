@@ -690,7 +690,12 @@ async fn a_runs_line_in_the_item_read_is_its_state_and_its_line_in_the_persons_l
     let (_, _, tasks) = goal(
         &store,
         vec![
-            task("Collect vendors", other(), "업체 다섯 곳을 모아 주세요.", &[]),
+            task(
+                "Collect vendors",
+                other(),
+                "업체 다섯 곳을 모아 주세요.",
+                &[],
+            ),
             task("Compare prices", other(), "가격을 비교해 주세요.", &[]),
         ],
     )
