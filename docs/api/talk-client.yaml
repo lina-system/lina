@@ -634,8 +634,8 @@ components:
         before the messages of the final answer.
         When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus
         the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`,
-        `content_version`, `expires_at` and `state`. It comes before the `tool.started` of the call that asked; a
-        rejected call sends no tool frame.
+        `code`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched.
+        The frame comes before the `tool.started` of the call that asked. A rejected call sends no tool frame.
       properties:
         event:
           type: string

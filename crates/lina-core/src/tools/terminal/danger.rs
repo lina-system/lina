@@ -21,12 +21,18 @@ use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
 use patterns::{DANGEROUS_RULES, HARDLINE_RULES, Masking, Rule};
 use scan::{mark_command_starts, mask_quoted_newlines, mask_quoted_prose};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit {
+    pub code: &'static str,
+    pub why: &'static str,
+}
+
 /// The guards' answer for one command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Runs,
-    /// The person is asked first; the text says why.
-    Asks(&'static str),
+    /// The person is asked first.
+    Asks(Hit),
     /// Never runs, whatever the person says; the text says why.
     Refused(&'static str),
 }
@@ -41,11 +47,14 @@ pub fn verdict(command: &str) -> Verdict {
         return Verdict::Refused(PARSER_LIMIT);
     }
     let variants = variants(command);
-    if let Some(why) = first_hit(&HARDLINE_RULES, &variants, |v| v.to_lowercase()) {
-        return Verdict::Refused(why);
+    if let Some(rule) = first_hit(&HARDLINE_RULES, &variants, |v| v.to_lowercase()) {
+        return Verdict::Refused(rule.why);
     }
     match first_hit(&DANGEROUS_RULES, &variants, lower_preserving_flags) {
-        Some(why) => Verdict::Asks(why),
+        Some(rule) => Verdict::Asks(Hit {
+            code: rule.code.unwrap(),
+            why: rule.why,
+        }),
         None => Verdict::Runs,
     }
 }
@@ -75,11 +84,11 @@ fn parser_limit_exceeded(command: &str) -> bool {
 
 /// The first rule that hits any variant, variants in order. A table's masked rules all mask the
 /// same way, so the masked text is built once per variant, and only when a masked rule is reached.
-fn first_hit(
-    rules: &[Rule],
+fn first_hit<'a>(
+    rules: &'a [Rule],
     variants: &[String],
     lower: impl Fn(&str) -> String,
-) -> Option<&'static str> {
+) -> Option<&'a Rule> {
     for variant in variants {
         let text = lower(variant);
         let mut masked: Option<String> = None;
@@ -97,7 +106,7 @@ fn first_hit(
                 }),
             };
             if rule.hits(target) {
-                return Some(rule.why);
+                return Some(rule);
             }
         }
     }
