@@ -40,6 +40,8 @@ const PUSH_LIMIT: Duration = Duration::from_secs(600);
 pub struct Limits {
     pub push_every: Duration,
     pub wall: Duration,
+    /// The disk limit of the runner's folder, in GiB.
+    pub disk: u64,
 }
 
 /// A started tool. It leads its own process group, so a stop reaches whatever it started.
@@ -212,10 +214,11 @@ async fn start(
     folder: &Folder,
     given: &Given,
     tool: Option<(&'static Tool, PathBuf)>,
+    disk: u64,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-    let prepared = folder.prepare(given, tool).await?;
+    let prepared = folder.prepare(given, tool, disk).await?;
     let log_from = folder.log.metadata()?.len();
     let stdin = match tool.brief {
         Brief::Stdin => Stdio::from(File::open(folder.brief())?),
@@ -333,7 +336,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        started = start(&folder, &given, tool) => started,
+        started = start(&folder, &given, tool, limits.disk) => started,
     };
     match started {
         Ok((tool, checkout)) => {

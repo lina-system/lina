@@ -11,11 +11,12 @@ use rustix::process::{self, Pid, Signal};
 use tokio::process::{Child, Command};
 use uuid::Uuid;
 
+use crate::fetch;
 use crate::protocol::Given;
 use crate::skills;
 use crate::tools::Tool;
 
-const LOG: &str = "log.txt";
+pub const LOG: &str = "log.txt";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
@@ -32,6 +33,8 @@ pub struct Folder {
     pub work: PathBuf,
     /// log.txt, opened for appending: what the tool, git and the runner wrote during the task's runs.
     pub log: File,
+    /// The exclusive lock on log.txt, which marks the task as running to the disk limit.
+    _lock: File,
 }
 
 /// The clone in work/ of a task with a repository, and its branch.
@@ -44,7 +47,7 @@ pub struct Prepared {
     /// An earlier run of the task left work/, and this run continues there as it is.
     pub continued: bool,
     pub checkout: Option<Checkout>,
-    /// The brief as brief.md holds it: the core's, and the note on the run's skills.
+    /// The brief as brief.md holds it: the core's, and the runner's notes on the run's skills and on large files.
     pub brief: String,
 }
 
@@ -136,10 +139,15 @@ impl Folder {
             .create(true)
             .append(true)
             .open(root.join(LOG))?;
+        // A handle of its own: the tool and git get copies of `log`, and what they leave running must not hold the
+        // lock.
+        let lock = File::open(root.join(LOG))?;
+        lock.lock()?;
         Ok(Self {
             work: root.join("work"),
             root,
             log,
+            _lock: lock,
         })
     }
 
@@ -154,7 +162,7 @@ impl Folder {
 
     /// Makes work/ ready for the run, renders its skills for the tool and writes its brief. A RESULT.md an earlier run
     /// left is removed, so a stale result is never reported.
-    pub async fn prepare(&self, given: &Given, tool: &Tool) -> Result<Prepared, SetUp> {
+    pub async fn prepare(&self, given: &Given, tool: &Tool, disk: u64) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
@@ -205,6 +213,7 @@ impl Folder {
                 checkout.is_some(),
             )?);
         }
+        brief.push_str(&fetch::brief_note(disk)?);
         fs::write(self.brief(), &brief)?;
         Ok(Prepared {
             continued,
@@ -243,7 +252,7 @@ impl Checkout {
             .create(true)
             .append(true)
             .open(info.join("exclude"))?
-            .write_all(b"RESULT.md\nout/\n")?;
+            .write_all(b"RESULT.md\nout/\n/large/\n")?;
         Ok(())
     }
 

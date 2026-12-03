@@ -1,9 +1,12 @@
 //! `lina-runner`, the work machine's half of the runner protocol (build 3 design on lina#1306): it polls the core for
 //! runs, drives each in its task's folder with a coding tool, holds their leases with its polls and reports each end.
-//! It reads only its folder: state.json, which the join writes, tasks/, and the proof-<tool>/ of a proof that failed.
+//! It reads only its folder: state.json, which the join writes, tasks/, files/, which holds what `lina-runner fetch`
+//! got, and the proof-<tool>/ of a proof that failed.
 
+mod disk;
 mod drive;
 mod facts;
+mod fetch;
 mod folder;
 mod large;
 mod limit;
@@ -28,17 +31,21 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use disk::Full;
 use drive::Limits;
+use fetch::FetchError;
 use protocol::{CallError, Core, Failing, Given, Held, Report};
 use upkeep::{Every, Kept, Note};
 
 const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--unsteady] [--slow-link] [--folder <path>]
        lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>] [--update-every <seconds>]
-                        [--retry-every <seconds>]";
+                        [--retry-every <seconds>] [--disk <GiB>]
+       lina-runner fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
     push_every: Duration::from_secs(600),
     wall: Duration::from_secs(12 * 60 * 60),
+    disk: 50,
 };
 
 const DEFAULT_EVERY: Every = Every {
@@ -68,6 +75,8 @@ enum Error {
     NoHome,
     #[error("could not write state.json: {0}")]
     Write(io::Error),
+    #[error(transparent)]
+    Fetch(#[from] FetchError),
 }
 
 /// state.json of the runner's folder.
@@ -108,6 +117,8 @@ struct Runner {
     every: Every,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
+    /// The folder was over the disk limit at the last measure.
+    full: bool,
     /// The last drive of each task. The task's next run starts when it is over, so a tool that is still being stopped
     /// never shares the folder with the tool that follows it.
     drives: HashMap<Uuid, JoinHandle<()>>,
@@ -153,13 +164,37 @@ impl Runner {
         )
     }
 
+    /// Measures the folder and drops what it may, before a poll that could bring a run. False while what is left is
+    /// over the disk limit, which is said each time the folder becomes so.
+    async fn fits(&mut self) -> bool {
+        let (folder, gib) = (self.folder.clone(), self.limits.disk);
+        let swept =
+            tokio::task::spawn_blocking(move || disk::sweep(&folder, disk::bytes(gib), 0)).await;
+        let fits = swept
+            .map_err(io::Error::other)
+            .and_then(|swept| swept)
+            .unwrap_or_else(|error| {
+                eprintln!("lina-runner: could not measure the disk: {error}");
+                true
+            });
+        if !fits && !self.full {
+            eprintln!("lina-runner: {}", Full(gib));
+        }
+        self.full = !fits;
+        fits
+    }
+
     /// One poll: stops what the core no longer gives this machine, starts the run it gives, and returns the pause
     /// before the next.
     async fn poll(&mut self) -> Duration {
-        let room = self
+        let mut room = self
             .facts
             .slots
             .saturating_sub(u32::try_from(self.held.len()).unwrap_or(u32::MAX));
+        // With no room the poll still renews the leases of what is held.
+        if room > 0 && !self.fits().await {
+            room = 0;
+        }
         let (names, failing) = self.standing();
         let claims: Vec<Held> = self
             .held
@@ -273,6 +308,11 @@ impl Runner {
     }
 }
 
+/// A positive whole number of GiB.
+fn gib(text: &str) -> Option<u64> {
+    text.parse().ok().filter(|&gib| gib > 0)
+}
+
 /// A positive number of seconds.
 fn seconds(text: &str) -> Option<Duration> {
     text.parse::<f64>()
@@ -295,6 +335,10 @@ enum Command {
         folder: PathBuf,
         limits: Limits,
         every: Every,
+    },
+    Fetch {
+        target: String,
+        disk: u64,
     },
 }
 
@@ -336,6 +380,10 @@ fn parse(args: &[String]) -> Option<Command> {
         [command, folder, flags @ ..] if command == "run" => {
             let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
             for (flag, value) in pairs(flags)? {
+                if flag == "--disk" {
+                    limits.disk = gib(value)?;
+                    continue;
+                }
                 let value = seconds(value)?;
                 match flag {
                     "--push-every" => limits.push_every = value,
@@ -349,6 +397,17 @@ fn parse(args: &[String]) -> Option<Command> {
                 folder: PathBuf::from(folder),
                 limits,
                 every,
+            })
+        }
+        [command, flags @ .., target] if command == "fetch" => {
+            let disk = match flags {
+                [] => DEFAULT_LIMITS.disk,
+                [flag, value] if flag == "--disk" => gib(value)?,
+                _ => return None,
+            };
+            Some(Command::Fetch {
+                target: target.clone(),
+                disk,
             })
         }
         _ => None,
@@ -428,6 +487,7 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
         every,
         tools,
         held: HashMap::new(),
+        full: false,
         drives: HashMap::new(),
         reported,
         notes,
@@ -456,6 +516,9 @@ async fn main() -> ExitCode {
             limits,
             every,
         }) => run(&folder, limits, every).await,
+        Some(Command::Fetch { target, disk }) => {
+            fetch::fetch(&target, disk).await.map_err(Error::from)
+        }
         None => Err(Error::Usage),
     };
     match result {
