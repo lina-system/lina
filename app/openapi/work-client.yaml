@@ -1,6 +1,6 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
 # task and a to-do on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
-# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
+# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /runs/{run}/cancel, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -181,10 +181,11 @@ paths:
         The body holds exactly one of `option`, `text` and `rest`. An option ends the to-do with that option, which the
         to-do must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest`
         ends this to-do and every other open to-do of the same goal that has a recommendation, each with its own
-        recommendation; a to-do without one stays open. The core writes `answered_by` as `person`. It answers the
-        items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a question
-        became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn in the
-        conversation that asked, which carries the answer; the response is the same.
+        recommendation; a to-do without one stays open. A judgement takes the person's own answer: `rest` on one is
+        refused, and `rest` on another to-do of its goal leaves it open. The core writes `answered_by` as `person`. It
+        answers the items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a
+        question became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn
+        in the conversation that asked, which carries the answer; the response is the same.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
@@ -203,7 +204,7 @@ paths:
         "400":
           description: >
             `invalid_answer`: the body is not one of the three. `not_an_option`: the to-do offers no such option.
-            `no_recommendation`: `rest` on a to-do with no recommendation.
+            `no_recommendation`: `rest` on a to-do with no recommendation. `judgement`: `rest` on a judgement.
           content:
             application/json:
               schema:
@@ -222,6 +223,97 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: "`not_open`: the item is a goal, a task or a to-do that has ended."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work/items/{id}/done:
+    post:
+      operationId: markGoalDone
+      summary: The person marks a goal done.
+      description: >
+        Ends an open goal as `done` with no retro, refused while a task is planned or a run has no verdict, as the
+        agent's `goal_set` is. It accepts every file of the goal's runs, which the Desk's lookup then calls `final`
+        (desk-client.yaml); a goal the agent ends accepts none. It passes the owner-device gate, answers the goal's
+        item, and the change is one `work` event.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: The goal's item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_item`: the id is not a uuid, or no goal has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`not_done`: the goal is not open, or a task is planned or a run has no verdict."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /runs/{run}/cancel:
+    post:
+      operationId: cancelSilentRun
+      summary: The person cancels a run whose machine is silent.
+      description: >
+        A silent run is one the item read gives a `silent_since`: running on a machine that has been silent for longer
+        than `lina-core serve --hold`. It becomes `cancelled` with cause `lost`, which counts as no attempt of the task,
+        and the task's next attempt is queued for any machine in the same commit. The first machine is answered from
+        then on like one whose run was taken (runner.yaml). It passes the owner-device gate.
+      parameters:
+        - name: run
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Cancelled, and the next attempt queued.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`not_silent`: the run is not silent, or no run has this id; nothing written."
           content:
             application/json:
               schema:
@@ -322,7 +414,9 @@ paths:
       summary: The bytes of one file a run uploaded; the one read path of a run's files.
       description: >
         `name` is the name the run uploaded the file under and may hold `/`. The file is what the run's result named in
-        `artifacts`; the task's item lists those names under the run's `artifacts`.
+        `artifacts`; the task's item lists those names under the run's `artifacts`. A large file, one the run sent to
+        the large-file store, is answered with a signed address of its bytes instead, signed from the row's sha256
+        before and after the commit, so this read never needs the forge for it.
       parameters:
         - name: run
           in: path
@@ -337,12 +431,15 @@ paths:
             type: string
       responses:
         "200":
-          description: The file.
+          description: The file's bytes, or for a large file the address to fetch them from.
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+            application/vnd.lina.large-file+json:
+              schema:
+                $ref: "#/components/schemas/LargeFile"
         "401":
           description: "`unauthorized`: no token, or a wrong one."
           content:
@@ -363,6 +460,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "502":
           description: "`forge_error`: the file is committed to the forge, and the forge cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "`large_files_off`: the file is a large file, and the core has no large-file store."
           content:
             application/json:
               schema:
@@ -717,6 +820,25 @@ components:
           type: array
           items:
             type: string
+    LargeFile:
+      type: object
+      additionalProperties: false
+      description: >
+        A file over 8 MiB, held by the large-file store under its sha256 (lina#1588). The address is a signed GET of
+        its bytes; past `expires_at`, read this path again for a new one.
+      required: [sha256, size, url, expires_at]
+      properties:
+        sha256:
+          type: string
+          description: The file's sha256, 64 lowercase hex digits.
+        size:
+          type: integer
+          description: The file's bytes.
+        url:
+          type: string
+        expires_at:
+          type: integer
+          description: When the address stops working, one hour after it was signed.
     WorkerRun:
       type: object
       additionalProperties: false
@@ -1334,7 +1456,9 @@ components:
           description: Read from the rows at the time of the read, never stored.
         detail:
           type: array
-          description: What it waits for, or why it stopped, in the core's plain lines.
+          description: >
+            Empty while the goal is stuck, so the core's lines for the agent are not words the card can show.
+            Otherwise what it waits for, or why it stopped, in the core's plain lines.
           items:
             type: string
         since:
@@ -1376,16 +1500,38 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided, tasks_verified, tasks_planned]
+          required: [direction, decided, decisions, tasks_verified, tasks_planned, waits]
           properties:
             direction:
               type: string
               description: Where the goal is headed, as the person set it.
             decided:
               type: array
-              description: What is already decided for it.
+              description: The sentences of `decisions`, kept until the app reads `decisions`.
               items:
                 type: string
+            decisions:
+              type: array
+              description: What is already decided for it, in the order it was decided.
+              items:
+                type: object
+                additionalProperties: false
+                required: [sentence, origin, tier]
+                properties:
+                  sentence:
+                    type: string
+                    description: What was decided, in one sentence.
+                  origin:
+                    type: string
+                    enum: [person, agent, default]
+                    description: Who made it.
+                  tier:
+                    type: integer
+                    nullable: true
+                    enum: [1, 2, 3, null]
+                    description: >-
+                      1 an agent's own to make, 2 worth noting and easy to undo, 3 the person's ground; null when it
+                      has none.
             tasks_verified:
               type: integer
               nullable: true
@@ -1394,6 +1540,35 @@ components:
               type: integer
               nullable: true
               description: How many of its tasks are not dropped, or null when none remain that are not dropped.
+            waits:
+              type: array
+              description: What the goal waits for. Empty when it waits for nothing, including while it is stuck.
+              items:
+                type: object
+                additionalProperties: false
+                required: [kind]
+                properties:
+                  kind:
+                    type: string
+                    enum: [running, queued, checks, to_start, handed, todo]
+                    description: >
+                      running is a run, on a machine or with none. queued and checks are a run in that state.
+                      to_start is a task ready to start. handed is a task another agent holds. todo is an open to-do.
+                  task:
+                    type: string
+                    description: The task it names, when the wait is a task.
+                  todo:
+                    type: string
+                    description: The to-do it names, when the wait is a to-do.
+                  machine:
+                    type: string
+                    description: The machine a running run is on, when it has one.
+                  doer:
+                    type: string
+                    description: The agent a handed task was given to.
+                  awaited:
+                    type: string
+                    description: Who a to-do waits for. person, unless the to-do names someone else.
     TaskItem:
       type: object
       additionalProperties: false
@@ -1540,7 +1715,7 @@ components:
         todo:
           type: object
           additionalProperties: false
-          required: [options, recommend, reason, material, awaited, answer, answered_by]
+          required: [options, recommend, reason, material, awaited, answer, answered_by, judgement]
           properties:
             options:
               type: array
@@ -1558,7 +1733,7 @@ components:
               description: What the agent prepared for the decision.
             awaited:
               type: string
-              description: person, or the outside party the person tracks.
+              description: person, the only one a to-do waits for.
             answer:
               type: string
               nullable: true
@@ -1568,12 +1743,21 @@ components:
               nullable: true
               enum: [person, agent, core, null]
               description: Who ended it; null while open.
+            judgement:
+              type: boolean
+              description: >
+                True for a judgement, a decision on the person's ground: money, people outside, anything that cannot be
+                undone, and what a thing is. `rest` never ends one.
     Run:
       type: object
       additionalProperties: false
       description: One run of a task.
-      required: [attempt, state, no_machine, cause, machine, tool, at, pull_request, artifacts]
+      required: [run, attempt, state, no_machine, silent_since, cause, machine, tool, at, pull_request, artifacts]
       properties:
+        run:
+          type: string
+          format: uuid
+          description: The run's id, as POST /runs/{run}/cancel and GET /runs/{run}/artifacts/{name} name it.
         attempt:
           type: integer
         state:
@@ -1583,6 +1767,12 @@ components:
         no_machine:
           type: boolean
           description: True when the run is queued, a machine would take it, and none joined can.
+        silent_since:
+          type: integer
+          nullable: true
+          description: >
+            The last poll of its machine, when the run is running and that machine has been silent for longer than
+            lina-core serve --hold; else null.
         cause:
           type: string
           description: Why it reached that state; empty when nothing says.

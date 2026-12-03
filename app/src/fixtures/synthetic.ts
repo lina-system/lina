@@ -173,9 +173,9 @@ function common(fields: Fields, onPerson: boolean) {
 }
 
 /** A goal with the ring's two counts (lina-system/lina#1400), null unless given; the spread keeps the generated type satisfied. */
-const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts }): GoalItem => {
+const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts; waits?: GoalItem["goal"]["waits"] }): GoalItem => {
   const counts: GoalCounts = fields.counts ?? { tasks_verified: null, tasks_planned: null };
-  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { direction: fields.direction, decided: [], ...counts } };
+  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { direction: fields.direction, decided: [], decisions: [], ...counts, waits: fields.waits ?? [] } };
 };
 
 const taskRow = (fields: Fields & { n: number; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });
@@ -184,7 +184,7 @@ const taskRow = (fields: Fields & { n: number; doneWhen: string; after?: number[
 const todoRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({
   ...common({ ...fields, state: "waiting" }, true),
   kind: "todo",
-  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", awaited: "person", answer: null, answered_by: null },
+  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", awaited: "person", answer: null, answered_by: null, judgement: false },
 });
 
 export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptions): Scene {
@@ -198,12 +198,14 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const delegate = options.delegatedTodos ? agentId(3) : undefined;
 
   // A task's run: its last state change `at`, on the machine it ran on.
-  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, cause = "", tool = "글결", artifacts: string[] = [], noMachine = false): Run => ({ attempt, state, no_machine: noMachine, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
+  // Each run's id: a fixed uuid by the order the scene makes it.
+  let runs = 0;
+  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, cause = "", tool = "글결", artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_machine: noMachine, silent_since: null, cause, machine, tool, at: Math.round(at), pull_request: null, artifacts });
 
   const goals: GoalItem[] = [
     goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요." }),
     goalRow({ id: "G2", owner: agentId(1), title: options.delegatedTodos ? "릴리스 노트 정리" : options.manyTodos ? "결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리" : "결제 화면 개편", state: "running", since: now - 5 * DAY, due: day(now, -2), direction: "새 결제 화면이 모든 카드사에서 통과", line: "결제 중에 이탈이 많다는 말을 들었어요." }),
-    goalRow({ id: "G3", owner: agentId(2), title: "백업 주기 점검", state: "waiting", since: now - 3 * DAY, detail: ["person: 복구 연습에 쓸 두 시간 확인 필요"], direction: "복구 연습을 한 번 마침", line: "백업이 실제로 복구되는지 확인하고 싶어요." }),
+    goalRow({ id: "G3", owner: agentId(2), title: "백업 주기 점검", state: "waiting", since: now - 3 * DAY, detail: ["person: 복구 연습에 쓸 두 시간 확인 필요"], waits: [{ kind: "todo", todo: "복구 연습에 쓸 두 시간 확인 필요", awaited: "person" }], direction: "복구 연습을 한 번 마침", line: "백업이 실제로 복구되는지 확인하고 싶어요." }),
     goalRow({ id: "G4", owner: agentId(0), title: "온보딩 문서 갱신", state: "done", since: now - DAY, direction: "새 가이드가 문서 사이트에 올라감", line: "처음 온 사람이 혼자 시작할 수 있게요." }),
     goalRow({ id: "G5", owner: agentId(1), title: "검색 속도 개선", state: "running", since: now - 4 * DAY, due: day(now, 20), direction: "느린 질의 상위 열 개 1초 안에 완료", line: "검색이 느리다는 의견이 많아요." }),
     // Work that cannot run yet (lina-app#337): the core reads this goal waiting while its task's one run is queued.
@@ -303,7 +305,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     rows.push(
       goalRow({ id: "G6", owner: keeper, title: "견적서 양식 정리", state: "not_started", since: now - 2 * HOUR, direction: "견적서를 한 양식으로 씀", line: "지난 견적서부터 모아 볼게요." }),
       goalRow({ id: "G7", owner: keeper, title: "가족 사진첩 정리", state: "running", since: now - 2 * DAY, direction: "가족 앨범을 날짜별로 나눠 공유함", line: "사진을 날짜별로 나누고 있어요.", counts: { tasks_verified: 1, tasks_planned: 3 } }),
-      goalRow({ id: "G8", owner: keeper, title: "가계부 자동 정리", state: "stuck", since: now - 5 * HOUR, direction: "카드 내역이 매달 가계부에 들어감", line: "은행 파일이 안 열려 다른 내보내기를 찾고 있어요.", detail: ["은행 내보내기 파일이 열리지 않아요"], counts: { tasks_verified: 1, tasks_planned: 3 } }),
+      goalRow({ id: "G8", owner: keeper, title: "가계부 자동 정리", state: "stuck", since: now - 5 * HOUR, direction: "카드 내역이 매달 가계부에 들어감", line: "은행 파일이 안 열려 다른 내보내기를 찾고 있어요.", counts: { tasks_verified: 1, tasks_planned: 3 } }),
       goalRow({ id: "G9", owner: keeper, title: "이사 체크리스트", state: "done", since: now - 3 * HOUR, direction: "이사 전에 할 일이 한 장에 정리됨", line: "새 집 체크리스트가 공유 폴더에 있어요.", counts: { tasks_verified: 3, tasks_planned: 3 } }),
       taskRow({ id: "k-201", goal: "G7", owner: keeper, doer: keeper, title: "앨범 목록 만들기", state: "done", since: now - DAY, line: "앨범 목록을 만들었어요.", n: 1, doneWhen: "앨범마다 날짜와 장수가 있음", runs: [done(now - DAY - 10 * MIN)] }),
       taskRow({ id: "k-202", goal: "G7", owner: keeper, doer: keeper, title: "날짜별로 나누기", state: "running", since: now - HOUR, line: "사진을 날짜별로 나누고 있어요.", n: 2, doneWhen: "사진이 모두 날짜별 앨범에 있음", runs: [run(1, "running", now - HOUR, machines[0])] }),
