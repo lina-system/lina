@@ -289,8 +289,9 @@ pub async fn drive(
     match started {
         Ok((tool, checkout)) => {
             let report = watch(&folder, tool, checkout, limits, wall, stop).await?;
-            // Before the end report, so the core has the files when it judges the run.
-            if let Some(memo) = &report.result {
+            if report.limit_until.is_none()
+                && let Some(memo) = &report.result
+            {
                 let held = Held {
                     run: given.run,
                     claim: given.claim,
