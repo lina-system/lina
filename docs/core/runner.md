@@ -16,7 +16,7 @@ tools the machine names and the time it was seen.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
-  before that time and with cause `usage limit`, and it is not judged ([goal.md](goal.md#a-usage-limit)).
+  before that time and with cause `usage limit`, and it is not verified ([goal.md](goal.md#a-usage-limit)).
 
 The core's skills folder is `<LINA home>/skills`, at any depth, one folder per skill, named after it and holding
 `SKILL.md`; the skills it calls are the list `metadata.hermes.related_skills` of that file's frontmatter. The claim's
@@ -25,7 +25,7 @@ is given a skill only when the goal's agent's role may start it, by the same rul
 ([skills_list.md](tools/skills_list.md)): no `roles` is every role, and `disable-model-invocation: true` is none. The
 mark is read on the skill in this folder, the one the run is given. The role is `memory.agents.role` of the goal's
 agent ([agents.md](agents.md)). When a named or called skill is not there,
-or the role may not start it, the run ends `unverified` with cause `skills: ...` and waits for the owner. The cause
+or the role may not start it, the run ends `unverified` with cause `skills: ...` and waits for the goal's agent. The cause
 names the skill. The runner writes each skill as `lina-<name>` under the tool's skills folder in `work/` (`work/skills/`
 for a tool with none),
 excludes it from the checkout and names it in the brief. Before it writes, the runner removes, in every tool's skills
@@ -45,7 +45,7 @@ beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`.
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
 429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
 when one is given, else the time "reset", "try again" or "retry" in or after a number of seconds, minutes or hours,
-else one hour from now. With `limit_until` set, the runner uploads no file. The same run is judged
+else one hour from now. With `limit_until` set, the runner uploads no file. The same run is verified
 later only on the files it uploads then. A later run of a task in a folder the machine already has
 first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
 

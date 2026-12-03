@@ -11,8 +11,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::drive::LIMITS;
-use crate::memo::Memo;
 use crate::prompt;
+use crate::run_result::RunResult;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Kind, Opener, Services, Turn};
 use crate::work::{self, GoalId, TaskId};
@@ -43,7 +43,7 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
 
 /// The digest's read of the tasks in plan order, each with its runs in order.
 const TASKS: &str = "SELECT t.n, t.title, i.state, t.done_when, t.after,
-        r.attempt, r.state, r.judged_by, r.cause, r.memo, t.doer, t.line,
+        r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
         LEFT JOIN work.goals l ON l.task_id = t.task_id
@@ -463,8 +463,8 @@ pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The digest's task lines: each task with its state and done condition, then one line for each run. A judged run's
-/// result is cut to one line; a live or unverified one's is given whole, since the session may judge it now.
+/// The digest's task lines: each task with its state and done condition, then one line for each run. A verified run's
+/// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now.
 fn plan(rows: &[Row]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut last = None;
@@ -494,17 +494,17 @@ fn plan(rows: &[Row]) -> Vec<String> {
         let Some(attempt) = row.get::<_, Option<i32>>(5) else {
             continue;
         };
-        let (state, judged_by, cause, result): (&str, Option<&str>, &str, Option<&str>) =
+        let (state, verified_by, cause, result): (&str, Option<&str>, &str, Option<&str>) =
             (row.get(6), row.get(7), row.get(8), row.get(9));
         let mut line = format!("   run {attempt}: {state}");
-        if let Some(judged_by) = judged_by {
-            line += &format!(" by {judged_by}");
+        if let Some(verified_by) = verified_by {
+            line += &format!(" by {verified_by}");
         }
         if !cause.is_empty() {
             line += &format!(": {cause}");
         }
         let result = result.unwrap_or_default();
-        if judged_by.is_some() {
+        if verified_by.is_some() {
             if let Some(gist) = gist(result) {
                 line += &format!(". {gist}");
             }
@@ -517,10 +517,10 @@ fn plan(rows: &[Row]) -> Vec<String> {
     lines
 }
 
-/// A judged run's result in one line: what it says stands, else its first line with text.
+/// A verified run's result in one line: what it says stands, else its first line with text.
 fn gist(result: &str) -> Option<String> {
-    Memo::parse(result)
-        .map(|memo| memo.stands)
+    RunResult::parse(result)
+        .map(|run_result| run_result.stands)
         .filter(|stands| !stands.is_empty())
         .or_else(|| {
             result
