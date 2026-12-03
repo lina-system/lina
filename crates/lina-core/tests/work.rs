@@ -179,6 +179,7 @@ fn task(title: &str, after: &[i32]) -> NewTask {
         skills: Vec::new(),
         tool: None,
         after: after.to_vec(),
+        needs: Default::default(),
     }
 }
 

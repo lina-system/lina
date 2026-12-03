@@ -20,7 +20,8 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
 
-/// The oldest queued run this machine may take: the design's claim statement.
+/// The oldest queued run this machine may take: the design's claim statement. The task's joined needs are read against
+/// the facts the same poll stored.
 const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now()
     FROM work.tasks task
@@ -30,6 +31,7 @@ const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, 
           AND (q.tool IS NULL OR q.tool = ANY ($2))
           AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
+          AND work.machine_has((SELECT facts FROM work.machines WHERE machine_id = $1), t.needs->'joined')
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id

@@ -15,9 +15,13 @@ Each poll also carries `facts`, what the machine has ([work-machines.md](../desi
 differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so the devices
 read follows. The devices read's `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
+A task may say what it needs from a machine ([goal.md](goal.md)). The claim and the `no_machine` rule match the task's
+joined needs against these facts with `work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays
+queued.
+
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
-  its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim. A
-  renewal moves no state and appends no event.
+  its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim,
+  only one whose task's joined needs the facts of this same poll meet. A renewal moves no state and appends no event.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not

@@ -348,6 +348,87 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     );
 }
 
+#[tokio::test]
+async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
+    let database = support::database("goal_needs");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let task = |tool: &str, needs: Value| {
+        json!({
+            "add": [{
+                "title": "Render the clip",
+                "done_when": "RESULT.md names clip.md",
+                "kind": "other",
+                "brief": "Render one.",
+                "tool": tool,
+                "needs": needs
+            }]
+        })
+    };
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                Reply::Calls(vec![call(
+                    "call_open_goal",
+                    "goal_open",
+                    json!({"title": "Render a clip", "direction": "Render it."}),
+                )]),
+            ),
+            ("app", text("The goal is open.")),
+            (
+                "goal",
+                Reply::Calls(vec![call(
+                    "call_unknown",
+                    "plan",
+                    task("claude", json!({"gpu_memory": 8000})),
+                )]),
+            ),
+            (
+                "goal",
+                Reply::Calls(vec![call(
+                    "call_sub",
+                    "plan",
+                    task("subagent", json!({"os": "linux"})),
+                )]),
+            ),
+            ("goal", text("Nothing is planned.")),
+        ],
+    );
+    let core = Core::launch(&database, &magpie, &[], GOAL_DRIVER_ON);
+    post(&core, "alpha", "Render a clip.").await;
+    until("the goal turn did not finish", async || {
+        asked(&magpie, "goal").len() >= 3
+    })
+    .await;
+
+    let goal = asked(&magpie, "goal");
+    let unknown = by_id_in(&goal[1].body, "call_unknown");
+    assert!(
+        unknown["error"].as_str().unwrap().contains("gpu_memory"),
+        "{unknown}"
+    );
+    let subagent = by_id_in(&goal[2].body, "call_sub");
+    assert!(
+        subagent["error"]
+            .as_str()
+            .unwrap()
+            .contains("takes no needs"),
+        "{subagent}"
+    );
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let tasks: i64 = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one("SELECT count(*) FROM work.tasks", &[])
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(tasks, 0);
+}
+
 fn by_id_in(body: &Value, id: &str) -> Value {
     results(body)
         .into_iter()
