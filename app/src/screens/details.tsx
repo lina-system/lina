@@ -16,7 +16,7 @@ import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf, typ
 import { ago, clockAt, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, KindMark, Link, Progress, StateTime, cardTime, stateWords, useApp } from "../ui/parts";
-import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, W, todoWord } from "../words";
+import { CRUMB, DETAIL_WORD, reasonWord, ROUND11_WORD, ROUND9_WORD, RUN_STATE_WORD, SEP, STATE_WORD, W, stateLabel, todoWord } from "../words";
 import { FoldLine, SendButton } from "./comments";
 import { FinishedLine } from "./lists";
 import { ItemHistory, Talk } from "./talk";
@@ -132,17 +132,15 @@ function useDecisionRow(id: string): { text: string } | null {
 }
 
 /**
- * A pending decision or a card's question, drawn the same way on a goal, a to-do or a work card. A goal's or a to-do's
- * head already says 결정 필요 and when it was asked, and its question when it reads the decision row's two lines: that
- * box has no head, no age, no state word and no sentence the head shows (lina-app#161, #179: the head's state line is the
- * word its 수신함 row reads). A card's question names the decision's wait, as its 수신함 row does.
+ * A pending decision or a card's question, drawn the same way on a goal, a to-do or a work card. The head's state line is
+ * the one place the state word is said (lina-app#161, #179, #395), so the box has no head and no state word.
  */
-function DecisionBox({ text, agent, at, word = ROUND11_WORD.decisionWait, title = W.decide }: { text: string | null; agent: string | null; at: number | null; word?: string | null; title?: string | null }) {
+function DecisionBox({ text, agent, at }: { text: string | null; agent: string | null; at: number | null }) {
   const { model, now } = useApp();
   return (
-    <Box title={title ?? undefined} testid="decision">
+    <Box testid="decision">
       {text ? <p class="box-text">{text}</p> : null}
-      <span class="sub">{[agentName(model, agent), word, at ? ago(now - at) : null].filter(Boolean).join(SEP)}</span>
+      <span class="sub">{[agentName(model, agent), at ? ago(now - at) : null].filter(Boolean).join(SEP)}</span>
     </Box>
   );
 }
@@ -240,7 +238,7 @@ function ItemDecision({ detail }: { detail: ItemDetail }) {
   const waiting = detail.children.filter((child) => child.reason === "blocked_by_item").map((child) => child.title);
   return (
     <>
-      <DecisionBox text={null} agent={detail.agent} at={null} word={null} title={null} />
+      <DecisionBox text={null} agent={detail.agent} at={null} />
       {waiting.length ? (
         <p class="sub waiting-on" data-testid="waiting-on">
           {W.waitingOn(waiting.join(", "))}
@@ -494,9 +492,9 @@ function AnswerWhere({ agent = null }: { agent?: string | null }) {
   ) : null;
 }
 
-/** What a card does now as its 지금 box says it (cardNow): none on a stopped card whose head already says the same words. */
-function nowShown(text: string | null | undefined, state: WorkState, stop: CardRow["stop"]): string | null {
-  if (!text) return null;
+/** What a card does now as its 지금 box says it (cardNow): none when its head's state line already says the same words. */
+function nowShown(text: string | null | undefined, state: WorkState, reason: string | null, stop: CardRow["stop"]): string | null {
+  if (!text || text === stateLabel(state, reason)) return null;
   return state === "stopped" && [stop?.words, stop?.reason?.text].some((said) => said?.includes(text)) ? null : text;
 }
 
@@ -695,7 +693,7 @@ export function CardScreen({ id }: { id: string }) {
           ) : null}
           {row.readOnly && waitsOnOwner(row.state, row.reason, row) ? <AnswerWhere agent={row.agent} /> : null}
         </CardHead>
-        {nowShown(row.now, row.state, row.stop) ? (
+        {nowShown(row.now, row.state, row.reason, row.stop) ? (
           <Box title={W.now} testid="card-now">
             <p class="box-text">{row.now}</p>
           </Box>
@@ -731,7 +729,7 @@ export function CardScreen({ id }: { id: string }) {
   // What the card does now (G138), from the one function its row reads too: the 지금 box.
   const summary = store.record()?.cards.cards.find((card) => card.id === id) as CardSummary | undefined;
   const doing = cardNow({ state, plain: detail.plain, reason, waitingOn: summary?.waitingOn, retry: summary?.retry }, everyQuestion.length > 0);
-  const nowLine = nowShown(doing?.text, state, row?.stop);
+  const nowLine = nowShown(doing?.text, state, reason, row?.stop);
   // The runs the core lists for the task, newest first: when each began, its tool, how it stands and why it ended.
   const runs = [...detail.runs].sort((a, b) => b.startedAt - a.startedAt);
   const nothing = cardShowsNothing({ fold: Boolean(fold), questions: questions.length, now: Boolean(nowLine), result: Boolean(detail.plain.result), runs: runs.length });
