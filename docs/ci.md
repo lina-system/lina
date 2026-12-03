@@ -32,6 +32,10 @@ What a pull request head runs: the Linux shards run only the test files its diff
 
 The `macos` lane (`classify_changes.macos_lane`) is on for a pull request or a merge-queue entry that changes a path under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, or a test file with a `platforms()` call that runs on macOS and not on Linux. It is also on for the `dev-red-fix` label, on the pull request and on the queued pull request. A label added after the last push counts on a re-run. `detect` checks out `tests/` and the lister to read those markers. An empty diff fails open. The `helper` lane is on for `helper/`. Pushes to `dev` and manual runs run the macOS job even when the lane is off. Upstream ran its macOS tests on every Python change. LINA narrows pull requests and the queue to keep the macOS runner cost.
 
+## Rust toolchain
+
+`rust-toolchain.toml` names the Rust compiler version and its components; every `cargo` and `rustup toolchain install` in CI reads it. To move the pin, change `channel` there and nothing else. `scripts/ci/check_rust_toolchain_pin.sh` (job `Diff checks`) fails when a workflow or script under `.github/workflows` or `scripts/` names a toolchain itself.
+
 ## Machine needs
 
 A test that needs something from the machine declares it with `@pytest.mark.needs(...)` (`docker`, `gh`, `node`, `systemd`, `tmux`; [tests/AGENTS.md](../tests/AGENTS.md)) and is skipped where it is missing. Each test lane promises what it provides with `scripts/run_tests.sh --provides`, and **a lane fails, before any test runs, when a need it promises is missing**, so a skip can never hide a test on every lane:
