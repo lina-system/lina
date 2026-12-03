@@ -89,6 +89,8 @@ export interface components {
             messages: {
                 /** @description The core only, on an owner's message the person did not type: the message of the turn the core queued when the person answered a to-do on its card (POST /work/items/{id}/answer, `docs/api/work-client.yaml`). It is that to-do's item id. The app draws the message as that item's folded card, `<what> · <answer>`, never as a message the person wrote; `content` stays the words the model was sent. Absent on every other message. */
                 answers?: string;
+                /** @description On an `approval` entry, the code of the terminal danger rule that asked. The codes are the `code` enum of `Approval` in `docs/api/approval-client.yaml`. Absent when no danger rule matched, on every other role, and on an approval kept before this field was stored. */
+                code?: string;
                 /** @description As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the question's words. On `approval`, its `action_summary`, masked as the app was shown it. */
                 content: string;
                 /** @description The message's id, the same on every read; the app compares ids only for equality. The core answers the stored row's `uid`. The relay works it out from the role, the content and how many earlier messages of the conversation have the same role and content. The `talk` change event (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`. On a `clarify` or `approval` entry it is the id of the call that asked. */
@@ -125,6 +127,8 @@ export interface components {
                  * @enum {string}
                  */
                 state?: "queued" | "running" | "complete" | "failed" | "interrupted";
+                /** @description On an `approval` entry, the call's target, masked as the open approval showed it. Absent on every other role, and on an approval kept before this field was stored. */
+                target?: string;
                 /** @description On `clarify` and `approval`, the Unix time the person was asked. */
                 timestamp: number | null;
             }[];

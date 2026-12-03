@@ -19,14 +19,14 @@ export interface PinnedTodo {
   readonly title: string;
 }
 
-/** The label of the rule that asked, by its code, or null. The generated type has no `code` until lina#1554. */
-export function approvalLabel(approval: Approval): string | null {
-  const { code } = approval as Approval & { readonly code?: string };
+/** The label of the rule that asked, by its code, or null when there is no code or it is not listed. */
+export function approvalLabel(approval: { readonly code?: string; readonly target?: string }): string | null {
+  const { code } = approval;
   return code !== undefined && Object.hasOwn(APPROVAL_RULE, code) ? APPROVAL_RULE[code] : null;
 }
 
 /** An approval's one line in a list: its rule's label, else the command. Never the core's `action_summary`. */
-export function approvalTitle(approval: Approval): string {
+export function approvalTitle(approval: { readonly code?: string; readonly target: string }): string {
   return approvalLabel(approval) ?? approval.target;
 }
 
