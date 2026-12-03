@@ -2,6 +2,7 @@ import type { GoalItem, Item, Run } from "../api/client";
 import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { SEP, W } from "../words";
+import { ownTodo } from "./items";
 import { choiceLabel, goalAsk, todoTitle } from "./todos";
 
 /** A goal's tasks that passed verification and its planned tasks; null before a plan exists (lina-system/lina#1400). */
@@ -97,7 +98,7 @@ export function cardOf(item: Item, context: CardContext): Card {
     const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.line;
     return { ...card, mark: { kind: "ring", part }, status };
   }
-  if (!item.todo.options.length) {
+  if (ownTodo(item)) {
     const done = closed(item);
     const due = item.due === null ? null : item.due === context.today ? W.dueToday : dayLabel(item.due);
     return { ...card, mark: done ? { kind: "done" } : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };

@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, ItemDetail, TalkEvent } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, Item, ItemDetail, TalkEvent } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
@@ -43,6 +43,8 @@ interface LiveQuestion {
 interface Asked {
   readonly approval: boolean;
   readonly question: string;
+  /** The core's words of the question: the title of the to-do it becomes when its wait runs out. */
+  readonly content: string;
   readonly options: readonly string[];
   readonly recommend: string | null;
   readonly state: "open" | "answered" | "unanswered";
@@ -57,7 +59,7 @@ interface TalkAnswer {
 }
 
 function askedOf(question: LiveQuestion): Asked {
-  return { approval: false, question: question.question, options: question.choices, recommend: question.recommend ?? null, state: "open", answer: null };
+  return { approval: false, question: question.question, content: question.question, options: question.choices, recommend: question.recommend ?? null, state: "open", answer: null };
 }
 
 function orderedChoices(choices: readonly string[], recommend: string | undefined): readonly string[] {
@@ -255,6 +257,28 @@ function drawnAsCard(line: ThreadLine): line is ThreadLine & { readonly ref: Mes
 }
 
 /**
+ * A question whose wait ran out is the to-do it became, one card (lina-app#429): the to-do's card stands where the
+ * question was asked, and the core's card of it draws nothing more.
+ */
+export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string) => Item | undefined): readonly ThreadLine[] {
+  const todos = new Map<string, string>();
+  for (const line of lines) {
+    const item = drawnAsCard(line) && line.ref.kind === "item" ? itemOf(line.ref.id) : undefined;
+    if (item?.kind === "todo" && !todos.has(item.title)) todos.set(item.title, item.id);
+  }
+  const lapsed = (line: ThreadLine) => (line.asked?.state === "unanswered" ? todos.get(line.asked.content) : undefined);
+  const moved = new Set(lines.flatMap((line) => lapsed(line) ?? []));
+  const placed = new Set<string>();
+  return lines.flatMap((line): ThreadLine[] => {
+    const id = lapsed(line);
+    if (id === undefined) return drawnAsCard(line) && line.ref.kind === "item" && moved.has(line.ref.id) ? [] : [line];
+    if (placed.has(id)) return [];
+    placed.add(id);
+    return [{ key: line.key, mine: false, text: "", at: line.at, state: "kept", ...(line.agent ? { agent: line.agent } : {}), ref: { kind: "item", id } }];
+  });
+}
+
+/**
  * The window's messages as a chat app lays them out (lina-app#187): a date before each day's first message, and the
  * consecutive messages of one sender (of one agent, for the agent's) in one group unless more than GROUP_GAP_S passed. A message with no time joins
  * the group before it. A card message stands on its own, between groups (lina-app#293). The person's own
@@ -446,13 +470,15 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * `inPage`: the messages are part of a detail that opens at its top, so earlier turns arriving leave the page where it is.
  */
 function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDecide = () => {}, inPage = false }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void }; onAnswer?: (text: string) => void; approvals?: readonly Approval[]; onDecide?: (approval: Approval, decision: ApprovalDecision["decision"]) => void; inPage?: boolean }) {
-  const { model, now } = useApp();
+  const { model, now, store } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
   const seen = useRef<{ count: number; lastMine: string | null; question: string | null; approvals: readonly string[] }>({ count: 0, lastMine: null, question: null, approvals: [] });
   const [away, setAway] = useState(false);
   const [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "";
+  const listed = [...(store.get("items")?.items ?? []), ...(store.final()?.items ?? [])];
+  const itemOf = (id: string) => listed.find((row) => row.id === id) ?? store.get("item", id);
 
   const toEnd = () => {
     const scroller = list.current && scrollerOf(list.current);
@@ -513,7 +539,7 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
-        {threadOf(lines, now).flatMap((part) => [
+        {threadOf(lapsedInPlace(lines, itemOf), now).flatMap((part) => [
           part.kind === "day" ? (
             <li key={part.key} class="talk-day" data-testid="talk-day">
               <span>{part.label}</span>
@@ -1132,7 +1158,7 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
     if (message.answers) return { key: `h${index}`, mine: true, text: "", at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ref: { kind: "item", id: message.answers } };
     const { question } = message;
     const words = message.role === "approval" ? historyApprovalWords(message) : message.content;
-    const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: words, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
+    const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: words, content: message.content, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
     return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : words, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
   });
   const carded = new Set(lines.flatMap((line, index) => (!history.messages[index].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
@@ -1634,7 +1660,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     if (asking) {
       asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
       const approval = approvals.find((each) => each.request_id === asking.approval);
-      const asked: Asked = asking.question ? askedOf(asking.question) : { approval: true, question: approvalWords(approval), options: [], recommend: null, state: "open", answer: null };
+      const asked: Asked = asking.question ? askedOf(asking.question) : { approval: true, question: approvalWords(approval), content: approval?.action_summary ?? "", options: [], recommend: null, state: "open", answer: null };
       placed = { before: asking.bubbles.length, asked: { ...asked, state: "answered", answer: message } };
       asking.answers = [...(asking.answers ?? []), placed];
       asking.question = null;
@@ -1870,7 +1896,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     let placed: TalkAnswer | undefined;
     if (asking) {
       asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
-      placed = { before: asking.bubbles.length, asked: { approval: true, question: approvalWords(approval), options: [], recommend: null, state: "answered", answer: decision } };
+      placed = { before: asking.bubbles.length, asked: { approval: true, question: approvalWords(approval), content: approval?.action_summary ?? "", options: [], recommend: null, state: "answered", answer: decision } };
       asking.answers = [...(asking.answers ?? []), placed];
       asking.approval = undefined;
     } else if (open?.id !== undefined) box.picked.set(open.id, decision);

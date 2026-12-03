@@ -29,7 +29,7 @@ export interface RecordView {
 }
 
 /**
- * One row of the person's to-dos in the to-do list (lina-app#295): an open to-do, or a question when it offers options.
+ * One row of the person's to-dos in the to-do list (lina-app#295): a to-do the person wrote himself, else a question.
  * `keeper` is the agent that keeps it, whose chat holds its card; `note` what it says beyond its title; `item` the row
  * its card (lina-app#293) is drawn from.
  */
@@ -129,6 +129,16 @@ function latestCause(item: Item): string | null {
 /** What a stopped task says of why: its core lines, the agent's sentence, else its latest run's cause; null when none (lina-app#406). */
 export function stopResult(item: Item): string | null {
   return item.kind === "task" && workState(item.state) === "stopped" ? askOf(item, item.line) : null;
+}
+
+/**
+ * A to-do the person wrote himself (`POST /work/items`): no goal, no task, no options, and no reason, recommendation or
+ * material, one of which every to-do an agent or the core opens carries. Only it has the checkbox and stands under 나중
+ * with no due day; any other to-do is a question, which ends by its answer (lina-app#429).
+ */
+export function ownTodo(item: TodoItem): boolean {
+  const { options, reason, recommend, material } = item.todo;
+  return !item.goal_id && !item.task_id && !options.length && !reason && !recommend && !material;
 }
 
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
@@ -320,8 +330,8 @@ export function dueGroups(rows: readonly ItemRow[], today: string): DueGroups {
 
 /**
  * The to-do list on the owner's calendar day `today` (lina-app#295). A dated to-do stands by its due day: overdue and
- * today under today, then this week (to Sunday), then later. With no date, one an agent waits on (it has a goal or a
- * task, or it is a question) stands under today; only the person's own to-dos stand under later. Dated rows come first,
+ * today under today, then this week (to Sunday), then later. With no date, a question stands under today; only the
+ * person's own to-dos (ownTodo) stand under later. Dated rows come first,
  * the earliest first; the rest keep the core's order. `more`: a page more of the finished rows may remain.
  */
 export function todoList(view: RecordView | undefined, today: string, more: boolean): TodoList {
@@ -331,8 +341,8 @@ export function todoList(view: RecordView | undefined, today: string, more: bool
   const weekEnd = weekEndOf(today);
   const byDue = [...(view.todos ?? [])].sort((a, b) => (a.due === b.due ? 0 : a.due === null ? 1 : b.due === null ? -1 : a.due < b.due ? -1 : 1));
   const rows = byDue.map((todo) => {
-    const kind = todo.todo.options.length > 0 ? "question" : "todo";
-    const group: TodoGroup["id"] = todo.due ? (todo.due <= today ? "today" : todo.due <= weekEnd ? "week" : "later") : todo.goal_id || todo.task_id || kind === "question" ? "today" : "later";
+    const kind = ownTodo(todo) ? "todo" : "question";
+    const group: TodoGroup["id"] = todo.due ? (todo.due <= today ? "today" : todo.due <= weekEnd ? "week" : "later") : kind === "question" ? "today" : "later";
     const goal = todo.goal_id ? { id: todo.goal_id, title: titles.get(todo.goal_id) ?? "" } : null;
     const row: TodoRow = { kind, id: todo.id, item: todo, title: todoTitle(todo, goal?.title), keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal: goal?.title ? goal : null, note: goalAsk(todo) ? null : todo.todo.reason || todo.line || null };
     return { group, row };
