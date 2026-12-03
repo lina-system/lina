@@ -130,7 +130,7 @@ fn show(forge: &Path, repo: &str, args: &[&str]) -> String {
 }
 
 /// A store with alpha served and a goal of alpha's in `area`, which makes the area's repository a Desk repository.
-async fn goal_in(database: &Database, area: &str) -> (Store, GoalId) {
+async fn goal_in(database: &Database, area: Option<&str>) -> (Store, GoalId) {
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
     let owner = AgentId::new("alpha");
@@ -150,15 +150,7 @@ async fn goal_in(database: &Database, area: &str) -> (Store, GoalId) {
         .unwrap();
     let goal = store
         .shared(async |transaction| {
-            work::goal_open(
-                transaction,
-                &owner,
-                conversation,
-                "write",
-                "do it",
-                Some(area),
-            )
-            .await
+            work::goal_open(transaction, &owner, conversation, "write", "do it", area).await
         })
         .await
         .unwrap();
@@ -245,7 +237,7 @@ async fn the_tree_holds_every_folder_and_file_of_each_areas_repository_and_of_th
         SOMEONE,
         "Say hello",
     );
-    let _ = goal_in(&database, "album").await;
+    let _ = goal_in(&database, Some("album")).await;
     let magpie = Magpie::start(Vec::new());
     let core = launch(&database, &magpie, &root, &url);
 
@@ -294,7 +286,7 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
         CORE,
         "Write the lyrics",
     );
-    let _ = goal_in(&database, "album").await;
+    let _ = goal_in(&database, Some("album")).await;
     let magpie = Magpie::start(Vec::new());
     let core = launch(&database, &magpie, &root, &url);
     let save = format!("/desk/file?repo=album&path={draft}");
@@ -433,7 +425,7 @@ async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrot
         SOMEONE,
         "Write the lyrics",
     );
-    let (store, goal) = goal_in(&database, "album").await;
+    let (store, goal) = goal_in(&database, Some("album")).await;
     let (task, run) = store
         .shared(async |transaction| {
             let new = NewTask {
@@ -504,4 +496,38 @@ async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrot
         .await
         .unwrap();
     assert_eq!(ok_json(get(&core, &lookup).await).await, looked_up("final"));
+}
+
+#[tokio::test]
+async fn a_save_to_a_goals_inbox_folder_once_the_goal_has_an_area_lands_in_the_area() {
+    let database = support::database("desk_moved");
+    let root = folder("moved");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["album", "inbox"]);
+    let (store, goal) = goal_in(&database, None).await;
+    let given = store
+        .shared(async |transaction| work::goal_area(transaction, goal, "album").await)
+        .await
+        .unwrap();
+    assert!(given);
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    let path = format!("{}/late.txt", goal.0);
+    let saved = write(
+        &core,
+        Method::PUT,
+        &format!("/desk/file?repo=inbox&path={path}"),
+        b"late".to_vec(),
+    )
+    .await;
+    let saved = ok_json(saved).await;
+    assert_eq!(show(&forge, "album", &[&format!("HEAD:{path}")]), "late");
+    let inbox = Command::new("git")
+        .current_dir(forge.join("inbox.git"))
+        .args(["rev-parse", "--quiet", "--verify", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(!inbox.status.success(), "the inbox has no commit");
+    assert_eq!(saved["repo"], "album");
 }

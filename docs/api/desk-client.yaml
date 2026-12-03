@@ -394,8 +394,12 @@ components:
     DeskCommit:
       type: object
       additionalProperties: false
-      required: [commit]
+      required: [repo, commit]
       properties:
+        repo:
+          type: string
+          description: >
+            The repository written. A write to a goal's folder in `inbox` goes to the goal's area once the goal has one.
         commit:
           type: string
     DeskDiff:

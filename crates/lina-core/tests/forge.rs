@@ -687,9 +687,7 @@ async fn a_goal_whose_newest_files_went_straight_to_the_area_still_leaves_the_in
     })
     .await;
 
-    // A later run writes every name again; the pass commits it straight to the area's repository. git keeps a commit's
-    // time in seconds, and the core's passes are seconds apart.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // A later run writes every name again; the pass commits it straight to the area's repository.
     prove(&store, &home, goal, MachineId(machine), &NEWER).await;
     forge::drive(&store, &home, &forge).await;
 
@@ -824,4 +822,72 @@ async fn a_desk_save_made_during_the_move_survives() {
     }
     assert!(inbox_folder(&forge_folder, goal).is_empty());
     readable(&store, &git, goal, run).await;
+}
+
+#[tokio::test]
+async fn a_save_in_the_area_made_in_the_same_second_as_the_inbox_file_survives_the_move() {
+    let database = support::database("forge_move_second");
+    let root = folder("move-second");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
+
+    // The owner saves notes.md in the area, in the very second the inbox's notes.md was committed.
+    let at = lines(&git(
+        &forge_folder.join("inbox.git"),
+        &["log", "-1", "--format=%at"],
+    ))[0]
+        .clone();
+    let date = format!("@{at} +0000");
+    let work = root.join("save");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            forge_folder.join("album.git").to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
+    );
+    fs::create_dir_all(work.join(goal.0.to_string())).unwrap();
+    fs::write(
+        work.join(forge::path(goal.0, "notes.md")),
+        "the owner's notes",
+    )
+    .unwrap();
+    git(&work, &["add", "-A"]);
+    let saved = Command::new("git")
+        .current_dir(&work)
+        .args([
+            "-c",
+            "user.name=owner",
+            "-c",
+            "user.email=owner@example.com",
+            "commit",
+            "-qm",
+            "Save",
+        ])
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .status()
+        .unwrap();
+    assert!(saved.success());
+    git(&work, &["push", "-q", "origin", "HEAD"]);
+    forge::drive(&store, &home, &forge).await;
+
+    let notes = format!("HEAD:{}", forge::path(goal.0, "notes.md"));
+    assert_eq!(shown(&forge_folder, "album", &notes), b"the owner's notes");
+    let data = format!("HEAD:{}", forge::path(goal.0, "out/data.csv"));
+    assert_eq!(shown(&forge_folder, "album", &data), FILES[1].1);
+    assert!(inbox_folder(&forge_folder, goal).is_empty());
+    // The run's notes.md did not move: its row keeps the inbox commit, which holds its bytes.
+    let placed = placed(&store, run).await;
+    assert_eq!(
+        (placed[0].1.as_str(), placed[0].2.as_str()),
+        ("inbox", inbox.as_str())
+    );
+    readable(&store, &forge, goal, run).await;
 }

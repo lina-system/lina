@@ -704,10 +704,10 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
 /// forge's lock from the first look to the last write, so no Desk save lands in either repository between them. Each
 /// step is safe to run again: one commit adds the folder's files under the goal's folder of the area's repository and
 /// names the inbox commit they came from, the rows whose bytes went there name that commit, and one commit takes the
-/// folder out of the inbox's tree and names the area's commit. A pass that finds no folder in the inbox marks the goal,
-/// so a save that waited for the lock and put the folder back is moved by the next pass. When both repositories hold a
-/// path with other bytes, the version committed later stays. A row whose bytes did not move keeps its inbox commit,
-/// which still holds them.
+/// folder out of the inbox's tree and names the area's commit. Once the goal has an area, a Desk write to its inbox
+/// folder goes to the area (crate::serve::desk), so a pass that finds no folder in the inbox ends the move. When the
+/// area holds a path with other bytes, the area's version stays unless [`inbox_newer`]. A row whose bytes did not move
+/// keeps its inbox commit, which still holds them.
 async fn move_files(
     store: &Store,
     forge: &impl Forge,
@@ -736,16 +736,22 @@ async fn move_files(
             .await?;
         return Ok(());
     }
-    let source = forge.history(INBOX, &folder).await?.swap_remove(0).commit;
+    let order: Vec<String> = forge
+        .history(INBOX, &folder)
+        .await?
+        .into_iter()
+        .map(|version| version.commit)
+        .collect();
+    let source = order[0].clone();
     let held = under(forge.tree(area).await?);
     let (mut files, mut names, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {
         let bytes = forge.read(INBOX, Some(&source), &path).await?;
-        if held.contains(&path) && forge.read(area, None, &path).await? != bytes {
-            let at = async |repo| Ok::<_, ForgeError>(forge.history(repo, &path).await?[0].at);
-            if at(area).await? > at(INBOX).await? {
-                continue;
-            }
+        if held.contains(&path)
+            && forge.read(area, None, &path).await? != bytes
+            && !inbox_newer(forge, area, &folder, &order, &path).await?
+        {
+            continue;
         }
         names.push(path[prefix.len()..].to_owned());
         hashes.push(artifacts::sha256(&bytes).to_vec());
@@ -769,6 +775,28 @@ async fn move_files(
         .commit_held(&writes, INBOX, Change::Remove(&folder), &core, &message)
         .await?;
     Ok(())
+}
+
+/// Whether the inbox's version of `path` came after the area's, by the commit graph and never by time: the area's newest
+/// change of the path is a move's copy of the inbox commit it names, and the inbox changed the path after that commit.
+/// `order` is the goal folder's history in the inbox, newest first; the inbox's default branch is one line of commits,
+/// so it orders any two of them. Any other area version came after the goal got its area, or cannot be ordered: it
+/// stays.
+async fn inbox_newer(
+    forge: &impl Forge,
+    area: &str,
+    folder: &str,
+    order: &[String],
+    path: &str,
+) -> Result<bool, ForgeError> {
+    let copied = format!("Move {folder} from {INBOX} ");
+    let newest = forge.history(area, path).await?.swap_remove(0);
+    let Some(source) = newest.message.strip_prefix(&copied) else {
+        return Ok(false);
+    };
+    let changed = forge.history(INBOX, path).await?.swap_remove(0).commit;
+    let at = |commit: &str| order.iter().position(|known| known == commit);
+    Ok(matches!((at(&changed), at(source)), (Some(changed), Some(source)) if changed < source))
 }
 
 #[derive(Debug, thiserror::Error)]

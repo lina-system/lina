@@ -184,6 +184,27 @@ async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     }
 }
 
+/// Where a Desk write of `path` to `repo` goes: the area of the goal whose inbox folder it is, once the goal has one,
+/// so no write puts a file back in a folder that left the inbox (crate::forge); else `repo`. Asked under the forge's
+/// lock, which the move holds for its whole length.
+async fn write_repo(app: &App, repo: String, path: &str) -> Result<String, Refusal> {
+    let goal = path.split('/').next().and_then(|folder| {
+        Uuid::parse_str(folder)
+            .ok()
+            .filter(|goal| goal.to_string() == folder)
+    });
+    let Some(goal) = goal.filter(|_| repo == forge::INBOX) else {
+        return Ok(repo);
+    };
+    let area = app
+        .services
+        .store
+        .shared(async |transaction| work::goal_area_of(transaction, goal).await)
+        .await
+        .map_err(Refusal::store)?;
+    Ok(area.unwrap_or(repo))
+}
+
 fn media_type(path: &str) -> &'static str {
     let extension = std::path::Path::new(path)
         .extension()
@@ -249,8 +270,11 @@ async fn save(
     let forge = forge(&app)?;
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
     let message = format!("Save {path}");
+    let writes = forge.lock().await;
+    let repo = write_repo(&app, repo, &path).await?;
     let commit = forge
-        .commit(
+        .commit_held(
+            &writes,
             &repo,
             Change::Write(&[(path, body.to_vec())]),
             &device.author(),
@@ -258,7 +282,7 @@ async fn save(
         )
         .await
         .map_err(refused)?;
-    Ok(Json(json!({"commit": commit})))
+    Ok(Json(json!({"repo": repo, "commit": commit})))
 }
 
 async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
@@ -325,8 +349,11 @@ async fn restore(
         .await
         .map_err(refused)?;
     let message = format!("Restore {path} to {}", &commit[..12]);
+    let writes = forge.lock().await;
+    let repo = write_repo(&app, repo, &path).await?;
     let restored = forge
-        .commit(
+        .commit_held(
+            &writes,
             &repo,
             Change::Write(&[(path, bytes)]),
             &device.author(),
@@ -334,7 +361,7 @@ async fn restore(
         )
         .await
         .map_err(refused)?;
-    Ok(Json(json!({"commit": restored})))
+    Ok(Json(json!({"repo": repo, "commit": restored})))
 }
 
 /// Each id once, in the order first met.
