@@ -394,7 +394,8 @@ function talkWindowOpen(wide: boolean): boolean {
  */
 function TodoKeeper({ detail }: { detail: ItemDetail }) {
   const { model, wide } = useApp();
-  const keeper = chatHolding(model, detail.id);
+  // A row in no loaded list (a dropped goal, a finished one past the first page) falls back to its record's agent.
+  const keeper = chatHolding(model, detail.id) ?? (model.agents.some((agent) => agent.id === detail.agent) ? detail.agent : null);
   if (!keeper) return null;
   const name = agentName(model, keeper);
   const route = parse(window.location.hash || "#/");
