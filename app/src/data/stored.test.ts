@@ -5,6 +5,7 @@ import type { Source } from "./source";
 import { SLOW_ROUTES, Store } from "./store";
 import { STORED_FORMAT, storedCopy, storedKey, type StoredCopy } from "./stored";
 import { SyntheticSource } from "./synthetic-source";
+import { APP_BUILD, APP_VERSION } from "../version";
 
 // lina-app#194: the app opens from the copy it kept on the device, and the change stream says what changed since.
 
@@ -153,6 +154,20 @@ test("a copy another app version wrote is dropped unread, and the page reads eve
   expect(page.drawn).toEqual({ version: 0, items: false });
   expect(names.slice(0, 3)).toEqual(LISTS);
   expect(kept(storage).app).toBe("test-2");
+  page.stop();
+});
+
+test("a copy another build of the same release wrote is dropped unread (lina-app#420)", async () => {
+  const storage = memory();
+  const first = await firstVisit(storage);
+  storage.items.set(KEY, JSON.stringify({ ...kept(storage), app: `${APP_VERSION}+0000000000000000000000000000000000000000` }));
+  const source = new SyntheticSource({ scene: first.scene });
+  const { names } = asked(source);
+  const copy = storedCopy(new HttpSource({ fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => storage, origin: ORIGIN });
+  const page = await open(source, copy);
+  expect(page.drawn).toEqual({ version: 0, items: false });
+  expect(names.slice(0, 3)).toEqual(LISTS);
+  expect(kept(storage).app).toBe(APP_BUILD);
   page.stop();
 });
 
