@@ -3,8 +3,8 @@
 The design that lina#1578 asks for. Storage is three addresses, so no single machine's disk limits LINA. The issue's
 Decided section is taken as settled and is not argued here. Each section below answers one item of the issue's Done
 when, in its order, as data, rules and the reason for each. Build issue 1, a run's large files (lina#1588), build issue
-3, what nothing names (lina#1592), and [Away from the core](#away-from-the-core) (lina#1593) are built; the rest is not
-built yet. The last section lists the
+3, what nothing names (lina#1592), [Away from the core](#away-from-the-core) (lina#1593) and
+[Backup and restore](#backup-and-restore) (lina#1595) are built; the rest is not built yet. The last section lists the
 build issues, and a section changes in the same pull request that builds it.
 
 The large-file store is an S3 endpoint from the settings. The design uses only what the first such store is known to

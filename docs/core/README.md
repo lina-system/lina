@@ -96,6 +96,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold and the lost-run rule
 - [routines.md](routines.md): `lina-core routine set` and the routines' tick
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
+- [storage.md](storage.md): `lina-core storage backup` and `lina-core storage check` after a restore
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
 - [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route
 - [tools.md](tools.md): the tool round, and the links to each tool's file
