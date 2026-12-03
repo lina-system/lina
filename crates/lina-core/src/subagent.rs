@@ -9,10 +9,10 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::artifacts::{self, KeepError};
-use crate::verify;
 use crate::model::{Call, Message, Model, Request};
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Services};
+use crate::verify;
 use crate::work::{self, Claimed, End};
 
 const AGENT: &str =
@@ -67,19 +67,19 @@ pub async fn claim(store: &Store, lease: Duration) -> Vec<Claimed> {
     })
 }
 
-/// Runs one claimed run to its end and judges it. A store error is reported and leaves the run to its lease: the
+/// Runs one claimed run to its end and verifies it. A store error is reported and leaves the run to its lease: the
 /// lost-machine rule queues it again.
 pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     let run = claimed.run;
-    let memo = match converse(services, &claimed, lease).await {
-        Ok(Some(memo)) => memo,
+    let result = match converse(services, &claimed, lease).await {
+        Ok(Some(result)) => result,
         Ok(None) => return,
         Err(error) => return turn::report(&error),
     };
     let end = End {
         cause: "exit",
-        exit_code: Some(i32::from(memo.is_none())),
-        result: memo.as_deref(),
+        exit_code: Some(i32::from(result.is_none())),
+        result: result.as_deref(),
         head: None,
     };
     let ended = services
@@ -97,7 +97,7 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     }
 }
 
-/// The model's replies: Some(Some(memo)) when it ended with its result, Some(None) when the model failed or never
+/// The model's replies: Some(Some(result)) when it ended with its result, Some(None) when the model failed or never
 /// stopped asking for tools, and None when the claim no longer holds the run.
 async fn converse(
     services: &Services,

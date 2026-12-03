@@ -11,22 +11,22 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.parts` | the conversation of an agent that takes part in another agent's goal |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)) |
-| `work.todos` | one to-do, a thing an agent waits for, mostly from the person: what, why, a recommendation, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
+| `work.todos` | one to-do, a thing an agent waits for, from the person: what, why, a recommendation, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
-| `work.routines` | one scheduled prompt of an agent: cron, time zone, state `on` or `off` and the next time it is due |
-| `work.fires` | one time a schedule fired, and the turn it started |
+| `work.routines` | one routine of an agent, a timed prompt: cron, time zone, state `on` or `off` and the next time it is due |
+| `work.fires` | one time a routine fired, and the turn it started |
 | `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
 
 Rows change only through the functions of `crates/lina-core/src/work.rs`. Each takes the caller's transaction, so a
 caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
 then leaves one state for another with one guarded `UPDATE` (or a guarded `INSERT`); from the wrong state it changes
 no row and returns false or None. For each row it inserts or moves it appends one event to `memory.events` in the
-same transaction: `{source: "work", kind: goal|task|run|todo|machine|schedule, id: <the row's uuid>}`; a fire's
-event has its schedule's id. A change to a goal or to one of its tasks, runs or to-dos also sets the goal's
+same transaction: `{source: "work", kind: goal|task|run|todo|machine|routine, id: <the row's uuid>}`; a fire's
+event has its routine's id. A change to a goal or to one of its tasks, runs or to-dos also sets the goal's
 `changed_at` and resets `wake_tries` to 0. The store holds only the sha256 of a machine's join code and token.
 
-Three views read the record; `lina_app` can select from each:
+Two views read the record; `lina_app` can select from each:
 
 - `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent
   has the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
@@ -35,7 +35,6 @@ Three views read the record; `lina_app` can select from each:
   more with no change; `running` when the agent has the move; `waiting` otherwise. The detail of `running` and
   `stuck` is what the agent has to do (`plan`, `verify: <task>` or `decide what is next`); of `waiting`, one line for
   each pending thing; of `stopped`, the reason.
-- `work.person_todos` lists every open to-do, by keeper, then by the time it was opened.
 - `work.goal_retro` gives each goal its retro lines, the person's corrections and each redo (a rejected run or a
   dropped task).
 

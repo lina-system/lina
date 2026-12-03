@@ -1,4 +1,4 @@
-//! The memo a run of another kind than code leaves as RESULT.md: header lines `key: value` up to the first blank
+//! The run result a run of another kind than code leaves as RESULT.md: header lines `key: value` up to the first blank
 //! line, then free text. It is the run's own account of how it ended, which the core's check reads and its report
 //! quotes.
 
@@ -22,14 +22,14 @@ pub struct RunResult {
 }
 
 impl RunResult {
-    /// None when the text has no header or its `result` is missing or neither `done` nor `blocked`: a memo the core
-    /// cannot read judges nothing.
+    /// None when the text has no header or its `result` is missing or neither `done` nor `blocked`: a run result
+    /// the core cannot read verifies nothing.
     pub fn parse(text: &str) -> Option<RunResult> {
         let (header, body) = match text.split_once("\n\n") {
             Some((header, body)) => (header, body),
             None => (text, ""),
         };
-        let mut memo = RunResult {
+        let mut run_result = RunResult {
             result: Outcome::Done,
             title: String::new(),
             stands: String::new(),
@@ -51,11 +51,11 @@ impl RunResult {
                         _ => return None,
                     }
                 }
-                "title" => memo.title = value.to_owned(),
-                "stands" => memo.stands = value.to_owned(),
-                "next" => memo.next = value.to_owned(),
+                "title" => run_result.title = value.to_owned(),
+                "stands" => run_result.stands = value.to_owned(),
+                "next" => run_result.next = value.to_owned(),
                 "artifacts" => {
-                    memo.artifacts = value
+                    run_result.artifacts = value
                         .split(',')
                         .map(str::trim)
                         .filter(|name| !name.is_empty())
@@ -65,8 +65,8 @@ impl RunResult {
                 _ => {}
             }
         }
-        memo.result = result?;
-        Some(memo)
+        run_result.result = result?;
+        Some(run_result)
     }
 }
 
@@ -75,12 +75,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_full_memo_reads_every_key_and_the_body() {
+    fn a_full_run_result_reads_every_key_and_the_body() {
         let text = "result: done\ntitle: Flights\nstands: Three options found.\nnext: Pick one.\n\
                     artifacts: flights.md, , prices.csv\nunknown: ignored\n\nThe cheapest leaves at 7.\n\nSee the file.\n";
-        let memo = RunResult::parse(text).unwrap();
+        let run_result = RunResult::parse(text).unwrap();
         assert_eq!(
-            memo,
+            run_result,
             RunResult {
                 result: Outcome::Done,
                 title: "Flights".into(),
@@ -94,11 +94,11 @@ mod tests {
 
     #[test]
     fn a_blocked_memo_has_its_keys_empty_when_absent() {
-        let memo = RunResult::parse("result: blocked\n\nNo access to the site.").unwrap();
-        assert_eq!(memo.result, Outcome::Blocked);
-        assert_eq!(memo.title, "");
-        assert!(memo.artifacts.is_empty());
-        assert_eq!(memo.body, "No access to the site.");
+        let run_result = RunResult::parse("result: blocked\n\nNo access to the site.").unwrap();
+        assert_eq!(run_result.result, Outcome::Blocked);
+        assert_eq!(run_result.title, "");
+        assert!(run_result.artifacts.is_empty());
+        assert_eq!(run_result.body, "No access to the site.");
     }
 
     #[test]

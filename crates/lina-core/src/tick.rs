@@ -1,4 +1,4 @@
-//! The scheduler's tick: each schedule that is on and due fires once, as one turn in its conversation.
+//! The routines' tick: each routine that is on and due fires once, as one turn in its conversation.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -8,8 +8,8 @@ use crate::store::{Store, StoreError};
 use crate::turn::{self, Opener, Turn};
 use crate::work::{self, Due, Fire};
 
-/// Fires every schedule due at `now` and returns the admitted turns, for the caller to run in their conversations'
-/// queues. A schedule that fails is reported to stderr and left for the next tick; the others still fire.
+/// Fires every routine due at `now` and returns the admitted turns, for the caller to run in their conversations'
+/// queues. A routine that fails is reported to stderr and left for the next tick; the others still fire.
 pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
     let due = match store
         .shared(async |transaction| work::routines_due(transaction, now).await)
@@ -26,7 +26,7 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
         let fire = match latest(due, now) {
             Ok(fire) => fire,
             Err(error) => {
-                eprintln!("lina-core: schedule {}: {error}", due.schedule.0);
+                eprintln!("lina-core: routine {}: {error}", due.routine.0);
                 continue;
             }
         };

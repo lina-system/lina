@@ -69,7 +69,7 @@ enum Error {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
-    Schedule(#[from] RoutineError),
+    Routine(#[from] RoutineError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]

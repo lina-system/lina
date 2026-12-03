@@ -66,7 +66,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [events.md](events.md): the events socket and the events the core appends
 - [goal.md](goal.md): the goal session, its digest and note, the driver's rules and limits, and the tools by kind
 - [hooks.md](hooks.md): the shell hooks and outbound webhooks of `LINA_HOME/hooks.json`, and when each fires
-- [verify.md](verify.md): judging an ended run, the files of a run and the plain subagent
+- [verify.md](verify.md): verifying an ended run, the files of a run and the plain subagent
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
 - [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
@@ -77,7 +77,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [refine.md](refine.md): the refine loop off the turn path, the summary refiner and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease and the lost-machine rule
-- [routines.md](routines.md): `lina-core routine set` and the scheduler's tick
+- [routines.md](routines.md): `lina-core routine set` and the routines' tick
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
 - [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route

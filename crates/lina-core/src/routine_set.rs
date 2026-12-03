@@ -6,7 +6,7 @@ use lina_core::work::RoutineChange;
 
 use crate::{Error, required};
 
-/// The fields `schedule set` was given; a field not given keeps its stored value.
+/// The fields `routine set` was given; a field not given keeps its stored value.
 fn parse<'a>(flags: &[&'a str]) -> Result<RoutineChange<'a>, Error> {
     let mut change = RoutineChange::default();
     for pair in flags.chunks(2) {

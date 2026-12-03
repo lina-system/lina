@@ -11,8 +11,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::drive::LIMITS;
-use crate::run_result::RunResult;
 use crate::prompt;
+use crate::run_result::RunResult;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Kind, Opener, Services, Turn};
 use crate::work::{self, GoalId, TaskId};
@@ -457,8 +457,7 @@ pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The digest's task lines: each task with its state and done condition, then one line for each run. A judged run's
-/// result is cut to one line; a live or unverified one's is given whole, since the session may judge it now.
+/// The digest's task lines: each task with its state and done condition, then one line for each run. A verified run's/// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now.
 fn plan(rows: &[Row]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut last = None;
@@ -501,10 +500,10 @@ fn plan(rows: &[Row]) -> Vec<String> {
     lines
 }
 
-/// A judged run's result in one line: what it says stands, else its first line with text.
+/// A verified run's result in one line: what it says stands, else its first line with text.
 fn gist(result: &str) -> Option<String> {
     RunResult::parse(result)
-        .map(|memo| memo.stands)
+        .map(|run_result| run_result.stands)
         .filter(|stands| !stands.is_empty())
         .or_else(|| {
             result

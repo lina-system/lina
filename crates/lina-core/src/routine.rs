@@ -1,5 +1,5 @@
-//! Schedules: the time rule, the next instant a five-field cron expression matches a zone's wall clock, and the set of
-//! an agent's schedule in its app conversation.
+//! Routines: the time rule, the next instant a five-field cron expression matches a zone's wall clock, and the set of
+//! an agent's routine in its app conversation.
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -15,7 +15,7 @@ pub enum RoutineError {
     Cron(String, String),
     #[error("unknown time zone {0:?}")]
     Zone(String),
-    #[error("a new schedule needs a cron expression, a time zone and a prompt")]
+    #[error("a new routine needs a cron expression, a time zone and a prompt")]
     Incomplete,
     #[error("no agent {0}")]
     Agent(String),
@@ -53,7 +53,7 @@ pub fn next_slot(
         .map_err(|e| bad(e.to_string()))
 }
 
-/// Sets the agent's schedule `name` in its app conversation, made when the agent has none.
+/// Sets the agent's routine `name` in its app conversation, made when the agent has none.
 pub async fn set(
     store: &Store,
     agent: &AgentId,

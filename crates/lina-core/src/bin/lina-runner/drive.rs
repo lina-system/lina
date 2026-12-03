@@ -26,7 +26,7 @@ use crate::tools::{Brief, Tool};
 const GRACE: Duration = Duration::from_secs(5);
 
 /// The most of RESULT.md an end report carries.
-const MEMO_MAX: usize = 64 * 1024;
+const RESULT_MAX: usize = 64 * 1024;
 
 /// The most of what a failed run wrote to log.txt that is read for a usage limit: the end, where the tool says why.
 const LOG_TAIL: u64 = 16 * 1024;
@@ -86,19 +86,19 @@ async fn pushes(checkout: Option<&Checkout>, log: &File, every: Duration) -> Inf
     }
 }
 
-/// The text of work/RESULT.md as the end report carries it: its first MEMO_MAX bytes, without the NUL characters the
+/// The text of work/RESULT.md as the end report carries it: its first RESULT_MAX bytes, without the NUL characters the
 /// store's text cannot hold. A report the core cannot store would be tried again for ever.
-fn memo(folder: &Folder) -> Option<String> {
+fn run_result(folder: &Folder) -> Option<String> {
     let bytes = fs::read(folder.work.join("RESULT.md")).ok()?;
-    let mut memo = String::from_utf8_lossy(&bytes).replace('\0', "");
-    if memo.len() > MEMO_MAX {
+    let mut result = String::from_utf8_lossy(&bytes).replace('\0', "");
+    if result.len() > RESULT_MAX {
         note(
             &folder.log,
             "RESULT.md is long; the report carries its start",
         );
-        memo.truncate(memo.floor_char_boundary(MEMO_MAX));
+        result.truncate(result.floor_char_boundary(RESULT_MAX));
     }
-    Some(memo)
+    Some(result)
 }
 
 /// The path of a file work/RESULT.md names, when it is a file inside work/. A name that is missing, or that leaves
@@ -109,12 +109,12 @@ fn inside(work: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report. A
-/// failed upload is only logged: the end report goes on, and the core judges the run without that file.
-async fn upload(core: &Core, held: Held, folder: &Folder, memo: &str) {
-    let Some(memo) = RunResult::parse(memo) else {
+/// failed upload is only logged: the end report goes on, and the core verifies the run without that file.
+async fn upload(core: &Core, held: Held, folder: &Folder, text: &str) {
+    let Some(run_result) = RunResult::parse(text) else {
         return;
     };
-    for name in &memo.artifacts {
+    for name in &run_result.artifacts {
         let Some(path) = inside(&folder.work, name) else {
             note(
                 &folder.log,
@@ -252,7 +252,7 @@ async fn watch(
     Some(Report {
         cause,
         exit_code,
-        result: memo(folder),
+        result: run_result(folder),
         head,
         limit_until,
     })
@@ -290,14 +290,14 @@ pub async fn drive(
         Ok((tool, checkout)) => {
             let report = watch(&folder, tool, checkout, limits, wall, stop).await?;
             if report.limit_until.is_none()
-                && let Some(memo) = &report.result
+                && let Some(text) = &report.result
             {
                 let held = Held {
                     run: given.run,
                     claim: given.claim,
                 };
                 tokio::select! {
-                    () = upload(core, held, &folder, memo) => {}
+                    () = upload(core, held, &folder, text) => {}
                     _ = &mut *stop => return None,
                 }
             }

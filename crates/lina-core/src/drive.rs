@@ -7,11 +7,11 @@ use tokio_postgres::Row;
 
 use crate::events;
 use crate::goal::{self, Goal};
-use crate::verify;
 use crate::model::{self, Model};
 use crate::point;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Turn};
+use crate::verify;
 use crate::work::{self, GoalId, NewRun, NewTodo, Reading, StartedBy, TaskId, TodoId};
 
 /// The goals a pass drives, oldest first.
