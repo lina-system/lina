@@ -1,5 +1,6 @@
 //! A question nobody answers within `--question-limit` (lina#1429): its turn ends with no message, the question stays
-//! as the person's to-do, and the answer, on the item or typed, starts a new turn.
+//! as the person's to-do, and the answer, on the item or typed, starts a new turn. The answer to a to-do an agent opened
+//! in its conversation starts one too (lina#1586).
 
 use std::fs;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -348,4 +349,46 @@ async fn an_approval_given_on_its_todo_is_for_the_summary_the_person_saw() {
     let asked = opened(&core).await;
     assert_eq!(asked["title"], "write_file: overwrite AGENTS.md (4 bytes)");
     assert_eq!(fs::read_to_string(&file).unwrap(), "mine\n");
+}
+
+#[tokio::test]
+async fn the_answer_to_a_todo_the_agent_opened_reaches_the_agent() {
+    let database = support::database("own_todo_answer");
+    alpha(&database);
+    let arguments = json!({"what": "Which venue?", "why": "The booking waits on it.", "recommend": "Hall",
+        "options": ["Hall", "Garden"]});
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![("call_todo".into(), "todo_open".into(), arguments)]),
+        Reply::Stream(vec!["I asked you.".into()], None),
+        Reply::Stream(vec!["Garden it is.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", "Book the party.").await;
+    let todos = on_person(&core).await;
+    assert_eq!(todos.len(), 1);
+
+    let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "Garden"})).await;
+
+    assert_eq!(status, 200);
+    let sent = requests(&magpie, 3).await;
+    assert!(
+        last_said(&sent[2]).ends_with(r#"My answer to "Which venue?": Garden"#),
+        "{}",
+        last_said(&sent[2])
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let history = history(&core, "alpha").await;
+        let last = history["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        if last["role"] == "assistant" && last["content"] == "Garden it is." {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{history}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

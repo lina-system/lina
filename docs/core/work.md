@@ -68,10 +68,19 @@ of a goal, whose decision it records.
   and nothing is written. It answers `201` with the item, `400 empty_text`, `400 invalid_due`, or `404 unknown_agent`.
 - `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
   It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option`, `no_recommendation` or
-  `judgement` (`rest` on a judgement), `404 unknown_item`, or `409 not_open` for an item that is not an open to-do. A
-  to-do whose `once_key` starts with `question:` is a question nobody answered within the question limit; answering it
-  also queues, in the same commit, a turn in the conversation that asked, which carries the answer
-  ([questions.md](questions.md#when-nobody-answers)).
+  `judgement` (`rest` on a judgement), `404 unknown_item`, or `409 not_open` for an item that is not an open to-do.
+
+Who is told of the person's answer, by the kind of to-do:
+
+| To-do | How the record tells it | Told |
+|---|---|---|
+| a goal's, opened by its agent or raised by the core | a goal | the goal's session, which the driver wakes ([goal.md](goal.md)) |
+| a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` ([questions.md](questions.md#when-nobody-answers)) |
+| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, a recommendation | the keeper: the same turn, in the keeper's conversation with the person |
+| one the person added | no goal, no `once_key`, no recommendation | nobody |
+| a machine tool's failed proof run | `once_key` starts with `tool:` | nobody; the core ends it when the tool passes |
+
+A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
 
 Migration `0087_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
 the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
