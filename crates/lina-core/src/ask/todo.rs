@@ -134,7 +134,6 @@ impl Todo {
             why: "",
             recommend: &self.recommend,
             material: "",
-            awaited: None,
             once_key: Some(&once_key),
             options: &self.options,
             due: None,

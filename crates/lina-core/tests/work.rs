@@ -190,7 +190,6 @@ fn todo(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewTodo<'_> {
         why: "",
         recommend: "",
         material: "",
-        awaited: None,
         once_key: None,
         options: &[],
         due: None,
@@ -355,7 +354,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     walk.step(
         &[event("todo", opened.0)],
         Reading::Waiting,
-        &["to start: two", "person: pick a name"],
+        &["to start: two", "pick a name"],
     )
     .await;
 
@@ -829,7 +828,7 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
         (stand.reading, stand.detail),
         (
             Reading::Waiting,
-            lines(&["run on box: lost", "person: which colour"])
+            lines(&["run on box: lost", "which colour"])
         )
     );
     record
