@@ -44,14 +44,19 @@ export function kindLabel(name: string): string | null {
   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : null;
 }
 
-/** How a Desk file opens in place (lina-app#79). */
-export type Preview = "text" | "markdown" | "image" | "pdf";
+/** How a Desk file opens in place (lina-app#79, #392). */
+export type Preview = "text" | "markdown" | "image" | "pdf" | "audio" | "video" | "document" | "sheet" | "slides";
 
 const EXTENSIONS: Readonly<Record<Preview, string>> = {
   text: "txt log csv tsv json yaml yml toml xml ini conf sh py js ts tsx rs go sql html css",
   markdown: "md markdown",
   image: "png jpg jpeg gif webp svg avif bmp",
   pdf: "pdf",
+  audio: "mp3 wav m4a aac ogg oga opus flac weba",
+  video: "mp4 m4v mov webm ogv",
+  document: "docx",
+  sheet: "xlsx",
+  slides: "pptx",
 };
 
 const PREVIEWS: ReadonlyMap<string, Preview> = new Map(Object.entries(EXTENSIONS).flatMap(([preview, list]) => list.split(" ").map((extension) => [extension, preview as Preview])));
