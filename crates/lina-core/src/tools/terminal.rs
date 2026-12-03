@@ -17,7 +17,7 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -177,11 +177,21 @@ fn entry(
         budget: Some(100_000),
         ask: Box::new(move |args| {
             let command = args["command"].as_str()?;
-            match verdict(command, &asked) {
-                Verdict::Asks(why) => Some(Question::Approval {
+            match danger::verdict(command) {
+                Verdict::Asks(hit) => Some(Question::Approval {
                     target: command.to_owned(),
-                    summary: why.to_owned(),
+                    summary: hit.why.to_owned(),
+                    code: Some(hit.code),
                 }),
+                Verdict::Runs
+                    if !sandbox::available() && danger::leaves_scratch(command, &asked) =>
+                {
+                    Some(Question::Approval {
+                        target: command.to_owned(),
+                        summary: HAND_OFF.to_owned(),
+                        code: None,
+                    })
+                }
                 Verdict::Runs | Verdict::Refused(_) => None,
             }
         }),
@@ -197,17 +207,6 @@ fn entry(
             let scratch = scratch.clone();
             Box::pin(async move { run(args, shells, call, start, scratch, sofar).await })
         }),
-    }
-}
-
-/// The guards' verdict. Without Landlock the operating system holds no write back, so a command whose text writes
-/// outside `scratch`, builds or installs is put to the person.
-fn verdict(command: &str, scratch: &Path) -> Verdict {
-    match danger::verdict(command) {
-        Verdict::Runs if !sandbox::available() && danger::leaves_scratch(command, scratch) => {
-            Verdict::Asks(HAND_OFF)
-        }
-        verdict => verdict,
     }
 }
 

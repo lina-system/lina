@@ -364,8 +364,9 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
         })
         .await;
     assert!(closed);
+    // The person's answer is also a decision of the goal.
     walk.step(
-        &[event("todo", opened.0)],
+        &[event("todo", opened.0), event("goal", goal.0)],
         Reading::Waiting,
         &["to start: two"],
     )
@@ -908,7 +909,7 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
 
     let closed = record
         .shared(async |transaction| {
-            work::todo_close(transaction, by_alpha, "done", EndedBy::Agent).await
+            work::todo_close(transaction, by_alpha, "done", EndedBy::Agent { word: None }).await
         })
         .await;
     assert!(closed);

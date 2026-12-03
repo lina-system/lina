@@ -35,7 +35,9 @@ its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of
 `GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)), and never a row the
 core wrote for the model alone, a goal's digest or a note (`native.note`, [goal.md](goal.md)). It also shows each
 question a call put to the person, with its answer, after the message that carries the call
-([questions.md](questions.md#in-the-history)).
+([questions.md](questions.md#in-the-history)). Each of the owner's messages carries `state`, the state of the turn it
+opened or steered, so a client that reads the history again draws a turn that waits, runs or was stopped as it drew
+it live.
 
 `POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
 goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app
@@ -148,6 +150,8 @@ rows: at the next start the core first ends the process groups its terminal call
 `interrupted`, sets its staged calls to `unknown`, and writes that row for each of them that may have had an effect,
 a call that asked counting once the person let it run; a call that only reads, or whose question was still open,
 gets none (see [lock.md](lock.md)). Rows the turn had already stored stay, and later requests carry them: the
-owner's message, and each finished round with its calls and results. The text of a reply that was still streaming is
-not stored. The
+owner's message, and each finished round with its calls and results. A stop also stores what the reply that was
+still streaming had said, as the turn's last assistant message with the id its `message.started` gave, so the history
+shows what the person saw; a kill of the core stores none of it. Later requests carry that text as they carry every
+row of an interrupted turn, so the model reads where it was cut off. The
 turn's stream ends with `run.cancelled`, naming the last message of the turn that is stored, then `done`.

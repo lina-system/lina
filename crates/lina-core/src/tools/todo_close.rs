@@ -15,8 +15,17 @@ const KEEPER: &str = "SELECT FROM work.todos WHERE todo_id = $1 AND keeper = $2"
 
 const NOT_KEPT: &str = "no open to-do you keep has that id";
 
+/// The person's latest message in the turn, its opening one or its last steer: the one goal_tell points at a goal.
+const WORD: &str = "SELECT message_id FROM memory.messages
+    WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
+    ORDER BY message_id DESC LIMIT 1";
+
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let (store, agent) = (needs.services.store.clone(), needs.agent.clone());
+    let (store, agent, id) = (
+        needs.services.store.clone(),
+        needs.agent.clone(),
+        needs.turn.id,
+    );
     tools.register(
         "todo_close",
         Entry {
@@ -56,8 +65,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 .query_opt(KEEPER, &[&todo, &agent.as_str()])
                                 .await?
                                 .is_some();
+                            let word = transaction
+                                .query_opt(WORD, &[&id])
+                                .await?
+                                .map(|row| row.get(0));
+                            let ended_by = EndedBy::Agent { word };
                             // The close is guarded by state, so of two calls on one to-do only the first closes it.
-                            if !kept || !work::todo_close(transaction, TodoId(todo), answer, EndedBy::Agent).await? {
+                            if !kept || !work::todo_close(transaction, TodoId(todo), answer, ended_by).await? {
                                 return Ok(json!({"error": NOT_KEPT}));
                             }
                             Ok(json!({"closed": todo}))
