@@ -34,7 +34,7 @@ test("a stuck goal's card reads the agent's line after the stuck word, or the st
 });
 
 test("a waiting goal waits on the person by its goal.waits, not by an English line in detail", () => {
-  const onPerson = goal({ state: "waiting", waits: [{ kind: "todo", todo: "t1", awaited: "person" }] });
+  const onPerson = goal({ state: "waiting", waits: [{ kind: "todo", todo: "두 시간 확인" }] });
   expect(workCard(onPerson, null, 0)).toMatchObject({ state: "waiting", reason: "decision" });
   const onTask = goal({ state: "waiting", detail: ["person: 두 시간 확인"], waits: [{ kind: "running", task: "t2" }] });
   expect(workCard(onTask, null, 0).reason).toBeNull();

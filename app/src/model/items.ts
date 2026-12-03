@@ -111,7 +111,7 @@ function readingOf(item: Item): { state: WorkState; reason: string | null } {
   }
   // The person's move reads as what they have to do, never 대기: a to-do waiting on them, or a goal that waits on one of
   // the person's to-dos (goal.waits).
-  if (item.state === "waiting" && (item.on_person || (item.kind === "goal" && item.goal.waits.some((wait) => wait.kind === "todo" && wait.awaited === "person")))) return { state: "waiting", reason: "decision" };
+  if (item.state === "waiting" && (item.on_person || (item.kind === "goal" && item.goal.waits.some((wait) => wait.kind === "todo")))) return { state: "waiting", reason: "decision" };
   return { state: workState(item.state), reason: null };
 }
 
