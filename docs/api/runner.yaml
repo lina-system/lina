@@ -413,6 +413,14 @@ components:
           type: integer
           minimum: 0
           description: The machine's memory, in MiB.
+        permissions:
+          type: array
+          description: >
+            The grants that hold now. The runner sends them before every poll. A name is present only when the screen
+            driver says that grant holds. Absent means none.
+          items:
+            type: string
+            enum: [screen_recording, accessibility]
         slots:
           type: integer
           minimum: 0

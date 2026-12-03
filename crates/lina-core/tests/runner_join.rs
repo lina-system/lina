@@ -213,6 +213,11 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     );
     assert!(facts["cpus"].as_u64() > Some(0), "{facts}");
     assert!(facts["memory"].as_u64() > Some(0), "{facts}");
+    if cfg!(not(target_os = "macos")) {
+        assert_eq!(facts["permissions"], json!([]), "{facts}");
+    } else {
+        assert!(facts["permissions"].is_array(), "{facts}");
+    }
     assert!(tools.get("claude").is_some(), "{tools}");
     assert!(seen);
     let deadline = Instant::now() + Duration::from_secs(30);
