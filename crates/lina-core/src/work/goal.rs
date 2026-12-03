@@ -2,7 +2,7 @@
 
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, TaskId, event, lock, run, touch};
+use super::{GoalId, Kind, RunId, TaskId, artifact, event, lock, run, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
@@ -38,8 +38,8 @@ const DECIDE: &str =
     "UPDATE work.goals SET decided = decided || $2, changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 
-const DONE: &str = "UPDATE work.goals g SET state = 'done', line = $2, state_at = now(), changed_at = now(),
-        wake_tries = 0
+const DONE: &str = "UPDATE work.goals g SET state = 'done', line = coalesce($2, g.line), state_at = now(),
+        changed_at = now(), wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM work.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
       AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
@@ -55,6 +55,8 @@ const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tr
     WHERE goal_id = $1 AND state = 'open' AND area IS NULL";
 
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
+
+const KNOWN: &str = "SELECT FROM work.goals WHERE goal_id = $1";
 
 const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
     WHERE goal_id = $1 AND state = 'open'";
@@ -160,12 +162,13 @@ pub async fn goal_decide(
     Ok(true)
 }
 
-/// Ends an open goal with its line and retro; refused while a task is planned or a run has no verdict. A linked goal's
-/// end makes the task it carries done in the same commit, so the first goal's agent has the move.
+/// Ends an open goal with its retro and, when given, its line; refused while a task is planned or a run has no
+/// verdict. A linked goal's end makes the task it carries done in the same commit, so the first goal's agent has the
+/// move, also when the person marks it done.
 pub async fn goal_done(
     transaction: &Transaction<'_>,
     goal: GoalId,
-    line: &str,
+    line: Option<&str>,
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
@@ -182,6 +185,34 @@ pub async fn goal_done(
         touch(transaction, GoalId(row.get(1))).await?;
     }
     Ok(true)
+}
+
+/// What the person's marking a goal done did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Marked {
+    Done,
+    /// No goal has the id.
+    Unknown,
+    /// The goal is not open, or `goal_done` refuses it.
+    Refused,
+}
+
+/// The person marks an open goal done, with no retro, and so accepts every file of its runs (lina#1519); an agent's
+/// `goal_done` accepts none.
+pub async fn goal_done_by_person(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Marked, StoreError> {
+    if goal_done(transaction, goal, None, &[], &[]).await? {
+        artifact::artifacts_accept(transaction, goal).await?;
+        return Ok(Marked::Done);
+    }
+    let known = transaction.query_opt(KNOWN, &[&goal.0]).await?.is_some();
+    Ok(if known {
+        Marked::Refused
+    } else {
+        Marked::Unknown
+    })
 }
 
 /// Counts one wake of an open goal's agent. It leaves `changed_at` alone, so three wakes in a row that changed nothing

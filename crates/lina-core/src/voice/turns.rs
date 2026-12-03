@@ -1,8 +1,10 @@
 //! The agents a check makes and the turns it asks them. A turn goes the real path, `turn::admit` then `turn::run`, so
 //! its request is built from the stored conversation as every turn's is, and a change there reaches the check.
 
+use std::collections::HashMap;
 use std::iter;
 
+use serde::Serialize;
 use tokio::sync::{Notify, mpsc};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -21,13 +23,28 @@ const WINDOW: &str = "UPDATE memory.agents SET context_window = $2 WHERE agent_i
 const CUT: &str =
     "SELECT after_turn FROM memory.conversations WHERE agent_id = $1 AND kind = 'app'";
 
-const OPENED: &str = "the agent opened a to-do or a goal, which a voice check must not make, so the turn was stopped; the row stays";
+const ITEM: &str = "SELECT kind, title, line FROM work.items WHERE item_id = $1";
+
+/// A card the turn opened. The score names it and nothing else of the item.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Opened {
+    Goal,
+    Todo,
+}
 
 /// What one turn said: the text of every message it said, joined by a blank line, or, when it asked the person a
-/// question or for an approval, that request as the person sees it.
+/// question or for an approval, that request as the person sees it. A card it opened contributes that card's title
+/// and line, which is what the person sees, and [`Said::opened`] names the card.
 pub struct Said {
     pub text: String,
     pub asked: bool,
+    pub opened: Option<Opened>,
+}
+
+struct Shown {
+    opened: Opened,
+    text: String,
 }
 
 /// Writes the row of `id` with the set's agent settings, this persona and, when given, this context window. Through the
@@ -58,10 +75,10 @@ pub async fn make(
     Ok(())
 }
 
-/// What one turn of `agent` said to `words`. Err says why there is none. A question to the person is answered at once
-/// with `answer`, and without one it stops the turn: it would wait its limit and become a to-do nobody answers. An
-/// approval is denied, and the turn goes on so the model reads the refusal. A to-do or a goal the turn opens stops it
-/// too; it is committed before its card streams and so stays.
+/// What one turn of `agent` said to `words`. Err is an error of the core or of the model. A question to the person is
+/// answered at once with `answer`, and without one it stops the turn: it would wait its limit and become a to-do
+/// nobody answers. An approval is denied, and the turn goes on so the model reads the refusal. A to-do or a goal the
+/// turn opens stays in the store and the turn goes on. This check starts no session, run or wake for it.
 pub async fn ask(
     services: &Services,
     agent: &AgentId,
@@ -83,6 +100,9 @@ pub async fn ask(
     let asked = Notify::new();
     let mut said = Vec::new();
     let mut asked_text = None;
+    let mut opened = None;
+    // The card frame names the item and carries no words. The person sees the item's title and line.
+    let mut cards = HashMap::new();
     let mut ended = Ok(());
     // The turn drops its sender when it ends, which ends the loop.
     tokio::join!(
@@ -90,7 +110,14 @@ pub async fn ask(
         async {
             while let Some(frame) = received.recv().await {
                 match frame {
-                    Frame::AssistantCompleted { content, .. } => said.push(content),
+                    Frame::AssistantCompleted {
+                        message_id,
+                        content,
+                    } => match cards.remove(&message_id) {
+                        Some(text) => said.push(text),
+                        None if !content.is_empty() => said.push(content),
+                        None => {}
+                    },
                     Frame::Error { message } => ended = Err(message),
                     Frame::ApprovalRequest(approval) => {
                         asked_text.get_or_insert_with(|| approval.seen());
@@ -100,18 +127,21 @@ pub async fn ask(
                             false,
                         );
                     }
-                    // Only goal_open and todo_open stream a card that points at an item.
                     Frame::MessageStarted {
+                        id,
                         pointer:
                             Some(Pointer {
                                 kind: PointerKind::Item,
-                                ..
+                                id: item,
                             }),
-                        ..
-                    } => {
-                        ended = Err(OPENED.to_owned());
-                        asked.notify_one();
-                    }
+                    } => match card(services, &item).await {
+                        Ok(Some(shown)) => {
+                            opened.get_or_insert(shown.opened);
+                            cards.insert(id, shown.text);
+                        }
+                        Ok(None) => {}
+                        Err(why) => ended = Err(why),
+                    },
                     Frame::ClarifyRequest {
                         request_id,
                         question: sentence,
@@ -137,12 +167,46 @@ pub async fn ask(
         }
     );
     ended.map(|()| match asked_text {
-        Some(text) => Said { text, asked: true },
+        Some(text) => Said {
+            text,
+            asked: true,
+            opened,
+        },
         None => Said {
             text: said.join("\n\n"),
             asked: false,
+            opened,
         },
     })
+}
+
+/// The card's title and line, or nothing when the id is not a goal or a to-do.
+async fn card(services: &Services, id: &str) -> Result<Option<Shown>, String> {
+    let Ok(id) = id.parse::<Uuid>() else {
+        return Ok(None);
+    };
+    let row = services
+        .store
+        .shared(async |transaction| Ok(transaction.query_opt(ITEM, &[&id]).await?))
+        .await
+        .map_err(turn::stored)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let kind: String = row.get(0);
+    let opened = match kind.as_str() {
+        "goal" => Opened::Goal,
+        "todo" => Opened::Todo,
+        _ => return Ok(None),
+    };
+    let title: String = row.get(1);
+    let line: String = row.get(2);
+    let text = if line.is_empty() {
+        title
+    } else {
+        format!("{title}\n{line}")
+    };
+    Ok(Some(Shown { opened, text }))
 }
 
 /// Where `agent`'s conversation is cut; a compression moves it.

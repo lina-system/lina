@@ -137,7 +137,7 @@ async fn done(
     if !work::goal_done(
         transaction,
         goal.id,
-        &line,
+        Some(&line),
         &arguments.worked,
         &arguments.failed,
     )

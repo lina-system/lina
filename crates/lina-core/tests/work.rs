@@ -410,7 +410,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
         .shared(async |transaction| {
             let worked = ["small tasks".to_owned()];
             let failed = ["flaky tests".to_owned()];
-            work::goal_done(transaction, goal, "one is done", &worked, &failed).await
+            work::goal_done(transaction, goal, Some("one is done"), &worked, &failed).await
         })
         .await;
     assert!(done);

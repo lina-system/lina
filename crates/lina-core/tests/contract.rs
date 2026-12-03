@@ -279,7 +279,8 @@ async fn item(core: &Core, id: Uuid) -> Value {
     answer.json()
 }
 
-/// Posts a message and reads the whole turn.
+/// Posts a message and reads the whole turn, which must complete: `done` after `run.completed` means its answer is in
+/// the history.
 async fn talk(core: &Core, agent: &str, message: &str) {
     let answer = send(
         client()
@@ -290,6 +291,15 @@ async fn talk(core: &Core, agent: &str, message: &str) {
     .await;
     assert_eq!(answer.status, 200);
     answer.conforms("talk", "POST /agents/{agent}/talk");
+    let frames = frames(&answer.body);
+    let events: Vec<&str> = frames
+        .iter()
+        .map(|frame| frame["event"].as_str().unwrap())
+        .collect();
+    assert!(
+        events.ends_with(&["run.completed", "done"]),
+        "the turn of {agent} did not complete: {frames:?}"
+    );
 }
 
 /// Posts a message whose turn asks the person, and returns the data of the frame that asks. The turn waits on: a
@@ -529,6 +539,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let database = support::database("contract");
     agents(&database);
     let store = store(&database).await;
+    // A goal the person can mark done: no task. Its open to-do keeps it waiting, so the driver wakes no turn of it.
+    let (packed, _) = goal(&store, "alpha", "Pack the bags").await;
+    todo(&store, "alpha", Some(packed), "Which bag?").await;
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
@@ -790,6 +803,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         },
         Row {
             file: "work",
+            operation: "POST /work/items/{id}/done",
+            succeeds: Call::to(format!("/work/items/{}/done", packed.0)),
+            // Its task's run has no verdict.
+            fails: Some(Call::to(format!("/work/items/{}/done", goal.0))),
+        },
+        Row {
+            file: "work",
             operation: "GET /reports",
             succeeds: Call::to(format!("/reports?item={}", goal.0)),
             // It takes no input it refuses, so with the token it cannot fail.
@@ -979,6 +999,15 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             // The run's goal names no area, so its file is in the inbox.
             succeeds: Call::to(format!("/desk/lookup?repo=inbox&path={}/notes.md", goal.0)),
             fails: Some(Call::to("/desk/lookup?repo=nowhere&path=notes.md")),
+        },
+        Row {
+            file: "desk",
+            operation: "POST /desk/accept",
+            succeeds: Call::with(
+                "/desk/accept",
+                json!({"repo": "inbox", "path": format!("{}/notes.md", goal.0)}),
+            ),
+            fails: Some(Call::with("/desk/accept", json!({}))),
         },
         Row {
             file: "desk",
@@ -1863,4 +1892,51 @@ async fn a_revised_to_do_keeps_its_id_and_card_one_event_arrives_and_a_new_optio
         (ended.status, answered(&ended)),
         (200, vec![asked.0.to_string()])
     );
+}
+
+#[tokio::test]
+async fn a_to_do_added_with_no_agent_is_kept_by_lina_agent() {
+    let database = support::database("contract_lina_agent");
+    agents(&database);
+    let store = store(&database).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let todos = async || -> i64 {
+        store
+            .shared(async |transaction| {
+                let count: i64 = transaction
+                    .query_one("SELECT count(*)::bigint FROM work.todos", &[])
+                    .await?
+                    .get(0);
+                Ok(count)
+            })
+            .await
+            .unwrap()
+    };
+
+    let before = todos().await;
+    let missing = post(
+        &core,
+        "work",
+        "POST /work/items",
+        "/work/items",
+        json!({"text": "Buy milk"}),
+    )
+    .await;
+    assert_eq!(missing.status, 400, "{}", missing.body);
+    assert_eq!(missing.json()["error"]["code"], "no_agent");
+    assert_eq!(todos().await, before);
+
+    database.lina_core(&["person", "set", "--lina-agent", "beta"]);
+    let kept = post(
+        &core,
+        "work",
+        "POST /work/items",
+        "/work/items",
+        json!({"text": "Buy milk"}),
+    )
+    .await;
+    assert_eq!(kept.status, 201, "{}", kept.body);
+    assert_eq!(kept.json()["kind"], "todo");
+    assert_eq!(kept.json()["agent"], "beta");
 }

@@ -18,6 +18,10 @@ const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, w
 /// A to-do the core raised is no change of the goal's session, so it ends no run of wakes that changed nothing.
 const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $1";
 
+/// The sentence of a to-do the core just raised. It belongs to that raise, so it does not reset `wake_tries` the way
+/// `line_set` does: a line the session writes is a change, and this one is not.
+const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING todo_id";
+
 const CLOSE: &str =
     "UPDATE work.todos SET state = 'done', answer = $2, ended_by = $3, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
@@ -143,6 +147,24 @@ pub async fn todo_open(
         (None, _) => {}
     }
     Ok(Some(todo))
+}
+
+/// Writes the sentence of a to-do the core raised, without marking the goal changed. False when no to-do has the id.
+pub async fn todo_line(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+    line: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction
+        .query_opt(LINE, &[&todo.0, &line])
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    event(transaction, Kind::Todo, todo.0).await?;
+    Ok(true)
 }
 
 /// Ends an open to-do with the answer and who ended it.

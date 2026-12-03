@@ -17,6 +17,7 @@ Each rule is one sentence, written to the agent. The same sentences are in [the 
 | shape-9 | Give a command or text that the person must run or paste as a single whole block that fits the machine the person is using. |
 | shape-10 | Leave out paths, process details and attempt counts unless the person asked for them or needs them to act. |
 | shape-11 | Reply only when the person addressed you. |
+| shape-12 | To end one message and start the next, write a line that holds only [next]. |
 
 ## Plans
 

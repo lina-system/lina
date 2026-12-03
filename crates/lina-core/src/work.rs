@@ -22,9 +22,14 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{StoreError, Transaction};
 
-pub use artifact::{Artifact, Commit, Touch, areas, artifact, artifact_add, artifact_lookup};
+pub use artifact::{
+    Artifact, Commit, Touch, areas, artifact, artifact_accept, artifact_add, artifact_lookup,
+};
 pub(crate) use goal::goal_link;
-pub use goal::{goal_area, goal_decide, goal_done, goal_open, goal_resume, goal_stop, goal_wake};
+pub use goal::{
+    Marked, goal_area, goal_decide, goal_done, goal_done_by_person, goal_open, goal_resume,
+    goal_stop, goal_wake,
+};
 pub use line::line_set;
 pub use machine::{
     Ask, Asked, FailingTool, machine_ask, machine_ask_end, machine_by_token, machine_invite,
@@ -49,7 +54,8 @@ pub use settings::{
     settings_write,
 };
 pub use todo::{
-    Answer, Answered, EndedBy, NewTodo, Revision, todo_answer, todo_close, todo_open, todo_revise,
+    Answer, Answered, EndedBy, NewTodo, Revision, todo_answer, todo_close, todo_line, todo_open,
+    todo_revise,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

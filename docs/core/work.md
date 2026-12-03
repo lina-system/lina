@@ -9,7 +9,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
 | `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
-| `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([judge.md](judge.md#files)) |
+| `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([judge.md](judge.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
 | `work.todos` | one to-do, a thing an agent waits for, mostly from the person: what, why, a recommendation, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
@@ -61,8 +61,9 @@ The work view's writes (lina#1367) go through the same functions. `todo_open` ta
 its options, with free text, or, for `rest`, with its recommendation and that of every other open to-do of its goal
 that has one. Each appends one `todo` event for each to-do it ends.
 
-- `POST /api/lina/work/items` takes `{agent, text, due}` and opens a to-do with no goal, kept by that agent. It
-  answers `201` with the item, `400 empty_text` or `invalid_due`, or `404 unknown_agent`.
+- `POST /api/lina/work/items` takes `{agent, text, due}` and opens a to-do with no goal. A to-do added with no
+  `agent` is kept by `lina_agent`. With neither an agent nor `lina_agent`, the answer is `400 no_agent` and nothing
+  is written. It answers `201` with the item, `400 empty_text`, `400 invalid_due`, or `404 unknown_agent`.
 - `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
   It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option` or `no_recommendation`,
   `404 unknown_item`, or `409 not_open` for an item that is not an open to-do. A to-do whose `once_key` starts with
@@ -70,7 +71,7 @@ that has one. Each appends one `todo` event for each to-do it ends.
   commit, a turn in the conversation that asked, which carries the answer
   ([questions.md](questions.md#when-nobody-answers)).
 
-Migration `0084_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
+Migration `0087_work_linked_goal.sql` adds `work.goals.task_id` for a linked goal (lina#1321), drops `work.parts` and
 the conversation kind `part`, which nothing wrote, and reads a planned handed task with an open linked goal as pending,
 with the line `<doer>: <title>`; a handed task is never ready. A running run with no machine, the plain subagent's,
 reads `running: <title>`. `goal_done` takes the goal's line, and for a linked goal marks its task `done` with that line.
