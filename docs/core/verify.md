@@ -16,7 +16,9 @@ and what is next gives the goal session nothing to plan from.
 
 ## The check
 
-A task of kind code is not verified here; it waits for the forge check of a later change. A task of another kind:
+A task of kind code is not verified here; it waits for the forge check of a later change. The one exception is a run
+of any kind whose `RESULT.md` says `result: blocked`: it becomes `unverified`, so a run that stopped for an approval
+reaches the goal session. A task of another kind:
 
 | The run left | It becomes |
 |---|---|

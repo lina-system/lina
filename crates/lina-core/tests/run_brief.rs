@@ -2,7 +2,8 @@
 //! scripted runner on the runner protocol: a run is given its task's brief, the names of its task's skills and the
 //! rules of its task's kind and no other; a result keeps `result`, `stands` and `next` whole for the goal session's
 //! next wake, and one without all three is no result; and a skill's stop for approval ends the run with its proposal,
-//! which the session asks the person about, and the approved run goes on from the next step.
+//! which the session asks the person about, and the approved run goes on from the next step; a code task's run that
+//! stops so reaches the session too.
 
 use lina_mock_magpie as magpie;
 #[expect(
@@ -459,6 +460,48 @@ async fn a_result_with_its_three_fields_is_kept_and_the_woken_session_reads_how_
     ] {
         assert!(digest.contains(line), "{line}: {digest}");
     }
+}
+
+/// A code task is checked by its forge, which a run that stopped for an approval gives nothing to check.
+#[tokio::test]
+async fn a_code_tasks_run_that_stops_for_approval_waits_for_the_goal_session() {
+    let (database, store) = store("brief_code_approval").await;
+    let token = machine(&store).await;
+    let code = TaskKind::Code {
+        repo: "https://forge.invalid/lina/app.git".into(),
+        base: None,
+    };
+    let page = task("Build the page", code, "Add the vendor list page.", &[]);
+    let (_, conversation, tasks) = goal(&store, vec![page]).await;
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "goal",
+                call(
+                    "verify",
+                    json!({"task": 1, "verdict": "reject", "note": "The person is asked first."}),
+                ),
+            ),
+            ("goal", text("The run waits for the approval.")),
+        ],
+    );
+    let core = Core::start(&database, &magpie);
+    let runner = Runner::new(&core, &token);
+    let proposal = "result: blocked\nstands: The schema change is written and not applied.\nnext: Apply the schema \
+                    change.\n\nProposal: drop the column vendors.fax.";
+
+    let given = runner.take().await;
+    runner.exit(&given, proposal).await;
+    let cause = reaches(&store, tasks[0], given.run, "unverified").await;
+    assert_eq!(cause, "exit: the run says it is blocked");
+
+    answered(&magpie, &store, conversation, 2).await;
+    let digest = digest(&magpie, 0);
+    assert!(
+        digest.contains("Proposal: drop the column vendors.fax."),
+        "{digest}"
+    );
 }
 
 #[tokio::test]
