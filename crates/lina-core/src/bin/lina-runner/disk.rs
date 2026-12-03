@@ -9,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use lina_core::large_files::Sha256;
+
 use crate::folder::LOG;
 
 /// A fetched file that no run linked for this long is dropped whatever the disk holds: the forgetting rule's time.
@@ -18,19 +20,20 @@ const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 #[error("the disk limit of {0} GiB is reached, raise --disk")]
 pub struct Full(pub u64);
 
-/// Held by whoever measures and drops, and by a fetch from its check of files/ until its link is made: a sweep never
-/// drops a file a fetch is linking, and downloads come one at a time, so each counts only its own incoming bytes.
-/// It is the lock of tasks/ itself, so the folder gains no file.
+/// Held for the whole of a sweep, while a fetch looks into files/ or publishes there, and while a run locks its
+/// log.txt: a sweep drops no file a fetch is linking, and no task starts while one is under way. Never held across a
+/// download. It is the lock of tasks/ itself, so the folder gains no file. Locks are taken in the order [`downloads`],
+/// gate, log.txt.
 pub fn gate(folder: &Path) -> io::Result<File> {
     let tasks = folder.join("tasks");
     fs::create_dir_all(&tasks)?;
     File::open(tasks)
 }
 
-/// Blocks until no one holds the [`gate`]. A run calls it after it locked its log.txt: a sweep that may have seen the
-/// task idle, and so kept nothing it links, has ended by then, and every later sweep sees it running.
-pub fn wait(folder: &Path) -> io::Result<()> {
-    gate(folder)?.lock()
+/// Held by a fetch for its whole download: downloads come one at a time, so each counts only its own incoming bytes,
+/// and a partial file found while holding it is no one's. It is the lock of the folder itself.
+pub fn downloads(folder: &Path) -> io::Result<File> {
+    File::open(folder)
 }
 
 /// The bytes of a `--disk` of this many GiB.
@@ -91,9 +94,10 @@ fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
     Ok(())
 }
 
-/// Under the [`gate`]. Drops, in the design's order, until the folder holds `limit` bytes or less with `extra` still to come. A running
-/// task's folder and the files it linked are never dropped; false when no room is left beside them.
-pub fn sweep(folder: &Path, limit: u64, extra: u64) -> io::Result<bool> {
+/// Under the [`gate`]. Drops, in the design's order, until the folder holds `limit` bytes or less with `extra` still
+/// to come. A running task's folder and the files it linked are never dropped; false when no room is left beside
+/// them. `partials` says the caller holds [`downloads`]; without it a partial file is counted and kept.
+pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Result<bool> {
     let (tasks, files) = (folder.join("tasks"), folder.join("files"));
     let mut idle = Vec::new();
     let mut kept = HashSet::new();
@@ -106,22 +110,30 @@ pub fn sweep(folder: &Path, limit: u64, extra: u64) -> io::Result<bool> {
     }
     let over = |used: u64| used.saturating_add(extra) > limit;
     let used = size(&tasks)? + size(&files)?;
-    let used = drop_files(&files, &kept, used, over)?;
+    let used = drop_files(&files, &kept, partials, used, over)?;
     let used = drop_tasks(idle, used, over)?;
     Ok(!over(used))
 }
 
 /// Drops what files/ holds unused for UNUSED, and while over, fetched and partial files, least recently used first:
-/// they cost only a fetch to get back. Returns the bytes still used.
+/// they cost only a fetch to get back. A partial file only with `partials`. Returns the bytes still used.
 fn drop_files(
     files: &Path,
     kept: &HashSet<OsString>,
+    partials: bool,
     mut used: u64,
     over: impl Fn(u64) -> bool,
 ) -> io::Result<u64> {
     let mut held = Vec::new();
     for path in entries(files)? {
-        if path.file_name().is_some_and(|name| kept.contains(name)) {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        // Any other name is a partial file, which a fetch may be writing right now.
+        let fetched = name
+            .to_str()
+            .is_some_and(|name| name.parse::<Sha256>().is_ok());
+        if kept.contains(name) || !(fetched || partials) {
             continue;
         }
         if let Some(found) = present(fs::symlink_metadata(&path))?
@@ -136,7 +148,6 @@ fn drop_files(
         let unused = now
             .duration_since(modified)
             .is_ok_and(|unused| unused > UNUSED);
-        // A partial file goes too: under the gate no fetch is writing one, so it is left by a fetch that was cut off.
         if unused || over(used) {
             present(fs::remove_file(&path))?;
             used = used.saturating_sub(len);
@@ -158,7 +169,7 @@ fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) ->
         if !over(used) {
             break;
         }
-        // Locked while the folder goes: a run may have started in it since it was seen idle.
+        // Locked while the folder goes: a folder whose log.txt someone holds is never removed.
         let log = present(File::open(task.join(LOG)))?;
         if log.as_ref().is_some_and(|log| log.try_lock().is_err()) {
             continue;
@@ -181,7 +192,10 @@ mod tests {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::thread;
 
+    use uuid::Uuid;
+
     use super::*;
+    use crate::folder::Folder;
 
     /// A runner's folder of the test's own, removed when dropped.
     struct Machine(PathBuf);
@@ -225,25 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_returns_only_once_the_gate_is_released() {
-        let machine = Machine::new("wait");
-        let held = gate(&machine.0).unwrap();
-        held.lock().unwrap();
-        let (done, returned) = mpsc::channel();
-        let folder = machine.0.clone();
-        let waiter = thread::spawn(move || done.send(wait(&folder)).unwrap());
-
-        let short = Duration::from_millis(100);
-        let early = returned.recv_timeout(short);
-        assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
-        // Not by a drop: a git that another test is starting may hold a copy of the handle for a moment.
-        held.unlock().unwrap();
-        let late = returned.recv_timeout(Duration::from_secs(10));
-        late.unwrap().unwrap();
-        waiter.join().unwrap();
-    }
-
-    #[test]
     fn files_go_before_task_folders_and_the_least_recently_used_first() {
         let machine = Machine::new("order");
         let (newer, older) = (machine.fetched('a', 1), machine.fetched('b', 2));
@@ -252,15 +247,15 @@ mod tests {
         fs::remove_file(silent.join("log.txt")).unwrap();
         let left = || [&older, &newer, &silent, &stale, &recent].map(|path| path.exists());
 
-        assert!(sweep(&machine.0, 500, 0).unwrap());
+        assert!(sweep(&machine.0, 500, 0, true).unwrap());
         assert_eq!(left(), [true; 5]);
-        assert!(sweep(&machine.0, 500, 100).unwrap());
+        assert!(sweep(&machine.0, 500, 100, true).unwrap());
         assert_eq!(left(), [false, true, true, true, true]);
-        assert!(sweep(&machine.0, 300, 0).unwrap());
+        assert!(sweep(&machine.0, 300, 0, true).unwrap());
         assert_eq!(left(), [false, false, true, true, true]);
-        assert!(sweep(&machine.0, 200, 0).unwrap());
+        assert!(sweep(&machine.0, 200, 0, true).unwrap());
         assert_eq!(left(), [false, false, false, true, true]);
-        assert!(sweep(&machine.0, 100, 0).unwrap());
+        assert!(sweep(&machine.0, 100, 0, true).unwrap());
         assert_eq!(left(), [false, false, false, false, true]);
     }
 
@@ -274,15 +269,15 @@ mod tests {
         let lock = File::open(task.join(LOG)).unwrap();
         lock.lock().unwrap();
 
-        assert!(!sweep(&machine.0, 150, 0).unwrap());
+        assert!(!sweep(&machine.0, 150, 0, true).unwrap());
         assert!(task.join("work/made").exists());
         assert!(linked.exists());
         assert!(!other.exists());
-        assert!(sweep(&machine.0, 200, 0).unwrap());
+        assert!(sweep(&machine.0, 200, 0, true).unwrap());
 
         // Not by a drop: a git that another test is starting may hold a copy of the handle for a moment.
         lock.unlock().unwrap();
-        assert!(sweep(&machine.0, 200, 0).unwrap());
+        assert!(sweep(&machine.0, 200, 0, true).unwrap());
         assert!(!linked.exists());
         assert!(task.exists());
     }
@@ -294,11 +289,46 @@ mod tests {
         let abandoned = machine.file(&format!("files/.{}.7", "c".repeat(64)), 100, 31);
         let cut_off = machine.file(&format!("files/.{}.8", "d".repeat(64)), 100, 0);
 
-        assert!(sweep(&machine.0, u64::MAX, 0).unwrap());
-        assert!(!old.exists() && !abandoned.exists());
+        // A sweep that does not hold the downloads lock keeps every partial file: a fetch may be writing it.
+        assert!(sweep(&machine.0, u64::MAX, 0, false).unwrap());
+        assert!(!old.exists());
+        assert!(young.exists() && abandoned.exists() && cut_off.exists());
+        assert!(sweep(&machine.0, u64::MAX, 0, true).unwrap());
+        assert!(!abandoned.exists());
         assert!(young.exists() && cut_off.exists());
+        assert!(!sweep(&machine.0, 50, 0, false).unwrap());
+        assert!(!young.exists() && cut_off.exists());
         // Over the limit, a partial file a cut-off fetch left goes, so a new fetch of it finds room.
-        assert!(sweep(&machine.0, 50, 0).unwrap());
-        assert!(!young.exists() && !cut_off.exists());
+        assert!(sweep(&machine.0, 50, 0, true).unwrap());
+        assert!(!cut_off.exists());
+    }
+
+    #[test]
+    fn a_task_opened_while_a_sweep_removes_its_folder_is_running_to_the_next_sweep() {
+        let machine = Machine::new("start");
+        let id = Uuid::nil();
+        let task = machine.task(&id.to_string(), 9);
+        // A sweep under way, about to remove the folder: it holds the gate and the task's log.txt.
+        let held = gate(&machine.0).unwrap();
+        held.lock().unwrap();
+        let log = File::open(task.join(LOG)).unwrap();
+        log.lock().unwrap();
+        let (done, opened) = mpsc::channel();
+        let folder = machine.0.clone();
+        let opener = thread::spawn(move || done.send(Folder::open(&folder, id)).unwrap());
+
+        let early = opened.recv_timeout(Duration::from_millis(100));
+        assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
+        fs::remove_dir_all(&task).unwrap();
+        // Not by a drop: a git that another test is starting may hold a copy of the handle for a moment.
+        log.unlock().unwrap();
+        held.unlock().unwrap();
+        let open = opened.recv_timeout(Duration::from_secs(10));
+        let _open = open.unwrap().unwrap();
+        opener.join().unwrap();
+
+        machine.file(&format!("tasks/{id}/work/made"), 100, 0);
+        assert!(!sweep(&machine.0, 0, 0, true).unwrap());
+        assert!(task.join("work/made").exists());
     }
 }
