@@ -232,7 +232,6 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
                 why: "",
                 recommend: "",
                 material: "",
-                awaited: None,
                 once_key: None,
                 options: &[],
                 due,

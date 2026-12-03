@@ -10,9 +10,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
 /// second open to-do with its key.
 const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
-                                           awaited, once_key, options, due, judgement, same_as)
-    VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9, $10,
-            $11, $12::text::date, $13, $14)
+                                           once_key, options, due, judgement, same_as)
+    VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
+            $10, $11::text::date, $12, $13)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
@@ -84,8 +84,6 @@ pub struct NewTodo<'a> {
     pub why: &'a str,
     pub recommend: &'a str,
     pub material: &'a str,
-    /// What the person does for the to-do: the person when None, else the named thing the person tracks.
-    pub awaited: Option<&'a str>,
     /// The core's key for a to-do it raises, so it never holds two open for one cause.
     pub once_key: Option<&'a str>,
     /// The answers the agent offers; empty for a plain to-do. `recommend` must be one of them when both are set.
@@ -210,7 +208,6 @@ async fn insert(
                 &new.why,
                 &new.recommend,
                 &new.material,
-                &new.awaited.unwrap_or("person"),
                 &new.once_key,
                 &new.options,
                 &new.due.map(|due| due.to_string()),

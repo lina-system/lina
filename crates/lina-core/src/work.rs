@@ -37,7 +37,7 @@ pub use goal::{
 };
 pub use line::line_set;
 pub use machine::{
-    Ask, Asked, Facts, FailingTool, Os, Permissions, machine_ask, machine_ask_end,
+    Ask, Asked, Facts, FailingTool, Gpu, Os, Permissions, machine_ask, machine_ask_end,
     machine_by_token, machine_invite, machine_join, machine_remove, machine_seen, machine_tools,
 };
 pub use plan::{NewTask, TaskKind, plan_change};

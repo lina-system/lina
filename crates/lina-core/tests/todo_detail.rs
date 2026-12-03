@@ -1,5 +1,4 @@
-//! An open to-do read from `work.items` carries no `awaited` value in `detail` (lina#1567). A goal and a
-//! task keep the detail they have today.
+//! An open to-do read from `work.items` carries no `awaited` value in `detail` (lina#1567).
 
 mod support;
 
@@ -14,7 +13,7 @@ async fn an_open_to_do_s_detail_carries_no_awaited_value() {
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let agent = AgentId::new("alpha");
 
-    let alone = open_todo(&store, &agent, None, None, "Sign the lease", Some("lawyer")).await;
+    let alone = open_todo(&store, &agent, None, None, "Sign the lease").await;
     assert_eq!(
         detail(&store, alone).await,
         Vec::<String>::new(),
@@ -23,14 +22,14 @@ async fn an_open_to_do_s_detail_carries_no_awaited_value() {
 
     let goal = open_goal(&store, &agent).await;
     let [task] = plan(&store, goal, "Book the train").await;
-    let asked = open_todo(&store, &agent, Some(goal), Some(task), "Which class?", None).await;
+    let asked = open_todo(&store, &agent, Some(goal), Some(task), "Which class?").await;
 
     assert_eq!(
         detail(&store, asked).await,
         Vec::<String>::new(),
         "an open to-do on a task carried its awaited value"
     );
-    let waiting = vec!["person: Which class?".to_owned()];
+    let waiting = vec!["Which class?".to_owned()];
     assert_eq!(detail(&store, task.0).await, waiting);
     assert_eq!(detail(&store, goal.0).await, waiting);
 }
@@ -90,7 +89,6 @@ async fn open_todo(
     goal: Option<GoalId>,
     task: Option<TaskId>,
     what: &str,
-    awaited: Option<&str>,
 ) -> Uuid {
     let new = NewTodo {
         goal,
@@ -99,7 +97,6 @@ async fn open_todo(
         why: "",
         recommend: "",
         material: "",
-        awaited,
         once_key: None,
         options: &[],
         due: None,
