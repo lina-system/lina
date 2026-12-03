@@ -46,6 +46,9 @@ code or token.
 `{name, signIn, signingIn}`: `signingIn` is true while a sign-in ask for it is open, and `signIn` is the state the
 newest ended sign-in ask for it ended with, or null.
 
+The same read shows `os`, `arch`, `cpus`, `memory` (MiB), `steady` and `fastLink` from the machine's last poll
+(lina#1601). Each is null before that poll. `cap` stays `slots` from the same poll, 0 before it.
+
 ## The runner side
 
 The machine's runner will be handed its open asks when it polls, restart its service or run the sign-in, and end
