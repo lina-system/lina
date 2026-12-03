@@ -85,7 +85,7 @@ async fn store(name: &str) -> (Database, Store) {
 
 /// What a scripted machine says it has.
 fn facts() -> Value {
-    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "permissions": [], "slots": 1, "steady": true, "fast_link": true})
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true})
 }
 
 /// A machine named box, joined, and its token.
@@ -398,6 +398,7 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         "Rules of this run:",
         "RESULT.md",
         "stop for approval",
+        "the person's own language",
         "Commit your work",
     ] {
         assert!(given.contains(rule), "{rule}: {given}");
@@ -412,6 +413,7 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         "Rules of this run:",
         "RESULT.md",
         "stop for approval",
+        "the person's own language",
         "`artifacts`",
     ] {
         assert!(given.contains(rule), "{rule}: {given}");
