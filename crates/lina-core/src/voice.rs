@@ -1,7 +1,7 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md). Each part is a file of
 //! `voice/`; this file runs them in order.
 
-mod checks;
+pub(crate) mod checks;
 mod compare;
 mod guard;
 mod scores;

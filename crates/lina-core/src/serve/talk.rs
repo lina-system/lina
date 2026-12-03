@@ -388,10 +388,14 @@ pub(super) async fn goals(app: Arc<App>) {
             let (frames, _) = mpsc::unbounded_channel();
             push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
         }
-        // The sentence is one request after the to-do commits. Holding the lock across it would stall admission.
+        // The sentence is one request after the to-do commits, on its own task. Awaiting it here would hold every
+        // goal's next pass for as long as the model client waits, and holding the lock across it would stall admission.
         drop(waiting);
         for say in says {
-            drive::phrase(&app.services, say).await;
+            let app = Arc::clone(&app);
+            tokio::spawn(async move {
+                drive::phrase(&app.services, say).await;
+            });
         }
     }
 }

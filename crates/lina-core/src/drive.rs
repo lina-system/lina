@@ -440,9 +440,10 @@ async fn ask(
     }))
 }
 
-/// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened. A failed request or a
-/// sentence that is not one line in the language of the goal's title leaves the line empty. The caller does not ask
-/// again: the to-do's key is already held.
+/// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened. The agent is asked to
+/// write in the language of the goal's title. The sentence then goes through [`crate::voice::checks::keeps`], the
+/// same reading as a reply's language check. An empty reply, a failed request, or another language leaves the line
+/// empty. The caller does not ask again: the to-do's key is already held.
 pub(crate) async fn phrase(services: &turn::Services, say: Say) {
     let loaded = services
         .store
@@ -489,7 +490,7 @@ pub(crate) async fn phrase(services: &turn::Services, say: Say) {
     let (completion, ()) = tokio::join!(services.model.complete(request, sender), async {
         while deltas.recv().await.is_some() {}
     });
-    let sentence = match completion {
+    let text = match completion {
         Ok(completion) => completion.text,
         Err(error) => {
             eprintln!(
@@ -500,119 +501,17 @@ pub(crate) async fn phrase(services: &turn::Services, say: Say) {
             return;
         }
     };
-    if !fits(&say.title, &sentence) {
+    let sentence = text.trim();
+    if sentence.is_empty() || !crate::voice::checks::keeps(&say.title, sentence) {
         return;
     }
     if let Err(error) = services
         .store
         .scoped(&say.agent, async |transaction| {
-            work::todo_line(transaction, say.todo, &sentence).await
+            work::todo_line(transaction, say.todo, sentence).await
         })
         .await
     {
         turn::report(&error);
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Script {
-    Hangul,
-    Latin,
-    Other,
-}
-
-enum TitleScript {
-    /// The title has no letter, so any one non-empty line is kept.
-    None,
-    One(Script),
-    /// No script is more than half of the title's letters.
-    Mixed,
-}
-
-fn script(ch: char) -> Script {
-    if hangul(ch) {
-        Script::Hangul
-    } else if latin(ch) {
-        Script::Latin
-    } else {
-        Script::Other
-    }
-}
-
-fn hangul(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{1100}'..='\u{11FF}'
-            | '\u{3130}'..='\u{318F}'
-            | '\u{A960}'..='\u{A97F}'
-            | '\u{AC00}'..='\u{D7A3}'
-            | '\u{D7B0}'..='\u{D7FF}'
-    )
-}
-
-fn latin(ch: char) -> bool {
-    ch.is_ascii_alphabetic()
-        || matches!(
-            ch,
-            '\u{00C0}'..='\u{00D6}' | '\u{00D8}'..='\u{00F6}' | '\u{00F8}'..='\u{024F}'
-        )
-}
-
-fn title_script(title: &str) -> TitleScript {
-    let mut hangul = 0;
-    let mut latin = 0;
-    let mut other = 0;
-    for ch in title.chars().filter(|ch| ch.is_alphabetic()) {
-        match script(ch) {
-            Script::Hangul => hangul += 1,
-            Script::Latin => latin += 1,
-            Script::Other => other += 1,
-        }
-    }
-    let letters = hangul + latin + other;
-    if letters == 0 {
-        return TitleScript::None;
-    }
-    let (best, count) = [
-        (Script::Hangul, hangul),
-        (Script::Latin, latin),
-        (Script::Other, other),
-    ]
-    .into_iter()
-    .max_by_key(|(_, count)| *count)
-    .unwrap();
-    if count * 2 > letters {
-        TitleScript::One(best)
-    } else {
-        TitleScript::Mixed
-    }
-}
-
-/// A sentence is kept when it is one non-empty line and more than half of its letters are the title's script. A
-/// sentence with no letters is refused. The check guards only the model's reply.
-fn fits(title: &str, sentence: &str) -> bool {
-    let sentence = sentence.trim();
-    if sentence
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count()
-        != 1
-    {
-        return false;
-    }
-    match title_script(title) {
-        TitleScript::None => true,
-        TitleScript::Mixed => false,
-        TitleScript::One(wanted) => {
-            let mut letters = 0;
-            let mut of = 0;
-            for ch in sentence.chars().filter(|ch| ch.is_alphabetic()) {
-                letters += 1;
-                if script(ch) == wanted {
-                    of += 1;
-                }
-            }
-            of * 2 > letters
-        }
     }
 }
