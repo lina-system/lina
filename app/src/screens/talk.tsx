@@ -1796,8 +1796,9 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
       console.warn("agent talk stream ended early", reason);
     }
     turn.ended = true;
-    // A row that read the history mid-turn holds it going; this turn's end is the history's (lina-app#423).
-    keepHistoryGoing(store.source, agent, false);
+    // A row that read the history mid-turn holds it going; the end of a stream that carried the reply is the history's
+    // (lina-app#423). A steer or an answer with no reply of its own ends while the turn it joined still runs.
+    if (turn.bubbles.length > 0 || handedOff.has(turn)) keepHistoryGoing(store.source, agent, false);
     turn.question = null;
     // A turn that ended may have withdrawn what it asked.
     if (turn.approval !== undefined) {
