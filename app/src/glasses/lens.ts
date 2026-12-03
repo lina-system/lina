@@ -101,6 +101,8 @@ export class Lens {
   private kept: Kept = { agents: null, items: null, history: null };
   /** The newest load: only it draws, so one that ends late never draws over a newer snapshot. */
   private loads = 0;
+  /** An answer is on its way: presses on the options wait until it and its refresh are done. */
+  private answering = false;
   private drawn: string | null = null;
   private drawing: Promise<unknown> = Promise.resolve();
   private started = false;
@@ -204,7 +206,7 @@ export class Lens {
     const { question, lines } = conversation;
     const last = lines.length - 1;
     if (question && this.view.options) {
-      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) void this.answer(question.id, question.options[touch.index]);
+      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent && !this.answering) void this.answer(question.id, question.options[touch.index]);
       else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
@@ -216,12 +218,19 @@ export class Lens {
 
   private async answer(id: string, option: string | undefined): Promise<void> {
     if (option === undefined) return;
-    const result = await this.source.answer(id, { option });
-    if (!result.ok) {
-      this.set({ status: result.detail ?? W.writeFailed });
-      return;
+    this.answering = true;
+    try {
+      const result = await this.source.answer(id, { option });
+      // The question changed meanwhile (answered elsewhere, or a newer one drawn): its answer's result says nothing now.
+      if (this.view.conversation?.question?.id !== id) return;
+      if (!result.ok) {
+        this.set({ status: result.detail ?? W.writeFailed });
+        return;
+      }
+      this.set({ status: null });
+      await this.load();
+    } finally {
+      this.answering = false;
     }
-    this.set({ status: null });
-    await this.load();
   }
 }
