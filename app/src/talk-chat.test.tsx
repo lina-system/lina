@@ -243,6 +243,29 @@ function sendFrom(box: ReturnType<typeof within>, message: string) {
   fireEvent.keyDown(field, { key: "Enter" });
 }
 
+const POINTING_WORDS = "제목을 견적 양식으로 바꿔 주세요";
+
+/** The bubble that holds the person's words, once the cards scene has drawn them. */
+async function pointingBubble(view: Awaited<ReturnType<typeof open>>) {
+  const box = within(view.getByTestId("agent-talk"));
+  await waitFor(() => expect(box.getAllByTestId("talk-mine").length).toBeGreaterThan(0));
+  const mine = box.getAllByTestId("talk-mine").find((row) => row.querySelector(".talk-bubble")?.textContent === POINTING_WORDS);
+  expect(mine, box.getAllByTestId("talk-mine").map((row) => row.querySelector(".talk-bubble")?.textContent).join(" | ")).toBeTruthy();
+  expect(mine?.querySelector("[data-testid=item-card]")).toBeNull();
+  expect(view.container.querySelectorAll("[data-testid=item-card][data-item=G6]")).toHaveLength(1);
+}
+
+// lina-app#336: a message of the person that points at a goal stays their bubble. The goal's own card stays one card.
+test("a person's message that points at a goal keeps their words, and a reload keeps them", async () => {
+  const scene = { cards: true as const, now: Math.floor(Date.now() / 1000) };
+  const view = await open("#/talk/ag-1", true, new SyntheticSource(scene));
+  await pointingBubble(view);
+  view.unmount();
+  const again = await open("#/talk/ag-1", true, new SyntheticSource(scene));
+  await pointingBubble(again);
+  again.unmount();
+});
+
 test("a to-do's window names the agent that answered each turn, not the latest one for all", async () => {
   const Source = talkingAs(["ag-1", "ag-2"]);
   const view = await open("#/goals/G2", true, new Source({ now: Math.floor(Date.now() / 1000) }));

@@ -12,6 +12,24 @@ export const STATE_WORD: Record<WorkState, string> = {
   done: "완료",
 };
 
+/**
+ * An approval's short label by the code of the rule that asked (lina#1554). A read with no code, or one not listed
+ * here, shows the command alone.
+ */
+export const APPROVAL_RULE: Readonly<Record<string, string>> = {
+  delete: "삭제",
+  permissions: "권한 변경",
+  disk: "디스크 쓰기",
+  sql: "데이터 삭제",
+  system_config: "시스템 설정 변경",
+  service: "서비스 중단",
+  remote_shell: "원격 스크립트 실행",
+  secrets: "비밀 정보 접근",
+  git_rewrite: "Git 기록 변경",
+  sudo: "관리자 권한",
+  package_remove: "패키지 제거",
+};
+
 /** API reason codes that read as one word after the state. Other codes (gate, budget, cancelled, unknown) show none. */
 export const REASON_WORD: Readonly<Record<string, string>> = {
   decision: "결정 필요",
@@ -252,6 +270,10 @@ export const W = {
   errNoText: "글 없음",
   errTextLength: "글은 2000자까지",
   errTooMany: "쓰기가 너무 많음",
+
+  /** An approval card's two options, declining first. */
+  approvalReject: "거절",
+  approvalApprove: "승인",
 
   talk: "대화",
   talkField: "메시지",
@@ -596,6 +618,7 @@ export function serviceName(service: string): string {
 }
 
 export const SOURCE_WORD: Readonly<Record<string, string>> = {
+  approvals: "승인",
   work: "할 일",
   worker: "작업",
   devices: "기기",

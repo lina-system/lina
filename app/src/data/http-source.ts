@@ -1,4 +1,4 @@
-import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
+import { agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAction, type DeviceService, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
 import { nowSeconds, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
@@ -255,6 +255,10 @@ export class HttpSource implements Source {
 
   answerClarify(requestId: string, answer: string): Promise<WriteResult<{ readonly request_id: string; readonly resolved: 1 }>> {
     return this.post(clarifyPath(requestId), { answer });
+  }
+
+  resolveApproval(requestId: string, body: ApprovalDecision): Promise<WriteResult<ApprovalResolved>> {
+    return this.post(approvalPath(requestId), body);
   }
 
   /**

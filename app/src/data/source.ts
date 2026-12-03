@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAction, DeviceService, Item, Items, ItemTalkEvent, NewItem, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, DeviceAction, DeviceService, Item, Items, ItemTalkEvent, NewItem, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -53,6 +53,8 @@ export interface Source {
   stopAgentTalk(agent: string): Promise<WriteResult<null>>;
   /** The owner's answer to a live question. The waiting tool call takes it (`POST /clarify/{request_id}`). */
   answerClarify(requestId: string, answer: string): Promise<WriteResult<{ readonly request_id: string; readonly resolved: 1 }>>;
+  /** The owner's decision on a pending approval (`POST /approvals/{request_id}`). */
+  resolveApproval(requestId: string, body: ApprovalDecision): Promise<WriteResult<ApprovalResolved>>;
   /** The earlier turns of that window, oldest first. */
   agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>>;
   /** One connection to the core's change stream (a one-use ticket first), resuming after `since` (null: from the tail). */
