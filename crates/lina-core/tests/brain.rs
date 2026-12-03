@@ -478,3 +478,52 @@ async fn a_page_file_that_moves_or_changes_the_case_of_its_name_updates_path_and
     assert!(last[0].2 > *peach, "{last:?}");
     assert_eq!(last[1], plum);
 }
+
+#[tokio::test]
+async fn a_line_whose_tag_names_a_stored_message_has_it_as_its_source() {
+    let database = support::database("brain_sources");
+    database.lina_core(&["agent", "set", "a", "--model", "test-model"]);
+    owner(&database)
+        .await
+        .execute(
+            "INSERT INTO memory.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts)
+             VALUES ('a:peach', 'agent', 'a', 'user', 'owner', 'agent', '복숭아를 키워', 'x', now())",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (work, forge) = repository("brain-sources");
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let a = AgentId::new("a");
+    // Each source row after a pass: its line's id and text, and its message's uid.
+    let sources = async || {
+        brain::sync(&store, &forge).await.unwrap();
+        store
+            .scoped(&a, async |transaction| {
+                Ok(transaction
+                    .query(
+                        "SELECT line_id, l.text, m.uid FROM brain.line_sources
+                         JOIN brain.lines AS l USING (line_id) JOIN memory.messages AS m USING (message_id)",
+                        &[],
+                    )
+                    .await?
+                    .iter()
+                    .map(|row| (row.get(0), row.get(1), row.get(2)))
+                    .collect::<Vec<(i64, String, String)>>())
+            })
+            .await
+            .unwrap()
+    };
+
+    commit(&work, &[("사람/복숭아 농부.md", FARMER)]);
+    let first = sources().await;
+    let cited: Vec<(&str, &str)> = first
+        .iter()
+        .map(|(_, text, uid)| (text.as_str(), uid.as_str()))
+        .collect();
+    assert_eq!(cited, [("복숭아를 키운다", "a:peach")]);
+
+    let edited = FARMER.replace("무릎을 다쳤다", "손목을 다쳤다");
+    commit(&work, &[("사람/복숭아 농부.md", &edited)]);
+    assert_eq!(sources().await, first);
+}

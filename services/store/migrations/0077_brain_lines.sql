@@ -135,9 +135,10 @@ BEGIN
 END $$;
 
 -- Converges the index of the file pages to the brain repository at commit *head*. *pages* holds every page file
--- there: {slug, path, type (null when the file names none), title, compiled, sha256, lines: [{at, grade, text}]}. A
--- line keeps its row, and with it its id and sources, for as long as its text stays in the file; its date and grade
--- are the file's, so a line moved here from the timeline is graded as its file reads now.
+-- there: {slug, path, type (null when the file names none), title, compiled, sha256, lines: [{at, grade, text, ref}]}.
+-- A line keeps its row, and with it its id and sources, for as long as its text stays in the file; its date and grade
+-- are the file's, so a line moved here from the timeline is graded as its file reads now. A source is only ever added
+-- here: deleting a source row deletes its line, so a ref taken off a line in the file leaves the row.
 CREATE FUNCTION brain.index(head text, pages jsonb) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -196,6 +197,17 @@ BEGIN
     WHERE NOT EXISTS (SELECT 1 FROM brain.lines AS b
                       WHERE b.page_slug = wanted.slug AND b.in_file AND b.text = wanted.text)
     ORDER BY wanted.n, wanted.m;
+
+    -- A source row for each line whose ref names a stored message, as for the timeline rows below. Its own statement,
+    -- since the lines inserted above are not visible inside theirs.
+    INSERT INTO brain.line_sources (line_id, message_id)
+    SELECT DISTINCT b.line_id, m.message_id
+    FROM jsonb_array_elements(index.pages) AS f
+    CROSS JOIN jsonb_array_elements(f->'lines') AS l
+    JOIN memory.messages AS m ON m.uid = substr(l->>'ref', 5)
+    JOIN brain.lines AS b ON b.page_slug = normalize(f->>'slug', NFC) AND b.in_file AND b.text = l->>'text'
+    WHERE l->>'ref' LIKE 'msg:%'
+    ON CONFLICT DO NOTHING;
 
     INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('index', '*', index.head)
     ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark;

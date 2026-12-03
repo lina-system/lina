@@ -41,7 +41,9 @@ file ending in `.md` (in any case), and hands the pages to `brain.index`, which 
 3. deletes a line of a file whose text left the file and adds a line for a text that has none. A line whose text
    stays keeps its row, and with it its id and sources, and takes the date and the grade its file gives it now. Lines
    the refiners added are never touched;
-4. sets the mark to the head.
+4. adds a source row for each line of a file whose `<ref>` is `msg:<uid>` of a stored message. It never removes one,
+   since that would delete the line: a ref taken off a line leaves its source row;
+5. sets the mark to the head.
 
 A pass that fails leaves the mark, so the next pass tries again, and writes one line to the core's standard error
 unless the pass before it failed the same way: a forge with no `brain` repository is reported once. A pass after a

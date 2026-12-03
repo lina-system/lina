@@ -66,6 +66,9 @@ pub struct Line {
     pub at: Option<String>,
     pub grade: String,
     pub text: String,
+    /// The ref of the line's tag as written; None when the line has no tag or the ref is empty.
+    #[serde(rename = "ref")]
+    pub source: Option<String>,
 }
 
 /// The pages of a repository's files, each `(path, bytes)`: every file but the skipped ones, with its slug. The file
@@ -217,6 +220,7 @@ fn entry(raw: &str) -> Line {
         at: None,
         grade: "owner".to_owned(),
         text: BULLET.replace(body.trim(), "").into_owned(),
+        source: None,
     };
     let Some(dated) = DATED.captures(parts[0].trim_end_matches('\r')) else {
         return undated();
@@ -234,14 +238,19 @@ fn entry(raw: &str) -> Line {
     rest.extend_from_slice(&parts[1..]);
     let rest = joined(&rest);
     let rest = rest.trim();
-    let (grade, text) = match TAGGED.captures(rest) {
-        Some(tagged) => (tagged[1].to_owned(), tagged[3].trim().to_owned()),
-        None => ("owner".to_owned(), rest.to_owned()),
+    let (grade, source, text) = match TAGGED.captures(rest) {
+        Some(tagged) => (
+            tagged[1].to_owned(),
+            Some(tagged[2].to_owned()).filter(|source| !source.is_empty()),
+            tagged[3].trim().to_owned(),
+        ),
+        None => ("owner".to_owned(), None, rest.to_owned()),
     };
     Line {
         at: Some(at.to_string()),
         grade,
         text,
+        source,
     }
 }
 
