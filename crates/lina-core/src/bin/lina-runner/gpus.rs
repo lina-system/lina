@@ -1,6 +1,6 @@
 //! The GPUs this machine offers, each with its memory. Only NVIDIA's on Linux and Apple silicon's are read.
 
-use std::path::Path;
+use std::io::ErrorKind;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ pub async fn read(offered: Option<&[u32]>, memory: u64) -> Vec<Gpu> {
         // Apple silicon's one GPU shares the machine's memory.
         vec![(0, Some(memory))]
     } else if cfg!(target_os = "linux") {
-        ask(Path::new("nvidia-smi"), ASK).await
+        ask(Command::new("nvidia-smi"), ASK).await
     } else {
         Vec::new()
     };
@@ -40,9 +40,9 @@ fn keep(found: Vec<(u32, Option<u64>)>, offered: Option<&[u32]>) -> Vec<Gpu> {
         .collect()
 }
 
-/// Each GPU's index, with its memory when it could be read.
-async fn ask(program: &Path, limit: Duration) -> Vec<(u32, Option<u64>)> {
-    let mut command = Command::new(program);
+/// Each GPU's index, with its memory when it could be read. A machine without the program is a machine without such
+/// a GPU, so only a program that is there and fails to start or to answer is logged.
+async fn ask(mut command: Command, limit: Duration) -> Vec<(u32, Option<u64>)> {
     command
         .args([
             "--query-gpu=index,memory.total",
@@ -52,12 +52,24 @@ async fn ask(program: &Path, limit: Duration) -> Vec<(u32, Option<u64>)> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let Ok(child) = command.spawn() else {
-        return Vec::new();
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            eprintln!("lina-runner: no GPU is read: nvidia-smi could not start: {error}");
+            return Vec::new();
+        }
     };
     match timeout(limit, child.wait_with_output()).await {
         Ok(Ok(output)) => from_rows(&String::from_utf8_lossy(&output.stdout)),
-        _ => Vec::new(),
+        Ok(Err(error)) => {
+            eprintln!("lina-runner: no GPU is read: nvidia-smi failed: {error}");
+            Vec::new()
+        }
+        Err(_) => {
+            eprintln!("lina-runner: no GPU is read: nvidia-smi did not answer in {limit:?}");
+            Vec::new()
+        }
     }
 }
 
@@ -73,11 +85,12 @@ fn from_rows(stdout: &str) -> Vec<(u32, Option<u64>)> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use super::*;
 
+    /// A stand-in nvidia-smi, run by `/bin/sh` and never executed itself: a test thread that forks while the script is
+    /// still open for writing would make its exec fail with "Text file busy".
     struct StandIn(PathBuf);
 
     impl StandIn {
@@ -87,14 +100,13 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             let path = dir.join("nvidia-smi");
             fs::write(&path, body).unwrap();
-            let mut mode = fs::metadata(&path).unwrap().permissions();
-            mode.set_mode(0o755);
-            fs::set_permissions(&path, mode).unwrap();
             Self(path)
         }
 
-        fn path(&self) -> &Path {
-            &self.0
+        fn command(&self) -> Command {
+            let mut command = Command::new("/bin/sh");
+            command.arg(&self.0);
+            command
         }
     }
 
@@ -117,23 +129,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_gpu_whose_memory_cannot_be_read_is_left_out() {
-        let three = StandIn::new(
-            "three",
-            "#!/bin/sh\nprintf '0, 24564\\n1, [N/A]\\n2, 49140\\n'\n",
-        );
-        let found = ask(three.path(), Duration::from_secs(2)).await;
+        let three = StandIn::new("three", "printf '0, 24564\\n1, [N/A]\\n2, 49140\\n'\n");
+        let found = ask(three.command(), Duration::from_secs(2)).await;
         assert_eq!(keep(found, None), [FIRST, THIRD]);
     }
 
     #[tokio::test]
     async fn a_program_that_is_missing_or_does_not_answer_reports_no_gpu() {
-        let asleep = StandIn::new("asleep", "#!/bin/sh\nexec sleep 30\n");
-        let report = ask(asleep.path(), Duration::from_millis(200)).await;
+        let asleep = StandIn::new("asleep", "exec sleep 30\n");
+        let report = ask(asleep.command(), Duration::from_millis(200)).await;
         assert_eq!(report, []);
 
         let missing =
             std::env::temp_dir().join(format!("lina-runner-gpus-missing-{}", std::process::id()));
-        let report = ask(&missing, Duration::from_secs(2)).await;
+        let report = ask(Command::new(missing), Duration::from_secs(2)).await;
         assert_eq!(report, []);
     }
 
