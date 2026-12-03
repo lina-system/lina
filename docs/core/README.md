@@ -31,9 +31,9 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 - `GET /api/lina/person/avatar` of [`docs/api/board-client.yaml`](../api/board-client.yaml) ([settings.md](settings.md))
 - `POST /api/lina/runner/poll`, `POST /api/lina/runner/runs/{run}/end` and
   `PUT /api/lina/runner/runs/{run}/artifacts/{name}` of [`docs/api/runner.yaml`](../api/runner.yaml), with a machine
-  token ([runner.md](runner.md), [judge.md](judge.md))
+  token ([runner.md](runner.md), [verify.md](verify.md))
 - `GET /api/lina/runs/{run}/artifacts/{name}` of [`docs/api/work-client.yaml`](../api/work-client.yaml)
-  ([judge.md](judge.md))
+  ([verify.md](verify.md))
 - `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `GET /api/lina/desk/history`,
   `GET /api/lina/desk/diff`, `POST /api/lina/desk/restore`, `GET /api/lina/desk/lookup` and
   `GET /api/lina/desk/search` of [`docs/api/desk-client.yaml`](../api/desk-client.yaml) ([desk.md](desk.md))
@@ -45,7 +45,7 @@ reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it 
 ([push.md](push.md)). The flags `--owner-agents <a,b>`, `--owner-devices <a,b>`, `--owner-login <login>` and
 `--tailscale <command>` (default `tailscale`) name the devices the app's writes are taken from; without them nobody
 writes through the app ([settings.md](settings.md)). The flag `--forge <git url with {repo}>` names the forge that
-holds the runs' files and the Desk ([judge.md](judge.md#files), [desk.md](desk.md)); without it the files of a run
+holds the runs' files and the Desk ([verify.md](verify.md#files), [desk.md](desk.md)); without it the files of a run
 stay staged and every Desk path but the lookup answers `502 forge_error`.
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
@@ -66,7 +66,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [events.md](events.md): the events socket and the events the core appends
 - [goal.md](goal.md): the goal session, its digest and note, the driver's rules and limits, and the tools by kind
 - [hooks.md](hooks.md): the shell hooks and outbound webhooks of `LINA_HOME/hooks.json`, and when each fires
-- [judge.md](judge.md): judging an ended run, the files of a run and the plain subagent
+- [verify.md](verify.md): verifying an ended run, the files of a run and the plain subagent
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
 - [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
@@ -77,7 +77,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [refine.md](refine.md): the refine loop off the turn path, the summary refiner and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease and the lost-machine rule
-- [schedules.md](schedules.md): `lina-core schedule set` and the scheduler's tick
+- [routines.md](routines.md): `lina-core routine set` and the routines' tick
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
 - [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route
