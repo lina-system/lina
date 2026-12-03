@@ -109,8 +109,8 @@ that is not code is a task with tool `subagent` ([judge.md](judge.md#the-plain-s
 - `plan` takes `agent` on a task it adds. It refuses the goal's own agent, an agent the core does not serve, a task of
   kind `code`, and a task with `tool` or `after`: a part is handed when it can start.
 - The same commit adds the task, opens the linked goal and writes its card in the first agent's app conversation. The
-  linked goal's title is the task's title. Its direction is the task's brief, then `Done when: <done_when>`. The call
-  returns the task's number, title and linked goal.
+  linked goal's title is the task's title, its direction the task's brief and its first decided line the task's
+  `done_when`. The call returns the task's number, title and linked goal.
 - The handed task never gets a run. While it is planned and the linked goal is open, the first goal reads `waiting`
   with the line `<doer>: <title>`, and the digest says `handed to <doer>`.
 - When the linked goal is done, the same commit makes the task done with the linked goal's line. The first goal's agent
