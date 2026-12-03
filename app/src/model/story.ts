@@ -1,5 +1,6 @@
 import type { Item, TaskItem, TodoItem } from "../api/client";
 import { RUN_STATE_WORD, SEP, STATE_WORD, W } from "../words";
+import { choiceLabel, goalAsk, todoTitle } from "./todos";
 
 /** One line of an item's history. `at` is null when the contract holds no time for it. */
 export interface StoryLine {
@@ -21,7 +22,7 @@ export interface Story {
 const closed = (item: Item) => item.state === "done" || item.state === "dropped";
 
 function whyOf(item: Item): string | null {
-  const why = item.kind === "goal" ? item.goal.direction : item.kind === "todo" ? item.todo.reason : item.task.done_when;
+  const why = item.kind === "goal" ? item.goal.direction : item.kind === "todo" ? (goalAsk(item) ? "" : item.todo.reason) : item.task.done_when;
   return why || null;
 }
 
@@ -44,8 +45,9 @@ export function story(item: Item, items: readonly Item[]): Story {
     history.push({ at: run.at, kind: "run", text, worker: run.tool, machine: run.machine });
   }
   for (const todo of item.kind === "todo" ? [item, ...todos] : todos) {
-    if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [todo.title, todo.todo.answer].join(SEP) });
-    else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: todo.title });
+    const title = todoTitle(todo, [item, ...items].find((row) => row.id === todo.goal_id)?.title);
+    if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [title, choiceLabel(todo, todo.todo.answer)].join(SEP) });
+    else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: title });
   }
   if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? [STATE_WORD.done, item.line].filter(Boolean).join(SEP) : W.notDone });
   history.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));

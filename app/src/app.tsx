@@ -24,6 +24,7 @@ import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { PushCtx, PushRow, usePushFor } from "./ui/push-row";
 import { WORK_ONLY } from "./mode";
+import { todoTitle } from "./model/todos";
 import { APP_VERSION } from "./version";
 import { TokenEntry } from "./token-entry";
 import { REPORT_WORD, SEP, W } from "./words";
@@ -69,8 +70,11 @@ export function titleOf(route: Route, model: Model, store: Store): string {
     case "agent":
       return model.names.get(route.id) ?? W.agents;
     case "goal":
-    case "item":
-      return store.get("item", route.id)?.title ?? model.items.get(route.id)?.title ?? (route.name === "goal" ? W.goals : W.todo);
+    case "item": {
+      const item = store.get("item", route.id);
+      const goal = item?.goal_id ? (store.get("item", item.goal_id)?.title ?? model.items.get(item.goal_id)?.title) : undefined;
+      return (item && todoTitle(item, goal)) ?? model.items.get(route.id)?.title ?? (route.name === "goal" ? W.goals : W.todo);
+    }
     case "card":
       return model.cards.get(route.id)?.name ?? W.cards;
     case "group":

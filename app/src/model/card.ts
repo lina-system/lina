@@ -2,6 +2,7 @@ import type { GoalItem, Item, Run } from "../api/client";
 import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { SEP, W } from "../words";
+import { choiceLabel, goalAsk, todoTitle } from "./todos";
 
 /** A goal's tasks that passed verification and its planned tasks; null before a plan exists (lina-system/lina#1400). */
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
@@ -101,18 +102,21 @@ export function cardOf(item: Item, context: CardContext): Card {
     const due = item.due === null ? null : item.due === context.today ? W.dueToday : dayLabel(item.due);
     return { ...card, mark: done ? { kind: "done" } : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };
   }
+  const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
+  // A goal's to-do the core raised folds to its title and the answer's label, with or without the agent's sentence.
+  const asked = goalAsk(item);
   if (closed(item)) {
-    const answer = item.todo.answer === null ? "" : optionOf(item.todo.answer).label.replace(/\s+/g, " ").trim();
-    return { ...card, folded: true, title: item.line || item.title, status: item.line ? "" : answer };
+    const answer = item.todo.answer === null ? "" : optionOf(choiceLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
+    return { ...card, folded: true, title: asked ? todoTitle(item, goal?.title) : item.line || item.title, status: item.line && !asked ? "" : answer };
   }
   const recommend = item.todo.recommend;
-  const options = item.todo.options.map((value): CardOption => ({ value, ...optionOf(value), recommended: value === recommend }));
-  const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
+  const options = item.todo.options.map((value): CardOption => ({ value, ...optionOf(choiceLabel(item, value)), recommended: value === recommend }));
   const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
   return {
     ...card,
     mark: { kind: "question" },
-    status: goal?.title || name,
+    title: todoTitle(item, goal?.title),
+    status: (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
     pictures: options.every((option) => option.picture !== null),
     rest: recommend !== "" && waiting >= 2,

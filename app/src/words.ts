@@ -500,6 +500,15 @@ export const W = {
   answer: "답",
 };
 
+/**
+ * A to-do the core raises about a goal (lina#1510) carries codes: its title is the goal's state and its options are
+ * choices. The app draws them with these words (lina-app#388).
+ */
+export const GOAL_ASK = {
+  state: { stuck: "문제 생김", stopped: "한도 도달" } as Readonly<Record<string, string>>,
+  choice: { continue: "계속하기", change: "방향 바꾸기", stop: "그만두기" } as Readonly<Record<string, string>>,
+};
+
 /** The words of a run's state (work-client.yaml Run.state). */
 export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: READING_WORD.queued,
