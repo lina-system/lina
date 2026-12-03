@@ -128,7 +128,9 @@ const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 
 const PERSON: &str = "SELECT lina_agent, name FROM work.person";
 
-const RAISED: &str = "SELECT keeper, what, once_key, recommend FROM work.todos WHERE todo_id = $1 AND once_key IS NOT NULL";
+/// Only `todo_open` writes a to-do with no goal, no once_key and a recommendation: the person's own has none.
+const TOLD: &str = "SELECT keeper, what, once_key, recommend FROM work.todos
+    WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND recommend <> ''))";
 
 const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
@@ -179,12 +181,13 @@ pub struct Machine {
     pub runners: serde_json::Value,
 }
 
-/// A to-do the core raised: who keeps it, what it asks and its key.
+/// A to-do raised with a once_key, or one an agent opened outside a goal: who keeps it, what it asks and its key.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Raised {
+pub struct Told {
     pub keeper: AgentId,
     pub what: String,
-    pub once_key: String,
+    /// None for the to-do an agent opened.
+    pub once_key: Option<String>,
     pub recommend: String,
 }
 
@@ -312,13 +315,14 @@ pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, Sto
         .collect())
 }
 
-/// The to-do when the core raised it with a once_key; None for any other to-do or no such to-do.
-pub async fn todo_raised(
+/// The to-do when the core raised it with a once_key or an agent opened it outside a goal; None for any other to-do or
+/// no such to-do.
+pub async fn todo_told(
     transaction: &Transaction<'_>,
     todo: TodoId,
-) -> Result<Option<Raised>, StoreError> {
-    let row = transaction.query_opt(RAISED, &[&todo.0]).await?;
-    Ok(row.map(|row| Raised {
+) -> Result<Option<Told>, StoreError> {
+    let row = transaction.query_opt(TOLD, &[&todo.0]).await?;
+    Ok(row.map(|row| Told {
         keeper: AgentId::new(row.get::<_, String>(0)),
         what: row.get(1),
         once_key: row.get(2),
