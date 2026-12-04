@@ -126,8 +126,8 @@ async function sendHeld(wide: boolean) {
   field.value = "하나 더 알려 주세요";
   fireEvent.input(field);
   fireEvent.keyDown(field, { key: "Enter" });
-  // The first piece of the reply is in its bubble: the reply is streaming.
-  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.textContent).toContain("네, "));
+  // The reply is streaming: its bubble shows the typing dots until its text is complete (lina-app#464).
+  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.querySelector("[data-testid=talk-live]")).toBeTruthy());
   // On a phone the rows are in the sidebar the menu opens.
   if (!wide) {
     view.getByRole("button", { name: "메뉴" }).click();
@@ -215,7 +215,7 @@ test.each([
   field.value = "하나 더 알려 주세요";
   fireEvent.input(field);
   fireEvent.keyDown(field, { key: "Enter" });
-  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.textContent).toContain("네, "));
+  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.querySelector("[data-testid=talk-live]")).toBeTruthy());
   if (!wide) view.getByRole("button", { name: "메뉴" }).click();
   const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
   // The core's change event mid-turn: the row reads the history, which holds the owner's message running.
@@ -228,7 +228,7 @@ test.each([
   store.talkChanged(["ag-1"]);
   await waitFor(() => expect(source.started).toBe(before + 2));
   source.finish();
-  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.textContent).toContain("알려 드릴게요."));
+  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.textContent).toContain("알려 드릴게요."), { timeout: 3_000 });
   await new Promise((resolve) => setTimeout(resolve, 500));
   expect(preview()).toBe("네, 보고 있어요. 지금 하는 일을 정리해서 바로 알려 드릴게요.");
 });

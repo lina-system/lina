@@ -4,6 +4,7 @@ import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, Item
 import type { Source, TalkResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
+import { type Arrival, flush, type Paced, pace } from "../model/pace";
 import { approvalLabel } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { ReportCard, reportLinkClick } from "../report/viewer";
@@ -213,6 +214,13 @@ export interface ThreadLine {
   readonly ref?: MessageRef;
   /** A question a call put to the person, open or answered (lina-app#335). */
   readonly asked?: Asked;
+  /**
+   * A bubble of a turn this page streams, paced by `key` (lina-app#464). `ready`: its text is complete, because it is
+   * closed, the next message of its turn has started, or the turn's stream has ended.
+   */
+  readonly pace?: { readonly key: string; readonly ready: boolean };
+  /** Shown by the pacing after the window opened: it pops in. */
+  readonly arrived?: boolean;
 }
 
 type MessageRef = NonNullable<AgentTalkHistory["messages"][number]["ref"]>;
@@ -562,7 +570,7 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
               <span>{part.label}</span>
             </li>
           ) : part.kind === "card" ? (
-            <li key={part.key} class="talk-card">
+            <li key={part.key} class={`talk-card${part.line.arrived ? " is-arrived" : ""}`}>
               {part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />}
             </li>
           ) : part.kind === "asked" ? (
@@ -589,7 +597,7 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
                       ) : null}
                     </div>
                   ) : (
-                    <div key={line.key} class="talk-turn is-agent" data-testid="talk-reply" aria-busy={line.state === "streaming" ? "true" : undefined}>
+                    <div key={line.key} class={`talk-turn is-agent${line.arrived ? " is-arrived" : ""}`} data-testid="talk-reply" aria-busy={line.state === "streaming" ? "true" : undefined}>
                       <AgentLine text={line.text} streaming={line.state === "streaming"} />
                     </div>
                   ),
@@ -1031,6 +1039,8 @@ function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
     at: turn.replyAt,
     state: shownState(bubble.open, turn.state),
     ...(bubble.ref ? { ref: bubble.ref } : {}),
+    // A turn stopped or broken off shows what it has at once.
+    ...(turn.state === "stopped" || turn.state === "failed" ? {} : { pace: { key: `${turn.key}:${bubble.id ?? index}`, ready: !bubble.open || index < turn.bubbles.length - 1 } }),
   };
 }
 
@@ -1129,7 +1139,7 @@ function placeOf(kept: readonly ThreadLine[], turn: Sent, held: readonly number[
  * its message at most, or a reply that may differ), so the lines the core has for it are left out. A turn the core
  * holds whole and that is done or failed is drawn from the history and `confirmed`: the outbox drops it.
  */
-export function withTurns(kept: readonly ThreadLine[], read: number, turns: readonly Sent[]): { readonly lines: ThreadLine[]; readonly confirmed: Sent[] } {
+export function withTurns(kept: readonly ThreadLine[], read: number, turns: readonly Sent[], pacing: (turn: Sent) => boolean = () => false): { readonly lines: ThreadLine[]; readonly confirmed: Sent[] } {
   const used = new Set<number>();
   const left = new Set<number>();
   const confirmed: Sent[] = [];
@@ -1145,7 +1155,8 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     // A steer whose reply this page did not stream, after a reload, is drawn from the history's reply (lina-app#371).
     const covered = assistants >= turn.bubbles.length && (assistants > 0 || turn.replyTaken === true);
     // The history holds each answer in its question's entry (lina-app#335), once the turn's stream has ended.
-    if (settled && covered && (!turn.answers?.length || turn.ended)) confirmed.push(turn);
+    // A turn whose bubbles are still arriving one at a time is drawn from the page until the last one shows (lina-app#464).
+    if (settled && covered && (!turn.answers?.length || turn.ended) && !pacing(turn)) confirmed.push(turn);
     else {
       for (const index of held) left.add(index);
       holds.set(turn, held);
@@ -1168,6 +1179,35 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
   const sentAt = (index: number) => drawn.filter((each) => each.at === index).flatMap((each) => sentLines(each.turn));
   const lines = kept.flatMap((line, index) => [...sentAt(index), ...(left.has(index) ? [] : [line])]);
   return { lines: [...lines, ...sentAt(kept.length)], confirmed };
+}
+
+/** A live question's or approval's card: it takes its place among the turn's bubbles (lina-app#464). */
+const cardPace = (id: string) => `card:${id}`;
+
+/**
+ * The bubbles and cards of the turns this page streams, in the order they arrive (lina-app#464). The approvals' cards
+ * stand at the end of the chat, so they come after every bubble.
+ */
+function arrivalsOf(lines: readonly ThreadLine[], turns: readonly Sent[], approvals: readonly Approval[]): Arrival[] {
+  const arrivals = lines.flatMap((line): Arrival[] => (line.pace ? [{ key: line.pace.key, ready: line.pace.ready, size: line.text.length }] : []));
+  for (const turn of turns) if (turn.question) arrivals.push({ key: cardPace(turn.question.requestId), ready: true, size: turn.question.question.length });
+  for (const approval of approvals) arrivals.push({ key: cardPace(approval.request_id), ready: true, size: approval.action_summary.length });
+  return arrivals;
+}
+
+/** The live turns' lines the pacing has shown, then one typing bubble for the rest (lina-app#464). */
+function pacedLines(lines: readonly ThreadLine[], queue: readonly Arrival[], shown: ReadonlySet<string>, atOpen: ReadonlySet<string>): ThreadLine[] {
+  let typing = false;
+  const drawn = lines.flatMap((line): ThreadLine[] => {
+    if (line.pace === undefined) return [line];
+    // Shown, a bubble is complete: it has no dots of its own, even while its message is not closed yet.
+    if (shown.has(line.pace.key)) return [{ ...line, state: line.state === "streaming" ? "done" : line.state, ...(atOpen.has(line.pace.key) ? {} : { arrived: true }) }];
+    if (typing) return [];
+    typing = true;
+    return [{ key: line.key, mine: false, text: "", at: line.at, state: "streaming" }];
+  });
+  if (typing || queue.every((arrival) => shown.has(arrival.key))) return drawn;
+  return [...drawn, { key: "pace-typing", mine: false, text: "", at: lines.at(-1)?.at ?? null, state: "streaming" }];
 }
 
 /** A turn's stream has ended, done or failed: the window draws it as it is now; it leaves the outbox when a read holds it. */
@@ -1214,6 +1254,13 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   const [error, setError] = useState<string | null>(null);
   const [deciding, setDeciding] = useState<readonly string[]>([]);
   const [, redraw] = useState(0);
+  /**
+   * What this window has shown of the live turns (lina-app#464). What was complete when it opened is shown at once
+   * (`atOpen`); the rest arrives one at a time. `queue` is the order as last drawn.
+   */
+  const pacing = useRef<{ agent: string; atOpen: ReadonlySet<string>; paced: Paced; queue: readonly Arrival[] } | null>(null);
+  /** A read held a whole turn that was still arriving: it reads again once the last bubble shows, so the history takes it. */
+  const heldByPace = useRef(false);
   /** The stream's count of changes to this conversation that the newest read began at (lina-app#205). */
   const talkChanges = store.talkWindowChanges(agent);
   const readAt = useRef(talkChanges);
@@ -1230,6 +1277,14 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   const queued = box.turns.some((turn) => turn.state === "queued") || (!owns && flight.queued);
   // An address naming no agent the core lists (lina-app#154); unknown until the agents are read.
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
+
+  const stillPacing = (turn: Sent) => sentLines(turn).some((line) => line.pace !== undefined && (line.text || line.ref) && !pacing.current?.paced.shown.has(line.pace.key));
+
+  /** The person sent a message or pressed stop: every complete bubble shows at once (lina-app#464). */
+  const showComplete = () => {
+    const current = pacing.current;
+    if (current) pacing.current = { ...current, paced: flush(current.queue, current.paced, Date.now()) };
+  };
 
   /**
    * Reads the history and draws it in place of the one before. A read can start at any time, a turn of this page going
@@ -1264,7 +1319,9 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
       const dropped = flight.streaming || flight.queued ? [] : box.turns.filter((turn) => turn.restored && turn.id !== null && !ids.has(turn.id));
       for (const turn of dropped) box.turns.splice(box.turns.indexOf(turn), 1);
       keepSteers(agent, keptSteers(agent).filter((steer) => !ids.has(steer.id) && !dropped.some((turn) => turn.id === steer.id)));
-      for (const turn of withTurns(kept, number, box.turns).confirmed) box.turns.splice(box.turns.indexOf(turn), 1);
+      const confirmed = withTurns(kept, number, box.turns, stillPacing).confirmed;
+      heldByPace.current = withTurns(kept, number, box.turns).confirmed.length > confirmed.length;
+      for (const turn of confirmed) box.turns.splice(box.turns.indexOf(turn), 1);
       box.known = kept.length;
       box.last = kept.at(-1)?.id ?? null;
       box.applied = number;
@@ -1337,6 +1394,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     const queue = typed === undefined && afterThis;
     const boxNow = outbox(store.source, agent);
     if (!message || boxNow.turns.some((turn) => turn.state === "sending")) return;
+    showComplete();
     setError(null);
     if (typed === undefined) {
       setText("");
@@ -1562,10 +1620,14 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
       }
       settle(box, turn);
     } else if (failed) box.window?.failed(turn.error);
-    else box.window?.redraw();
+    // The stream has ended, so each bubble it fed holds all its words: the last one can arrive too (lina-app#464).
+    for (const fed of [turn, liveOwner.get(turn)]) if (fed) fed.bubbles = fed.bubbles.map((bubble) => (bubble.open ? { ...bubble, open: false } : bubble));
+    box.window?.redraw();
   };
 
   const stop = () => {
+    showComplete();
+    redraw((count) => count + 1);
     void store.source.stopAgentTalk(agent);
   };
 
@@ -1620,9 +1682,30 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
   });
   // A reply that broke off before its first word leaves no bubble; a card has no words and stays. An open approval is
   // the pending approval's card at the end.
-  const shown = withTurns(kept, box.applied, box.turns).lines.filter((line) => (line.asked ? !(line.asked.approval && line.asked.state === "open") : line.mine || line.text || line.state === "streaming" || line.ref));
-  const askingTurn = box.turns.find((turn) => turn.question);
-  const approvals = store.approvals(agent).filter((approval) => !deciding.includes(approval.request_id));
+  const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((line) => (line.asked ? !(line.asked.approval && line.asked.state === "open") : line.mine || line.text || line.state === "streaming" || line.ref || line.pace?.ready === false));
+  const now = Date.now();
+  const pending = store.approvals(agent).filter((approval) => !deciding.includes(approval.request_id));
+  const queue = arrivalsOf(all, box.turns, pending);
+  if (pacing.current?.agent !== agent) {
+    const opened = flush(queue, { shown: new Set(), at: now }, now);
+    pacing.current = { agent, atOpen: opened.shown, paced: opened, queue };
+  }
+  const step = pace(queue, pacing.current.paced, now);
+  pacing.current = { ...pacing.current, paced: step.paced, queue };
+  const arrived = (id: string) => step.paced.shown.has(cardPace(id)) || !queue.some((arrival) => arrival.key === cardPace(id));
+  const shown = pacedLines(all, queue, step.paced.shown, pacing.current.atOpen);
+  useEffect(() => {
+    if (step.wake === null) return;
+    const timer = window.setTimeout(() => redraw((count) => count + 1), step.wake - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [step.wake]);
+  useEffect(() => {
+    if (step.wake !== null || !heldByPace.current || queue.some((arrival) => arrival.ready && !step.paced.shown.has(arrival.key))) return;
+    heldByPace.current = false;
+    void read(false);
+  });
+  const askingTurn = box.turns.find((turn) => turn.question && arrived(turn.question.requestId));
+  const approvals = pending.filter((approval) => arrived(approval.request_id));
   const ask = askingTurn?.question ? { anchor: questionAnchor(askingTurn), question: askingTurn.question, onChoose: (choice: string) => void choose(askingTurn, choice) } : undefined;
 
   if (missing) {
