@@ -32,8 +32,8 @@ export function CardMark({ card }: { card: Card }) {
   const { model } = useApp();
   const actions = useActions();
   const { mark } = card;
-  if (mark.kind === "checkbox" || mark.kind === "dashed") {
-    return <button type="button" class={`item-card-mark is-checkbox${mark.kind === "dashed" ? " is-question" : ""}${mark.ticked ? " is-done" : ""}`} aria-pressed={mark.ticked} aria-label={W.markDone(card.title)} onClick={() => actions.tick(card.id)} />;
+  if (mark.kind === "checkbox") {
+    return <button type="button" class={`item-card-mark is-checkbox${mark.ticked ? " is-done" : ""}`} aria-pressed={mark.ticked} aria-label={W.markDone(card.title)} onClick={() => actions.tick(card.id)} />;
   }
   if (mark.kind === "ring") {
     const agent = model.agents.find((each) => each.id === card.agent);

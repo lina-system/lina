@@ -37,12 +37,12 @@ const bare = todo("bare", "서류 확인");
 
 const context = (rows: readonly Item[]) => ({ rows, names: new Map([["ag", "리나"]]), today: "2026-12-04", ticked: false });
 
-test("a to-do the person did not write has the question's dashed mark; with nothing to decide the person ticks it", () => {
+test("a to-do the person did not write has the question's dashed mark; with nothing to decide it has the person's checkbox", () => {
   const rows = [own, agents, lapsed, bare];
   expect(cardOf(own, context(rows)).mark).toEqual({ kind: "checkbox", ticked: false });
-  expect(cardOf(agents, context(rows)).mark).toEqual({ kind: "dashed", ticked: false });
+  expect(cardOf(agents, context(rows)).mark).toEqual({ kind: "checkbox", ticked: false });
   expect(cardOf(lapsed, context(rows)).mark).toEqual({ kind: "question" });
-  expect(cardOf(bare, context(rows)).mark).toEqual({ kind: "dashed", ticked: false });
+  expect(cardOf(bare, context(rows)).mark).toEqual({ kind: "checkbox", ticked: false });
 });
 
 test("with no due day, an agent's to-do sits under 오늘 and only the person's own under 나중", () => {
