@@ -192,7 +192,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
                 Reply::Calls(vec![call(
                     "call_open_goal",
                     "goal_open",
-                    json!({"title": "Find the line", "direction": "Read what was said."}),
+                    json!({"title": "Find the line", "purpose": "What was said", "direction": "Read what was said."}),
                 )]),
             ),
             ("app", text("The goal is open.")),
@@ -374,7 +374,7 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
                 Reply::Calls(vec![call(
                     "call_open_goal",
                     "goal_open",
-                    json!({"title": "Render a clip", "direction": "Render it."}),
+                    json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it."}),
                 )]),
             ),
             ("app", text("The goal is open.")),

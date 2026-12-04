@@ -58,6 +58,7 @@ async fn open_goal(store: &Store, agent: &AgentId) -> GoalId {
                 "Plan the trip",
                 "do it",
                 None,
+                None,
             )
             .await
         })

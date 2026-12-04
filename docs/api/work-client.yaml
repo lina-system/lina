@@ -1543,11 +1543,15 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided, decisions, tasks_verified, tasks_planned, waits]
+          required: [purpose, direction, decided, decisions, tasks_verified, tasks_planned, waits]
           properties:
+            purpose:
+              type: string
+              nullable: true
+              description: Why the person wants the goal, in their terms. Null when the goal was opened before this field, and on a linked goal.
             direction:
               type: string
-              description: Where the goal is headed, as the person set it.
+              description: The working direction for the goal's session.
             decided:
               type: array
               description: The sentences of `decisions`, kept until the app reads `decisions`. A row that holds data has none.

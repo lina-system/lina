@@ -144,6 +144,7 @@ async fn the_persons_answer_wakes_a_goal_that_reads_waiting() {
                 "Find chair vendors",
                 "do it well",
                 None,
+                None,
             )
             .await?;
             let task = NewTask {

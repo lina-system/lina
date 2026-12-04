@@ -405,8 +405,7 @@ fn session(request: &Request) -> &'static str {
 }
 
 fn opens_a_goal(call: &str) -> Reply {
-    let arguments: Value =
-        json!({"title": "Plan the harvest", "direction": "A date for the honey."});
+    let arguments: Value = json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."});
     Reply::Calls(vec![(call.to_owned(), "goal_open".to_owned(), arguments)])
 }
 

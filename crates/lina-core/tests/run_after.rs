@@ -127,8 +127,16 @@ async fn researched(name: &str) -> Researched {
         .await
         .unwrap();
     let (goal, tasks) = shared(&store, async |transaction| {
-        let goal =
-            work::goal_open(transaction, &owner, conversation, "report", "do it", None).await?;
+        let goal = work::goal_open(
+            transaction,
+            &owner,
+            conversation,
+            "report",
+            "do it",
+            None,
+            None,
+        )
+        .await?;
         let tasks = [
             task("Research Lund", RESEARCH, Vec::new()),
             task("Write the report", REPORT, vec![1]),
