@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, Reading, TaskKind};
+use lina_core::work::{self, Failure, FailureKind, GoalId, NewTask, Reading, TaskKind};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -275,4 +275,66 @@ async fn a_digest_says_each_queued_run_has_no_machine_until_one_can_take_it() {
     .await;
     let taken_digest = digest_of(&magpie, 1);
     assert_eq!(run_lines(&taken_digest), [QUEUED, QUEUED], "{taken_digest}");
+}
+
+#[tokio::test]
+async fn a_goal_digest_names_a_failing_tool_a_planned_task_needs() {
+    let (database, store) = store("goal_failing_tool").await;
+    let (goal, _conversation) = goal(&store, vec![task("Collect vendors")]).await;
+    store
+        .shared(async |transaction| {
+            let machine = work::machine_invite(
+                transaction,
+                "box",
+                &AgentId::new("alpha"),
+                "box-code",
+                Duration::from_secs(600),
+            )
+            .await?;
+            let failing = |tool: &str, kind: FailureKind| work::FailingTool {
+                tool: tool.to_owned(),
+                failure: Failure {
+                    kind,
+                    exit_code: Some(1),
+                    tail: String::new(),
+                },
+            };
+            work::machine_tools(
+                transaction,
+                machine,
+                &[
+                    failing("claude", FailureKind::NoToken),
+                    failing("codex", FailureKind::Version),
+                ],
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let tell = || call("goal_tell", json!({"goal": goal.0.to_string()}));
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("app", tell()),
+            ("app", text("Passed on.")),
+            ("goal", text("The tool fails.")),
+        ],
+    );
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    waiting(&store, goal, &["queued: Collect vendors"]).await;
+
+    talk(&core, "Hello.").await;
+    until("the goal session was not woken", async || {
+        asked(&magpie, "goal").len() == 1
+    })
+    .await;
+
+    let digest = digest_of(&magpie, 0);
+    assert!(
+        digest.lines().any(|line| {
+            line.starts_with("- claude on box: no_token, exit 1, since ") && line.ends_with('Z')
+        }),
+        "{digest}"
+    );
+    assert!(!digest.contains("codex"), "{digest}");
 }
