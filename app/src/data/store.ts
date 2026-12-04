@@ -491,7 +491,7 @@ export class Store {
     const slow = this.slowDue();
     const reading = ([name, id]: Want[number]) => this.entries.get(this.key(name, id))?.status === "pending";
     const drawn = ([name, id]: Want[number]) => this.wanted.some(([wanted, wantedId]) => wanted === name && wantedId === id);
-    const withLists: Want = WORK_ONLY ? [["approvals"]] : [["settings"], ["approvals"]];
+    const withLists: Want = WORK_ONLY ? [["approvals"], ["notices"]] : [["settings"], ["approvals"], ["notices"]];
     const firstWave = await Promise.all([...this.lists().map(([name, id]) => this.load(name, id)), ...withLists.map(([name, id]) => this.load(name, id)), ...slow.filter((route) => drawn(route) && !reading(route)).map(([name, id]) => this.load(name, id))]);
     const listed = firstWave.some(Boolean) || this.version === 0;
     if (listed) this.changed();

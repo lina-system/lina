@@ -5,7 +5,8 @@ import { App } from "./app";
 import type { WriteResult } from "./data/source";
 import { Store } from "./data/store";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
-import { base64UrlBytes, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
+import { base64UrlBytes, subscriptionBody, type CloseMatch, type Shown, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
+import { clock } from "./time";
 import { Actions } from "./ui/actions";
 
 /** The browser around the row: platform, permission, a push manager (null: none) and the service worker's seams. */
@@ -14,6 +15,7 @@ function browser(options: { ios?: boolean; standalone?: boolean; permission?: No
   const manager = options.manager === undefined ? new SyntheticPushManager() : options.manager;
   const asked: NotificationPermission[] = [];
   const closed: CloseMatch[] = [];
+  const shown: Shown[] = [];
   const listeners = new Set<(open: OpenRequest) => void>();
   const host: PushHost = {
     ios: options.ios ?? false,
@@ -26,12 +28,13 @@ function browser(options: { ios?: boolean; standalone?: boolean; permission?: No
     },
     manager: async () => manager,
     close: (match) => closed.push(match),
+    show: (each) => shown.push(each),
     onOpen(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
   };
-  return { host, manager, asked, closed, open: (request: OpenRequest) => listeners.forEach((listener) => listener(request)) };
+  return { host, manager, asked, closed, shown, open: (request: OpenRequest) => listeners.forEach((listener) => listener(request)) };
 }
 
 function setWide() {
@@ -199,5 +202,47 @@ describe("notifications on this device", () => {
       await act(async () => device.open(request));
       expect(window.location.hash).toBe(hash);
     }
+  });
+});
+
+describe("the bell's notices", () => {
+  const word = (id: string, sentence: string, at: number) => ({ id, agent: "a-1", kind: "word" as const, sentence, data: null, item_id: "G1", at });
+
+  test("the bell opens the notices newest first: each row its line and its time", async () => {
+    const source = new SyntheticSource();
+    const { view } = await openBell(source, browser().host);
+    const lines = () => within(view.getByTestId("notices")).queryAllByTestId("notice-line").map((line) => line.textContent);
+    await waitFor(() => expect(lines()).toEqual(["릴리스 노트 초안을 문서 폴더에 올렸어요.", "비밀 정보 추가 · 결제 테스트 키", "솔방울에서 탐색 도구가 실패하기 시작했어요."]));
+    const at = Math.floor(Date.now() / 1000);
+    act(() => source.noticeArrives(word("6f1d2c3a-0000-4000-8000-000000000009", "회의록 요약을 목표에 붙였어요.", at)));
+    await waitFor(() => expect(lines()[0]).toBe("회의록 요약을 목표에 붙였어요."));
+    expect(view.getAllByTestId("notice")[0].textContent).toBe(`회의록 요약을 목표에 붙였어요.${clock(at)}`);
+  });
+
+  test("a dot shows on the bell while one is unread: opening the list marks them read, a new one brings it back", async () => {
+    const source = new SyntheticSource();
+    setWide();
+    window.history.replaceState(null, "", "/app/#/todos");
+    const view = render(<App store={new Store(source)} pushHost={browser().host} />);
+    await waitFor(() => expect(view.getByTestId("bell-dot")).toBeTruthy());
+    fireEvent.click(view.getByTestId("bell"));
+    await waitFor(() => expect(view.queryByTestId("bell-dot")).toBeNull());
+    expect(source.scene.notices.every((notice) => notice.read)).toBe(true);
+    act(() => source.noticeArrives(word("6f1d2c3a-0000-4000-8000-00000000000a", "테스트 결과를 정리했어요.", Math.floor(Date.now() / 1000))));
+    await waitFor(() => expect(view.getByTestId("bell-dot")).toBeTruthy());
+  });
+
+  test("with push on, a new notice is shown on the device with the same line as its row; one already there is not", async () => {
+    const source = new SyntheticSource();
+    const device = browser();
+    const { view, row } = await openBell(source, device.host);
+    await waitFor(() => expect(row().dataset.state).toBe("ready"));
+    fireEvent.click(within(row()).getByRole("switch", { name: "알림 받기" }));
+    await waitFor(() => expect(row().dataset.state).toBe("on"));
+    act(() => source.noticeArrives({ id: "6f1d2c3a-0000-4000-8000-00000000000b", agent: "a-2", kind: "secret_write", sentence: "", data: { action: "change", title: "배포 토큰", vault: "작업" }, item_id: "G2", at: Math.floor(Date.now() / 1000) }));
+    await waitFor(() => expect(device.shown).toHaveLength(1));
+    const first = within(view.getByTestId("notices")).getAllByTestId("notice-line")[0];
+    await waitFor(() => expect(first.textContent).toBe("비밀 정보 변경 · 배포 토큰"));
+    expect(device.shown[0]).toEqual({ tag: "notice:6f1d2c3a-0000-4000-8000-00000000000b", body: first.textContent, kind: "notice", target: "G2" });
   });
 });

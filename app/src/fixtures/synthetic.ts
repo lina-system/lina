@@ -1,5 +1,5 @@
 import type { SceneReport } from "./reports";
-import type { AgentCard, GoalItem, Item, Routes, Run, Settings, SettingsAuditLine, SettingsDevice, SettingsModel, TaskItem, TodoItem } from "../api/client";
+import type { AgentCard, GoalItem, Item, Notice, Routes, Run, Settings, SettingsAuditLine, SettingsDevice, SettingsModel, TaskItem, TodoItem } from "../api/client";
 import type { GoalCounts } from "../model/card";
 import { diffSettings } from "../model/settings";
 
@@ -119,6 +119,8 @@ export interface Scene {
   readonly settings: SettingsScene;
   /** Reports by id (lina#263): none unless `&reports=demo` adds the synthetic ones (src/fixtures/reports.ts). */
   readonly reports: Record<string, SceneReport>;
+  /** The bell's notices (lina#1655), newest first: two unread, one a core event's whose sentence never came. */
+  readonly notices: Notice[];
 }
 
 const MIN = 60;
@@ -383,6 +385,11 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     agents: { agents },
     settings: { ...settingsScene(now, options.settings ?? null), linaAgent: agents[0].id, personName: OWNER.name, personPicture: true },
     reports: {},
+    notices: [
+      { id: "6f1d2c3a-0000-4000-8000-000000000001", agent: agentId(0), kind: "word", sentence: "릴리스 노트 초안을 문서 폴더에 올렸어요.", data: null, item_id: "G1", at: now - 5 * MIN, read: false },
+      { id: "6f1d2c3a-0000-4000-8000-000000000002", agent: agentId(1), kind: "secret_write", sentence: "", data: { action: "add", title: "결제 테스트 키", vault: "작업", fields: ["키"] }, item_id: "G2", at: now - 2 * HOUR, read: false },
+      { id: "6f1d2c3a-0000-4000-8000-000000000003", agent: agentId(2), kind: "tool_failing", sentence: "솔방울에서 탐색 도구가 실패하기 시작했어요.", data: { machine: "솔방울", tools: [{ tool: "탐색", kind: "no_token", exit_code: 1 }] }, item_id: null, at: now - DAY, read: true },
+    ],
   };
 }
 

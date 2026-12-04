@@ -1,5 +1,6 @@
-import type { PushSubscriptionRequest } from "./api/client";
+import type { Notice, PushSubscriptionRequest } from "./api/client";
 import type { Source } from "./data/source";
+import { noticeLine } from "./model/notice";
 import { isStandalone } from "./swipe-back";
 import { W } from "./words";
 
@@ -18,6 +19,14 @@ export interface PushManagerLike {
 export interface CloseMatch {
   readonly tags?: readonly string[];
   readonly prefixes?: readonly string[];
+}
+
+/** A notification this page shows itself, as public/sw.js shows a core's message: the same tag replaces it. */
+export interface Shown {
+  readonly tag: string;
+  readonly body: string;
+  readonly kind: string;
+  readonly target: string;
 }
 
 /** What the service worker asks an open window to show when a notification is chosen (public/sw.js). */
@@ -41,6 +50,8 @@ export interface PushHost {
   manager(): Promise<PushManagerLike | null>;
   /** Asks the service worker to close this device's notifications that match. */
   close(match: CloseMatch): void;
+  /** Shows one notification through the service worker. */
+  show(shown: Shown): void;
   onOpen(listener: (open: OpenRequest) => void): () => void;
 }
 
@@ -72,6 +83,12 @@ export function browserPushHost(host: Host = window as unknown as Host, manager?
     close(match) {
       if (!worker || !production) return;
       void worker.ready.then((registration) => registration.active?.postMessage({ type: "lina-close", tags: [...(match.tags ?? [])], prefixes: [...(match.prefixes ?? [])] }));
+    },
+    show({ tag, body, kind, target }) {
+      if (!worker || !production) return;
+      void worker.ready.then((registration) =>
+        registration.showNotification("LINA", { tag, body, lang: "ko", icon: new URL("icons/icon-192.png", registration.scope).href, data: { kind, target } }),
+      );
     },
     onOpen(listener) {
       if (!worker) return () => {};
@@ -118,6 +135,8 @@ export class Push {
   error: string | null = null;
   private key: string | null = null;
   private subscription: PushSubscriptionLike | null = null;
+  /** The notices read so far; null before the first read, whose notices were there before this visit. */
+  private told: Set<string> | null = null;
 
   constructor(
     private readonly source: Source,
@@ -179,6 +198,20 @@ export class Push {
     }
     this.subscription = subscription;
     this.set("on");
+  }
+
+  /**
+   * The core pushes no notice (lina#1655), so while push is on here this page shows each new unread one, with the same
+   * line as its bell row.
+   */
+  tell(notices: readonly Notice[] | undefined): void {
+    if (!notices) return;
+    const told = this.told;
+    this.told = new Set(notices.map((notice) => notice.id));
+    if (!told || this.state !== "on") return;
+    for (const notice of notices) {
+      if (!notice.read && !told.has(notice.id)) this.host.show({ tag: `notice:${notice.id}`, body: noticeLine(notice), kind: "notice", target: notice.item_id ?? "" });
+    }
   }
 
   /** Removes this device in the core first; only then does the browser drop the subscription. */

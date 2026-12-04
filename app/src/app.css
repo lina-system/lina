@@ -1587,6 +1587,34 @@ button:disabled {
   animation: pop var(--motion);
 }
 
+.bell-dot {
+  grid-area: 1 / 1;
+  justify-self: start;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  margin-left: calc((32px - 18px) / 2 + 12px);
+  transform: translateY(-5px);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.notice-row > .row-body {
+  min-height: var(--row-dense);
+}
+
+.notice-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.notice-dot.is-unread {
+  background: var(--accent);
+}
+
 .popover-bar {
   display: flex;
   align-items: center;
@@ -1883,6 +1911,10 @@ html:has(.stack) body {
 
 .stack .bell > .tool > svg {
   margin-left: calc((var(--hit) - 18px) / 2);
+}
+
+.stack .bell-dot {
+  margin-left: calc((var(--hit) - 18px) / 2 + 12px);
 }
 
 .stack .mark,

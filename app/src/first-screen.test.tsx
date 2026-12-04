@@ -77,7 +77,7 @@ test("on start with no notification the app shows the first agent's chat and no 
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
   window.history.replaceState(null, "", "/app/");
   let choose: (request: OpenRequest) => void = () => {};
-  const host: PushHost = { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, onOpen: (listener) => ((choose = listener), () => {}) };
+  const host: PushHost = { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, show() {}, onOpen: (listener) => ((choose = listener), () => {}) };
   const source = new SyntheticSource();
   // The expected ids come from a second source: a source answers `unchanged` to a read it has answered before.
   const scene = new SyntheticSource();

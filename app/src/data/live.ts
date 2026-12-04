@@ -43,6 +43,11 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
   for (const event of events) {
     switch (event.source) {
       case "work":
+        // A notice is never a row of the record (lina#1655): only the bell's list reads again.
+        if (event.kind === "notice") {
+          routes.push(["notices"]);
+          break;
+        }
         // The final rows as far as they were paged (lina-app#295): a change never drops a page already read.
         routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id]);
         if (event.kind === "machine") routes.push(["devices"]);
