@@ -20,6 +20,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::ask::{Questions, todo};
+use crate::briefing;
 use crate::compress::compress;
 use crate::events;
 use crate::failure::{Cause, Failure};
@@ -517,11 +518,18 @@ pub async fn app_conversation(
     agent: &AgentId,
     row: &Row,
 ) -> Result<Uuid, StoreError> {
+    if let Some(found) = transaction
+        .query_opt(CONVERSATION, &[&agent.as_str()])
+        .await?
+    {
+        return Ok(found.get(0));
+    }
     let system = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
+        &briefing::render(transaction, agent).await?,
     );
     transaction
         .execute(
@@ -907,8 +915,9 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
             let role: String = row.get(7);
             // A goal turn stands alone. It reads the index with skills_list and names skills on a task; a note would
             // tell it to load them with skill_view, which it is not offered.
-            if kind == Kind::App {
-                skills::note(transaction, &services.home, turn, &role).await?;
+            match kind {
+                Kind::App => skills::note(transaction, &services.home, turn, &role).await?,
+                Kind::Goal => goal::keep_rules(transaction, turn).await?,
             }
             Ok(Context {
                 model: row.get(0),
