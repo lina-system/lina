@@ -8,16 +8,24 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use rustix::process::{self, Pid, Signal};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::process::{Child, ChildStdout, Command};
 use uuid::Uuid;
 
 use crate::disk;
 use crate::fetch;
-use crate::protocol::Given;
+use crate::protocol::{Given, Handed, Leak};
+use crate::secrets;
 use crate::skills;
 use lina_core::runner_tools::Tool;
 
 pub const LOG: &str = "log.txt";
+
+/// The folder of a run's secret files, beside work/.
+pub const SECRETS: &str = "secrets";
+
+/// What `git cat-file` prints before each object: its id, type and size, and the path `git rev-list` gave it.
+const OBJECT: &str = "--batch=%(objectname) %(objecttype) %(objectsize) %(rest)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
@@ -48,7 +56,8 @@ pub struct Prepared {
     /// An earlier run of the task left work/, and this run continues there as it is.
     pub continued: bool,
     pub checkout: Option<Checkout>,
-    /// The brief as brief.md holds it: the core's, and the runner's notes on the run's skills and on large files.
+    /// The brief as brief.md holds it: the core's, and the runner's notes on the run's skills, its secrets and large
+    /// files.
     pub brief: String,
 }
 
@@ -132,6 +141,92 @@ async fn read(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// The first value of `secrets` in an object `commit` has and origin does not: a commit, a tree or a blob. rev-list
+/// names the objects into cat-file, which prints each.
+async fn scan(work: &Path, commit: &str, secrets: &[Handed]) -> io::Result<Option<Leak>> {
+    let mut list = command(work)
+        .args(["rev-list", "--objects", commit, "--not", "--remotes=origin"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut listing = Group::of(&list);
+    let names: Stdio = list
+        .stdout
+        .take()
+        .expect("rev-list's stdout is piped")
+        .try_into()?;
+    let mut batch = command(work)
+        .args(["cat-file", OBJECT])
+        .stdin(names)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut batching = Group::of(&batch);
+    let objects = batch.stdout.take().expect("cat-file's stdout is piped");
+    // The reader is dropped when it returns, so a value found early ends both commands with a closed pipe.
+    let found = first(BufReader::new(objects), secrets).await;
+    let batched = batch.wait().await?;
+    batching.ended();
+    let listed = list.wait().await?;
+    listing.ended();
+    match found? {
+        Some(leak) => Ok(Some(leak)),
+        None if batched.success() && listed.success() => Ok(None),
+        None => Err(io::Error::other("git rev-list or git cat-file failed")),
+    }
+}
+
+/// The first object of what cat-file prints, each a header line, the object's bytes and a newline, that holds a value
+/// of `secrets`.
+async fn first(
+    mut objects: BufReader<ChildStdout>,
+    secrets: &[Handed],
+) -> io::Result<Option<Leak>> {
+    let mut header = Vec::new();
+    loop {
+        header.clear();
+        if objects.read_until(b'\n', &mut header).await? == 0 {
+            return Ok(None);
+        }
+        let (size, file) = object(&header).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "git cat-file printed a header that does not parse",
+            )
+        })?;
+        let mut content = (&mut objects).take(size);
+        if let Some(handed) = secrets::search(&mut content, secrets).await? {
+            return Ok(Some(Leak {
+                item: handed.item.clone(),
+                file,
+            }));
+        }
+        if content.limit() > 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        objects.read_exact(&mut [0]).await?;
+    }
+}
+
+/// The size of the object a header of OBJECT starts, and what a leak in it names: the path of a blob, the message of a
+/// commit, or a file name of a tree. A missing object's header has no size, so it does not parse.
+fn object(header: &[u8]) -> Option<(u64, String)> {
+    let mut parts = header.strip_suffix(b"\n")?.splitn(4, |&byte| byte == b' ');
+    let (id, kind, size, path) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let size = str::from_utf8(size).ok()?.parse().ok()?;
+    let path = String::from_utf8_lossy(path);
+    let file = match kind {
+        b"commit" => format!(
+            "the message of commit {}",
+            String::from_utf8_lossy(&id[..id.len().min(12)])
+        ),
+        b"tree" if path.is_empty() => "a file name".to_owned(),
+        b"tree" => format!("a file name in {path}"),
+        _ => path.into_owned(),
+    };
+    Some((size, file))
+}
+
 /// Keeps work/large/, the links of fetched files, out of git, so a link to this machine's files/ is never committed.
 fn exclude_large(work: &Path) -> io::Result<()> {
     let exclude = work.join(".git/info/exclude");
@@ -176,6 +271,10 @@ impl Folder {
 
     pub fn brief(&self) -> PathBuf {
         self.root.join("brief.md")
+    }
+
+    pub fn secrets(&self) -> PathBuf {
+        self.root.join(SECRETS)
     }
 
     /// The path of [`Folder::log`], to read what a run wrote there.
@@ -238,6 +337,7 @@ impl Folder {
                 checkout.is_some(),
             )?);
         }
+        brief.push_str(&secrets::brief_note(&given.secrets));
         brief.push_str(&fetch::brief_note(disk)?);
         fs::write(self.brief(), &brief)?;
         Ok(Prepared {
@@ -294,8 +394,11 @@ impl Checkout {
         Ok(merged.is_ok())
     }
 
-    /// Pushes the branch when it has commits origin does not have. A refused push is logged, and the run goes on.
-    pub async fn push(&self, log: &File) {
+    /// Pushes the branch when it has commits origin does not have. With secrets, the branch is first fixed to one
+    /// commit, and only that commit is pushed, once no object it has and origin does not holds one of their values; a
+    /// value found is the leak, and a check that cannot run pushes nothing. A refused push is logged, and the run goes
+    /// on.
+    pub async fn push(&self, log: &File, secrets: &[Handed]) -> Option<Leak> {
         let local = format!("refs/heads/{}", self.branch);
         let ahead = read(
             &self.work,
@@ -303,11 +406,46 @@ impl Checkout {
         )
         .await;
         if ahead.is_none_or(|count| count == "0") {
-            return;
+            return None;
         }
-        if let Err(error) = git(&self.work, log, "push", &["origin", &self.branch]).await {
+        let pushed = if secrets.is_empty() {
+            self.branch.clone()
+        } else {
+            match self.checked(&local, secrets).await {
+                Ok((_, Some(leak))) => return Some(leak),
+                Ok((commit, None)) => format!("{commit}:{local}"),
+                Err(error) => {
+                    note(
+                        log,
+                        format_args!(
+                            "the push was not made: it could not be checked for the run's secrets: {error}"
+                        ),
+                    );
+                    return None;
+                }
+            }
+        };
+        if let Err(error) = git(&self.work, log, "push", &["origin", &pushed]).await {
             note(log, error);
         }
+        None
+    }
+
+    /// The commit `local` is at, and the first value of `secrets` in an object of it that origin does not have.
+    async fn checked(&self, local: &str, secrets: &[Handed]) -> io::Result<(String, Option<Leak>)> {
+        let commit = read(
+            &self.work,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{local}^{{commit}}"),
+            ],
+        )
+        .await
+        .ok_or_else(|| io::Error::other("git rev-parse failed"))?;
+        let leak = scan(&self.work, &commit, secrets).await?;
+        Ok((commit, leak))
     }
 
     /// The commit this clone last saw origin's branch of the task at, if origin has the branch.
