@@ -191,6 +191,7 @@ export const W = {
   errNoText: "글 없음",
   errTextLength: "글은 2000자까지",
   errTooMany: "쓰기가 너무 많음",
+  errSignInRunning: "로그인 진행 중",
 
   /** An approval card's two options, declining first. */
   approvalReject: "거절",
@@ -291,6 +292,11 @@ export const W = {
   fallbackModel: "대체 모델",
   followDefault: "기본값 따름",
   runners: "실행기",
+  runnerState: { passing: "정상", failing: "실패" } as Readonly<Record<string, string>>,
+  failureWord: { no_start: "시작 안 됨", version: "버전 안 맞음", timeout: "시간 초과", no_token: "로그인 필요", sandbox: "샌드박스 오류", unknown: "알 수 없는 오류" } as Readonly<Record<string, string>>,
+  exitCode: (n: number) => `종료 코드 ${n}`,
+  runnerFailing: (name: string) => `${name} 실패`,
+  signIn: "로그인",
   workModels: "작업 모델",
   turnOn: "켜기",
   turnedOn: "켬",

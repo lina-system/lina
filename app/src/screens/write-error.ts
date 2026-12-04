@@ -1,7 +1,7 @@
 import type { WriteResult } from "../data/source";
 import { W } from "../words";
 
-export type WriteKind = "comment" | "answer" | "reopen";
+export type WriteKind = "comment" | "answer" | "reopen" | "signIn";
 
 /**
  * A text the writing guide refuses (lina-app#183). `lina work` ends that refusal with `Guide: <path> · work fields
@@ -45,6 +45,8 @@ export const REFUSALS: readonly (readonly [RegExp, string | ((detail: string) =>
   [/^the to-do is open, or an answer or the core ended it$/, W.errNotReopenable],
   [/written only from the owner's devices/, W.settingsReadOnly],
   [/^no goal or to-do |^no to-do has this id$/, W.notFound],
+  [/^a sign-in of this runner on this machine is already running$/, W.errSignInRunning],
+  [/^no work machine has this name$|^the machine reports no runner of this name$/, W.notFound],
 ];
 
 /** A 409 the core words in a way this table does not know yet still reads by the action that got it. */

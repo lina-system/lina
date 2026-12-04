@@ -22,9 +22,10 @@ paths:
     get:
       operationId: getDevices
       summary: >
-        The work machines the record holds (lina#234, build 5): for each machine not removed, who keeps it, whether
-        it joined, when it last reported, its capacity, its running runs and its runners. The read goes to the record
-        each time, so a `work` change event of kind `machine` is followed by a read of the new state.
+        The work machines the record holds (lina#234, build 5; facts lina#1601): for each machine not removed, who
+        keeps it, whether it joined, when it last reported, its capacity, and os, arch, cpus, memory, steady and
+        fastLink from its last poll, and each tool as passing or failing. The read goes to the record each time, so a `work` change event of kind `machine`
+        is followed by a read of the new state.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -1122,7 +1123,7 @@ components:
     RecordMachine:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, runners]
+      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined]
       properties:
         name:
           type: string
@@ -1139,21 +1140,44 @@ components:
         cap:
           type: integer
           minimum: 0
-          description: How many runs the machine has room for.
+          description: How many runs the machine drives at once, the `slots` of its last poll's facts; 0 before its first poll.
         running:
           type: integer
           minimum: 0
           description: How many runs are running on it now.
         runners:
           type: array
-          description: The runners the machine's own runner reports it has, sorted by name.
+          description: The runners the machine's own runner reports it has, passing and failing, sorted by name.
           items:
             type: object
             additionalProperties: false
-            required: [name, signIn, signingIn]
+            required: [name, state, failure, signIn, signingIn]
             properties:
               name:
                 type: string
+              state:
+                type: string
+                enum: [passing, failing]
+                description: Whether the tool passed its proof run, as of the machine's last poll.
+              failure:
+                type: object
+                nullable: true
+                additionalProperties: false
+                required: [kind, exitCode, tail, since]
+                description: Why the tool is failing; null when it is passing.
+                properties:
+                  kind:
+                    type: string
+                    enum: [no_start, version, timeout, no_token, sandbox, unknown]
+                  exitCode:
+                    type: integer
+                    nullable: true
+                  tail:
+                    type: string
+                    description: The end of the proof's output or the OS error text; may be empty.
+                  since:
+                    type: integer
+                    description: Since when the tool has been failing, Unix epoch seconds.
               signIn:
                 type: string
                 nullable: true
@@ -1163,6 +1187,41 @@ components:
               signingIn:
                 type: boolean
                 description: True while a sign-in of this runner is open (POST /devices/{name}/sign-in).
+        os:
+          type: string
+          nullable: true
+          enum: [linux, macos, null]
+          description: The machine's operating system, from its last poll; null before the first poll.
+        arch:
+          type: string
+          nullable: true
+          description: x86_64 or aarch64, from its last poll; null before the first poll.
+        cpus:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Logical processors, from its last poll; null before the first poll.
+        memory:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: The machine's memory in MiB, from its last poll; null before the first poll.
+        steady:
+          type: boolean
+          nullable: true
+          description: False when the machine may go away or restart without warning; null before the first poll.
+        fastLink:
+          type: boolean
+          nullable: true
+          description: False when the machine's link is slow; null before the first poll.
+        unconfined:
+          type: array
+          description: >
+            The runners this machine runs without their sandbox, which it cannot start; only a machine whose runner
+            was set to `unconfined` does. From its last poll; empty when every runner runs confined, and before the
+            first poll.
+          items:
+            type: string
     DeviceAsk:
       type: object
       additionalProperties: false

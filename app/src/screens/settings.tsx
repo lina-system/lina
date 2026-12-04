@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { SETTINGS_HISTORY, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsRule, type SettingsRunner } from "../api/client";
+import { SETTINGS_HISTORY, type MachineRunner, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsRule, type SettingsRunner } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import {
   ACCESS,
@@ -16,6 +16,7 @@ import {
   effortWord,
   findModel,
   historyLine,
+  machineRunnerLine,
   modelGroups,
   modelLabel,
   modelName,
@@ -41,6 +42,7 @@ import { CheckIcon } from "../ui/icons";
 import { Disclosure, ErrorLine, Link, useApp } from "../ui/parts";
 import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
 import { SEP, W } from "../words";
+import { writeError } from "./write-error";
 
 /** At most this many warning lines at the top; the rest fold into `외 n개`. */
 const WARNINGS_SHOWN = 3;
@@ -358,7 +360,9 @@ function RulesGroup() {
 function DeviceRowView({ row }: { row: DeviceRow }) {
   const { edits, locked } = useSettings();
   if (row.role === "person") return <PlainRow title={row.name} sub={W.statusOnly} />;
-  const sub = row.connected === null ? "" : row.connected ? W.connected : W.offline;
+  const connection = row.connected === null ? "" : row.connected ? W.connected : W.offline;
+  const failing = row.runners.filter((runner) => runner.state === "failing").map((runner) => runner.name);
+  const sub = [connection, failing.length ? W.runnerFailing(failing.join(", ")) : ""].filter(Boolean).join(SEP);
   return (
     <LinkSwitchRow
       to={pageHref(`device/${row.name}`)}
@@ -656,6 +660,32 @@ function FallbackPicker() {
   );
 }
 
+/** One coding tool of a machine and its 로그인, off on a device that may only read and while a sign-in of it is open or on its way. */
+function MachineRunnerRow({ machine, runner }: { machine: string; runner: MachineRunner }) {
+  const { store, now, locked } = useSettings();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const line = machineRunnerLine(runner, now);
+  const signIn = async () => {
+    setBusy(true);
+    setError(undefined);
+    const result = await store.write((source) => source.signInDevice(machine, runner.name));
+    if (!result.ok) setError(writeError("signIn", result));
+    setBusy(false);
+  };
+  return (
+    <li class="row settings-row has-control" data-testid="machine-runner">
+      <span class="row-body" aria-label={[runner.name, line].join(SEP)}>
+        <Lines title={runner.name} sub={line} />
+      </span>
+      <button type="button" class="text-button" aria-label={`${runner.name} ${W.signIn}`} disabled={locked || runner.signingIn || busy} onClick={() => void signIn()}>
+        {W.signIn}
+      </button>
+      <ErrorLine line={error} />
+    </li>
+  );
+}
+
 function DevicePage({ name }: { name: string }) {
   const { edits, settings, store, locked } = useSettings();
   const row = devicesOf(settings, store.get("devices")).find((each) => each.name === name);
@@ -681,6 +711,13 @@ function DevicePage({ name }: { name: string }) {
         <SwitchRow title={W.repoWork} on={device.no_repo !== true} disabled={locked} onChange={(on) => save("no_repo", { no_repo: on ? null : true })} error={edits.error(key("no_repo"))} />
         <SwitchRow title={W.fastMachine} on={device.fast === true} disabled={locked} onChange={(on) => save("fast", { fast: on ? true : null })} error={edits.error(key("fast"))} />
       </Group>
+      {row.runners.length ? (
+        <Group title={W.runners}>
+          {row.runners.map((runner) => (
+            <MachineRunnerRow key={`${name}/${runner.name}`} machine={name} runner={runner} />
+          ))}
+        </Group>
+      ) : null}
     </>
   );
 }

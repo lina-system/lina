@@ -45,7 +45,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The work machines the record holds (lina#234, build 5): for each machine not removed, who keeps it, whether it joined, when it last reported, its capacity, its running runs and its runners. The read goes to the record each time, so a `work` change event of kind `machine` is followed by a read of the new state. */
+        /** The work machines the record holds (lina#234, build 5; facts lina#1601): for each machine not removed, who keeps it, whether it joined, when it last reported, its capacity, and os, arch, cpus, memory, steady and fastLink from its last poll, and each tool as passing or failing. The read goes to the record each time, so a `work` change event of kind `machine` is followed by a read of the new state. */
         get: operations["getDevices"];
         put?: never;
         post?: never;
@@ -817,25 +817,57 @@ export interface components {
             unread: number;
         };
         RecordMachine: {
-            /** @description How many runs the machine has room for. */
+            /** @description x86_64 or aarch64, from its last poll; null before the first poll. */
+            arch: string | null;
+            /** @description How many runs the machine drives at once, the `slots` of its last poll's facts; 0 before its first poll. */
             cap: number;
+            /** @description Logical processors, from its last poll; null before the first poll. */
+            cpus: number | null;
+            /** @description False when the machine's link is slow; null before the first poll. */
+            fastLink: boolean | null;
             /** @description True once the machine's runner joined; false while it is only invited. */
             joined: boolean;
             /** @description The id of the agent that keeps the machine. */
             keeper: string;
+            /** @description The machine's memory in MiB, from its last poll; null before the first poll. */
+            memory: number | null;
             name: string;
-            /** @description The runners the machine's own runner reports it has, sorted by name. */
+            /**
+             * @description The machine's operating system, from its last poll; null before the first poll.
+             * @enum {string|null}
+             */
+            os: "linux" | "macos" | null;
+            /** @description The runners the machine's own runner reports it has, passing and failing, sorted by name. */
             runners: {
+                /** @description Why the tool is failing; null when it is passing. */
+                failure: {
+                    exitCode: number | null;
+                    /** @enum {string} */
+                    kind: "no_start" | "version" | "timeout" | "no_token" | "sandbox" | "unknown";
+                    /** @description Since when the tool has been failing, Unix epoch seconds. */
+                    since: number;
+                    /** @description The end of the proof's output or the OS error text; may be empty. */
+                    tail: string;
+                } | null;
                 name: string;
                 /** @description The one word the newest ended sign-in of this runner ended with, such as signed_in, failed or needs_person; null before one ended. */
                 signIn: string | null;
                 /** @description True while a sign-in of this runner is open (POST /devices/{name}/sign-in). */
                 signingIn: boolean;
+                /**
+                 * @description Whether the tool passed its proof run, as of the machine's last poll.
+                 * @enum {string}
+                 */
+                state: "passing" | "failing";
             }[];
             /** @description How many runs are running on it now. */
             running: number;
             /** @description When the machine last reported, Unix epoch seconds; null before its first report. */
             seenAt: number | null;
+            /** @description False when the machine may go away or restart without warning; null before the first poll. */
+            steady: boolean | null;
+            /** @description The runners this machine runs without their sandbox, which it cannot start; only a machine whose runner was set to `unconfined` does. From its last poll; empty when every runner runs confined, and before the first poll. */
+            unconfined: string[];
         };
         /** @description One run of the task, from its own start to its own end. A row belongs to the round going at its time; a row after a round's end and before the next round's start belongs to none. */
         RecordRound: {
