@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, TalkEvent } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, Item, TalkEvent } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
@@ -43,6 +43,8 @@ interface LiveQuestion {
 interface Asked {
   readonly approval: boolean;
   readonly question: string;
+  /** The core's words of the question: the title of the to-do it becomes when its wait runs out. */
+  readonly content: string;
   readonly options: readonly string[];
   readonly recommend: string | null;
   readonly state: "open" | "answered" | "unanswered";
@@ -57,7 +59,7 @@ interface TalkAnswer {
 }
 
 function askedOf(question: LiveQuestion): Asked {
-  return { approval: false, question: question.question, options: question.choices, recommend: question.recommend ?? null, state: "open", answer: null };
+  return { approval: false, question: question.question, content: question.question, options: question.choices, recommend: question.recommend ?? null, state: "open", answer: null };
 }
 
 function orderedChoices(choices: readonly string[], recommend: string | undefined): readonly string[] {
@@ -239,6 +241,29 @@ function dayWord(at: number, now: number): string {
 /** A line drawn as a card of its own: one that stands for an item or a report, with no words of the person's (lina-app#336). */
 function drawnAsCard(line: ThreadLine): line is ThreadLine & { readonly ref: MessageRef } {
   return line.ref !== undefined && !(line.mine && line.text.trim());
+}
+
+/**
+ * A question whose wait ran out is the to-do it became, one card (lina-app#429). The core writes the to-do's card after
+ * the question, so each card of a to-do takes the earliest question before it with its words that no card took yet: the
+ * card stands where that question was asked and draws nothing at its own place. A question no card took stays as it is.
+ */
+export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string) => Item | undefined): readonly ThreadLine[] {
+  const taken = new Map<number, string>();
+  const moved = new Set<number>();
+  lines.forEach((line, index) => {
+    const item = drawnAsCard(line) && line.ref.kind === "item" ? itemOf(line.ref.id) : undefined;
+    if (item?.kind !== "todo") return;
+    const asked = lines.findIndex((each, at) => at < index && !taken.has(at) && each.asked?.state === "unanswered" && each.asked.content === item.title);
+    if (asked < 0) return;
+    taken.set(asked, item.id);
+    moved.add(index);
+  });
+  return lines.flatMap((line, index): ThreadLine[] => {
+    if (moved.has(index)) return [];
+    const id = taken.get(index);
+    return id === undefined ? [line] : [{ key: line.key, mine: false, text: "", at: line.at, state: "kept", ...(line.agent ? { agent: line.agent } : {}), ref: { kind: "item", id } }];
+  });
 }
 
 /**
@@ -433,13 +458,15 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
  * `inPage`: the messages are part of a detail that opens at its top, so earlier turns arriving leave the page where it is.
  */
 function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDecide = () => {}, inPage = false }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; ask?: { readonly anchor: string; readonly question: LiveQuestion; readonly onChoose: (choice: string) => void }; onAnswer?: (text: string) => void; approvals?: readonly Approval[]; onDecide?: (approval: Approval, decision: ApprovalDecision["decision"]) => void; inPage?: boolean }) {
-  const { model, now } = useApp();
+  const { model, now, store } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
   const seen = useRef<{ count: number; lastMine: string | null; question: string | null; approvals: readonly string[] }>({ count: 0, lastMine: null, question: null, approvals: [] });
   const [away, setAway] = useState(false);
   const [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "";
+  const listed = [...(store.get("items")?.items ?? []), ...(store.final()?.items ?? [])];
+  const itemOf = (id: string) => listed.find((row) => row.id === id) ?? store.get("item", id);
 
   const toEnd = () => {
     const scroller = list.current && scrollerOf(list.current);
@@ -500,7 +527,7 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
-        {threadOf(lines, now).flatMap((part) => [
+        {threadOf(lapsedInPlace(lines, itemOf), now).flatMap((part) => [
           part.kind === "day" ? (
             <li key={part.key} class="talk-day" data-testid="talk-day">
               <span>{part.label}</span>
@@ -783,7 +810,7 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
     if (message.answers) return { key: `h${index}`, mine: true, text: "", at: message.timestamp, state: "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ref: { kind: "item", id: message.answers } };
     const { question } = message;
     const words = message.role === "approval" ? historyApprovalWords(message) : message.content;
-    const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: words, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
+    const asked: Asked | null = question && (message.role === "clarify" || message.role === "approval") ? { approval: message.role === "approval", question: words, content: message.content, options: question.options, recommend: question.recommend, state: question.state, answer: question.answer } : null;
     return { key: `h${index}`, mine: message.role === "user", text: message.role === "user" ? ownText(message.content) : words, at: message.timestamp, state: message.role === "user" && message.state === "interrupted" ? "stopped" : "kept", ...(typeof message.id === "string" ? { id: message.id } : {}), ...(message.ref ? { ref: message.ref } : {}), ...(asked ? { asked } : {}) };
   });
   const carded = new Set(lines.flatMap((line, index) => (!history.messages[index].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
@@ -1285,7 +1312,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     if (asking) {
       asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
       const approval = approvals.find((each) => each.request_id === asking.approval);
-      const asked: Asked = asking.question ? askedOf(asking.question) : { approval: true, question: approvalWords(approval), options: [], recommend: null, state: "open", answer: null };
+      const asked: Asked = asking.question ? askedOf(asking.question) : { approval: true, question: approvalWords(approval), content: approval?.action_summary ?? "", options: [], recommend: null, state: "open", answer: null };
       placed = { before: asking.bubbles.length, asked: { ...asked, state: "answered", answer: message } };
       asking.answers = [...(asking.answers ?? []), placed];
       asking.question = null;
@@ -1524,7 +1551,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
     let placed: TalkAnswer | undefined;
     if (asking) {
       asking.bubbles = asking.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
-      placed = { before: asking.bubbles.length, asked: { approval: true, question: approvalWords(approval), options: [], recommend: null, state: "answered", answer: decision } };
+      placed = { before: asking.bubbles.length, asked: { approval: true, question: approvalWords(approval), content: approval?.action_summary ?? "", options: [], recommend: null, state: "answered", answer: decision } };
       asking.answers = [...(asking.answers ?? []), placed];
       asking.approval = undefined;
     } else if (open?.id !== undefined) box.picked.set(open.id, decision);

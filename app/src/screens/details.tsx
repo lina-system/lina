@@ -5,7 +5,7 @@ import type { ItemDetail } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { chatHolding, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, todoState, type ItemLine, type Model } from "../model";
 import { nowMayShow } from "../model/fold";
-import { stopResult } from "../model/items";
+import { ownTodo, stopResult } from "../model/items";
 import { answerOf } from "../model/timeline";
 import { plainText } from "../model/plain";
 import { choiceLabel } from "../model/todos";
@@ -288,9 +288,8 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   const answer = answered && detail.decision?.answered ? answerOf(detail) : null;
   // A goal whose record disagrees with itself says how in one line under its state, as its rows do (lina-app#237, #242).
   const why = detail.kind === "goal" ? (model.goals.find((each) => each.id === detail.id)?.why ?? null) : null;
-  // The person's own to-do (no goal, no choices) is no decision: it reads its due day and its keeper, and ends by its
-  // checkbox (lina-app#386).
-  const decision = !(detail.kind === "todo" && !detail.parent && !detail.decision?.choices.length && line.reason === "decision");
+  // The person's own to-do is no decision: it reads its due day and its keeper, and ends by its checkbox (lina-app#386).
+  const decision = !(item?.kind === "todo" && ownTodo(item) && line.reason === "decision");
   return (
     <>
       <div class="head-check">
