@@ -6,7 +6,8 @@ name: CI
 # lane runs (the classifier fails open). A push to dev forces the Python test outputs
 # false, so no Python test job starts. Each Python suite runs by itself only when its own
 # files change, never for a change to the Rust core (#1717) or to the store (#1763); a manual run
-# starts them all. No Python job builds a Rust binary: the tests that need one skip without it.
+# starts them all. No slice builds a Rust binary: the tests that need one skip there, and one job,
+# Parity tests, builds the binaries once and runs them.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
@@ -54,6 +55,8 @@ jobs:
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
+      # Parity tests; false on a push to dev, like the Python test lanes.
+      parity: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.parity }}
       # A pull request head's changed paths when its shards run only the tests they select.
       head_diff: ${{ steps.classify.outputs.head_diff }}
     steps:
@@ -287,6 +290,65 @@ jobs:
           python3 scripts/ci/list_needs_tests.py docker,systemd,tmux > "$LIST" || { echo "::error::no test files declare needs docker, systemd or tmux"; exit 1; }
           FILES="$(paste -sd ":" - < "$LIST")"
           scripts/run_tests.sh --files "$FILES" --provides docker,systemd,tmux,node,gh -- -m "needs and not integration and not live"
+
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
+
+  parity:
+    # The Python tests that run a Rust binary (#1763): the turn host, the store reader and the lina
+    # entry are built once here, and no slice builds them. Runs on the `parity` lane: a change to one of
+    # those three crates, or a diff that selects one of these test files; never for the core, the store's
+    # migrations or the runner. Anything else: start it by hand. Not a required check. Never routed: the
+    # store reader's tests start their store in Docker, which the project's runners lack.
+    name: Parity tests
+    needs: detect
+    if: needs.detect.outputs.parity == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Build the Rust turn host, store reader and lina entry
+        run: |
+          rustup toolchain install
+          cargo build --locked --package lina-turn-host --package lina-store-reader --package lina-cli
+          reader_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          install -Dm 755 target/debug/lina-store-reader "$reader_bin/lina-store-reader"
+          echo "$reader_bin" >> "$GITHUB_PATH"
+
+      - name: Require the Rust store reader
+        run: bash scripts/ci/check_store_reader.sh
+
+      - name: Set up locked Python and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: ripgrep
+          extras: '["all", "mistral", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
+
+      - name: Restore per-file duration cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: test-durations-never-exact
+          restore-keys: |
+            test-durations-
+
+      - name: Run the parity tests
+        env:
+          HERMES_TEST_WORKERS: 4
+          HERMES_TEST_FILE_TIMEOUT: 600
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+        run: |
+          set -euo pipefail
+          LIST="$RUNNER_TEMP/parity-tests.txt"
+          python3 scripts/ci/classify_changes.py --parity-tests > "$LIST"
+          test -s "$LIST" || { echo "::error::no parity test file found"; exit 1; }
+          FILES="$(paste -sd ":" - < "$LIST")"
+          scripts/run_tests.sh --files "$FILES" --provides docker,node,gh
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree

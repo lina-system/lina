@@ -17,6 +17,8 @@ Lanes:
 * ``macos``        — the Rust tests on macOS (:func:`macos_lane`).
 * ``macos_python`` — the macOS-marked Python tests (:func:`macos_python_lane`).
 * ``ci_scripts``   — CI's own script tests (``tests/ci/``).
+* ``parity``       — the parity tests against the built Rust binaries (:func:`parity_tests`): one of
+  the three crates they run changed, or the diff selects one of their files (:func:`selected_tests`).
 
 A ``.github/`` change also turns ``scan``, ``deps``, ``uv_lock``, ``helper``, ``macos`` and
 ``ci_scripts`` on.
@@ -31,6 +33,7 @@ file turns ``python`` off, so no shard starts.
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 import json
 import os
@@ -146,6 +149,8 @@ def classify(files: list[str]) -> dict[str, bool]:
         "macos_python": every,
         "ci_scripts": every or any(
             f.startswith(_CI_SCRIPT_PATHS) or f in _CI_SCRIPT_FILES for f in files),
+        # main() turns this on too when the diff selects a parity test file.
+        "parity": every or any(f.startswith(_PARITY_CRATES) for f in files),
     }
 
 
@@ -254,6 +259,12 @@ def _imported_paths(text: str) -> set[str]:
     return paths
 
 
+@functools.cache
+def _file_imports(path: Path) -> frozenset[str]:
+    """:func:`_imported_paths` of the file, read once: the selection and the parity list both ask."""
+    return frozenset(_imported_paths(path.read_text(encoding="utf-8-sig", errors="replace")))
+
+
 def selected_tests(files: list[str], root: Path = _REPO_ROOT) -> list[str]:
     """The Linux test files a pull request head runs: the test files in the diff, the test files
     that import a changed module, and the test files in a changed file's mirrored folder under
@@ -270,10 +281,31 @@ def selected_tests(files: list[str], root: Path = _REPO_ROOT) -> list[str]:
     selected = []
     for path in runner._discover_files([root / "tests"]):
         rel = path.relative_to(root).as_posix()
-        if (rel in changed or posixpath.dirname(rel) in folders
-                or changed & _imported_paths(path.read_text(encoding="utf-8-sig", errors="replace"))):
+        if rel in changed or posixpath.dirname(rel) in folders or changed & _file_imports(path):
             selected.append(rel)
     return selected
+
+
+# The crates whose binaries the parity tests run, and the only places under tests/ that look for
+# one: a test that needs a binary sits at one of these paths or imports it (#1763).
+_PARITY_CRATES = ("crates/lina-turn-host/", "crates/lina-store-reader/", "crates/lina-cli/")
+_PARITY_LOCATORS = (
+    "tests/tui_gateway/_turn_host_parity_support.py",
+    "tests/hermes_state/store_reader_parity/",
+    "tests/hermes_cli/test_rust_cli_entry_parity.py",
+    "tests/plugins/memory/lina/test_store_reader_pool.py",
+    "tests/plugins/memory/lina/test_store_reader_transactions.py",
+)
+
+
+def parity_tests(root: Path = _REPO_ROOT) -> list[str]:
+    """The test files the parity job runs: each sits at a :data:`_PARITY_LOCATORS` path or imports
+    one, directly or through other files under tests/. Without a built binary these skip."""
+    imports = {path.relative_to(root).as_posix(): _file_imports(path) for path in (root / "tests").rglob("*.py")}
+    reached = {rel for rel in imports if rel.startswith(_PARITY_LOCATORS)}
+    while more := {rel for rel, paths in imports.items() if rel not in reached and paths & reached}:
+        reached |= more
+    return sorted(rel for rel in reached if _is_test_file(rel))
 
 
 def _event_payload() -> dict:
@@ -369,6 +401,9 @@ def pull_request_labels() -> list[str]:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--parity-tests"]:
+        print("\n".join(parity_tests()))
+        return 0
     files = sys.stdin.read().splitlines()
     if sys.argv[1:] == ["--tests"]:
         # A Linux shard: the changed paths of head_diff in, the selected test files out.
@@ -389,10 +424,13 @@ def main() -> int:
     lanes["macos"] = macos_lane(files, red_fix=DEV_RED_FIX_LABEL in labels)
     lanes["macos_python"] = macos_python_lane(files, red_fix=DEV_RED_FIX_LABEL in labels)
     head_diff = [f.strip() for f in files if f.strip()]
+    selected = selected_tests(head_diff) if head_diff else []
+    if set(selected) & set(parity_tests()):
+        lanes["parity"] = True
     if (os.environ.get("EVENT_NAME") != "pull_request" or DEV_RED_FIX_LABEL in labels
             or not head_diff or _full_suite(head_diff)):
         head_diff = []
-    elif not selected_tests(head_diff):
+    elif not selected:
         lanes["python"] = False
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
     out += "\nhead_diff<<HEAD_DIFF_END\n" + "".join(f"{f}\n" for f in head_diff) + "HEAD_DIFF_END"
