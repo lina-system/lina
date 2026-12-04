@@ -8,7 +8,7 @@ export interface Line {
   readonly text: string;
 }
 
-/** A question card of the conversation that still waits on the person: its to-do, the options it sends and their labels. */
+/** An open question card for the person: its to-do, the options it sends and their labels. */
 export interface Question {
   readonly id: string;
   readonly title: string;

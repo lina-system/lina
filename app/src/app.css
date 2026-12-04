@@ -2964,6 +2964,23 @@ button.item-card-title:focus-visible::after {
   text-overflow: ellipsis;
 }
 
+/* The separator stands only between the title and the answer on one line: an answer on its own line starts with its words. */
+.item-card.is-folded .item-card-text:has(> .item-card-answer > .item-card-sep) {
+  column-gap: 1em;
+  overflow: hidden;
+}
+
+.item-card-answer:has(> .item-card-sep) {
+  max-width: calc(100% + 1em);
+  margin-left: -1em;
+}
+
+.item-card-sep {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+}
+
 .item-card-status {
   display: flex;
   align-items: center;

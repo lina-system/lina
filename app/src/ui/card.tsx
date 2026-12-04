@@ -81,7 +81,7 @@ export function ItemCard({ id }: { id: string }) {
           {card.folded ? (
             card.status ? (
               <span class="item-card-answer">
-                {SEP}
+                <span class="item-card-sep">{SEP}</span>
                 {card.status}
               </span>
             ) : null
