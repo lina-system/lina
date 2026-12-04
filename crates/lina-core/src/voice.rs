@@ -25,7 +25,7 @@ use crate::model::Magpie;
 use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
-use crate::turn::{Running, Services};
+use crate::turn::{AppTools, Running, Services};
 use compare::Compare;
 use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
@@ -45,12 +45,14 @@ pub struct Run {
     /// The owner's connection, the only writer of `memory.agents`.
     pub owner: Config,
     pub model: Magpie,
-    /// The LINA home, whose MCP servers the turns offer.
+    /// The LINA home. With [`Run::all_tools`], the turns offer its MCP servers.
     pub home: PathBuf,
     /// The longest a question waits; the check answers a question at once or stops its turn, so no wait reaches it.
     pub question_limit: Duration,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
+    /// When set, an app turn offers every tool `serve` offers, including the terminal, file writes and MCP servers.
+    pub all_tools: bool,
 }
 
 /// Why a check ended without scores. A situation is named by its id, never by its text.
@@ -99,8 +101,18 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     let store = Store::connect(&run.dsn, POOL_SIZE).await?;
     let (owner, connection) = run.owner.connect(NoTls).await?;
     tokio::spawn(connection);
+    let app_tools = if run.all_tools {
+        AppTools::All
+    } else {
+        AppTools::Cards
+    };
+    let servers = match app_tools {
+        AppTools::All => Servers::start(&run.home).await,
+        AppTools::Cards => Servers::none(&run.home),
+    };
     let services = Services {
-        servers: Servers::start(&run.home).await,
+        app_tools,
+        servers,
         // The home's hooks fire as in `serve`, so the check hears the agent as its home runs it.
         hooks: Hooks::read(&run.home, false),
         home: run.home,
