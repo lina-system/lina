@@ -28,8 +28,9 @@ as 1.
 When `facts` differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so
 the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that
 object, null before the first poll, `unconfined`, empty then and whenever no tool runs unconfined, and `userSetup`,
-empty then and whenever no proved tool still reads the machine user's own files; it does not show
-`permissions` or `gpus` yet. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
+empty then and whenever no proved tool still reads the machine user's own files, and `gpus`, each offered GPU as
+`{index, memory, busy}`, empty before the first poll; `busy` is true while a `running` run of that machine has that GPU.
+It does not show `permissions` yet. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 Each poll also names in `failing` the tools that failed their proof run, each with `kind`, `exit_code` and `tail`
 ([`runner.yaml`](../api/runner.yaml)). The core rebuilds `work.machines.failing` from that list:
@@ -46,9 +47,25 @@ A task may say what it needs from a machine ([goal.md](goal.md)). The claim and 
 joined needs against these facts with `work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays
 queued.
 
+A run whose task's joined needs have `gpu_memory` is a batch GPU run. For the `no_machine` rule a machine has that need
+when it offers a GPU that large, busy or not. `run_claim` and `run_take` also ask for a free one. Of the GPUs the poll
+names in `free_gpus`, the claim gives the run the smallest that fits, writes its index on `work.runs.gpu` and sends it
+in the answer as `gpu`. A run holds one GPU. A batch run with no free GPU that fits keeps its place in the queue, and
+the machine is handed the next ordinary run. A batch run starts on one free slot and holds `gpu_slots` of its machine's
+slots. The runner's `room` is `slots`, less 1 for each ordinary run it holds, less `gpu_slots` for each batch run it
+holds, and never below 0.
+
+A GPU is free when the runner holds no run on it, the drive of the run given it has ended, and no process of the process
+group its tool led is still alive. The runner holds a run until its end report is in. A stopped run's slots are free at
+once, its GPU only when that group is gone. The core trusts `free_gpus` as it trusts `room` and leaves no GPU out
+because of its own rows. So a machine that comes back still driving a batch run, or still holding a result it has not
+handed in, keeps that GPU out of `free_gpus`, and the core hands it no second run. A poll without `free_gpus` gets no
+batch run. The runner proves no tool on a GPU yet.
+
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim,
-  only one whose task's joined needs the facts of this same poll meet. A renewal moves no state and appends no event.
+  only one whose task's joined needs the facts of this same poll meet, a batch run only with a GPU of this poll's
+  `free_gpus` that fits. A renewal moves no state and appends no event.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
@@ -167,8 +184,9 @@ renews the lease, and its uploads and end report are accepted.
 For the hold after the lease ran out, no other machine may take the run. The hold is the larger of
 `lina-core serve --hold <seconds>`, 1800 by default, and the time the run had been running when its lease ran out, and
 never more than 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it,
-when its facts meet the task's needs. The take does not join the needs again: it matches the needs the task holds. In
-one commit the silent run is rejected with cause `lost` and the task's next attempt runs under the poll's new claim.
+when its facts meet the task's needs and, for a batch run, a GPU of its `free_gpus` fits. The take does not join the
+needs again: it matches the needs the task holds. In one commit the silent run is rejected with cause `lost` and the
+task's next attempt runs under the poll's new claim.
 The first machine's poll then lists the claim under `stop`, and its upload or end report is answered
 `409 stale_claim`. No run is taken before one lease after the core started: the leases ran on while the core was down,
 so a runner gets a whole lease to poll again.
@@ -188,7 +206,9 @@ and continue in the task's folder.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
 `state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
-coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only.
+coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. It starts a batch run's tool with
+`CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<index>`, so the tool sees the run's GPU only, numbered as
+`nvidia-smi` numbers it.
 
 The tool table (`crates/lina-core/src/runner_tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
 2026.12.02, and agy 1.5.23 (lina#1636). Each tool runs without prompts. codex runs in its `workspace-write` sandbox,
