@@ -124,11 +124,11 @@ paths:
     post:
       operationId: startDeviceSignIn
       summary: >
-        The owner asks a work machine of the record to sign in one of its runners (lina#1107). The core records the
-        ask and answers 202 at once; the machine's own runner carries it out and ends it, and the end shows in
-        runners[].signIn of GET /devices (runners[].signingIn while it is open). Only from the owner's devices and
-        agent machines (the owner-device gate). No sign-in address, code or token is ever in a reply, the core's
-        output or a change event: they carry only the machine, the runner and one word.
+        The owner asks a work machine of the record to sign in one of the tools the machine's runner reports
+        (lina#1107). The core records the ask and answers 202 at once; the machine's own runner carries it out and
+        ends it, and the end shows in runners[].signIn of GET /devices (runners[].signingIn while it is open). Only
+        from the owner's devices and agent machines (the owner-device gate). No sign-in address, code or token is
+        ever in a reply, the core's output or a change event: they carry only the machine, the tool and one word.
       parameters:
         - name: name
           in: path
@@ -145,7 +145,7 @@ paths:
               properties:
                 runner:
                   type: string
-                  description: A runner the machine reports, runners[].name of GET /devices.
+                  description: A tool the machine's runner reports, runners[].name of GET /devices.
       responses:
         "202":
           description: Asked (state started).
@@ -1147,7 +1147,7 @@ components:
           description: How many runs are running on it now.
         runners:
           type: array
-          description: The runners the machine's own runner reports it has, passing and failing, sorted by name.
+          description: The tools the machine's runner reports, passing and failing, sorted by name.
           items:
             type: object
             additionalProperties: false
@@ -1182,11 +1182,11 @@ components:
                 type: string
                 nullable: true
                 description: >
-                  The one word the newest ended sign-in of this runner ended with, such as signed_in, failed or
+                  The one word the newest ended sign-in of this tool ended with, such as signed_in, failed or
                   needs_person; null before one ended.
               signingIn:
                 type: boolean
-                description: True while a sign-in of this runner is open (POST /devices/{name}/sign-in).
+                description: True while a sign-in of this tool is open (POST /devices/{name}/sign-in).
         os:
           type: string
           nullable: true
@@ -1217,8 +1217,8 @@ components:
         unconfined:
           type: array
           description: >
-            The runners this machine runs without their sandbox, which it cannot start; only a machine whose runner
-            was set to `unconfined` does. From its last poll; empty when every runner runs confined, and before the
+            The tools this machine runs without their sandbox, which it cannot start; only a machine whose runner
+            was set to `unconfined` does. From its last poll; empty when every tool runs confined, and before the
             first poll.
           items:
             type: string

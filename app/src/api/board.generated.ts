@@ -81,7 +81,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The owner asks a work machine of the record to sign in one of its runners (lina#1107). The core records the ask and answers 202 at once; the machine's own runner carries it out and ends it, and the end shows in runners[].signIn of GET /devices (runners[].signingIn while it is open). Only from the owner's devices and agent machines (the owner-device gate). No sign-in address, code or token is ever in a reply, the core's output or a change event: they carry only the machine, the runner and one word. */
+        /** The owner asks a work machine of the record to sign in one of the tools the machine's runner reports (lina#1107). The core records the ask and answers 202 at once; the machine's own runner carries it out and ends it, and the end shows in runners[].signIn of GET /devices (runners[].signingIn while it is open). Only from the owner's devices and agent machines (the owner-device gate). No sign-in address, code or token is ever in a reply, the core's output or a change event: they carry only the machine, the tool and one word. */
         post: operations["startDeviceSignIn"];
         delete?: never;
         options?: never;
@@ -843,7 +843,7 @@ export interface components {
              * @enum {string|null}
              */
             os: "linux" | "macos" | null;
-            /** @description The runners the machine's own runner reports it has, passing and failing, sorted by name. */
+            /** @description The tools the machine's runner reports, passing and failing, sorted by name. */
             runners: {
                 /** @description Why the tool is failing; null when it is passing. */
                 failure: {
@@ -856,9 +856,9 @@ export interface components {
                     tail: string;
                 } | null;
                 name: string;
-                /** @description The one word the newest ended sign-in of this runner ended with, such as signed_in, failed or needs_person; null before one ended. */
+                /** @description The one word the newest ended sign-in of this tool ended with, such as signed_in, failed or needs_person; null before one ended. */
                 signIn: string | null;
-                /** @description True while a sign-in of this runner is open (POST /devices/{name}/sign-in). */
+                /** @description True while a sign-in of this tool is open (POST /devices/{name}/sign-in). */
                 signingIn: boolean;
                 /**
                  * @description Whether the tool passed its proof run, as of the machine's last poll.
@@ -872,7 +872,7 @@ export interface components {
             seenAt: number | null;
             /** @description False when the machine may go away or restart without warning; null before the first poll. */
             steady: boolean | null;
-            /** @description The runners this machine runs without their sandbox, which it cannot start; only a machine whose runner was set to `unconfined` does. From its last poll; empty when every runner runs confined, and before the first poll. */
+            /** @description The tools this machine runs without their sandbox, which it cannot start; only a machine whose runner was set to `unconfined` does. From its last poll; empty when every tool runs confined, and before the first poll. */
             unconfined: string[];
         };
         /** @description One run of the task, from its own start to its own end. A row belongs to the round going at its time; a row after a round's end and before the next round's start belongs to none. */
@@ -1355,7 +1355,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description A runner the machine reports, runners[].name of GET /devices. */
+                    /** @description A tool the machine's runner reports, runners[].name of GET /devices. */
                     runner: string;
                 };
             };
