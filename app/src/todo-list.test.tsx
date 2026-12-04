@@ -113,6 +113,21 @@ test("a finished item's card stays in the chat after the finished rows read a pa
   await waitFor(() => expect(panel.querySelector("[data-testid=item-card][data-item=G9]")).not.toBeNull());
 });
 
+// lina-app#345: a goal's question is answered at its card in its keeper's chat, so its row opens that chat there.
+// T2 is G1's question with two options.
+test.each([
+  ["1280", true],
+  ["390", false],
+] as const)("at %s a goal question's row opens its keeper's chat at its card, with its options", async (_width, wide) => {
+  const view = await open("#/todos", new SyntheticSource({ todoList: true }), wide);
+  const row = await waitFor(() => view.getAllByTestId("todo-row").find((each) => each.dataset.id === "T2")!);
+  fireEvent.click(row.querySelector(".row-button")!);
+  await waitFor(() => expect(window.location.hash).toMatch(/^#\/todos\?chat=ag-\d&card=T2$/));
+  const card = await waitFor(() => view.container.querySelector<HTMLElement>("[data-testid=item-card][data-item=T2]")!);
+  await waitFor(() => expect(card.classList.contains("is-marked")).toBe(true));
+  expect([...card.querySelectorAll(".item-card-tile")].map((tile) => tile.textContent)).toEqual(["금요일 오후", "월요일 오전"]);
+});
+
 // lina-app#306: a refused tick drops its tick; the row says why beside the to-do's box, as the to-do's card in a chat does.
 test("a to-do's row says why its tick was refused", async () => {
   const source = new SyntheticSource({ todoList: true });
