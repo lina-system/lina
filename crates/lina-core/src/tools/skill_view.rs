@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::terminal::{self, Shells};
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::ask::Question;
 use crate::skills::{self, Found, Required, Skill};
 use crate::store::AgentId;
@@ -65,6 +65,7 @@ fn entry(view: View) -> Entry {
             },
             "required": ["name"]
         }),
+        step: Step::ReadingAFile,
         preview: Box::new(|args| match file_path(args) {
             Some(file_path) => format!("{} {file_path}", name(args)),
             None => name(args).to_owned(),

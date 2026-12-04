@@ -91,6 +91,41 @@ pub(crate) fn keeps(reference: &str, said: &str) -> bool {
     }
 }
 
+/// The same script, which is all a refiner can decide. Latin is one script, so a Spanish line of a Spanish message
+/// stays: `keeps` would drop it, because a short message with no Spanish marker word is read as English and a
+/// paraphrase that says `La` is read as Spanish. When either side has no letters of these scripts, this does not guess.
+pub(crate) fn same_script(reference: &str, said: &str) -> bool {
+    match (script(reference), script(said)) {
+        (Some(wanted), Some(got)) => wanted == got,
+        _ => true,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Hangul,
+    Cyrillic,
+    Kana,
+    Latin,
+}
+
+fn script(text: &str) -> Option<Script> {
+    let text = aside(text);
+    if text.chars().any(hangul) {
+        return Some(Script::Hangul);
+    }
+    if text.chars().any(cyrillic) {
+        return Some(Script::Cyrillic);
+    }
+    if text.chars().any(kana) {
+        return Some(Script::Kana);
+    }
+    if text.chars().any(|ch| ch.is_ascii_alphabetic()) {
+        return Some(Script::Latin);
+    }
+    None
+}
+
 /// A class of one script names one language. Latin names English, so Spanish does not hold. Any other class keeps the
 /// old count, on the letters that remain after codes, names and quotations are set aside.
 fn holds_language(class: &Regex, answer: &str) -> bool {
