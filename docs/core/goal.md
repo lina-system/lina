@@ -124,6 +124,13 @@ hold them, and the plain subagent reads its own in its system prompt. `plan` ref
 refuses skills on a subagent task, which does not load them. A silent machine's run is held, and a run that is taken or
 cancelled is followed by the next attempt there ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
+An approval is for an act on the person's ground, and the session asks with `todo_open` only then. A tool the machine's
+settings refused is not one: `verify` with `retry` and a brief that does not need it. A retry keeps the task's tool.
+No call runs that same task on another tool. If the work cannot be done without it, `verify` with `reject`, then
+`goal_set` with `stopped` and `why` set to what stopped it, and the session says so in its reply. With no machine
+joined a queued run waits, and its line says so. The session does not ask the person about it and does not plan again
+because of it.
+
 A task `plan` adds may carry `needs`, what the machine that runs it must have: `os` (`linux` or `macos`), `memory`, the
 least in MiB, `permissions` (`screen_recording`, `accessibility`), `steady` and `fast_link`
 ([work.md](work.md)). Left out, any machine does. `plan` refuses a need or a value it does not know, naming the task.
