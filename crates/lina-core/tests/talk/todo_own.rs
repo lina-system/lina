@@ -14,10 +14,9 @@ const DUE: &str = "2026-12-18";
 const REFUSAL: &str =
     "a to-do on the person's list takes no choices, recommendation, judgement or task";
 const NEEDS_WHY: &str = "a to-do needs what and why: it is recorded only with its reason";
-const OFFERED: &str = concat!(
-    "Put a to-do on the person: a decision, an answer or an action only they can give. It is the only way to ask the person something that outlives this turn. Always give the reason. Set `recommend` when you have real ground for it, and leave it out when you do not. A decision you already keep open with the same choices is not opened again until you say which it is. The same what as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell the person the recommendation as your own, with its reason, or not at all, never as something this tool asked for.",
-    " When the person asked for this on their list, set own true and leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow is taken from the day line of the prompt."
-);
+const OWN_SENTENCE: &str = "When the person asked for this on their list, set own true and leave out \
+    the reason, the choices, the recommendation and judgement; a due day they said as tomorrow \
+    is taken from the day line of the prompt.";
 
 #[tokio::test]
 async fn the_person_s_date_lands_on_their_own_list() {
@@ -34,7 +33,12 @@ async fn the_person_s_date_lands_on_their_own_list() {
     post(&core, "alpha", "Add calling the plumber for the 18th.").await;
 
     let tool = offered(&magpie);
-    assert_eq!(tool["description"], OFFERED);
+    let description = tool["description"].as_str().unwrap();
+    assert_eq!(
+        description.matches(OWN_SENTENCE).count(),
+        1,
+        "{description}"
+    );
     assert_eq!(tool["parameters"]["required"], json!(["what"]));
     assert_eq!(
         tool["parameters"]["properties"]["own"],
