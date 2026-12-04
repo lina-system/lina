@@ -800,14 +800,14 @@ fn gist(result: &str) -> Option<String> {
 }
 
 /// A heading and its lines; a section with no line is left out.
-fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {
+pub(crate) fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {
     if !items.is_empty() {
         lines.push(heading.to_owned());
         lines.extend(items);
     }
 }
 
-fn bullets(items: &[String]) -> Vec<String> {
+pub(crate) fn bullets(items: &[String]) -> Vec<String> {
     items.iter().map(|item| format!("- {item}")).collect()
 }
 

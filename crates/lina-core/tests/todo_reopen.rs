@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process;
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, EndedBy, NewTodo, OpenedBy, TodoId};
+use lina_core::work::{self, EndedBy, NewTodo, OpenedBy, Source, TodoId};
 use magpie::Magpie;
 use serde_json::{Value, json};
 use server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args};
@@ -173,7 +173,7 @@ async fn an_answer_the_core_and_an_open_to_do_are_refused_and_an_unknown_id_is_m
     let database = support::database("reopen_refused");
     prepare(&database);
     let store = store(&database).await;
-    let answer = ended(&store, "Which day", Some(EndedBy::Agent { word: None })).await;
+    let answer = ended(&store, "Which day", Some(EndedBy::Agent(Source::Evidence))).await;
     let core_ended = ended(&store, "The tool passed", Some(EndedBy::Core)).await;
     let open = ended(&store, "Still open", None).await;
     let (core, _magpie) = launch(&database, "refused");

@@ -50,6 +50,7 @@ fn task(title: &str, brief: &str, after: Vec<i32>) -> NewTask {
         tool: None,
         after,
         needs: Default::default(),
+        secrets: Vec::new(),
     }
 }
 

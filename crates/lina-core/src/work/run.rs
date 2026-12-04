@@ -1,11 +1,12 @@
-//! A run is one attempt at a task, and its state is its state machine. The claim moves it from queued to running and a
-//! usage limit back; every other change goes through [`move_run`].
+//! A run is one attempt at a task, and its state is its state machine. The claim moves it from queued to running, and a
+//! usage limit or a vault that did not answer back; every other change goes through [`move_run`].
 
 use std::time::{Duration, SystemTime};
 
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, touch};
+use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, secrets, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The `verified_by` of a run the core verified itself.
@@ -37,7 +38,7 @@ const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, 
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills";
+        task.skills, task.secrets";
 
 /// The oldest queued run of the plain subagent, which the core runs itself: it has no machine.
 const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_random_uuid(),
@@ -51,7 +52,7 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills";
+        task.skills, task.secrets";
 
 /// Only under the claim that holds the run; a renewal moves no state, so it appends no event.
 const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
@@ -93,9 +94,9 @@ const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim =
     RETURNING t.task_id, t.goal_id";
 
 /// Only under the claim that holds the run; the run waits in the queue until `not_before`.
-const LIMITED: &str =
+const WAITS: &str =
     "UPDATE work.runs r SET state = 'queued', claim = NULL, lease_until = NULL, not_before = $3,
-        cause = 'usage limit', state_at = now()
+        cause = $4, state_at = now()
     FROM work.tasks t
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.task_id = r.task_id
     RETURNING t.goal_id";
@@ -168,6 +169,8 @@ pub struct Claimed {
     pub base: Option<String>,
     /// The task's skills.
     pub skills: Vec<String>,
+    /// The vault items the task's run needs.
+    pub secrets: Vec<secrets::Entry>,
 }
 
 /// A running run whose lease ran out, with what queues its task's next attempt.
@@ -392,6 +395,7 @@ async fn granted(
         repo: row.get(6),
         base: row.get(7),
         skills: row.get(8),
+        secrets: row.get::<_, Json<Vec<secrets::Entry>>>(9).0,
     };
     event(transaction, Kind::Run, claimed.run.0).await?;
     touch(transaction, GoalId(row.get(5))).await?;
@@ -457,17 +461,18 @@ pub async fn run_end(
     Ok(move_run(transaction, run, change).await?.is_some())
 }
 
-/// Puts a running run whose tool hit its usage limit back in the queue until `until`, only under `claim`. The same row
-/// waits for the reset, so it is no new attempt and no rule follows it up.
-pub async fn run_limited(
+/// Puts a running run back in the queue until `until` with `cause`, only under `claim`: its tool hit its usage limit,
+/// or the vault did not answer its claim. The same row waits, so it is no new attempt and no rule follows it up.
+pub async fn run_waits(
     transaction: &Transaction<'_>,
     run: RunId,
     claim: Claim,
     until: SystemTime,
+    cause: &str,
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(LIMITED, &[&run.0, &claim.0, &until])
+        .query_opt(WAITS, &[&run.0, &claim.0, &until, &cause])
         .await?
     else {
         return Ok(false);

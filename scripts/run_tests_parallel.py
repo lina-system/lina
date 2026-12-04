@@ -1369,16 +1369,21 @@ def _parse_slice(slice_raw: str | None) -> tuple[int | None, int]:
         sys.exit(2)
 
 
-def _provide_test_store(repo_root: Path) -> bool:
+def _provide_test_store(repo_root: Path, wanted: bool = True) -> bool:
     """One Postgres for the whole run (lina#12): every test process gets its own database in it.
 
     Started here unless ``LINA_TEST_PG_DSN`` names one; stopped at exit. With none to be had the
-    store-backed tests skip, except under ``CI=true``, where the run fails instead.
+    store-backed tests skip, except under ``CI=true``, where the run fails instead. A run started
+    with ``--no-store`` (``wanted`` false) starts none, and a test that uses the store fails.
     """
-    if os.environ.get("LINA_TEST_PG_DSN", "").strip():
+    if wanted and os.environ.get("LINA_TEST_PG_DSN", "").strip():
         return True
     sys.path.insert(0, str(repo_root))
-    from tests._fixtures.memory_store import UNAVAILABLE_ENV, in_ci, start_cluster
+    from tests._fixtures.memory_store import NO_STORE_REASON, UNAVAILABLE_ENV, in_ci, start_cluster
+    if not wanted:
+        os.environ.pop("LINA_TEST_PG_DSN", None)
+        os.environ[UNAVAILABLE_ENV] = NO_STORE_REASON
+        return True
     try:
         cluster = start_cluster()
     except Exception as exc:  # health: allow BLE001 -- any start failure means no store; CI fails, local skips
@@ -1502,6 +1507,14 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--no-store",
+        action="store_true",
+        help=(
+            "Start no Postgres for this run: for a lane whose tests use no memory store. "
+            "A test that does use it then fails."
+        ),
+    )
+    parser.add_argument(
         "--provides",
         metavar="NEED[,NEED...]",
         type=_need_list,
@@ -1540,7 +1553,7 @@ def main() -> int:
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--files",
-        "--files-from", "--fail-on-skip", "--provides",
+        "--files-from", "--fail-on-skip", "--provides", "--no-store",
     }
     # pytest short flags that consume the NEXT token as their value.
     PYTEST_VALUE_FLAGS = {"-k", "-m", "-p", "-o", "-c", "-r", "-W"}
@@ -1686,7 +1699,7 @@ def main() -> int:
         test_counts = {f: test_counts[f] for f in files if f in test_counts}
         approx_total_tests = sum(test_counts.values())
 
-    if not _provide_test_store(repo_root):
+    if not _provide_test_store(repo_root, wanted=not args.no_store):
         return 1
 
     if roots:

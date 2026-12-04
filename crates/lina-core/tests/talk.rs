@@ -32,6 +32,8 @@ mod hooks_turn;
 mod hooks_webhook;
 #[path = "talk/images.rs"]
 mod images;
+#[path = "talk/look_up.rs"]
+mod look_up;
 #[path = "talk/mcp.rs"]
 mod mcp;
 #[path = "talk/mcp_elicit.rs"]
