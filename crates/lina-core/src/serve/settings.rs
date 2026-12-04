@@ -135,11 +135,7 @@ fn tag(
     picture: bool,
     writable: bool,
 ) -> String {
-    let tag = revision.etag_with(
-        person.lina_agent.as_deref(),
-        person.name.as_deref(),
-        picture,
-    );
+    let tag = revision.etag_with(person, picture);
     match writable {
         true => tag,
         // A caller the gate does not admit gets a tag of its own. Its read after the gate's answer changed, such as
@@ -151,6 +147,9 @@ fn tag(
 fn with_person(mut view: Value, person: &work::Person, picture: bool) -> Value {
     if let Some(id) = &person.lina_agent {
         view["lina_agent"] = json!(id);
+    }
+    if let Some(id) = &person.watch_agent {
+        view["watch_agent"] = json!(id);
     }
     if let Some(name) = &person.name {
         view["person_name"] = json!(name);
