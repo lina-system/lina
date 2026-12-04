@@ -294,7 +294,7 @@ impl Setup {
         let closed = self
             .store
             .shared(async |transaction| {
-                work::todo_close(transaction, todo, "yes", EndedBy::Person, None).await
+                work::todo_close(transaction, todo, Some("yes"), EndedBy::Person, None).await
             })
             .await
             .unwrap();

@@ -1782,12 +1782,13 @@ components:
               nullable: true
               description: >
                 The chosen option or the person's words. When the agent closed the to-do in a turn that holds a
-                message of the person, this is their words from that message. Null while open.
+                message of the person, this is their words from that message. Null while open, and when the agent
+                closed it in a turn with no message of the person.
             note:
               type: string
               nullable: true
               description: >
-                The agent's line, when it closed the to-do in a turn that holds a message of the person. Null otherwise.
+                The agent's line, when the agent closed the to-do. Null otherwise.
             answered_by:
               type: string
               nullable: true
