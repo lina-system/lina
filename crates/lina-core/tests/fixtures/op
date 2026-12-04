@@ -1,0 +1,98 @@
+#!/bin/sh
+# Answers as `op` does, for the tests of the op backend (src/work/secrets/op.rs, tests/secrets_check.rs). A test copies
+# it into a folder of its own; its state is beside it, since the core gives it no other environment:
+#   token        the token it takes
+#   items/<id>   a live item, archive/<id> an archived one, each the JSON `op item get --format json` prints
+#   vaults       what `op vault list --format json` prints
+#   hang         when present, `item edit` reads nothing and never ends
+#   refuse       when present, `item create` and `item edit` fail with a line that repeats their input
+# It appends each call's arguments to `calls` and its environment's names to `env`.
+
+dir=$(dirname "$0")
+printf '%s\n' "$*" >>"$dir/calls"
+env | sed 's/=.*//' >>"$dir/env"
+
+fail() {
+    printf '[ERROR] 2026/12/04 09:00:00 %s\n' "$1" >&2
+    exit 1
+}
+
+[ "$OP_SERVICE_ACCOUNT_TOKEN" = "$(cat "$dir/token")" ] ||
+    fail "invalid service account token $OP_SERVICE_ACCOUNT_TOKEN"
+
+vault=
+archive=
+include=
+prev=
+for arg; do
+    [ "$prev" = --vault ] && vault=$arg
+    case $arg in
+    --archive) archive=1 ;;
+    --include-archive) include=1 ;;
+    esac
+    prev=$arg
+done
+
+if [ "$1 $2" = "vault list" ]; then
+    cat "$dir/vaults"
+    exit
+fi
+[ -n "$vault" ] || fail "no vault given: specify one with --vault"
+
+# The items of these files as `op item list --format json` prints them.
+list() {
+    printf '['
+    sep=
+    for file; do
+        [ -f "$file" ] || continue
+        title=$(sed -n 's/.*"title": *"\([^"]*\)".*/\1/p' "$file")
+        printf '%s{"id":"%s","title":"%s","version":1,"vault":{"id":"vaultid1","name":"%s"},"category":"LOGIN"}' \
+            "$sep" "${file##*/}" "$title" "$vault"
+        sep=,
+    done
+    printf ']\n'
+}
+
+item="$dir/items/$3"
+held() {
+    [ -f "$item" ] || fail "\"$3\" isn't an item in the \"$vault\" vault. Specify the item with its UUID, name, or domain."
+}
+
+case "$1 $2" in
+"item list")
+    if [ -n "$include" ]; then
+        list "$dir"/items/* "$dir"/archive/*
+    else
+        list "$dir"/items/*
+    fi
+    ;;
+"item get")
+    held "$@"
+    cat "$item"
+    ;;
+"item create")
+    [ -e "$dir/refuse" ] && fail "invalid item: $(cat)"
+    id="created$(wc -l <"$dir/calls" | tr -d ' ')"
+    sent=$(cat)
+    printf '{"id":"%s",%s\n' "$id" "${sent#?}" >"$dir/items/$id"
+    ;;
+"item edit")
+    held "$@"
+    [ -e "$dir/hang" ] && exec sleep 60
+    [ -e "$dir/refuse" ] && fail "invalid item: $(cat)"
+    cat >"$item"
+    ;;
+"item delete")
+    held "$@"
+    if [ -n "$archive" ]; then
+        mv "$item" "$dir/archive/"
+    else
+        rm "$item"
+    fi
+    ;;
+"item share")
+    held "$@"
+    printf 'https://share.example.invalid/s#%s\n' "$3"
+    ;;
+*) fail "unknown command \"$1 $2\"" ;;
+esac
