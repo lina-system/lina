@@ -159,7 +159,8 @@ jobs:
 
       - name: Run tests/ci
         # The runner takes HERMES_PYTHON (exported by the install step) when it has pytest.
-        run: scripts/run_tests.sh tests/ci
+        # tests/ci uses no memory store, so the run starts no Postgres (--no-store).
+        run: scripts/run_tests.sh --no-store tests/ci
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
@@ -301,7 +302,7 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   linux-result:
-    # Required check until the ruleset change of #1717; #1746 removes it. Green when every slice
+    # Required check until #1763 (which then removes it). Green when every slice
     # passed, or when detect found no change to the Python tree. The machine-needs job is held
     # here too, on the slices' condition.
     name: Python tests (Linux)

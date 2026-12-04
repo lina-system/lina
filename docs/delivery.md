@@ -28,7 +28,7 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
 
    Merge gates posts those three statuses on `pull_request_review` (submitted), `issue_comment` (created, edited), `workflow_run` of CI, `workflow_run` of Merge gate signal (pull request types `opened`, `synchronize`, `reopened`, `edited`, `labeled`, `unlabeled`, base `dev`), and `merge_group`. Details: [ci.md](ci.md). Codex follows `## Code Review Rules` in [AGENTS.md](../AGENTS.md).
 
-   After #1717 the ruleset is to require `Rust tests (Linux)`, `Rust tests (macOS)` and `CI script tests` (`tests/ci`, run when `tests/ci/`, `scripts/ci/`, `hermes_cli/codex_review_gate.py` or `.github/` changed) in place of `Python tests (Linux)`, `Python tests (macOS)` and `Rust turn host`; #1746 then removes the old three. Every Python suite runs by itself only when its own files change, and can be started by hand ([ci.md](ci.md)).
+   After #1717 the ruleset is to require `Rust tests (Linux)`, `Rust tests (macOS)` and `CI script tests` (`tests/ci`, run when `tests/ci/`, `scripts/ci/`, `hermes_cli/codex_review_gate.py` or `.github/` changed) in place of `Python tests (macOS)` and `Rust turn host`; #1746 then removes those two. `Python tests (Linux)` stays required until #1763. Every Python suite runs by itself only when its own files change, and can be started by hand ([ci.md](ci.md)).
 
    LCM-X (`lcm-x.yml`) and Honcho (`honcho.yml`) are not required checks. Each runs by itself only on a pull request that changes its own files, never because the Rust core, the store's migrations, the runner or the app contract changed; anyone can start it by hand ([ci.md](ci.md)).
 
