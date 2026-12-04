@@ -15,14 +15,14 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::large_files::{ArtifactBody, pointer_as_file};
+use super::large_files::{FileBody, pointer_as_file};
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
 use crate::run_skills::{self, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
-use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
+use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
 use crate::{guidance, subagent, verify};
 
 #[derive(Deserialize)]
@@ -47,14 +47,7 @@ struct Poll {
     facts: work::Facts,
     /// The tools that failed it. They take no runs, and an older runner sends none.
     #[serde(default)]
-    failing: Vec<Failing>,
-}
-
-#[derive(Deserialize)]
-struct Failing {
-    tool: String,
-    why: String,
-    recommend: String,
+    failing: Vec<work::FailingTool>,
 }
 
 #[derive(Deserialize)]
@@ -265,16 +258,7 @@ async fn poll(
                 return Ok(None);
             };
             work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
-            let failing: Vec<_> = poll
-                .failing
-                .iter()
-                .map(|failed| FailingTool {
-                    tool: &failed.tool,
-                    why: &failed.why,
-                    recommend: &failed.recommend,
-                })
-                .collect();
-            work::machine_tools(transaction, machine, &poll.tools, &failing).await?;
+            work::machine_tools(transaction, machine, &poll.failing).await?;
             let mut stop = Vec::new();
             for held in &poll.claims {
                 let renewed =
@@ -386,12 +370,21 @@ fn stage_failed(error: &std::io::Error) -> Refusal {
     )
 }
 
+/// A server error, so the runner sends the file again.
+fn staging_full() -> Refusal {
+    Refusal::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "staging_full",
+        "the core's staging is full until the forge takes its files; send the file again later",
+    )
+}
+
 /// A run's file under its claim. A claim that is missing or malformed holds nothing.
 async fn upload(
     State(app): State<Arc<App>>,
     Path((run, name)): Path<(Uuid, String)>,
     headers: HeaderMap,
-    ArtifactBody(body): ArtifactBody,
+    FileBody(body): FileBody,
 ) -> Result<StatusCode, Refusal> {
     let token = bearer(&headers)?;
     let known = app
@@ -432,6 +425,7 @@ async fn upload(
     .map_err(|error| match error {
         KeepError::Io(error) => stage_failed(&error),
         KeepError::Pointer => pointer_as_file(),
+        KeepError::StagingFull => staging_full(),
         KeepError::Store(error) => Refusal::store(error),
     })?;
     if !added {

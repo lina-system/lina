@@ -6,6 +6,7 @@
 //! checked. The forge also keeps the wiki's page files, in the [`BRAIN`] repository that the brain's index reads
 //! (lina#1032).
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -184,7 +185,7 @@ pub trait Forge: Sync {
     ) -> impl Future<Output = Result<String, ForgeError>> + Send;
 
     /// The files at the head of `repo` whose name holds `query`, then the lines of its text files that do, ignoring
-    /// case and taking `query` literally.
+    /// case and taking `query` literally. A pointer's own lines are not searched.
     fn search(
         &self,
         repo: &str,
@@ -279,7 +280,54 @@ impl Git {
         let _ = tokio::fs::remove_dir_all(&folder).await;
         result
     }
+
+    /// Every pointer in any commit of any ref of `repo`. The clone fetches only blobs of a pointer's size, so a large
+    /// blob already in the history costs nothing here.
+    pub async fn pointers(&self, repo: &str) -> Result<Vec<Pointer>, ForgeError> {
+        let url = self.url(repo);
+        self.scratched(async |scratch| {
+            let filter = format!("--filter=blob:limit={POINTER_MAX}");
+            let args = ["clone", "--quiet", "--mirror", &filter, "--", &url, "repo"];
+            git(scratch, &args, None, &[]).await?;
+            let dir = scratch.join("repo");
+            let check = "--batch-check=%(objectname) %(objecttype) %(objectsize)";
+            let listed = git(&dir, &["cat-file", "--batch-all-objects", check], None, &[]).await?;
+            let small: String = String::from_utf8_lossy(&listed)
+                .lines()
+                .filter_map(|listed| {
+                    let (object, rest) = listed.split_once(' ')?;
+                    let size: u64 = rest.strip_prefix("blob ")?.parse().ok()?;
+                    (size <= POINTER_MAX).then(|| format!("{object}\n"))
+                })
+                .collect();
+            let mut pointers = Vec::new();
+            if small.is_empty() {
+                return Ok(pointers);
+            }
+            // `<object> blob <size>\n<bytes>\n` for each blob named.
+            let batch = git(&dir, &["cat-file", "--batch"], Some(small.as_bytes()), &[]).await?;
+            let mut rest = &batch[..];
+            while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+                let header = String::from_utf8_lossy(&rest[..end]);
+                let size: usize = header
+                    .rsplit(' ')
+                    .next()
+                    .and_then(|size| size.parse().ok())
+                    .ok_or_else(|| ForgeError::Git("cat-file".to_owned(), header.to_string()))?;
+                let bytes = rest
+                    .get(end + 1..end + 1 + size)
+                    .ok_or(ForgeError::Missing)?;
+                pointers.extend(Pointer::parse(bytes));
+                rest = rest.get(end + 2 + size..).unwrap_or_default();
+            }
+            Ok(pointers)
+        })
+        .await
+    }
 }
+
+/// A pointer is at most this many bytes: its three lines with the largest size in decimal.
+const POINTER_MAX: u64 = 128;
 
 /// One git command in `dir` with `input` on its stdin and `envs` over the core's own; its stdout.
 async fn git(
@@ -313,17 +361,26 @@ async fn git(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn()?;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        stdin.write_all(input).await?;
-    }
-    let output = tokio::time::timeout(GIT_LIMIT, child.wait_with_output())
-        .await
-        .map_err(|_| ForgeError::Timeout(name.clone()))??;
+    let stdin = child.stdin.take();
+    // Written while the output is read: a command that answers each line, such as `cat-file --batch`, stops reading
+    // once its output fills the pipe. Dropping stdin at the end is the end of the input.
+    let write = async {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            stdin.write_all(input).await?;
+        }
+        Ok::<(), io::Error>(())
+    };
+    let (written, output) = tokio::time::timeout(GIT_LIMIT, async {
+        tokio::join!(write, child.wait_with_output())
+    })
+    .await
+    .map_err(|_| ForgeError::Timeout(name.clone()))?;
+    let output = output?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(ForgeError::Git(name, stderr));
     }
+    written?;
     Ok(output.stdout)
 }
 
@@ -336,6 +393,66 @@ async fn line(
 ) -> Result<String, ForgeError> {
     let stdout = git(dir, args, input, envs).await?;
     Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
+}
+
+/// The files of an `ls-tree -r -z -l` listing whose name holds `lowered`, and the object of each file short enough to be
+/// a pointer, by its path.
+fn names(listed: &[u8], lowered: &str) -> (Vec<Hit>, HashMap<String, String>) {
+    let longest = Pointer {
+        sha256: Sha256([0; 32]),
+        size: u64::MAX,
+    }
+    .bytes()
+    .len();
+    let mut hits = Vec::new();
+    let mut small = HashMap::new();
+    for entry in listed.split(|byte| *byte == 0) {
+        // `<mode> <type> <object> <size>\t<path>`, the size padded with spaces.
+        let entry = String::from_utf8_lossy(entry);
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if name.to_lowercase().contains(lowered) {
+            hits.push(Hit {
+                path: path.to_owned(),
+                line: None,
+                text: None,
+            });
+        }
+        let mut fields = meta.split_ascii_whitespace().skip(2);
+        if let (Some(object), Some(size)) = (fields.next(), fields.next())
+            && size.parse().is_ok_and(|size: usize| size <= longest)
+        {
+            small.insert(path.to_owned(), object.to_owned());
+        }
+    }
+    (hits, small)
+}
+
+/// `lines` without those of a pointer. Only a file of `small` can be one, so no other is read.
+async fn outside_pointers(
+    dir: &Path,
+    small: &HashMap<String, String>,
+    mut lines: Vec<Hit>,
+) -> Result<Vec<Hit>, ForgeError> {
+    let objects: HashSet<&String> = lines
+        .iter()
+        .filter_map(|hit| small.get(&hit.path))
+        .collect();
+    let mut pointers = HashSet::new();
+    for object in objects {
+        let bytes = git(dir, &["cat-file", "blob", object], None, &[]).await?;
+        if Pointer::parse(&bytes).is_some() {
+            pointers.insert(object);
+        }
+    }
+    lines.retain(|hit| {
+        !small
+            .get(&hit.path)
+            .is_some_and(|object| pointers.contains(object))
+    });
+    Ok(lines)
 }
 
 /// A clone of every commit and tree and of no file's contents, which git fetches when a command needs one. A forge that
@@ -589,22 +706,8 @@ impl Forge for Git {
             if head.is_none() {
                 return Ok(Vec::new());
             }
-            let lowered = query.to_lowercase();
-            let names = ["ls-tree", "-r", "-z", "--name-only", "HEAD"];
-            let names = git(&dir, &names, None, &[]).await?;
-            let mut hits: Vec<Hit> = names
-                .split(|byte| *byte == 0)
-                .map(String::from_utf8_lossy)
-                .filter(|path| {
-                    let name = path.rsplit('/').next().unwrap_or_default();
-                    name.to_lowercase().contains(&lowered)
-                })
-                .map(|path| Hit {
-                    path: path.into_owned(),
-                    line: None,
-                    text: None,
-                })
-                .collect();
+            let listed = git(&dir, &["ls-tree", "-r", "-z", "-l", "HEAD"], None, &[]).await?;
+            let (mut hits, small) = names(&listed, &query.to_lowercase());
             let args = ["grep", "-n", "-I", "-i", "-F", "-z", "-e", query, "HEAD"];
             let found = match git(&dir, &args, None, &[]).await {
                 Ok(found) => found,
@@ -612,6 +715,7 @@ impl Forge for Git {
                 Err(ForgeError::Git(_, stderr)) if stderr.is_empty() => Vec::new(),
                 Err(error) => return Err(error),
             };
+            let mut lines = Vec::new();
             for found in found.split(|byte| *byte == b'\n') {
                 // `HEAD:<path>\0<line>\0<text>`
                 let mut parts = found.splitn(3, |byte| *byte == 0);
@@ -621,7 +725,7 @@ impl Forge for Git {
                     continue;
                 };
                 let path = path.strip_prefix(b"HEAD:").unwrap_or(path);
-                hits.push(Hit {
+                lines.push(Hit {
                     path: String::from_utf8_lossy(path).into_owned(),
                     line: String::from_utf8_lossy(line).parse().ok(),
                     text: Some(
@@ -632,6 +736,7 @@ impl Forge for Git {
                     ),
                 });
             }
+            hits.extend(outside_pointers(&dir, &small, lines).await?);
             Ok(hits)
         })
         .await

@@ -14,6 +14,7 @@ mod push;
 mod read;
 mod routine;
 mod run;
+pub mod secrets;
 mod settings;
 mod settings_check;
 mod todo;
@@ -36,9 +37,11 @@ pub use goal::{
     goal_stop, goal_wake,
 };
 pub use line::line_set;
+pub(crate) use machine::machines_note;
 pub use machine::{
-    Ask, Asked, Facts, FailingTool, Os, Permissions, machine_ask, machine_ask_end,
-    machine_by_token, machine_invite, machine_join, machine_remove, machine_seen, machine_tools,
+    Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Os, Permissions, machine_ask,
+    machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
+    machine_tools,
 };
 pub use plan::{NewTask, TaskKind, plan_change};
 pub use push::{
@@ -59,8 +62,8 @@ pub use settings::{
     settings_write,
 };
 pub use todo::{
-    Answer, Answered, EndedBy, NewTodo, Revision, todo_answer, todo_close, todo_line, todo_open,
-    todo_revise, todo_twin,
+    Answer, Answered, EndedBy, NewTodo, Reopened, Revision, todo_answer, todo_close, todo_line,
+    todo_open, todo_reopen, todo_revise, todo_twin,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

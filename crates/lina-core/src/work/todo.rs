@@ -10,9 +10,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
 /// second open to-do with its key.
 const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
-                                           awaited, once_key, options, due, judgement)
-    VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9, $10,
-            $11, $12::text::date, $13)
+                                           once_key, options, due, judgement)
+    VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
+            $10, $11::text::date, $12)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
@@ -27,6 +27,13 @@ const CLOSE: &str =
     "UPDATE work.todos SET state = 'done', answer = $2, ended_by = $3, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement";
+
+const REOPEN: &str =
+    "UPDATE work.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
+    RETURNING goal_id";
+
+const ROW: &str = "SELECT state FROM work.todos WHERE todo_id = $1";
 
 const REVISE: &str =
     "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
@@ -83,8 +90,6 @@ pub struct NewTodo<'a> {
     pub why: &'a str,
     pub recommend: &'a str,
     pub material: &'a str,
-    /// What the person does for the to-do: the person when None, else the named thing the person tracks.
-    pub awaited: Option<&'a str>,
     /// The core's key for a to-do it raises, so it never holds two open for one cause.
     pub once_key: Option<&'a str>,
     /// The answers the agent offers; empty for a plain to-do. `recommend` must be one of them when both are set.
@@ -178,7 +183,6 @@ pub async fn todo_open(
                 &new.why,
                 &new.recommend,
                 &new.material,
-                &new.awaited.unwrap_or("person"),
                 &new.once_key,
                 &new.options,
                 &new.due.map(|due| due.to_string()),
@@ -248,6 +252,37 @@ pub async fn todo_line(
     }
     event(transaction, Kind::Todo, todo.0).await?;
     Ok(true)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reopened {
+    Open,
+    /// No to-do has the id.
+    Unknown,
+    /// It is open, or an answer or the core ended it.
+    Refused,
+}
+
+/// Opens again a to-do the person ended. The answer and who ended it are cleared, and the change is one `todo` event.
+/// A to-do of a goal marks that goal changed, as closing it did.
+pub async fn todo_reopen(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+) -> Result<Reopened, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction.query_opt(REOPEN, &[&todo.0]).await? else {
+        let known = transaction.query_opt(ROW, &[&todo.0]).await?.is_some();
+        return Ok(if known {
+            Reopened::Refused
+        } else {
+            Reopened::Unknown
+        });
+    };
+    event(transaction, Kind::Todo, todo.0).await?;
+    if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+        touch(transaction, GoalId(goal)).await?;
+    }
+    Ok(Reopened::Open)
 }
 
 /// Ends an open to-do with the answer and who ended it. On a goal, the person's or an agent's answer is also a decision

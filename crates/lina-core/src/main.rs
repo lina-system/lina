@@ -21,6 +21,7 @@ use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
+use lina_core::work::secrets::{Account, Secret};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -35,9 +36,10 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
                        [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
-                       [--large-files-region <name>] [--lease <seconds>] [--owner-agents <a,b>]
+                       [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
+                       [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
-                       [--safe-mode on|off] [--tailscale <command>] [--ticket-life <seconds>]
+                       [--safe-mode on|off] [--secrets <vault>] [--tailscale <command>] [--ticket-life <seconds>]
                        [--tool-limit <seconds>] [--web-seed on|off]
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
@@ -140,6 +142,8 @@ struct ServeFlags<'a> {
     hold: Duration,
     /// The large-file store's address: a file over 8 MiB goes there, not through the core.
     large_files: Option<Address>,
+    /// The same bucket as the app reaches it; without it the app is given the first address.
+    large_files_app: Option<Address>,
     /// The region name S3 signing needs.
     large_files_region: &'a str,
     lease: Duration,
@@ -148,6 +152,8 @@ struct ServeFlags<'a> {
     question_limit: Duration,
     /// Whether the core runs no shell hook and sends no webhook.
     safe_mode: bool,
+    /// The install's one vault.
+    secrets: Option<&'a str>,
     ticket_life: Duration,
     tool_limit: Duration,
     /// Whether a home without an mcp.json is given the default web servers.
@@ -177,6 +183,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut goal_driver = true;
     let mut hold = DEFAULT_HOLD;
     let mut large_files = None;
+    let mut large_files_app = None;
     let mut large_files_region = DEFAULT_LARGE_FILES_REGION;
     let mut lease = DEFAULT_LEASE;
     let mut listen = None;
@@ -188,6 +195,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     };
     let mut question_limit = DEFAULT_QUESTION_LIMIT;
     let mut safe_mode = false;
+    let mut secrets = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
     let mut web_seed = true;
@@ -204,6 +212,9 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 hold = Duration::from_secs(seconds);
             }
             "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
+            "--large-files-app" => {
+                large_files_app = Some(Address::parse(value).ok_or(Error::Usage)?);
+            }
             "--large-files-region" => large_files_region = value,
             "--lease" => {
                 lease = value
@@ -222,6 +233,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 question_limit = Duration::from_secs(seconds);
             }
             "--safe-mode" => safe_mode = switch(value)?,
+            "--secrets" => secrets = Some(value),
             "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
@@ -241,16 +253,32 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         goal_driver,
         hold,
         large_files,
+        large_files_app,
         large_files_region,
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
         question_limit,
         safe_mode,
+        secrets,
         ticket_life,
         tool_limit,
         web_seed,
     })
+}
+
+/// Secrets are on with both the vault and its token. Without one, the line that says which.
+fn account(vault: Option<&str>, token: Option<String>) -> Result<Account, &'static str> {
+    match (vault, token.filter(|token| !token.is_empty())) {
+        (None, _) => Err("lina-core: no --secrets: every secrets operation answers secrets_off"),
+        (Some(_), None) => {
+            Err("lina-core: no LINA_SECRETS_TOKEN: every secrets operation answers secrets_off")
+        }
+        (Some(vault), Some(token)) => Ok(Account {
+            vault: vault.to_owned(),
+            token: Secret::from(token),
+        }),
+    }
 }
 
 /// A shut-down core ends every terminal command with its process group: they are its children, and a default
@@ -268,6 +296,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let large_files = match flags.large_files {
         Some(address) => Some(LargeFiles::new(
             address,
+            flags.large_files_app,
             flags.large_files_region,
             required("LINA_LARGE_FILES_KEY_ID")?,
             required("LINA_LARGE_FILES_SECRET")?,
@@ -284,6 +313,9 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
+    let secrets = account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok())
+        .inspect_err(|line| eprintln!("{line}"))
+        .ok();
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;
@@ -313,6 +345,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         model,
         owner: flags.owner,
         question_limit: flags.question_limit,
+        secrets,
         servers,
         store,
         ticket_life: flags.ticket_life,
@@ -384,5 +417,32 @@ async fn main() -> ExitCode {
             eprintln!("lina-core: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::account;
+
+    #[test]
+    fn secrets_are_on_only_with_the_vault_and_its_token() {
+        let off =
+            |line: &str| format!("lina-core: {line}: every secrets operation answers secrets_off");
+        let token = || Some("a-token".to_owned());
+        assert_eq!(
+            account(None, token()).err(),
+            Some(off("no --secrets").as_str())
+        );
+        assert_eq!(
+            account(None, None).err(),
+            Some(off("no --secrets").as_str())
+        );
+        let no_token = off("no LINA_SECRETS_TOKEN");
+        assert_eq!(account(Some("vault"), None).err(), Some(no_token.as_str()));
+        assert_eq!(
+            account(Some("vault"), Some(String::new())).err(),
+            Some(no_token.as_str())
+        );
+        assert_eq!(account(Some("vault"), token()).unwrap().vault, "vault");
     }
 }

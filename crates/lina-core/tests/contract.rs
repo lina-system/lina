@@ -28,8 +28,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use futures_util::StreamExt as _;
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Check, End, GoalId, NewRun, NewTask, NewTodo, Reading, StartedBy, TaskId, TaskKind,
-    TodoId,
+    self, Check, End, EndedBy, GoalId, NewRun, NewTask, NewTodo, Reading, StartedBy, TaskId,
+    TaskKind, TodoId,
 };
 use magpie::{Magpie, Reply};
 use reqwest::header::HeaderMap;
@@ -425,7 +425,6 @@ async fn ask(
         why,
         recommend,
         material: "",
-        awaited: None,
         once_key: None,
         options: &options,
         due: None,
@@ -548,6 +547,15 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (goal, conversation) = goal(&store, "alpha", "Plan the trip").await;
     let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
+    let reopen = todo(&store, "alpha", None, "Buy stamps").await;
+    assert!(
+        store
+            .shared(async |transaction| {
+                work::todo_close(transaction, reopen, "", EndedBy::Person).await
+            })
+            .await
+            .unwrap()
+    );
     store::report(
         &store,
         "alpha",
@@ -658,6 +666,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     )
     .unwrap();
     let forge = desk::forge(&output);
+    let large_files = desk::empty_store().await;
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
     // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
     // until its row answers it. The two talk rows consume a stream each, the agent's and then the goal's; each magpie
@@ -689,8 +698,17 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     ]);
     let child = server::command(&database, &magpie)
         .args(server::owner_args(&output))
-        .args(["--forge", &forge.url, "--hold", "0"])
+        .args([
+            "--forge",
+            &forge.url,
+            "--hold",
+            "0",
+            "--large-files",
+            &large_files,
+        ])
         .env("LINA_CORE_PROBE", "1")
+        .env("LINA_LARGE_FILES_KEY_ID", "synthetic-key-id")
+        .env("LINA_LARGE_FILES_SECRET", "synthetic-secret")
         .env("LINA_HOME", &home)
         .env("LINA_PUSH_VAPID_PRIVATE_KEY", PUSH_KEY)
         .stdout(File::create(&stdout).unwrap())
@@ -835,6 +853,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             succeeds: Call::to(format!("/work/items/{}/done", packed.0)),
             // Its task's run has no verdict.
             fails: Some(Call::to(format!("/work/items/{}/done", goal.0))),
+        },
+        Row {
+            file: "work",
+            operation: "POST /work/items/{id}/reopen",
+            succeeds: Call::to(format!("/work/items/{}/reopen", reopen.0)),
+            fails: Some(Call::to(format!("/work/items/{NO_ITEM}/reopen"))),
         },
         Row {
             file: "work",
@@ -1060,6 +1084,18 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             fails: Some(Call::bytes(
                 "/desk/file?repo=nowhere&path=notes.md",
                 b"Take the bus.\n",
+            )),
+        },
+        Row {
+            file: "desk",
+            operation: "POST /desk/large-file",
+            succeeds: Call::with(
+                "/desk/large-file?repo=inbox&path=talk.mp4",
+                json!({"sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "size": 9_000_000}),
+            ),
+            fails: Some(Call::with(
+                "/desk/large-file?repo=inbox&path=talk.mp4",
+                json!({"sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "size": 9}),
             )),
         },
         Row {
@@ -1425,7 +1461,6 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
         why: "",
         recommend: "",
         material: "",
-        awaited: None,
         once_key: None,
         options: &[],
         due: None,
@@ -1442,7 +1477,7 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
     let read = item(&core, planned.0).await;
 
     assert_eq!(read["state"], "waiting");
-    assert_eq!(read["detail"], json!(["person: Which class?"]));
+    assert_eq!(read["detail"], json!(["Which class?"]));
     assert_eq!(read["since"], item(&core, asked.0).await["since"]);
 }
 
@@ -1961,7 +1996,6 @@ async fn rest_never_ends_a_judgement_and_the_person_s_answer_to_one_is_a_tier_3_
         why: "",
         recommend: "Pay",
         material: "",
-        awaited: None,
         once_key: None,
         options: &[],
         due: None,

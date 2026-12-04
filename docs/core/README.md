@@ -36,9 +36,9 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
   [`docs/api/runner.yaml`](../api/runner.yaml), with a machine token ([runner.md](runner.md), [verify.md](verify.md))
 - `GET /api/lina/runs/{run}/artifacts/{name}` of [`docs/api/work-client.yaml`](../api/work-client.yaml)
   ([verify.md](verify.md))
-- `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `GET /api/lina/desk/history`,
-  `GET /api/lina/desk/diff`, `POST /api/lina/desk/restore`, `GET /api/lina/desk/lookup` and
-  `GET /api/lina/desk/search` of [`docs/api/desk-client.yaml`](../api/desk-client.yaml) ([desk.md](desk.md))
+- `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `POST /api/lina/desk/large-file`,
+  `GET /api/lina/desk/history`, `GET /api/lina/desk/diff`, `POST /api/lina/desk/restore`,
+  `GET /api/lina/desk/lookup` and `GET /api/lina/desk/search` of [`docs/api/desk-client.yaml`](../api/desk-client.yaml) ([desk.md](desk.md))
 
 `lina-core serve` reads `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`,
 `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live
@@ -48,20 +48,33 @@ reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it 
 `--tailscale <command>` (default `tailscale`) name the devices the app's writes are taken from; without them nobody
 writes through the app ([settings.md](settings.md)). The flag `--forge <git url with {repo}>` names the forge that
 holds the runs' files and the Desk ([verify.md](verify.md#files), [desk.md](desk.md)); without it the files of a run
-stay staged and every Desk path but the lookup answers `502 forge_error`.
+stay staged and every Desk path but the lookup answers `502 forge_error`. Each forge call clones into a folder of its
+own under `LINA_HOME/forge/`, and the core empties that folder when it starts, since a crash can leave a clone behind.
+Once a day the core removes from the buckets and from staging what nothing names, and from `tool-results/` and
+`scratch/` each entry 30 days after its last write ([verify.md](verify.md#files)).
 The flag `--large-files <S3 endpoint url>/<bucket>` names the large-file store, where each file over 8 MiB of a run
 goes under its sha256 instead of through the core ([verify.md](verify.md#files)); a url with no bucket prints the
 usage. The bucket of that name with `-brain` added is the second bucket, for the objects of the `brain` repository; a
 run's file goes to the first. The operator makes both buckets, and the core makes none. `--large-files-region <name>`
-is the region S3 signing needs, `us-east-1` by default. With `--large-files`, a missing or empty
-`LINA_LARGE_FILES_KEY_ID` or `LINA_LARGE_FILES_SECRET` stops the core with a message that names the variable, and the
-terminal tool removes both from every command it runs. The core does not call the store at start: a store it cannot
+is the region S3 signing needs, `us-east-1` by default. `--large-files-app <url>/<bucket>` is the same bucket as the app
+reaches it: every address handed to the app is signed for it, and without it the app is given the first address.
+With `--large-files`, a missing or empty `LINA_LARGE_FILES_KEY_ID` or `LINA_LARGE_FILES_SECRET` stops the core with a
+message that names the variable, and the terminal tool removes both from every command it runs. The core does not call the store at start: a store it cannot
 reach shows as `502 large_files_error` on the first request that needs it. Without `--large-files` every path of the
 store answers `503 large_files_off`, and a file of up to 64 MiB goes through the core into git, as before. A core
 started without one of the two flags says so in one line on standard error:
 `lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error`, and
 `lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`.
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
+`--secrets <vault>` names the install's one vault and `LINA_SECRETS_TOKEN` the token that reaches it, read once when
+the core starts ([the secrets design](../design/secrets.md)). Secrets are on only with both, and the core does not call
+the backend at start. Without one the core starts and says which in one line on standard error:
+`lina-core: no --secrets: every secrets operation answers secrets_off`, or
+`lina-core: no LINA_SECRETS_TOKEN: every secrets operation answers secrets_off`. The answer then is
+`Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.` The interface
+is the `Secrets` trait in `crates/lina-core/src/work/secrets.rs`, with the `Secret` type, which cannot be printed,
+compared, serialised or logged. Its one backend so far is the stand-in that keeps its items in memory for tests; no
+backend reaches a real vault yet.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
 `--cors-origin <origin>` answers CORS for that one origin on the talk route, `POST /api/lina/events/ticket` and the

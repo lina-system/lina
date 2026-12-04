@@ -46,6 +46,7 @@ use crate::large_files::LargeFiles;
 use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
+use crate::removal;
 use crate::steer::Steers;
 use crate::store::{AgentId, Store, StoreError};
 use crate::tools::Shells;
@@ -53,6 +54,7 @@ use crate::tools::Shells;
 /// Ends every running terminal command with its group; `main` calls it as the core shuts down.
 pub use crate::tools::end_terminals;
 use crate::turn::{self, Running, Services};
+use crate::work::secrets::Account;
 
 pub use cors::Origin;
 pub use gate::Owner;
@@ -82,6 +84,8 @@ pub struct Core {
     pub owner: Owner,
     /// The longest a question to the person holds a turn; then it becomes their to-do.
     pub question_limit: Duration,
+    /// The install's vault and its token; None answers every secrets operation `secrets_off`.
+    pub secrets: Option<Account>,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
@@ -163,6 +167,13 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    // A crash can leave a forge call's clone behind, and no call is running yet.
+    if let Some(forge) = &core.forge
+        && let Err(error) = tokio::fs::remove_dir_all(&forge.scratch).await
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("lina-core: emptying {}: {error}", forge.scratch.display());
+    }
     let cors = core.cors;
     let goal_driver = core.goal_driver;
     let vapid = push::Vapid::from_env();
@@ -197,7 +208,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
         .merge(artifacts::routes())
-        .merge(desk::routes())
+        .merge(desk::routes(large_files::file_limit(&app)))
         .merge(devices::routes())
         .merge(events::routes())
         .merge(items::routes())
@@ -223,7 +234,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         // Beside the layer above: a work machine holds its machine token, not the app's.
         .nest(
             "/api/lina/runner",
-            runner::routes(large_files::artifact_limit(&app)).merge(large_files::routes()),
+            runner::routes(large_files::file_limit(&app)).merge(large_files::routes()),
         )
         .with_state(Arc::clone(&app));
     if let Some(vapid) = vapid {
@@ -242,6 +253,12 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services).await });
+    let removing = Arc::clone(&app);
+    tokio::spawn(async move {
+        let services = &removing.services;
+        let (forge, large_files) = (removing.forge.as_ref(), removing.large_files.as_ref());
+        removal::daily(&services.store, &services.home, forge, large_files).await;
+    });
     tokio::spawn(talk::routines(app));
     // The gate checks the direct peer, so each request carries the address it came from.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();

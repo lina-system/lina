@@ -2,20 +2,20 @@
 
 Design for lina#1579. An install of LINA has three roles: the core, storage (lina#1578) and work machines. Nothing in
 the product names a machine. A work machine says what it has, a task says what it needs, and the core hands a run only
-to a machine that has it. Builds 1 and 2 are built, and the devices read shows the facts build 1 stores. Each later
+to a machine that has it. Builds 1, 2 and 3 are built, and the devices read shows the facts build 1 stores. Each later
 section changes in the pull request that builds it.
 
 Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.yaml)):
 
 - A work machine joins with its code alone. Every poll names its free slots, the tools that passed their proof run,
-  and its `facts`: `os`, `arch`, `cpus`, `memory`, `slots`, `steady` and `fast_link` (build 1), and `permissions`
-  (build 2).
+  and its `facts`: `os`, `arch`, `cpus`, `memory`, `slots`, `steady` and `fast_link` (build 1), `permissions`
+  (build 2), and `gpus` and `gpu_slots` (build 3).
 - `run_claim` (`crates/lina-core/src/work/run.rs`) gives a machine the oldest queued run whose tool it named. Nothing
   else is matched, and every run takes one slot.
 - The core stores, for a machine, its name, its keeper, its tools and its facts (`work.machines.facts`, with a
   `machine` event when they change). `GET /api/lina/devices` shows `os`, `arch`, `cpus`, `memory`, `steady` and
-  `fast_link` from the last poll, null before that poll, and the slots as `cap`. `permissions`, `gpus` and `busy`
-  are later builds.
+  `fast_link` from the last poll, null before that poll, and the slots as `cap`. It does not show `permissions`,
+  `gpus` or `busy` yet; those are later builds.
 
 Three rules hold through the whole document:
 
@@ -100,9 +100,9 @@ written at join only, so the core's copy and the runner's own count can part.
 **What the person sees.** `GET /api/lina/devices` ([`board-client.yaml`](../api/board-client.yaml)) gains, for each
 machine, `os`, `arch`, `cpus`, `memory`, `steady`, `fast_link`, `permissions` and `gpus`, each GPU with its `memory`
 and `busy` (a batch run holds it). `cap` stays the slot count. The `machine` event makes the app's read follow a
-change. A changed fact raises no to-do: a machine without a GPU or a grant is not a fault. A failing tool still raises
-one, as today. What the person sees of a run that waits for a fact is `no_machine` ([What a task
-needs](#what-a-task-needs)).
+change. A changed fact raises no to-do: a machine without a GPU or a grant is not a fault. A failing tool raises none
+either: the core keeps it as the machine's data, and the devices read shows it ([runner.md](../core/runner.md)). What
+the person sees of a run that waits for a fact is `no_machine` ([What a task needs](#what-a-task-needs)).
 
 ## What a task needs
 
@@ -262,12 +262,12 @@ things:
 - **Its own proof.** The row gives the brief of the smallest real job the program has, and the name of the file that
   job must leave. The proof passes when the program ends with code 0 within the proof's 5 minutes and the file is
   there and not empty. Everything else is upkeep as it is: the same clock (never proven at this version, a new
-  version, once a day), the same `tools` and `failing` in the poll, the same to-do for the person. Model files are
+  version, once a day), the same `tools` and `failing` in the poll, the same data kept for a failing tool. Model files are
   part of installing the program; a proof that has to fetch them fails on time and says so.
 - **Its GPU.** The proof runs on a free GPU that fits the row's need and holds it, so that GPU is not in
   `free_gpus` meanwhile. A proof that is due waits for one. On a machine with no GPU that fits, the runner does not
-  prove the tool and reports it neither as passing nor as failing: the person gets no to-do for a program that
-  machine was never going to run.
+  prove the tool and reports it neither as passing nor as failing: the machine keeps no failure for a program it
+  was never going to run.
 
 A tool whose row has needs takes only the runs that name it. Today a run that names no tool is given the machine's
 first tool. That becomes its first tool whose row has no needs, and a machine with no such tool is handed no such
