@@ -20,6 +20,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::ask::{Questions, todo};
+use crate::briefing;
 use crate::compress::compress;
 use crate::events;
 use crate::failure::{Cause, Failure};
@@ -516,11 +517,18 @@ pub async fn app_conversation(
     agent: &AgentId,
     row: &Row,
 ) -> Result<Uuid, StoreError> {
+    if let Some(found) = transaction
+        .query_opt(CONVERSATION, &[&agent.as_str()])
+        .await?
+    {
+        return Ok(found.get(0));
+    }
     let system = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
+        &briefing::render(transaction, agent).await?,
     );
     transaction
         .execute(

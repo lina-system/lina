@@ -5,6 +5,7 @@
 
 use tokio_postgres::Row;
 
+use crate::briefing::Briefing;
 use crate::events;
 use crate::goal::{self, Goal};
 use crate::goal_end;
@@ -522,7 +523,13 @@ pub(crate) async fn phrase(services: &turn::Services, say: Say) {
     let system = format!(
         "{}\n\nWrite one sentence for the person about this goal, in the language of the goal's title. \
          Reply with that sentence alone.",
-        crate::prompt::goal_system(say.agent.as_str(), &display_name, &specialty, &persona)
+        crate::prompt::goal_system(
+            say.agent.as_str(),
+            &display_name,
+            &specialty,
+            &persona,
+            &Briefing::default()
+        )
     );
     let content = format!(
         "goal: {}\nstate: {}\ncause: {}\nrecommend: {}",
