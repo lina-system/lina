@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools, terminal};
+use super::{Entry, Needs, Sharing, Step, Tools, terminal};
 use crate::goal;
 use crate::store::{AgentId, Store};
 use crate::turn;
@@ -101,6 +101,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["action"]
             }),
+            step: Step::Other,
             preview: Box::new(|args| {
                 let action = args["action"].as_str().unwrap_or_default();
                 match args["title"].as_str() {
