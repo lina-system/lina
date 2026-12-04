@@ -19,6 +19,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.routines` | one routine of an agent, a timed prompt: cron, time zone, state `on` or `off` and the next time it is due |
 | `work.fires` | one time a routine fired, and the turn it started |
 | `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
+| `work.run_notes` | one note the goal session left for a running run, handed once to its runner by the next poll that renews the run's claim (migration `0161_run_notes.sql`, [runner.md](runner.md)) |
 | `work.notices` | one line an agent tells the person, never a to-do and never a card (migration `0153_work_notices.sql`, [notices.md](notices.md)) |
 
 Rows change only through the functions of `crates/lina-core/src/work.rs`. Each takes the caller's transaction, so a
