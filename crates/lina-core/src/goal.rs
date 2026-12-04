@@ -24,6 +24,11 @@ const CONVERSATION: &str =
     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
     VALUES ($1, $2, 'goal', $3)";
 
+const STORED: &str = "SELECT system_prompt FROM memory.conversations WHERE conversation_id = $1";
+
+const RENDERED: &str =
+    "UPDATE memory.conversations SET system_prompt = $2 WHERE conversation_id = $1";
+
 const OF_CONVERSATION: &str =
     "SELECT goal_id, agent, title, state FROM work.goals WHERE conversation_id = $1";
 
@@ -279,6 +284,27 @@ async fn system(
         row.get("persona"),
         &briefing::render(transaction, agent).await?,
     ))
+}
+
+/// A goal session is never compressed, so before a turn's first request its stored prompt is rendered again when it does
+/// not hold the fixed rules as they are now. A card that changed alone renders nothing.
+pub(crate) async fn keep_rules(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+) -> Result<(), StoreError> {
+    let stored = transaction.query_one(STORED, &[&turn.conversation]).await?;
+    let rules = briefing::rules(transaction, &turn.agent).await?;
+    if briefing::holds_rules(stored.get(0), &rules) {
+        return Ok(());
+    }
+    let Some(row) = turn::agent(transaction, &turn.agent).await? else {
+        return Ok(());
+    };
+    let system = system(transaction, &turn.agent, &row).await?;
+    transaction
+        .execute(RENDERED, &[&turn.conversation, &system])
+        .await?;
+    Ok(())
 }
 
 pub async fn of_conversation(

@@ -85,13 +85,22 @@ pub async fn render(
 }
 
 /// The fixed rules' section.
-async fn rules(transaction: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
+pub async fn rules(transaction: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
     let rows = transaction.query(RULES, &[&agent.as_str()]).await?;
     let lines: Vec<String> = rows
         .iter()
         .map(|row| rule(row.get(0), row.get(1)))
         .collect();
     Ok(listed(&lines))
+}
+
+/// Whether the stored prompt holds the fixed rules' section as `rules` renders it now.
+pub fn holds_rules(stored: &str, rules: &str) -> bool {
+    if rules.is_empty() {
+        !stored.contains(&format!("\n\n{RULES_HEADING}\n"))
+    } else {
+        stored.contains(&format!("\n\n{rules}\n\n"))
+    }
 }
 
 /// One rule on one line, so the section never holds a blank line.
