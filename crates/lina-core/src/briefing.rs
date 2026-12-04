@@ -19,6 +19,10 @@ const RULES_HEADING: &str = "## The person's fixed rules";
 const PERSON_HEADING: &str = "## The person card";
 const RELATIONSHIP_HEADING: &str = "## Your card about the person";
 
+/// The briefing's first line, before its parts when any is rendered. It counts against no part's cap.
+const OPENING: &str = "The person's fixed rules and the cards below are as they were when this prompt was last written. \
+What they say you may state without looking it up; newer lines are found with `search`.";
+
 /// The active rules of conduct the agent may read, the ones for all agents first, each with its date in the time zone
 /// of agent `$1`.
 const RULES: &str = "SELECT statement,
@@ -60,9 +64,16 @@ pub struct Briefing {
 }
 
 impl Briefing {
-    /// The parts in the order the prompt carries them.
-    pub fn sections(&self) -> [&str; 3] {
-        [&self.rules, &self.person, &self.relationship]
+    /// The opening line and the parts in the order the prompt carries them; nothing when no part is rendered.
+    pub fn sections(&self) -> Vec<&str> {
+        let parts = [&self.rules, &self.person, &self.relationship];
+        if parts.iter().all(|part| part.is_empty()) {
+            return Vec::new();
+        }
+        [OPENING]
+            .into_iter()
+            .chain(parts.map(String::as_str))
+            .collect()
     }
 }
 

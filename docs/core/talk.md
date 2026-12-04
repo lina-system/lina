@@ -96,6 +96,10 @@ going; and `post_llm_call` after a completed turn's stream ends. A hook's words 
 What the stored prompt holds about the person ([design](../design/memory-briefing.md)), rendered by
 `crates/lina-core/src/briefing.rs` in a transaction scoped to the agent, so row security limits it to what the agent
 may read. It is up to three sections in this order, each left out when it has nothing to show. Caps count characters.
+When at least one section is shown, one line opens the briefing: the rules and cards are as they were when the prompt
+was last written, the agent may state what they say without looking it up, and newer lines are found with `search`.
+That line counts against no cap. With nothing to show, the stored prompt is the base texts, who the agent is and its
+persona, as it was before the briefing.
 
 | Section | What it holds | Cap |
 | --- | --- | --- |

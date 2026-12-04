@@ -18,6 +18,10 @@ const SUMMARY: &str = "They planned the week.";
 const COMPRESSED: &str = "\n\n## Earlier in this conversation";
 
 const FILE: &str = "people/rowan-vale";
+const OPENING: &str = "The person's fixed rules and the cards below are as they were when this prompt was last written. \
+What they say you may state without looking it up; newer lines are found with `search`.";
+const WHO: &str = "You are Alpha, a LINA agent.\nYour domain: Keeps the calendar.";
+const PERSONA: &str = "Alpha answers warmly.";
 
 /// A page of the person or about them: `path` makes it a file, `marked` the file the person marked as theirs, and an
 /// `agent` other than '*' that agent's private page.
@@ -203,11 +207,12 @@ async fn a_new_conversation_carries_the_rules_and_the_cards_before_who_the_agent
         stored_prompt(system(first)),
         [
             &base(),
+            OPENING,
             rules,
             &person,
             &relationship,
-            "You are Alpha, a LINA agent.\nYour domain: Keeps the calendar.",
-            "Alpha answers warmly.",
+            WHO,
+            PERSONA,
         ]
         .join("\n\n")
     );
@@ -236,6 +241,42 @@ async fn a_new_conversation_carries_the_rules_and_the_cards_before_who_the_agent
     assert!(!second.contains("keeps bees on the roof"), "{card:?}");
     assert!(!second.contains("rowed for a club"), "{card:?}");
     assert!(!second.contains("## Your card about the person"));
+}
+
+/// With nothing to brief, the stored prompt is the base texts, who the agent is and its persona, as before the briefing;
+/// with one line on the person's page, the briefing's opening line is there once, before the person card.
+#[tokio::test]
+async fn nothing_to_brief_leaves_the_prompt_as_it_was_and_one_line_opens_the_briefing() {
+    let database = support::database("talk_briefing_empty");
+    alpha(&database);
+    database.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let owner = owner(&database).await;
+    let magpie = Magpie::start(vec![said("Hello."), said("Hello.")]);
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", "hi").await;
+    assert_eq!(
+        stored_prompt(system(&magpie.requests()[0])),
+        [&base(), WHO, PERSONA].join("\n\n")
+    );
+
+    page(&owner, "person:owner", "*", None, "").await;
+    let id = line(
+        &owner,
+        "person:owner",
+        "2026-11-21",
+        "agent",
+        "Rowan reviews on Mondays.",
+    )
+    .await;
+    post(&core, "beta", "hi").await;
+    let second = system(&magpie.requests()[1]).to_owned();
+    assert_eq!(second.matches(OPENING).count(), 1, "{second:?}");
+    assert!(
+        second.contains(&format!(
+            "\n\n{OPENING}\n\n## The person card\n\n[line:{id}] 2026-11-21 agent Rowan reviews on Mondays.\n\nYou are "
+        )),
+        "{second:?}"
+    );
 }
 
 /// Over twenty turns, a failed turn, a restart and a compression, with a line added to the person's page on the way,
