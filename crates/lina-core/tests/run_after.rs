@@ -49,6 +49,7 @@ fn task(title: &str, brief: &str, after: Vec<i32>) -> NewTask {
         skills: Vec::new(),
         tool: None,
         after,
+        needs: Default::default(),
     }
 }
 
