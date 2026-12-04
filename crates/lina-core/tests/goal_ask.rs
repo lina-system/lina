@@ -170,10 +170,18 @@ fn replies() -> Vec<(&'static str, Reply)> {
     ]
 }
 
-/// The sentence request is keyed by the cause it carries. Anything else is not that request.
+/// The sentence request is keyed by the cause it carries. A goal stopped at a limit also ends, and its end's turn is
+/// not an ask. Anything else is not that request.
 fn ask_key(request: &Request) -> &'static str {
     let text = user_text(request);
-    if text.contains("cause: no_progress") {
+    // A note of the conversation's step may follow the end's material, so the whole body is read.
+    if request
+        .body
+        .to_string()
+        .contains("Why you are woken: this goal ended.")
+    {
+        "end"
+    } else if text.contains("cause: no_progress") {
         "no_progress"
     } else if text.contains(&format!("cause: {ERROR}")) {
         "recorded"
