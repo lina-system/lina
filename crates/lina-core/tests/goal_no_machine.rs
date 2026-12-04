@@ -207,9 +207,11 @@ async fn claude_joins(store: &Store) {
                 arch: "x86_64".to_owned(),
                 cpus: 32,
                 memory: 128_000,
+                gpus: Vec::new(),
                 permissions: work::Permissions::default(),
                 unconfined: Vec::new(),
                 slots: 1,
+                gpu_slots: 1,
                 steady: true,
                 fast_link: true,
             };

@@ -2,9 +2,10 @@
 
 The design that lina#1578 asks for. Storage is three addresses, so no single machine's disk limits LINA. The issue's
 Decided section is taken as settled and is not argued here. Each section below answers one item of the issue's Done
-when, in its order, as data, rules and the reason for each. Build issue 1, a run's large files (lina#1588),
-[Away from the core](#away-from-the-core) (lina#1593) and [Backup and restore](#backup-and-restore) (lina#1595) are
-built; the rest is not built yet. The last section lists the
+when, in its order, as data, rules and the reason for each. Build issues 1, a run's large files (lina#1588), 2, the
+Desk's large files (lina#1591), and 3, what nothing names (lina#1592), [Away from the core](#away-from-the-core)
+(lina#1593), [a work machine's local copy](#a-work-machines-local-copy) (lina#1594) and
+[Backup and restore](#backup-and-restore) (lina#1595) are built; the rest is not built yet. The last section lists the
 build issues, and a section changes in the same pull request that builds it.
 
 The large-file store is an S3 endpoint from the settings. The design uses only what the first such store is known to
@@ -101,8 +102,8 @@ is an original of a file.
 | `status/` | cache | health files something else writes | 64 KiB a file (as today) |
 | `hooks.json`, `mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/<agent>/assets` | set-up | what the operator installs and signs in to | pictures 1 MB each (as today) |
 
-Two limits in the table are new: emptying `forge/` at start, since a crash can leave a clone behind, and the 30 days
-of the scratch folders, which nothing removes today. The set-up is small, does not grow with work, and is put back by
+Two limits in the table came with build issue 3: emptying `forge/` at start, since a crash can leave a clone behind,
+and the 30 days of the scratch folders, which nothing removed before. The set-up is small, does not grow with work, and is put back by
 setting the machine up again, so it stays on the core's disk. With a large-file store, no file over 8 MiB is ever on
 the core's disk.
 
@@ -249,9 +250,10 @@ There is no fallback through the core. A relay would make every large byte pass 
 store ends. Without the second address the app is given the first. When it cannot reach it, the app shows the file's
 name and size and the error `This device cannot reach the large-file store. Set the app's address on the core.`
 
-It is not known whether the store answers CORS. A page that sends a PUT to another origin needs it. A
-GET into a media element or a download does not. The build issue for the Desk tests this first. Where the store does
-not answer CORS, whatever serves the second address adds the headers for the app's origin.
+It is not known whether the store answers CORS. A page that sends a PUT to another origin needs it. A GET into a
+media element or a download does not. `crates/lina-core/tests/large_files.rs` holds an `#[ignore]` test of a real
+store's CORS answer for the app, run by hand against that store; it has not yet been run against the operator's store.
+Where the store does not answer CORS, whatever serves the second address adds the headers for the app's origin.
 
 ## Objects of a run that is never verified
 
@@ -275,8 +277,7 @@ The 7 days are there so the person and the goal session can still open a rejecte
 planned. An object removed by mistake is in the store's snapshots for 30 days more.
 
 The pass reads the history of each Desk repository for pointers. A pointer is under 128 bytes, so it reads only small
-blobs. The same pass removes the staged small files of a run 7 days after the run was rejected or cancelled. Today
-nothing removes those.
+blobs. The same pass removes the staged small files of a run 7 days after the run was rejected or cancelled.
 
 **The pass fails closed.** The core cannot put back what it removed, so the pass removes only on a day it read
 everything. It removes nothing from a bucket on a day when the forge could not be reached, when any repository of that
@@ -289,26 +290,29 @@ The same holds for the staged files. The pass says so in one line on standard er
 **What a task folder keeps.** `tasks/<task id>/` keeps `brief.md`, `log.txt` and `work/` between runs, as today, so a
 later run of the task continues there. For a task with a repository, `work/` is the clone on the task's branch.
 
-**Fetched large files.** They are kept once for the whole machine, in `files/<sha256>` of the runner's folder, not in
-a task folder. The tool fetches one with `lina-runner fetch`, naming a pointer file of its clone or a hash from its
-brief. The runner asks the core for the address ([above](#docsapirunneryaml)), fetches the bytes straight from the
-store, checks their sha256, and links the file into `work/large/` under the pointer's path. The link is read-only.
-`large/` is excluded from git, as `out/` is, so the bytes of a large file can never be committed in a pointer's place.
-The runner's note in the brief names the command. A second task that needs the same file fetches nothing.
+**Fetched large files.** They are kept once for the whole machine, in `files/<sha256>` of the runner's folder, not in a
+task folder. The tool fetches one with `lina-runner fetch`, naming a pointer file of its clone or a hash from its brief.
+The runner asks the core for the address ([above](#docsapirunneryaml)), fetches the bytes straight from the store,
+checks their sha256, and links the file into `work/large/` under the pointer's path, or under its sha256 when a hash
+named it. The link is read-only. `/large/` is excluded from git, as `out/` is, so the bytes of a large file can never be
+committed in a pointer's place. The runner's note in the brief names the command with its `--disk`. A second task that
+needs the same file fetches nothing.
 
 How a goal session chooses a run's input files is not decided here. This design gives the run the means to fetch what
 its brief or its clone names.
 
-**The size limit.** `lina-runner run --disk <GiB>`, 50 by default, over `tasks/` and `files/` together. The runner
-measures before it starts a run and before each fetch, and drops in this order until it is under the limit:
+**The size limit.** `lina-runner run --disk <GiB>`, 50 by default, over `tasks/` and `files/` together. `lina-runner
+fetch` takes the same flag. The runner measures before each poll that has room for a run, and before each fetch with the
+incoming file counted in, and drops in this order until it is under the limit:
 
 1. Fetched files that no running run links, least recently used first. They cost only a fetch to get back.
-2. Task folders, the one whose last run ended longest ago first. A later run of that task starts from a new clone, as
-   it does today when the folder cannot follow its branch.
+2. Task folders, the one whose `log.txt` was written longest ago first. A later run of that task starts from a new
+   clone, as it does today when the folder cannot follow its branch.
 
-Never dropped: the folder of a run in progress, the files it linked, and a result that has not been handed in
-([Away from the core](#away-from-the-core)). When that alone is over the limit, a fetch fails with
-`lina-runner: the disk limit of <n> GiB is reached, raise --disk` and the runner asks for no new run.
+Never dropped: the folder of a running task and the files it linked. A task is running while the runner holds its
+`log.txt` locked, until the run's files are uploaded, so a result still being handed in is kept. When there is still no
+room, a fetch fails with `lina-runner: the disk limit of <n> GiB is reached, raise --disk` and the runner asks for no
+new run.
 
 A fetched file that no run linked for 30 days is dropped whatever the disk holds. That is the forgetting rule's time
 ([Forgetting](#forgetting)).

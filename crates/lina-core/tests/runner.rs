@@ -51,7 +51,7 @@ const UNREAD: &str = ": RESULT.md is missing or does not parse";
 
 /// What a scripted machine says it has.
 fn facts() -> Value {
-    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "permissions": [], "slots": 1, "steady": true, "fast_link": true})
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true})
 }
 
 /// A scripted runner: one machine's token against the core's runner paths.
@@ -235,6 +235,7 @@ async fn a_poll_stores_the_facts_and_appends_a_machine_event_only_when_they_chan
     };
     let mut changed = facts();
     changed["steady"] = json!(false);
+    changed["gpus"] = json!([{"index": 0, "memory": 24000}]);
 
     for (sent, appended) in [(facts(), 1), (facts(), 0), (changed, 1)] {
         let cursor = store.last_event().await.unwrap();
@@ -258,7 +259,7 @@ async fn a_poll_stores_the_facts_and_appends_a_machine_event_only_when_they_chan
 }
 
 #[tokio::test]
-async fn a_poll_without_permissions_is_accepted_and_stores_none() {
+async fn a_poll_without_permissions_or_gpus_is_accepted_and_stores_none() {
     let database = support::database("runner_facts_none");
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
@@ -271,7 +272,9 @@ async fn a_poll_without_permissions_is_accepted_and_stores_none() {
         token,
     };
     let mut sent = facts();
-    sent.as_object_mut().unwrap().remove("permissions");
+    for absent in ["permissions", "gpus", "gpu_slots"] {
+        sent.as_object_mut().unwrap().remove(absent);
+    }
 
     runner.poll_with(0, &[], &sent).await;
     let stored: Value = shared(&store, async |transaction| {
@@ -280,6 +283,10 @@ async fn a_poll_without_permissions_is_accepted_and_stores_none() {
     })
     .await;
     assert_eq!(stored["permissions"], json!([]));
+    assert_eq!(
+        (&stored["gpus"], &stored["gpu_slots"]),
+        (&json!([]), &json!(1))
+    );
 }
 
 #[tokio::test]

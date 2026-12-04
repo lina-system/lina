@@ -3,18 +3,21 @@
 //! one of its services or a sign-in of one of its runners: the core cannot reach a machine, so the ask is a row its
 //! own runner carries out and ends.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
+use serde_json::json;
 use uuid::Uuid;
 
-use super::{EndedBy, Kind, MachineId, NewTodo, TodoId, event, lock, todo_close, todo_open};
+use super::{Kind, MachineId, event, lock};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::turn::{self, Turn};
 
-/// The machine an ask names, whether a run of it is running, and whether its runner reports the runner `$2`. A `tools`
-/// that is not an object is no list of runners.
+/// The machine an ask names, whether a run of it is running, and whether its runner reports the runner `$2`, passing or
+/// failing: a sign-in is what mends a failing tool. A `tools` that is not an object is no list of runners.
 const ASKED_OF: &str = "SELECT m.machine_id,
         EXISTS (SELECT 1 FROM work.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
-        jsonb_typeof(m.tools) = 'object' AND m.tools ? $2
+        jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
     FROM work.machines m WHERE m.name = $1 AND m.removed_at IS NULL";
 
 /// The conflict on machine_asks_one_open refuses a second open ask for the same thing.
@@ -50,10 +53,31 @@ const SEEN: &str = "UPDATE work.machines
 const FACTS: &str =
     "UPDATE work.machines SET facts = $2 WHERE machine_id = $1 AND facts IS DISTINCT FROM $2";
 
-const KEEPER: &str = "SELECT keeper, name FROM work.machines WHERE machine_id = $1";
+/// A tool keeps its `since` while it stays failing. Its row count says whether `failing` changed.
+const FAILING: &str = "WITH next AS (
+        SELECT m.machine_id, (
+            SELECT coalesce(jsonb_object_agg(f->>'tool', jsonb_build_object(
+                'kind', f->'kind', 'exit_code', f->'exit_code', 'tail', f->'tail',
+                'since', coalesce(m.failing->(f->>'tool')->'since',
+                                  to_jsonb(floor(extract(epoch FROM now()))::bigint)))), '{}')
+            FROM jsonb_array_elements($2) AS f) AS failing
+        FROM work.machines m WHERE m.machine_id = $1)
+    UPDATE work.machines m SET failing = next.failing FROM next
+    WHERE m.machine_id = next.machine_id AND m.failing IS DISTINCT FROM next.failing";
 
-const OPEN_TOOL_TODOS: &str =
-    "SELECT todo_id FROM work.todos WHERE once_key = ANY($1) AND state = 'open'";
+/// One line for each failing tool of the machines the agent `$1` keeps.
+const FAILING_LINES: &str = "SELECT format('- %s on %s: %s, exit %s, since %s', f.key, m.name, f.value->>'kind',
+        coalesce(f.value->>'exit_code', 'none'),
+        to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
+    FROM work.machines m CROSS JOIN LATERAL jsonb_each(m.failing) AS f
+    WHERE m.keeper = $1 AND m.removed_at IS NULL
+    ORDER BY m.name, f.key";
+
+/// The note rows the conversation already has.
+const TOLD: &str =
+    "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'machines'";
+
+const NOTE: &str = "[LINA machines]\n\nTools that fail their proof on machines you keep:\n";
 
 const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
@@ -63,8 +87,9 @@ const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
 /// What a work machine has, sent whole with every poll (docs/design/work-machines.md). The runner reads `os`,
-/// `arch`, `cpus` and `memory` from the system at start, `permissions` from the screen driver before every poll, and
-/// `unconfined` from its tools' proofs. The person sets the last three at join.
+/// `arch`, `cpus` and `memory` from the system at start, `gpus` and `permissions` before every poll, and `unconfined`
+/// from its tools' proofs. The person sets `slots`, `gpu_slots`, `steady` and `fast_link` at join, and which GPUs are
+/// offered.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Facts {
     pub os: Os,
@@ -74,6 +99,9 @@ pub struct Facts {
     pub cpus: u32,
     /// In MiB.
     pub memory: u64,
+    /// The offered GPUs whose memory was read. Absent on a poll means none.
+    #[serde(default)]
+    pub gpus: Vec<Gpu>,
     /// Absent on a poll means none. A runner still sends the list before every poll.
     #[serde(default)]
     pub permissions: Permissions,
@@ -83,10 +111,25 @@ pub struct Facts {
     pub unconfined: Vec<String>,
     /// The runs the machine drives at once.
     pub slots: u32,
+    /// The slots a batch GPU run holds. Absent on a poll reads as 1.
+    #[serde(default = "one_slot")]
+    pub gpu_slots: u32,
     /// False when the machine may go away or restart without warning.
     pub steady: bool,
     /// False when the machine's link is slow.
     pub fast_link: bool,
+}
+
+fn one_slot() -> u32 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Gpu {
+    /// The GPU's number on its machine.
+    pub index: u32,
+    /// In MiB.
+    pub memory: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -212,57 +255,92 @@ pub async fn machine_seen(
     Ok(())
 }
 
-/// A tool whose proof run failed on the machine, with what failed and the next step for the person.
-#[derive(Clone, Copy, Debug)]
-pub struct FailingTool<'a> {
-    pub tool: &'a str,
-    pub why: &'a str,
-    pub recommend: &'a str,
+/// How a tool failed its proof.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// The tool, or its proof run, could not start or be set up.
+    NoStart,
+    /// `--version` did not end with code 0.
+    Version,
+    /// `--version` or the proof run passed its time limit.
+    Timeout,
+    /// The proof run ended and wrote no token.
+    NoToken,
+    /// The machine cannot start the tool's sandbox, and its runner is not set to run it without one; `tail` is the
+    /// tool's own line that says so.
+    Sandbox,
+    /// An older runner's report, or a word this core does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
-/// The key of the one to-do a failing tool holds on a machine.
-fn tool_key(machine: MachineId, tool: &str) -> String {
-    format!("tool:{}:{tool}", machine.0)
+/// Why a proof failed, as data: no sentence for the person.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Failure {
+    #[serde(default)]
+    pub kind: FailureKind,
+    /// None when a signal ended the process, or none ended.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// The end of the output, or the system's error text.
+    #[serde(default)]
+    pub tail: String,
 }
 
-/// Keeps the person's to-dos on the machine's tools. A failing tool opens one to-do, kept by the machine's keeper; the
-/// open key makes a repeated poll open no second. A tool that passed its proof ends its to-do itself.
+/// A tool whose proof failed on the machine.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct FailingTool {
+    pub tool: String,
+    #[serde(flatten)]
+    pub failure: Failure,
+}
+
+/// Records the tools that fail on the machine as of this poll; one it does not name fails no more. A change appends one
+/// `machine` event. No to-do: a failing tool is not the person's to mend.
 pub async fn machine_tools(
     transaction: &Transaction<'_>,
     machine: MachineId,
-    passing: &[String],
-    failing: &[FailingTool<'_>],
+    failing: &[FailingTool],
 ) -> Result<(), StoreError> {
     lock(transaction).await?;
-    if !failing.is_empty() {
-        let row = transaction.query_one(KEEPER, &[&machine.0]).await?;
-        let keeper = AgentId::new(row.get::<_, String>(0));
-        let name: String = row.get(1);
-        for failed in failing {
-            let what = format!("{} on machine {name} failed its proof run", failed.tool);
-            let key = tool_key(machine, failed.tool);
-            let new = NewTodo {
-                goal: None,
-                task: None,
-                what: &what,
-                why: failed.why,
-                recommend: failed.recommend,
-                material: "",
-                awaited: None,
-                once_key: Some(&key),
-                options: &[],
-                due: None,
-                judgement: false,
-            };
-            todo_open(transaction, &keeper, new).await?;
-        }
-    }
-    let keys: Vec<String> = passing.iter().map(|tool| tool_key(machine, tool)).collect();
-    for row in transaction.query(OPEN_TOOL_TODOS, &[&keys]).await? {
-        let answer = "the tool passed its proof run";
-        todo_close(transaction, TodoId(row.get(0)), answer, EndedBy::Core).await?;
+    let failing = serde_json::to_value(failing).expect("failures are strings and numbers");
+    if transaction
+        .execute(FAILING, &[&machine.0, &failing])
+        .await?
+        > 0
+    {
+        event(transaction, Kind::Machine, machine.0).await?;
     }
     Ok(())
+}
+
+/// Writes the turn's note of the tools that fail on the machines its agent keeps and the conversation has not been told
+/// of yet: a failing tool is the keeper's to mend, so only the model reads it.
+pub(crate) async fn machines_note(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+) -> Result<(), StoreError> {
+    let told = transaction
+        .query(TOLD, &[&turn.conversation.to_string()])
+        .await?;
+    let told: HashSet<&str> = told
+        .iter()
+        .flat_map(|row| row.get::<_, &str>(0).lines())
+        .collect();
+    let fresh: Vec<String> = transaction
+        .query(FAILING_LINES, &[&turn.agent.as_str()])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .filter(|line: &String| !told.contains(line.as_str()))
+        .collect();
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    let content = format!("{NOTE}{}", fresh.join("\n"));
+    turn::insert_note(transaction, turn, &content, json!({"machines": true})).await
 }
 
 /// Removes a machine; its code and token stop working.

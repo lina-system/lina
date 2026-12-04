@@ -31,7 +31,7 @@ group recorded for each terminal command that crash left staged, and leaves a pr
 different process alone.
 
 The shell writes only to the conversation's scratch folder, `scratch/<conversation>` in the LINA home, which is also
-its `TMPDIR`. On Linux with Landlock the operating system holds it there: the rules are set in the shell before it
+its `TMPDIR`. The core removes the folder 30 days after the last write in it. On Linux with Landlock the operating system holds it there: the rules are set in the shell before it
 starts and hold for everything it runs. It reads and runs as before, it may write to `/dev/null`, and any other write
 is refused. When the output then shows a refused write (`Permission denied`), the result carries the error
 `This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.` Where Landlock is not
@@ -46,7 +46,8 @@ output over 50,000 bytes keeps its first 20,000 and its last 30,000, with a noti
 between them. Terminal escapes are removed and secrets are masked before the model reads the output.
 
 The command's environment is the core's own without the credentials of the core (`LINA_APP_TOKEN`,
-`LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`, `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`), of
+`LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`, `LINA_SECRETS_TOKEN`, `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`,
+`MAGPIE_API_KEY`), of the secrets backend (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_SERVICE_ACCOUNT_TOKEN`), of
 model providers, tools and gateways, and without the
 supervisor's `NOTIFY_SOCKET`, `WATCHDOG_PID` and `WATCHDOG_USEC`. Its `PATH` keeps its own entries and gains the usual
 tool folders it lacks, then `~/.local/bin`. The core finds `bash` on that `PATH` once, so a command that exports a

@@ -369,12 +369,20 @@ def head_check_runs(repo: str, sha: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
-def refresh_pending_queue_dev_green(repo: str, dev_run: dict[str, Any], dry_run: bool,
-                                    target_url: str) -> None:
-    status = dev_green_status(dev_run, frozenset(), frozenset(), [])
+def fresh_dev_green(repo: str, labels: frozenset[str], checks: list[dict[str, Any]],
+                    approved: bool) -> Status:
+    """``dev green`` from a new read of dev's deciding push run, for the post that follows.
+
+    A run that took its snapshot earlier must not post that snapshot over a newer one.
+    """
+    return dev_green_status(*latest_dev_run(repo), labels, checks, approved)
+
+
+def refresh_pending_queue_dev_green(repo: str, dry_run: bool, target_url: str) -> None:
     for number, sha in queue_entries(repo):
         if newest_status_state(repo, sha, DEV_CONTEXT) != "pending":
             continue
+        status = fresh_dev_green(repo, frozenset(), [], False)
         print(f"#{number} {DEV_CONTEXT} @ {sha[:7]}: {status.state} - {status.description}")
         if not dry_run:
             post_status(repo, sha, DEV_CONTEXT, status, target_url)
@@ -382,17 +390,25 @@ def refresh_pending_queue_dev_green(repo: str, dev_run: dict[str, Any], dry_run:
 
 def judge(
     repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]],
-) -> tuple[dict[str, Any], dict[str, Status] | None]:
-    """The three statuses, or ``None`` when the pull request is no longer open.
+) -> tuple[
+    dict[str, Any],
+    dict[str, Status] | None,
+    tuple[frozenset[str], list[dict[str, Any]], bool],
+]:
+    """The pull request, its three statuses, and the inputs of a fresh ``dev green`` write.
 
-    ``--all`` lists first. A pull request that merges before this fetch has just closed its
-    issue; posting the resulting red on that head misleads anyone reading the checks.
+    Statuses are ``None`` when the pull request is no longer open. ``--all`` lists first. A
+    pull request that merges before this fetch has just closed its issue; posting the
+    resulting red on that head misleads anyone reading the checks. The third value is the
+    label set, the head's check runs and whether an admin set ``dev-red-approved``.
     """
     pull = gh_json(f"repos/{repo}/pulls/{pr}")
     if pull.get("state") != "open" or pull.get("merged"):
-        return pull, None
+        return pull, None, (frozenset(), [], False)
     head_sha = pull["head"]["sha"]
     labels = frozenset(label["name"] for label in pull["labels"])
+    checks = head_check_runs(repo, head_sha)
+    approved = DEV_APPROVED_LABEL in labels and owner_approved(repo, pr)
     return pull, {
         REVIEW_CONTEXT: review_status(
             head_sha,
@@ -401,9 +417,8 @@ def judge(
             gh_list(f"repos/{repo}/issues/{pr}/comments?per_page=100"),
         ),
         LINKED_CONTEXT: linked_issue_status(repo, pull["head"]["ref"], closing_references(repo, pr), labels),
-        DEV_CONTEXT: dev_green_status(*dev, labels, head_check_runs(repo, head_sha),
-                                      DEV_APPROVED_LABEL in labels and owner_approved(repo, pr)),
-    }
+        DEV_CONTEXT: dev_green_status(*dev, labels, checks, approved),
+    }, (labels, checks, approved)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -429,18 +444,21 @@ def main(argv: list[str] | None = None) -> int:
         numbers = [p["number"] for p in gh_list(f"repos/{args.repo}/pulls?state=open&base=dev&per_page=100")]
     dev = latest_dev_run(args.repo)
     for number in numbers:
-        pull, statuses = judge(args.repo, number, dev)
+        pull, statuses, facts = judge(args.repo, number, dev)
         if statuses is None:
             print(f"#{number} skipped: pull request is no longer open")
             continue
         target_sha = args.sha if args.merge_group else pull["head"]["sha"]
+        labels, checks, approved = facts
         for context, status in statuses.items():
+            if context == DEV_CONTEXT:
+                status = fresh_dev_green(args.repo, labels, checks, approved)
             print(f"#{number} {context} @ {target_sha[:7]}: {status.state} - {status.description}")
             if not args.dry_run:
                 post_status(args.repo, target_sha, context, status, args.target_url or pull["html_url"])
     run, _red = dev
     if args.all and run is not None and run.get("conclusion") == "success":
-        refresh_pending_queue_dev_green(args.repo, run, args.dry_run, args.target_url)
+        refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url)
     return 0
 
 
