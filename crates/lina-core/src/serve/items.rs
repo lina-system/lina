@@ -1,9 +1,8 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
-//! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, opening again a to-do
-//! the person ended, cancelling a silent run, adding an item and answering a to-do, which for a question that became
-//! the person's to-do (crate::ask::todo)
-//! or a to-do an agent opened outside a goal, and for each to-do of that kind the answer also ends as the same
-//! decision, starts the turn that carries the answer.
+//! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, renaming a goal,
+//! opening again a to-do the person ended, cancelling a silent run, adding an item and answering a to-do, which for a
+//! question that became the person's to-do (crate::ask::todo) or a to-do an agent opened outside a goal, and for each
+//! to-do of that kind the answer also ends as the same decision, starts the turn that carries the answer.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
@@ -28,8 +27,8 @@ use crate::ask::todo::{APPROVE, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
 use crate::work::{
-    self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Reopened, RunId,
-    TodoId,
+    self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed, Reopened,
+    RunId, TodoId,
 };
 
 /// How many finished items a list holds when it names no `limit`.
@@ -42,6 +41,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/work/items/{id}", get(one))
         .route("/work/items/{id}/answer", post(answer))
         .route("/work/items/{id}/done", post(done))
+        .route("/work/items/{id}/title", post(title))
         .route("/work/items/{id}/reopen", post(reopen))
         .route("/runs/{run}/cancel", post(cancel))
 }
@@ -149,6 +149,12 @@ struct NewItem {
     agent: Option<String>,
     text: Option<String>,
     due: Option<String>,
+}
+
+/// The contract's `NewTitle`. A body that does not parse is an empty title.
+#[derive(Default, Deserialize)]
+struct NewTitle {
+    title: Option<String>,
 }
 
 /// The contract's `Answer`: exactly one of three bodies, each with no other field, so a null or a stray field is not
@@ -351,6 +357,44 @@ async fn done(
                         "not_done",
                         "the goal is not open, or a task is planned or a run has no verdict",
                     )),
+                },
+            )
+        })
+        .await
+        .map_err(Refusal::store)??;
+    Ok(Json(item).into_response())
+}
+
+fn unknown_goal() -> Refusal {
+    Refusal::new(StatusCode::NOT_FOUND, "unknown_item", "no goal has this id")
+}
+
+/// The person renames a goal. An empty title is refused before the store, and the earlier title stays.
+async fn title(
+    State(app): State<Arc<App>>,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, Refusal> {
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_goal())?;
+    let Json(new) = Json::<NewTitle>::from_bytes(&body).unwrap_or_default();
+    let title = new.title.unwrap_or_default();
+    let title = title.trim().to_owned();
+    if title.is_empty() {
+        return Err(bad_request("empty_title", "the title is empty"));
+    }
+    let item = app
+        .services
+        .store
+        .shared(async |transaction| {
+            Ok(
+                match work::goal_rename_by_person(transaction, GoalId(id), &title).await? {
+                    Renamed::Changed | Renamed::Unchanged => {
+                        Ok(work::item(transaction, id, app.hold)
+                            .await?
+                            .expect("a goal is an item"))
+                    }
+                    Renamed::Unknown => Err(unknown_goal()),
                 },
             )
         })
