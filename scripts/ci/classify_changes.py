@@ -8,8 +8,8 @@ a merge-queue entry both follow their diff. An empty diff fails open: every lane
 Lanes:
 
 * ``python``       — the Linux Python suite and its checks. A denylist: off only when every path
-  is prose, a frontend package, nix or docker meta, the Rust core, or a ``.github/`` file other
-  than ``ci.yml`` and the composite actions (:func:`_py_irrelevant`).
+  is prose, a frontend package, nix or docker meta, the Rust core, the store, or a ``.github/``
+  file other than ``ci.yml`` and the composite actions (:func:`_py_irrelevant`).
 * ``scan``         — supply-chain scan (Python files, ``.pth``, setup hooks).
 * ``deps``         — pyproject.toml dependency bounds check.
 * ``uv_lock``      — PM project-lock check (``pyproject.toml`` / ``uv.lock``).
@@ -46,6 +46,8 @@ _NIX_PATHS = ("nix/",) # nix files
 _NIX_FILES = {"flake.nix", "flake.lock"} # base nix files
 # The Rust core: cargo reads these, no Python test does.
 _RUST_FILENAMES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml"}
+# The store is the Rust core's: its tests check the migrations on a migrated store (#1763).
+_STORE = "services/store/"
 # Prose/frontend trees that can't touch Python. skills/ is excluded on purpose: the skill-doc
 # tests read it, so a doc-looking edit there can still break Python.
 _PY_SKIP = ("docs/", "website/") + _FRONTEND
@@ -118,6 +120,7 @@ def _py_irrelevant(p: str) -> bool:
         or p.startswith(_DOCKER_META)
         or _is_nix(p)
         or _is_rust(p)
+        or p.startswith(_STORE)
         or _is_other_ci(p)
     )
 

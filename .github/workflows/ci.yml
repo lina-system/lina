@@ -5,7 +5,8 @@ name: CI
 # the lanes a change cannot affect do not start a runner. A manual run has no diff, so every
 # lane runs (the classifier fails open). A push to dev forces the Python test outputs
 # false, so no Python test job starts. Each Python suite runs by itself only when its own
-# files change, never for a change to the Rust core (#1717); a manual run starts them all.
+# files change, never for a change to the Rust core (#1717) or to the store (#1763); a manual run
+# starts them all. No Python job builds a Rust binary: the tests that need one skip without it.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
@@ -192,17 +193,6 @@ jobs:
             exit 1
           fi
 
-      - name: Build the Rust turn host, store reader and lina entry for the parity tests
-        run: |
-          rustup toolchain install
-          cargo build --locked --package lina-turn-host --package lina-store-reader --package lina-cli
-          reader_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          install -Dm 755 target/debug/lina-store-reader "$reader_bin/lina-store-reader"
-          echo "$reader_bin" >> "$GITHUB_PATH"
-
-      - name: Require the Rust store reader
-        run: bash scripts/ci/check_store_reader.sh
-
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
         with:
@@ -302,9 +292,9 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   linux-result:
-    # Required check until #1763 (which then removes it). Green when every slice
-    # passed, or when detect found no change to the Python tree. The machine-needs job is held
-    # here too, on the slices' condition.
+    # Required check until the ruleset stops requiring it, after #1763 merged; the job goes in the
+    # follow-up to that step. Green when every slice passed, or when detect found no change to the
+    # Python tree. The machine-needs job is held here too, on the slices' condition.
     name: Python tests (Linux)
     needs: [detect, linux, machine-needs]
     if: always()
@@ -411,11 +401,6 @@ jobs:
             ls -la "$SHAREDIR/extension" || true
             exit 1
           }
-
-      - name: Build the Rust lina entry for the entry parity tests
-        run: |
-          rustup toolchain install
-          cargo build --locked --package lina-cli
 
       - name: Run macOS tests
         shell: bash
