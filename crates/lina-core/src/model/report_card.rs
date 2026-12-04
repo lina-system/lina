@@ -42,6 +42,8 @@ pub(super) struct Scan {
     key: String,
     title: String,
     line: String,
+    /// A high surrogate waiting for its low pair, which may arrive in a later fragment.
+    high: Option<u16>,
 }
 
 impl Scan {
@@ -185,16 +187,18 @@ impl Scan {
             match bytes[self.at] {
                 b'"' => {
                     self.at += 1;
+                    self.lone(field);
                     return Read::Closed;
                 }
                 b'\\' => match escaped(arguments, self.at + 1) {
-                    Some((ch, next)) => {
+                    Some((unit, next)) => {
                         self.at = next;
-                        self.capture(field, ch);
+                        self.take(field, unit);
                     }
                     None => return Read::Pending,
                 },
                 _ => {
+                    self.lone(field);
                     let ch = arguments[self.at..].chars().next().expect("at a character");
                     self.at += ch.len_utf8();
                     self.capture(field, ch);
@@ -210,6 +214,30 @@ impl Scan {
             Field::Title => self.title.push(ch),
             Field::Line => self.line.push(ch),
             Field::Discard => {}
+        }
+    }
+
+    fn take(&mut self, field: Field, unit: Unit) {
+        match unit {
+            Unit::High(next) => {
+                if self.high.replace(next).is_some() {
+                    self.capture(field, '\u{FFFD}');
+                }
+            }
+            Unit::Low(low) => {
+                let ch = self.high.take().map_or('\u{FFFD}', |high| pair(high, low));
+                self.capture(field, ch);
+            }
+            Unit::Char(ch) => {
+                self.lone(field);
+                self.capture(field, ch);
+            }
+        }
+    }
+
+    fn lone(&mut self, field: Field) {
+        if self.high.take().is_some() {
+            self.capture(field, '\u{FFFD}');
         }
     }
 
@@ -298,17 +326,25 @@ impl Scan {
     }
 }
 
-/// The character an escape encodes, and the index just after it. None when the escape is not all here yet.
-fn escaped(arguments: &str, at: usize) -> Option<(char, usize)> {
+enum Unit {
+    Char(char),
+    High(u16),
+    Low(u16),
+}
+
+/// The unit an escape encodes, and the index just after it. None when the escape is not all here yet.
+fn escaped(arguments: &str, at: usize) -> Option<(Unit, usize)> {
     let bytes = arguments.as_bytes();
     let next = *bytes.get(at)?;
     if next == b'u' {
         let digits = arguments.get(at + 1..at + 5)?;
-        let ch = u32::from_str_radix(digits, 16)
-            .ok()
-            .and_then(char::from_u32)
-            .unwrap_or('\u{FFFD}');
-        return Some((ch, at + 5));
+        let unit = match u32::from_str_radix(digits, 16) {
+            Ok(n) if (0xD800..=0xDBFF).contains(&n) => Unit::High(n as u16),
+            Ok(n) if (0xDC00..=0xDFFF).contains(&n) => Unit::Low(n as u16),
+            Ok(n) => Unit::Char(char::from_u32(n).unwrap_or('\u{FFFD}')),
+            Err(_) => Unit::Char('\u{FFFD}'),
+        };
+        return Some((unit, at + 5));
     }
     let ch = match next {
         b'"' => '"',
@@ -321,8 +357,32 @@ fn escaped(arguments: &str, at: usize) -> Option<(char, usize)> {
         b't' => '\t',
         _ => {
             let ch = arguments[at..].chars().next()?;
-            return Some(('\u{FFFD}', at + ch.len_utf8()));
+            return Some((Unit::Char('\u{FFFD}'), at + ch.len_utf8()));
         }
     };
-    Some((ch, at + 1))
+    Some((Unit::Char(ch), at + 1))
+}
+
+fn pair(high: u16, low: u16) -> char {
+    let n = 0x10000 + (((high as u32) - 0xD800) << 10) + ((low as u32) - 0xDC00);
+    char::from_u32(n).unwrap_or('\u{FFFD}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scan;
+
+    #[test]
+    fn a_surrogate_pair_in_a_title_is_one_character() {
+        let mut scan = Scan::default();
+        let prefix = "{\"title\":\"\\uD83D";
+        scan.push(prefix);
+        assert_eq!(scan.title(), "");
+        scan.push("{\"title\":\"\\uD83D\\uDE80\"}");
+        assert_eq!(scan.title(), "🚀");
+
+        let mut lone = Scan::default();
+        lone.push("{\"title\":\"\\uDE80\"}");
+        assert_eq!(lone.title(), "\u{FFFD}");
+    }
 }
