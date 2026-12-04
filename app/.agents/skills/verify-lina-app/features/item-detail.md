@@ -24,7 +24,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 - A to-do's detail has no answer field, no answer buttons and no `대화` box (lina-app#386). Its head reads the agent that keeps it, `<agent> 챙김`, and one button `<agent>와 대화 ›` (`과` after a final consonant), which opens that agent's chat at the to-do's card (`#/talk/<agent>?card=<id>`; in the 할 일 view its panel, `#/todos?chat=<agent>&card=<id>`). Beside that agent's chat at desktop width the button is not drawn. The chat's `메시지` is the one text box for talking.
 - A to-do with choices is answered on its card's tiles (item-card.md); one with a question and no choices by the next message in the keeper's chat. A to-do with no choices that waits on a decision, the person's own included, draws no state line, never `결정 필요`. Once answered, `기록` holds the question with the answer.
 - The work-only build has no chat: there a to-do's detail keeps its answer place (choices or `답 달기` and `보내기`) and its `질문 · 답` box.
-- A goal's page has its `결정 필요` box while a decision is open (its `답 달기` and the choices), then `내 말` (closed) and `작업`. The page ends with `대화` (talk.md), except in 대화 on a wide window, where the agent's own window stands beside it (lina-app#153).
+- A goal's page has its `결정 필요` box while a decision is open (goals.md), then `내 말` (closed) and `작업`. It has its keeper `<agent> 챙김` and one way to the agent's chat `<agent>와 대화 ›` (`item-chat`), no talk box, field or history of its own; the way is not drawn in 대화 on a wide window, where the agent's own window stands beside it (lina-app#430, talk.md).
 - Times read `방금` under a minute, `n분 전` under an hour, `n시간 전` from 60 minutes and `n일 전` from a day; a `기록` time reads `14:05`, `어제 14:05` or a date with its time.
 
 ## Sub-features
@@ -51,7 +51,7 @@ Preconditions:
 
 - **Running task.** `#/items/k-101`: `왜` reads `병합된 변경이 빠짐없이 목록에 있음`; `기록` reads three timed runs, each its state word and its line with no worker or machine, and no `등록`. The first run reads `검증 통과`, the second `검증 실패` and its line, the last `진행 중`.
 - **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기열`; `#/items/k-108` (its run checking) reads `검증 중`; `#/items/G3` (waiting on the person's to-do) reads `결정 필요`. None reads `진행 중`.
-- **Goal conversation.** `#/items/G1`: the goal's own line under its state, then its conversation's messages; after a reload the same messages.
+- **Goal line.** `#/items/G1`: the goal's own line under its state, its keeper and `<agent>와 대화 ›`, and no talk box, message or field; after a reload the same.
 - **Unchecked run.** `#/items/k-104`: the one run reads `검증 중` and never `완료`.
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line reads its time and `중단됨` alone.
 - **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; the last `기록` line is `<time> · 완료 · 지난 한 달 백업이 모두 끝까지 돌았음`; no control reopens it.
@@ -67,4 +67,4 @@ Preconditions:
 ## Not goals
 
 - No reopening a closed item.
-- No talking on a to-do's detail: that is the keeper's chat (talk-tab.md). A goal's `대화` box is talk.md.
+- No talking on a to-do's detail: that is the keeper's chat (talk-tab.md). A goal's detail has the same one way (talk.md).

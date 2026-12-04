@@ -341,16 +341,6 @@ async function buttonLook(page, locator) {
   return look.text + "=" + look.colour + (look.disabled ? " (disabled)" : "") + ", " + Math.round(look.height) + " px";
 }
 
-// 대화's 보내기 is a round icon (lina-app#187): its fill is the accent while it can send and not while it is dim.
-async function sendLook(page, locator) {
-  const look = await locator.evaluate((button) => ({ name: button.getAttribute("aria-label"), text: button.textContent.trim(), fill: getComputedStyle(button).backgroundColor, disabled: button.disabled, height: button.getBoundingClientRect().height }));
-  check(look.text === "", look.name + " shows the text " + look.text);
-  if (look.disabled) check(look.fill !== ACCENT, look.name + " is disabled but filled with the accent colour");
-  else check(look.fill === ACCENT, look.name + " is enabled but filled " + look.fill);
-  if (page.viewportSize().width < 900) check(look.height >= 44, look.name + " is " + look.height + " px tall on a phone");
-  return look.name + " icon=" + look.fill + (look.disabled ? " (disabled)" : "") + ", " + Math.round(look.height) + " px";
-}
-
 // Phone rules (features/phone.md), measured on the page. Tappable: every a, button, input, textarea, summary and
 // every element with a role of button, link, checkbox or textbox, drawn and not hidden. Text: every visible text node.
 const HIT = 44;
@@ -645,11 +635,11 @@ async function focusSteps(page, step) {
       }
       return read.join(", ");
     });
-    // A to-do's detail has no text field (lina-app#386); a goal's has its talk box.
-    for (const [where, hash] of [["goal", "#/goals/G2"]]) {
+    // A goal's or a to-do's detail has no talk field (lina-app#386, #430); the agent's chat has.
+    for (const [where, hash] of [["chat", "#/talk/ag-1"]]) {
       await step("at 390x" + height + ", " + where + ": focusing each text field leaves the page and the nav bar still", async () => {
         await openApp(page, hash);
-        await page.getByTestId("talk").waitFor();
+        await page.getByTestId("agent-talk").waitFor();
         return await focusStill(page, where + " @390x" + height);
       });
     }
@@ -801,23 +791,24 @@ const drivers = {
       check(read.G3 === "결정 필요", "the goal waiting on the person reads " + read.G3);
       return JSON.stringify(read);
     });
-    await step("a goal shows its own line and its conversation, the same after a reload (lina-app#337)", async () => {
+    await step("a goal shows its own line and one way to its agent's chat, no talk box, the same after a reload (lina-app#337, #430)", async () => {
       await openApp(page, "#/items/G1");
       const goal = page.getByTestId("screen-goal");
-      await goal.getByTestId("goal-line").waitFor();
-      const said = async () => {
-        await goal.getByTestId("talk-mine").first().waitFor();
-        return (await goal.locator("[data-testid=talk-mine], [data-testid=talk-reply]").allInnerTexts()).map((text) => text.trim());
+      const read = async () => {
+        await goal.getByTestId("goal-line").waitFor();
+        await goal.getByTestId("item-chat").waitFor();
+        const line = (await goal.getByTestId("goal-line").innerText()).trim();
+        const talk = await goal.locator("[data-testid=talk], [data-testid=talk-mine], [data-testid=talk-reply], textarea").count();
+        return { line, way: (await goal.getByTestId("item-chat").innerText()).trim(), talk };
       };
-      const line = (await goal.getByTestId("goal-line").innerText()).trim();
-      const before = await said();
-      check(line.length > 0, "the goal line is empty");
-      check(before.length >= 3, "the conversation reads " + JSON.stringify(before));
+      const before = await read();
+      check(before.line.length > 0, "the goal line is empty");
+      check(before.way.endsWith("대화 ›"), "the way to the chat reads " + before.way);
+      check(before.talk === 0, "the goal's detail draws " + before.talk + " talk nodes");
       await page.reload();
-      await goal.getByTestId("goal-line").waitFor();
-      const after = await said();
+      const after = await read();
       check(JSON.stringify(after) === JSON.stringify(before), "after a reload it reads " + JSON.stringify(after));
-      return line + " | " + before.join(" | ");
+      return before.line + " | " + before.way;
     });
     await step("an unverified run reads 검증 중, never 완료", async () => {
       await openApp(page, "#/items/k-104");
@@ -873,7 +864,7 @@ const drivers = {
       const keeper = (await article.getByTestId("item-keeper").innerText()).trim();
       check(/^\S+ 챙김$/.test(keeper), id + " keeper reads " + keeper);
       check((await article.getByRole("textbox").count()) === 0, id + " has a text field");
-      for (const testid of ["talk", "decision", "decision-answer"]) check((await article.getByTestId(testid).count()) === 0, id + " draws " + testid);
+      for (const testid of ["talk", "item-talk-history", "decision", "decision-answer"]) check((await article.getByTestId(testid).count()) === 0, id + " draws " + testid);
       return keeper;
     };
     await step("an agent's to-do with choices, an agent's question with none and the person's own to-do: the keeper and the way to its chat, no text box, no answer (lina-app#386)", async () => {
@@ -927,96 +918,25 @@ const drivers = {
   },
 
   async talk(page, step) {
-    const box = page.getByTestId("talk");
-    const field = box.getByRole("textbox", { name: "메시지" });
-    const send = box.getByRole("button", { name: "보내기", exact: true });
-    let row = "";
-    await step("open a goal: the page ends with 대화", async () => {
+    await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
-      await page.getByTestId("screen-goal").waitFor();
+      const goal = page.getByTestId("screen-goal");
+      await goal.waitFor();
+      const keeper = (await goal.getByTestId("item-keeper").innerText()).trim();
+      check(/^\S+ 챙김$/.test(keeper), "the keeper reads " + keeper);
+      const way = (await goal.getByTestId("item-chat").innerText()).trim();
+      check(/^\S+와 대화 ›$/.test(way), "the way to the chat reads " + way);
+      for (const testid of ["talk", "item-talk-history"]) check((await goal.getByTestId(testid).count()) === 0, "the goal draws " + testid);
+      check((await goal.getByRole("textbox").count()) === 0, "the goal has a text field");
       const heads = (await page.locator(".detail .box-head").allInnerTexts()).map((head) => head.trim());
-      check(heads.at(-1) === "대화", "the page ends with " + heads.at(-1));
-      check((await box.getByTestId("talk-mine").count()) === 0, "the conversation shows turns before any was sent on this page");
-      row = await page.evaluate(() => JSON.stringify(window.__linaScene.rows.find((item) => item.id === "G2")));
-      check(await send.isDisabled(), "보내기 is enabled on an empty field");
-      return heads.join(", ") + "; " + (await sendLook(page, send));
+      check(!heads.includes("대화"), "the goal has a 대화 box: " + heads.join(", "));
+      return keeper + "; " + way;
     });
-    await step("type and press Enter: the message sits on the right and the reply streams on the left with a live mark", async () => {
-      await field.fill("입력 폼 간격 봐 주세요");
-      const ready = await sendLook(page, send);
-      if (page.viewportSize().width < 900) {
-        const height = (await field.boundingBox()).height;
-        check(height >= 44, "the field is " + height + " px tall on a phone");
-      }
-      await field.press("Enter");
-      await box.getByTestId("talk-live").waitFor({ state: "attached", timeout: 3_000 }).catch(() => check(false, "no live mark while the reply streams"));
-      const mine = await box.getByTestId("talk-mine").locator(".talk-bubble").boundingBox();
-      const reply = box.getByTestId("talk-reply");
-      await reply.filter({ hasText: /확인했어요/ }).waitFor({ timeout: 3_000 }).catch(() => check(false, "no words of the reply while it streams"));
-      const partial = (await reply.locator(".talk-bubble").innerText()).trim();
-      const theirs = await reply.locator(".talk-bubble").boundingBox();
-      const area = await box.boundingBox();
-      check(mine.x + mine.width > area.x + area.width - 24 && mine.x > theirs.x, "the owner's message is not on the right");
-      check((await box.getByTestId("talk-group").filter({ has: page.getByTestId("talk-reply") }).locator(".mark").count()) === 1, "the reply's group has no agent mark");
-      // The reason 보내기 is off is one line in the field's bar, never in the turns (lina-app#200).
-      const turns = await box.evaluate((element) => [...element.children].filter((child) => !child.classList.contains("talk-form")).map((child) => child.innerText).join("\n"));
-      for (const word of ["글 입력 대기", "보내는 중", "답하는 중"]) check(!turns.includes(word), "the window reads " + word);
-      const why = (await box.getByTestId("send-why").innerText().catch(() => "")).trim();
-      check(why === "답하는 중", "the line by 보내기 reads " + JSON.stringify(why) + " while the reply streams");
-      check((await field.inputValue()) === "", "the field still holds the sent text");
-      check(await send.isDisabled(), "보내기 is enabled while the reply streams");
-      return "mid-stream: " + partial + " (" + ready + ")";
+    await step("the way opens the agent's chat at the goal's card", async () => {
+      await page.getByTestId("screen-goal").getByTestId("item-chat").click();
+      await page.getByTestId("agent-talk").waitFor();
+      return new URL(page.url()).hash;
     });
-    await step("the reply ends: the live mark goes and one line says the agent keeps the exchange", async () => {
-      const carried = box.getByTestId("talk-carried");
-      await carried.waitFor({ timeout: 10_000 }).catch(() => check(false, "no carried line after the reply"));
-      const line = (await carried.innerText()).trim();
-      check(/^\S+ 대화에 남음$/.test(line), "the carried line reads " + line);
-      check((await box.getByTestId("talk-live").count()) === 0, "the live mark stayed after the reply");
-      const reply = (await box.getByTestId("talk-reply").locator(".talk-bubble").innerText()).trim();
-      check(reply === "네, 확인했어요. 입력 폼 간격부터 맞추고 오늘 안에 다시 알려 드릴게요.", "the reply reads " + reply);
-      check((await box.getByTestId("write-error").count()) === 0, "an error line shows after a full reply");
-      const after = await page.evaluate(() => JSON.stringify(window.__linaScene.rows.find((item) => item.id === "G2")));
-      check(after === row, "the talk changed the goal's row");
-      return reply + " / " + line;
-    });
-    await step("the next message takes the carried line away", async () => {
-      await page.waitForTimeout(1_200);
-      await field.fill("고마워요");
-      await send.click();
-      await box.getByTestId("talk-mine").nth(1).waitFor({ timeout: 3_000 });
-      check((await box.getByTestId("talk-carried").count()) === 0, "the carried line stays while the next reply streams");
-      await box.getByTestId("talk-carried").waitFor({ timeout: 10_000 });
-      return (await box.getByTestId("talk-mine").count()) + " messages, carried line on the last reply only: " + (await box.getByTestId("talk-carried").count());
-    });
-    await step("with reduced motion the live mark holds still", async () => {
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      await openApp(page, "#/items/G2");
-      await field.fill("입력 폼 간격 봐 주세요");
-      await field.press("Enter");
-      const live = box.getByTestId("talk-live");
-      await live.waitFor({ state: "attached", timeout: 3_000 });
-      const animation = await live.evaluate((node) => [...node.children].map((dot) => getComputedStyle(dot).animationName).join(","));
-      check(animation === "none,none,none", "the typing dots animate (" + animation + ") under prefers-reduced-motion");
-      await page.emulateMedia({ reducedMotion: null });
-      return "animation " + animation;
-    });
-    for (const [talk, status, line] of [["busy", 429, "에이전트가 바쁨"], ["down", 503, "에이전트 연결 안 됨"], ["none", 409, "맡은 에이전트 없음"]]) {
-      await step("refused " + status + ": one line, the message stays in the field", async () => {
-        await openApp(page, "#/items/G2", "&talk=" + talk);
-        await field.fill("오늘 어디까지 했어요?");
-        await field.press("Enter");
-        const error = box.getByTestId("write-error");
-        await error.waitFor({ timeout: 3_000 }).catch(() => check(false, "no refusal line"));
-        const shown = (await error.innerText()).trim();
-        check(shown === line, "the refusal reads " + shown + ", expected " + line);
-        check((await field.inputValue()) === "오늘 어디까지 했어요?", "the message left the field");
-        check((await box.getByTestId("talk-mine").count()) === 0, "a refused message shows as sent");
-        check(!(await send.isDisabled()), "보내기 stays disabled after a refusal");
-        return status + " " + shown;
-      });
-    }
-    await turnControls(page, step, { hash: "#/items/G2", testid: "talk", earlier: [], liveReplies: 1 });
   },
 
   // The work settings: every write control (switch, picker, stepper, rule edit, rollback), a stale write (412), a
@@ -1664,7 +1584,7 @@ const drivers = {
       // A short window, so the goal screen has something to scroll.
       await page.setViewportSize({ width: 390, height: 480 });
       await openApp(page, "#/goals/G2");
-      await page.getByTestId("talk").waitFor();
+      await page.getByTestId("screen-goal").waitFor();
       // A quiet strip draws nothing (lina-app#187): the screen's bottom edge is then the window's.
       const before = await page.evaluate(() => ({ bar: document.querySelector(".navbar").getBoundingClientRect().top, bottom: ((strip) => (getComputedStyle(strip).display === "none" ? innerHeight : strip.getBoundingClientRect().bottom))(document.querySelector(".bottombar")) }));
       const after = await page.evaluate(() => {

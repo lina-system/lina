@@ -38,3 +38,15 @@ test("work-only item detail keeps 맡은 봇, with no talk or runs", async ({ pa
   await expect(page.getByRole("list", { name: "실행" })).toHaveCount(0);
   await expect(page.getByTestId("assigned-bot")).toHaveText(/^맡은 봇/);
 });
+
+// lina-app#430: the recommended choice is first and filled, with no word.
+test("work-only to-do's recommended choice is first and filled, with no word", async ({ page }) => {
+  await page.goto(`${APP}#/items/T2`);
+  const choices = page.getByTestId("decision-answer").locator(".choice");
+  await expect(choices).toHaveText(["금요일 오후", "월요일 오전"]);
+  await expect(choices.nth(0)).toHaveClass(/is-filled/);
+  const fill = (index: number) => choices.nth(index).evaluate((node) => [getComputedStyle(node).backgroundColor, getComputedStyle(node).color].join(" "));
+  expect(await fill(0)).toBe("rgb(0, 113, 227) rgb(255, 255, 255)");
+  expect(await fill(1)).not.toBe(await fill(0));
+  await expect(page.getByTestId("screen-item")).not.toContainText("추천");
+});

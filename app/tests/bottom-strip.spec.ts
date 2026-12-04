@@ -153,7 +153,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await body.evaluate((element) => (element.scrollTop = element.scrollHeight));
       const strip = (await page.locator(".bottombar").boundingBox())!;
       expect(await onTop(page, "[data-testid=freshness-line]")).toBe(true);
-      const field = body.locator("textarea").last();
+      const field = body.locator("article.detail > *").last();
       // The sheet scrolls smoothly: wait for the last line to come to rest.
       await expect
         .poll(async () => {

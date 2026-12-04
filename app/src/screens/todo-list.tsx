@@ -234,12 +234,6 @@ export function TodoPanelHead({ panel, bar = false }: { panel: TodoPanel; bar?: 
   const known = agent !== null && model.agents.some((each) => each.id === agent);
   const tools = (
     <>
-      {/* A to-do's detail has its own one way to the chat (lina-app#386); a goal's is here. */}
-      {panel.kind === "detail" && agent && known && model.items.get(panel.id)?.kind === "goal" ? (
-        <button type="button" class="text-button" onClick={() => openChat(agent, panel.id)} data-testid="panel-chat">
-          {W.talk}
-        </button>
-      ) : null}
       {agent && known ? (
         <button type="button" class="text-button" onClick={() => navigate({ name: "talk", id: agent })} data-testid="panel-wide">
           {W.panelWide}
