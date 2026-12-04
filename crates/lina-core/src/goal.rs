@@ -59,6 +59,15 @@ const TASKS: &str = concat!(
     ORDER BY t.n, r.attempt"
 );
 
+/// Proven tools on joined machines, each with whether that machine runs the tool unconfined. A tool that failed its
+/// proof is not listed: the runner names only the ones that passed.
+const PROVEN: &str = "SELECT m.name, k,
+        (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k)
+    FROM work.machines m,
+        jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
+    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
+    ORDER BY m.name, k";
+
 const NEEDED: &str = "SELECT DISTINCT ON (m.name, f.key) format('%s on %s: %s, exit %s, since %s',
         f.key, m.name, f.value->>'kind', coalesce(f.value->>'exit_code', 'none'),
         to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
@@ -335,6 +344,8 @@ pub async fn digest(
         bullets(&record.get::<_, Vec<String>>(3)),
     );
     section(&mut lines, "Tasks:", plan(&tasks));
+    let proven = transaction.query(PROVEN, &[]).await?;
+    section(&mut lines, "Proven tools:", bullets(&proven_lines(&proven)));
     section(
         &mut lines,
         "Failing tools this plan needs:",
@@ -699,6 +710,22 @@ pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// One line per proven tool: `cursor on open, reads the web` where that row reads the web on that machine, and the
+/// same line without the phrase where it does not. Absent means no.
+fn proven_lines(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            let (machine, tool, unconfined): (&str, &str, bool) =
+                (row.get(0), row.get(1), row.get(2));
+            let mut line = format!("{tool} on {machine}");
+            if crate::runner_tools::reads_web(tool, unconfined) {
+                line += ", reads the web";
+            }
+            line
+        })
+        .collect()
+}
+
 /// The digest's task lines: each task with its state and done condition, then one line for each run. A verified run's
 /// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now. A queued
 /// run no joined machine can take says so on its line, so the session does not treat that wait as work in progress.
@@ -773,14 +800,14 @@ fn gist(result: &str) -> Option<String> {
 }
 
 /// A heading and its lines; a section with no line is left out.
-fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {
+pub(crate) fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {
     if !items.is_empty() {
         lines.push(heading.to_owned());
         lines.extend(items);
     }
 }
 
-fn bullets(items: &[String]) -> Vec<String> {
+pub(crate) fn bullets(items: &[String]) -> Vec<String> {
     items.iter().map(|item| format!("- {item}")).collect()
 }
 

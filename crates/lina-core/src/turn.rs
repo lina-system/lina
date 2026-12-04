@@ -82,7 +82,7 @@ const REQUEST: &str =
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1),
-        conversations.kind, agents.role
+        conversations.kind, agents.role, (SELECT name FROM work.person)
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -116,7 +116,7 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
 /// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
 /// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
-/// the model only and stay out.
+/// the model only and stay out, as does the material that opens the turn of a goal's end (crate::goal_end).
 /// The messages the history shows, and each question a call put to the person (crate::round), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
@@ -138,7 +138,7 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                          0) AS place
             FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
             WHERE messages.agent_id = $1 AND messages.session_id = $2
-                AND (messages.native ?| array['skills', 'machines', 'hook']) IS NOT TRUE) AS said
+                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended']) IS NOT TRUE) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
         UNION ALL
@@ -246,7 +246,8 @@ pub struct Services {
     pub refine: Notify,
     /// The unstored reply of each conversation's running turn. This process's memory, as the steers are.
     pub running: Running,
-    /// The install's vault, which `terminal` reads an item from for one command; None answers `secrets_off`.
+    /// The install's vault: `terminal` reads an item from it for one command, and a task reaches it through the plan
+    /// tool and the claim. None answers `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home. An app turn offers their tools when [`AppTools`] is [`AppTools::All`].
     pub servers: Servers,
@@ -376,6 +377,8 @@ struct Context {
     tokens: Option<i64>,
     /// The agent's role, which decides the skills it is offered.
     role: String,
+    /// The person's display name, when the install has one.
+    person: Option<String>,
 }
 
 /// One model request as the store holds it: the system message, which is the stored prompt and the summary block, and
@@ -1019,6 +1022,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
                 tokens: row.get(5),
                 kind,
                 role,
+                person: row.get(8),
             })
         })
         .await
@@ -1264,7 +1268,7 @@ async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<boo
 }
 
 /// The next model request of the turn, from the conversation's row and its messages after the cut, with today's
-/// calendar in the agent's time zone first; a goal's turn has no summary block.
+/// calendar in the agent's time zone and the agent's setup first; a goal's turn has no summary block.
 async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt, StoreError> {
     let kind = context.kind;
     store
@@ -1289,7 +1293,11 @@ async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt
                 _ => system,
             };
             Ok(Prompt {
-                system: format!("{}\n\n{system}", prompt::calendar(today, &context.timezone)),
+                system: format!(
+                    "{}\n{}\n\n{system}",
+                    prompt::calendar(today, &context.timezone),
+                    prompt::setup(&context.model, &context.effort, context.person.as_deref())
+                ),
                 messages: answered(messages),
                 stale: row.get(2),
             })

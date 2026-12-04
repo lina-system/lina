@@ -18,7 +18,7 @@ use tokio::time;
 use uuid::Uuid;
 
 use crate::protocol::Failing;
-use crate::tools::{Brief, Mode, Tool, UPDATE, VERSION};
+use lina_core::runner_tools::{Brief, Mode, Tool, UPDATE, VERSION};
 
 /// How long the vendor's updater may take.
 const UPDATE_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -98,6 +98,11 @@ impl Kept {
     /// Its last proof passed without the sandbox.
     pub fn unconfined(&self) -> bool {
         self.passed() == Some(Mode::Unconfined)
+    }
+
+    /// Its last proof passed, and the row has no way to leave out the machine user's own files.
+    pub fn reads_user(&self) -> bool {
+        self.passed().is_some() && self.tool.reads_user
     }
 
     fn passed(&self) -> Option<Mode> {

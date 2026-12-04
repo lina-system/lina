@@ -1,11 +1,12 @@
-//! A run is one attempt at a task, and its state is its state machine. The claim moves it from queued to running and a
-//! usage limit back; every other change goes through [`move_run`].
+//! A run is one attempt at a task, and its state is its state machine. The claim moves it from queued to running, and a
+//! usage limit or a vault that did not answer back; every other change goes through [`move_run`].
 
 use std::time::{Duration, SystemTime};
 
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, touch};
+use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, secrets, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The `verified_by` of a run the core verified itself.
@@ -20,7 +21,8 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
 
-/// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run.
+/// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run. The task's
+/// joined needs are read against the facts the same poll stored.
 const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now()
     FROM work.tasks task
@@ -31,11 +33,12 @@ const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, 
           AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
           AND ($4::uuid IS NULL OR q.run_id = $4)
+          AND work.machine_has((SELECT facts FROM work.machines WHERE machine_id = $1), t.needs->'joined')
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills";
+        task.skills, task.secrets";
 
 /// The oldest queued run of the plain subagent, which the core runs itself: it has no machine.
 const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_random_uuid(),
@@ -49,7 +52,7 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills";
+        task.skills, task.secrets";
 
 /// Only under the claim that holds the run; a renewal moves no state, so it appends no event.
 const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
@@ -61,12 +64,14 @@ const LAPSED: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE r.state = 'running' AND r.machine_id IS NULL AND r.lease_until < now()";
 
-/// The silent run a machine with the tools $1 may take, the oldest lease first. Its hold is over: the larger of $2
+/// The silent run the machine $3 with the tools $1 may take, the oldest lease first. Its hold is over: the larger of $2
 /// seconds and the time it had been running when its lease ran out, so more work at stake is waited for longer, and at
-/// most 12 hours, the runner's default wall time.
+/// most 12 hours, the runner's default wall time. Its task's needs are matched as the claim matches them, so a machine
+/// that could not take the next attempt leaves the silent run held.
 const OPEN: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE r.state = 'running' AND r.machine_id IS NOT NULL AND (t.tool IS NULL OR t.tool = ANY ($1))
+      AND work.machine_has((SELECT facts FROM work.machines WHERE machine_id = $3), t.needs->'joined')
       AND r.lease_until < now()
           - least(greatest(make_interval(secs => $2), r.lease_until - r.state_at), interval '12 hours')
     ORDER BY r.lease_until
@@ -89,9 +94,9 @@ const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim =
     RETURNING t.task_id, t.goal_id";
 
 /// Only under the claim that holds the run; the run waits in the queue until `not_before`.
-const LIMITED: &str =
+const WAITS: &str =
     "UPDATE work.runs r SET state = 'queued', claim = NULL, lease_until = NULL, not_before = $3,
-        cause = 'usage limit', state_at = now()
+        cause = $4, state_at = now()
     FROM work.tasks t
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.task_id = r.task_id
     RETURNING t.goal_id";
@@ -164,6 +169,8 @@ pub struct Claimed {
     pub base: Option<String>,
     /// The task's skills.
     pub skills: Vec<String>,
+    /// The vault items the task's run needs.
+    pub secrets: Vec<secrets::Entry>,
 }
 
 /// A running run whose lease ran out, with what queues its task's next attempt.
@@ -332,7 +339,7 @@ pub async fn run_take(
 ) -> Result<Option<Claimed>, StoreError> {
     lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(OPEN, &[&tools, &hold.as_secs_f64()])
+        .query_opt(OPEN, &[&tools, &hold.as_secs_f64(), &machine.0])
         .await?
     else {
         return Ok(None);
@@ -388,6 +395,7 @@ async fn granted(
         repo: row.get(6),
         base: row.get(7),
         skills: row.get(8),
+        secrets: row.get::<_, Json<Vec<secrets::Entry>>>(9).0,
     };
     event(transaction, Kind::Run, claimed.run.0).await?;
     touch(transaction, GoalId(row.get(5))).await?;
@@ -453,17 +461,18 @@ pub async fn run_end(
     Ok(move_run(transaction, run, change).await?.is_some())
 }
 
-/// Puts a running run whose tool hit its usage limit back in the queue until `until`, only under `claim`. The same row
-/// waits for the reset, so it is no new attempt and no rule follows it up.
-pub async fn run_limited(
+/// Puts a running run back in the queue until `until` with `cause`, only under `claim`: its tool hit its usage limit,
+/// or the vault did not answer its claim. The same row waits, so it is no new attempt and no rule follows it up.
+pub async fn run_waits(
     transaction: &Transaction<'_>,
     run: RunId,
     claim: Claim,
     until: SystemTime,
+    cause: &str,
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(LIMITED, &[&run.0, &claim.0, &until])
+        .query_opt(WAITS, &[&run.0, &claim.0, &until, &cause])
         .await?
     else {
         return Ok(false);

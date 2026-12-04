@@ -15,8 +15,10 @@ The trait has two backends:
 
 `lina-core serve` reads `--secrets <vault>` and `LINA_SECRETS_TOKEN` at start ([README.md](README.md#lina-core-serve)).
 With both, `serve` holds the vault as `Vault` (`crates/lina-core/src/work/secrets.rs`): the `op` backend, or the
-stand-in in the integration tests. `terminal` reads an item through it for one command
-([terminal.md](tools/terminal.md)). The claim and the `secrets` tool call it as they are built.
+stand-in in the integration tests. Its `use` refuses a value shorter than 8 characters, whatever the backend.
+`terminal` reads an item through it for one command ([terminal.md](tools/terminal.md)). The `plan` tool lists each
+title a task names, and the claim reads each entry with `use` ([work.md](work.md#a-tasks-secrets)). The `secrets` tool
+calls it as it is built.
 
 ## How `op` runs
 
@@ -66,6 +68,7 @@ archived items, so a title in the archive is refused.
 | `op` does not start, does not end in 30 seconds, or fails | `The secrets backend did not answer: <line>. Nothing was read.` |
 | An `add` or a `change` sent its item and `op` did not start or failed | `The write to "<title>" failed: <reason>.` |
 | A write was sent and `op` did not end in 30 seconds | `The secrets backend did not answer. "<title>" may or may not have been changed. List the vault to see.` |
+| A value `use` read is shorter than 8 characters | `The value of "<title>" is too short to be used` |
 
 `<line>` is the last line `op` wrote to standard error. The core does not sort failures by that text: a refused
 token, no network and a request limit all take this path, and so do an `archive`, a `delete` and a `share` that

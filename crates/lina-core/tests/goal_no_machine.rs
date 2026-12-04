@@ -91,6 +91,8 @@ fn task(title: &str) -> NewTask {
         skills: Vec::new(),
         tool: Some("claude".to_owned()),
         after: Vec::new(),
+        needs: Default::default(),
+        secrets: Vec::new(),
     }
 }
 
@@ -211,6 +213,7 @@ async fn claude_joins(store: &Store) {
                 gpus: Vec::new(),
                 permissions: work::Permissions::default(),
                 unconfined: Vec::new(),
+                user_setup: Vec::new(),
                 slots: 1,
                 gpu_slots: 1,
                 steady: true,
