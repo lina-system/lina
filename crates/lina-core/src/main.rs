@@ -28,6 +28,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
 
 const USAGE: &str = "usage: lina-core migrate
+       lina-core agent list
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
@@ -69,6 +70,12 @@ enum Error {
     NoAgent(String),
     #[error("pg_timezone_names does not list the time zone {0}")]
     TimeZone(String),
+    #[error("the model {model} does not take the reasoning effort {effort}; it takes {levels}")]
+    Effort {
+        model: String,
+        effort: String,
+        levels: String,
+    },
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -123,6 +130,17 @@ fn magpie() -> Result<Magpie, Error> {
     let base_url =
         env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
     Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))
+}
+
+/// The reasoning efforts the gateway lists for each model; none when it cannot be read, so every effort is taken.
+async fn levels() -> agent::Levels {
+    let Ok(magpie) = magpie() else {
+        return agent::Levels::default();
+    };
+    magpie.read("/models").await.map_or_else(
+        |_| agent::Levels::default(),
+        |listing| agent::Levels::read(&listing),
+    )
 }
 
 /// The LINA home: `LINA_HOME`, else `~/.lina`.
@@ -426,9 +444,15 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
         ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
         ["migrate"] => migrate::run(&mut owner_client().await?).await,
+        ["agent", "list"] => agent::list(&owner_client().await?, &levels().await).await,
         ["agent", "set", id, flags @ ..] => {
             let settings = agent::Settings::parse(flags)?;
-            agent::set(&mut owner_client().await?, id, &settings).await
+            let levels = if settings.sets_model_or_effort() {
+                levels().await
+            } else {
+                agent::Levels::default()
+            };
+            agent::set(&mut owner_client().await?, id, &settings, &levels).await
         }
         ["person", "set", flags @ ..] => {
             let set = person::Set::parse(flags)?;
