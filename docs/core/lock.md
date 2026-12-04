@@ -1,8 +1,10 @@
 # One core for each store
 
 At start `lina-core serve` takes the session-level advisory lock `hashtextextended('lina.core', 0)` on a connection
-of its own, outside the pool. If another core holds it, the core exits with `another core holds this store`; when
-that connection ends, the core exits too. A core that holds the lock then ends the process group of each terminal call left staged that recorded one
+of its own, outside the pool. It tries for up to five seconds (`LOCK_WAIT` in `store.rs`): a core killed a moment ago
+holds the lock until the store notices its connection is gone, and a supervisor that restarts it at once meets that
+moment. If another core still holds it after that, the core exits with `another core holds this store`; when that
+connection ends, the core exits too. A core that holds the lock then ends the process group of each terminal call left staged that recorded one
 (`0067_core_recover_groups.sql`), when the group leader's start time is still that process or that process is already
 gone, and leaves a reused process id alone. It does this before `memory.recover_turns()` (migration
 `0036_core_recovery.sql`, replaced in `0040_core_tool_calls.sql` and `0064_core_recover_outcome.sql`), which ends every
