@@ -551,7 +551,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     assert!(
         store
             .shared(async |transaction| {
-                work::todo_close(transaction, reopen, "", EndedBy::Person).await
+                work::todo_close(transaction, reopen, "", EndedBy::Person, None).await
             })
             .await
             .unwrap()
