@@ -84,8 +84,8 @@ paths:
     post:
       operationId: runnerEnd
       summary: >
-        The claim holder's end report; the run moves from running to checking, or back to queued when the report has
-        `limit_until`.
+        The claim holder's end report; the run moves from running to checking, back to queued when the report has
+        `limit_until`, or to unverified when it has `leak`.
       parameters:
         - name: run
           in: path
@@ -102,8 +102,9 @@ paths:
       responses:
         "204":
           description: >
-            The run moved from running to checking with the report, or, with `limit_until`, back to queued for that
-            time.
+            The run moved from running to checking with the report; with `limit_until`, back to queued for that time;
+            with `leak`, to unverified with cause `secrets: the value of "<title>" was in <file>`, and nothing is
+            verified.
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
@@ -550,7 +551,10 @@ components:
           type: array
           description: >
             The vault items the run's task names, in its order, each with its value; empty when the task names none.
-            The core recorded each use before it answered and keeps no value after.
+            The core recorded each use before it answered and keeps no value after. `lina-runner` sets each `env` on
+            the tool's process, names each item in the brief by its title, masks each value in the run's log, and
+            searches every push, upload and `RESULT.md` for the values before they leave the machine; a value found
+            is the end report's `leak` (docs/core/runner.md).
           items:
             type: object
             required: [item, env, file, value]
@@ -662,6 +666,25 @@ components:
             is not verified and no new attempt is made. Left out or null, the run moves to checking. `lina-runner` sets
             it when the tool exited with a code other than 0, or with none, and what the run added to its log names a
             usage limit (docs/core/runner.md).
+        leak:
+          type: object
+          nullable: true
+          required: [item, file]
+          description: >
+            A value of the run's secrets that the runner found in what it was about to send: a push, `RESULT.md` or
+            an upload. It then pushed and uploaded nothing more, and `result` and `limit_until` are null. The core
+            ends the run unverified under the claim with cause `secrets: the value of "<item>" was in <file>`, and
+            verifies nothing; the run waits for the goal's agent. Left out or null, the runner found none.
+          properties:
+            item:
+              type: string
+              description: The item's title.
+            file:
+              type: string
+              description: >
+                What held the value: `RESULT.md`; a file's name as `RESULT.md` gives it; for a push, a blob's path in
+                the repository, `the message of commit <first 12 hex digits of its id>`, or `a file name in <folder>`
+                (`a file name` for the top folder).
     LargeFile:
       type: object
       required: [sha256, size]
