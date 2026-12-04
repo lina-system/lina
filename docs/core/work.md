@@ -142,7 +142,7 @@ a message of theirs, which the row cites, and else as the agent's; a to-do the c
 tool calls it for each `decided` entry and for the done condition of a handed part. No writer gives origin `default`
 yet.
 
-Migration `0128_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
+Migration `0135_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
 write in a goal's conversation holds its data, as the agent's with tier 2, so the core writes no sentence for the
 person ([secrets.md](../design/secrets.md#writes)). The item read gives `data` beside `sentence` on each decision, and

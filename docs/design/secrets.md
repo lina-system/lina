@@ -328,7 +328,7 @@ No to-do and no card.
 
 Built (lina#1669): the three writes as actions of the `secrets` tool. A write's data is the tool's result in every
 conversation. In a goal's session the same transaction also writes it as a decision of the goal with origin `agent`
-and tier 2: migration `0128_work_decision_data.sql` adds `work.decisions.data`, lets `sentence` be null and holds a
+and tier 2: migration `0135_work_decision_data.sql` adds `work.decisions.data`, lets `sentence` be null and holds a
 row to exactly one of the two, and the goal's item gives `data` beside `sentence`. The record's rows are written in
 that transaction after the backend answered: one for each field of an `add`, one for the field of a `change` and one
 for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
