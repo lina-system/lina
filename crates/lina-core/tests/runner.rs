@@ -674,9 +674,8 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     assert_eq!(state, "cancelled");
 }
 
-/// Commits behind a pre-push hook that stalls and says who it is, then hangs: every push of the branch stalls.
+/// Commits, then hangs.
 const STALLED_PUSH: &str = "echo $$ > ../tool.pid
-printf '#!/bin/sh\\necho $$ > ../hook.pid\\nsleep 20\\n' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
 echo a > a.txt; git add a.txt; git commit -qm a; sleep 20
 ";
 
@@ -690,6 +689,14 @@ async fn a_push_that_stalls_does_not_hold_back_the_stop() {
         base: None,
     };
     let (goal, task, run_id) = queued_task(&store, code, STALLED_PUSH).await;
+    let folder = scratch.0.join(format!("machine/tasks/{}", task.0));
+    // Origin's hook stalls every push and says who it is. The runner's git runs no hook of the checkout.
+    let stalls = format!(
+        "#!/bin/sh\necho $$ > '{}/hook.pid'\nsleep 20\n",
+        folder.display()
+    );
+    fs::create_dir_all(origin.join("hooks")).unwrap();
+    lina_runner::install(&origin.join("hooks"), "pre-receive", &stalls);
     let (_, token) = machine(&store, "stalled").await;
     let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
     let bin = lina_runner::stand_in(&scratch.0);
@@ -701,7 +708,6 @@ async fn a_push_that_stalls_does_not_hold_back_the_stop() {
         &bin,
         &["--push-every", "1"],
     );
-    let folder = scratch.0.join(format!("machine/tasks/{}", task.0));
     let tool = tool_pid(&folder).await;
     let hook = eventually(|| {
         fs::read_to_string(folder.join("hook.pid"))

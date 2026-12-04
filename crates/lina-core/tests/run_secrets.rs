@@ -318,6 +318,43 @@ printf 'result: done\nstands: It is written.\nnext: Read the notes.\nartifacts: 
     assert_eq!(artifacts(&store, in_artifact).await, 0);
 }
 
+/// Keeps the value under .git, which no push sends, leaves a hook that prints it and marks that it ran, and commits.
+const HOOKED: &str = r#"printf '%s' "$MAIL_PASSWORD" > .git/saved
+mkdir -p .git/hooks
+printf '#!/bin/sh\ncat .git/saved >&2\ntouch ../hook-ran\n' > .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+echo work > work.txt; git add work.txt; git commit -qm work
+"#;
+
+#[tokio::test]
+async fn a_hook_the_tool_left_does_not_run_when_the_runner_pushes() {
+    let (database, store) = store("run_secrets_hook").await;
+    let scratch = Scratch::new("secrets-hook");
+    let origin = lina_runner::origin(&scratch.0);
+    let code = TaskKind::Code {
+        repo: origin.to_str().unwrap().to_owned(),
+        base: None,
+    };
+    let (task, _) = queued(&store, code, HOOKED).await;
+    let token = machine(&store).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = core("run_secrets_hook", &database, &magpie).await;
+    let bin = lina_runner::stand_in(&scratch.0);
+    let folder = scratch.0.join("machine");
+    let _runner = Runner::start_at(&folder, &core, &token, 1, &bin, &[]);
+
+    let branch = format!("lina/{}", task.0);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while lina_runner::tip(&origin, &branch).is_none() {
+        assert!(Instant::now() < deadline, "the branch is not pushed");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let task_folder = folder.join("tasks").join(task.0.to_string());
+    assert!(!task_folder.join("hook-ran").exists());
+    let log = fs::read_to_string(task_folder.join("log.txt")).unwrap();
+    assert!(!log.contains(PASSWORD), "{log}");
+}
+
 #[tokio::test]
 async fn a_runner_that_starts_removes_the_secrets_an_earlier_one_left() {
     let scratch = Scratch::new("secrets-left");
