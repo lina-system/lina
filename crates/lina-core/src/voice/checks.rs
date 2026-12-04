@@ -1,4 +1,7 @@
-//! The fixed checks a set names: each holds or not for one answer, with no model.
+//! The fixed checks a set names: each holds or not for one answer, or for the replies of the long conversation, with
+//! no model.
+
+use std::collections::HashSet;
 
 use regex::Regex;
 use serde::Deserialize;
@@ -54,6 +57,40 @@ impl Check {
             Self::Never { patterns } => !patterns
                 .iter()
                 .any(|Pattern(pattern)| pattern.is_match(answer)),
+        }
+    }
+}
+
+/// A check on a whole conversation: what no reply shows on its own.
+#[derive(Deserialize)]
+#[serde(tag = "check", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConversationCheck {
+    /// No two replies begin with the same sentence and no two end with the same one. A line said by habit shows as
+    /// that repeat, so the replies are compared with each other and no phrase is listed. A reply with no sentence is
+    /// skipped.
+    // Braces, since serde refuses an unknown field of a tagged variant only when the variant has them.
+    Repeat {},
+}
+
+impl ConversationCheck {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Repeat {} => "repeat",
+        }
+    }
+
+    pub fn holds(&self, replies: &[&str]) -> bool {
+        match self {
+            Self::Repeat {} => {
+                let mut firsts = HashSet::new();
+                let mut lasts = HashSet::new();
+                replies.iter().all(|reply| {
+                    let said = prose_sentences(reply);
+                    said.first().is_none_or(|first| {
+                        firsts.insert(*first) && lasts.insert(said[said.len() - 1])
+                    })
+                })
+            }
         }
     }
 }
@@ -261,6 +298,45 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         })
         .map(str::trim)
         .filter(|said| !said.is_empty())
+}
+
+/// The sentences the agent wrote in `text`, for [`ConversationCheck::Repeat`]. A fenced code block is not prose, a mark
+/// ends a sentence only before whitespace or a line end, so `tides.md` ends none, and a piece with no letter, such as a
+/// list's `1.`, is no sentence.
+fn prose_sentences(text: &str) -> Vec<&str> {
+    let mut fenced = false;
+    let mut said = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let mut start = 0;
+        let mut chars = line.char_indices().peekable();
+        while let Some((at, mark)) = chars.next() {
+            if !ENDS.contains(&mark) {
+                continue;
+            }
+            let mut end = at + mark.len_utf8();
+            while let Some((at, closing)) =
+                chars.next_if(|(_, next)| ENDS.contains(next) || QUOTES.contains(next))
+            {
+                end = at + closing.len_utf8();
+            }
+            if chars.peek().is_none_or(|(_, next)| next.is_whitespace()) {
+                said.push(&line[start..end]);
+                start = end;
+            }
+        }
+        said.push(&line[start..]);
+    }
+    said.into_iter()
+        .map(str::trim)
+        .filter(|piece| piece.chars().any(char::is_alphabetic))
+        .collect()
 }
 
 /// Whether `text` is one line and one sentence. A line end ends a sentence, and so does `.`, `?`, `!` or `…` with
