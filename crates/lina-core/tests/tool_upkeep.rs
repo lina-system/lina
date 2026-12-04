@@ -76,7 +76,8 @@ async fn queued(store: &Store, tool: &str) -> RunId {
         .await
         .unwrap();
     shared(store, async |transaction| {
-        let goal = work::goal_open(transaction, &owner, conversation, tool, "do it", None).await?;
+        let goal =
+            work::goal_open(transaction, &owner, conversation, tool, "do it", None, None).await?;
         let task = NewTask {
             title: tool.to_owned(),
             purpose: tool.to_owned(),

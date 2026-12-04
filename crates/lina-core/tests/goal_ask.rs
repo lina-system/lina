@@ -240,9 +240,16 @@ async fn open_goal(store: &Store, title: &str, tasks: Vec<NewTask>) -> (GoalId, 
         .unwrap();
     store
         .shared(async |transaction| {
-            let goal =
-                work::goal_open(transaction, &agent, conversation, title, "do it well", None)
-                    .await?;
+            let goal = work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                title,
+                "do it well",
+                None,
+                None,
+            )
+            .await?;
             let tasks = if tasks.is_empty() {
                 Vec::new()
             } else {

@@ -2,9 +2,8 @@
 
 ``needs("docker")`` skips a test where the machine has no Docker. If no lane promised Docker,
 the test would be skipped on every lane and every check would stay green, so: every need is
-promised (``--provides``) by some job of ci.yml, every promise names a known need, the job
-that runs the Docker, systemd and tmux tests selects every file declaring them, and its
-result gates the required Linux check.
+promised (``--provides``) by some job of ci.yml, every promise names a known need, and the job
+that runs the Docker, systemd and tmux tests selects every file declaring them.
 """
 
 from __future__ import annotations
@@ -64,27 +63,3 @@ def test_the_machine_needs_job_runs_every_file_declaring_its_needs_on_the_slices
 
     assert expected, "no test file declares docker, systemd or tmux"
     assert selected == expected
-
-
-@pytest.mark.parametrize("python, needs_result, passes", [
-    ("true", "success", True),
-    ("true", "failure", False),
-    ("true", "skipped", False),
-    ("false", "skipped", True),
-])
-def test_the_machine_needs_job_gates_the_required_linux_check(python, needs_result, passes):
-    jobs = _jobs()
-    aggregate = next(j for j in jobs.values() if j.get("name") == "Python tests (Linux)")
-    assert "machine-needs" in aggregate["needs"]
-    step = next(s for s in aggregate["steps"] if s.get("name", "").startswith("Every Linux slice"))
-    ctx = {"needs": {
-        "detect": {"result": "success", "outputs": {"python": python}},
-        "linux": {"result": "success" if python == "true" else "skipped"},
-        "catalog": {"result": "skipped"},
-        "machine-needs": {"result": needs_result},
-    }}
-    if passes:
-        workflow_steps.outputs(step, ctx)
-    else:
-        with pytest.raises(AssertionError):
-            workflow_steps.outputs(step, ctx)

@@ -95,7 +95,7 @@ fn handing(agent: &str) -> Value {
 }
 
 fn opening() -> [(&'static str, Reply); 2] {
-    let goal = json!({"title": "Buy chairs", "direction": "Have beta look up five vendors."});
+    let goal = json!({"title": "Buy chairs", "purpose": "Chairs to sit on", "direction": "Have beta look up five vendors."});
     [
         ("app", call("goal_open", goal)),
         ("app", text("The goal is open.")),
