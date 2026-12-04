@@ -11,11 +11,28 @@ pub enum Brief {
     After(&'static str),
 }
 
+/// Whether a tool's runs are held by its own sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Confined,
+    /// Without the sandbox, which this machine cannot start; only on a machine joined with `--unconfined`.
+    Unconfined,
+}
+
+/// A tool's run without its sandbox.
+pub struct Unconfined {
+    args: &'static [&'static str],
+    /// What the tool writes when this machine cannot start its sandbox.
+    pub refused: &'static str,
+}
+
 pub struct Tool {
     pub name: &'static str,
     binary: &'static str,
-    /// The arguments of an unattended run.
+    /// The arguments of an unattended run, held by the tool's own sandbox when it has one.
     args: &'static [&'static str],
+    /// None for a tool whose run is the same on every machine.
+    pub unconfined: Option<Unconfined>,
     pub brief: Brief,
     /// Added when the run continues in a folder an earlier run of the task left.
     continued: &'static [&'static str],
@@ -31,13 +48,14 @@ pub const VERSION: &str = "--version";
 /// What every vendor's tool takes to update itself.
 pub const UPDATE: &str = "update";
 
-/// The tools in the order a runner offers them. These are the unattended runs of the build 3 design, carried from the
-/// Python tree; none is proven on a signed-in machine yet, which W8 and W12 of the design do.
+/// The tools in the order a runner offers them, each an unattended run of the build 3 design. Checked on Linux
+/// (lina#1636) with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and 2026.12.02, and agy 1.5.23.
 pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "claude",
         binary: "claude",
         args: &["-p", "--permission-mode", "acceptEdits"],
+        unconfined: None,
         brief: Brief::Stdin,
         continued: &["--continue"],
         skills: Some(".claude/skills"),
@@ -45,7 +63,16 @@ pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "codex",
         binary: "codex",
-        args: &["exec", "--full-auto", "--skip-git-repo-check", "-"],
+        // From `codex exec --help` of codex-cli 0.172.0, which no longer takes --full-auto: exec never asks, and the
+        // workspace-write sandbox lets commands write only inside the folder.
+        args: &[
+            "exec",
+            "--sandbox",
+            "workspace-write",
+            "--skip-git-repo-check",
+            "-",
+        ],
+        unconfined: None,
         brief: Brief::Stdin,
         continued: &[],
         skills: Some(".agents/skills"),
@@ -53,7 +80,29 @@ pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "cursor",
         binary: "cursor-agent",
-        args: &["-p", "--trust", "--output-format", "text"],
+        // Sandbox mode runs each command in the sandbox, held to the folder, so the run does not hang on the
+        // allowlist of the person's own config, which in print mode refuses every shell command not on it.
+        args: &[
+            "-p",
+            "--trust",
+            "--sandbox",
+            "enabled",
+            "--output-format",
+            "text",
+        ],
+        unconfined: Some(Unconfined {
+            // --force runs every command the person's rules do not deny, anywhere on the machine.
+            args: &[
+                "-p",
+                "--trust",
+                "--force",
+                "--sandbox",
+                "disabled",
+                "--output-format",
+                "text",
+            ],
+            refused: "Sandbox mode is enabled but not available on this system",
+        }),
         brief: Brief::After("-p"),
         continued: &[],
         skills: Some(".cursor/skills"),
@@ -61,7 +110,28 @@ pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "antigravity",
         binary: "agy",
-        args: &["-p", "--print-timeout", "150s"],
+        // Auto mode approves edits inside the folder and runs commands in the terminal sandbox. Where that sandbox
+        // cannot start, it says so and goes on in the default mode, which denies every command in print mode.
+        args: &[
+            "-p",
+            "--print-timeout",
+            "150s",
+            "--sandbox",
+            "--mode",
+            "auto",
+        ],
+        unconfined: Some(Unconfined {
+            // always-proceed for this session only, never saved: commands run unasked anywhere on the machine, while
+            // file writes outside the folder are still refused.
+            args: &[
+                "-p",
+                "--print-timeout",
+                "150s",
+                "--settings",
+                r#"{"toolPermission":"always-proceed"}"#,
+            ],
+            refused: "--mode auto is not available",
+        }),
         brief: Brief::After("-p"),
         continued: &[],
         skills: Some(".agent/skills"),
@@ -70,6 +140,7 @@ pub const TOOLS: [Tool; 5] = [
         name: "aside",
         binary: "aside",
         args: &["exec"],
+        unconfined: None,
         brief: Brief::After("exec"),
         continued: &[],
         skills: None,
@@ -78,9 +149,13 @@ pub const TOOLS: [Tool; 5] = [
 
 impl Tool {
     /// The arguments of one run: the brief goes in after its flag, and the continue arguments go last.
-    pub fn args(&self, brief: &str, continued: bool) -> Vec<String> {
+    pub fn args(&self, mode: Mode, brief: &str, continued: bool) -> Vec<String> {
+        let row = match (mode, &self.unconfined) {
+            (Mode::Unconfined, Some(unconfined)) => unconfined.args,
+            _ => self.args,
+        };
         let mut args = Vec::new();
-        for &arg in self.args {
+        for &arg in row {
             args.push(arg.to_owned());
             if matches!(self.brief, Brief::After(flag) if flag == arg) {
                 args.push(brief.to_owned());
