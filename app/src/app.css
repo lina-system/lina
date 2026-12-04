@@ -1255,12 +1255,13 @@ button:disabled {
   height: 14px;
 }
 
-/* 이 다음에, one quiet word on the field's row while a reply streams and the field has text. */
+/* 이 다음에, a toggle on the field's row while a reply streams and the field has text: grey off, the accent on a fill when on. */
 .talk-after {
   flex: none;
   align-self: center;
-  padding: 0;
+  padding: 6px 8px;
   border: 0;
+  border-radius: 8px;
   background: none;
   color: var(--label-2);
   font: inherit;
@@ -1269,7 +1270,8 @@ button:disabled {
 }
 
 .talk-after[aria-pressed="true"] {
-  color: var(--label);
+  background: var(--fill);
+  color: var(--accent);
 }
 
 /* Whole-pixel lines: one line, its padding and its border stay within the 44 px a phone's field is. */
