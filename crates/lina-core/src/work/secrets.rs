@@ -109,36 +109,32 @@ pub struct Vault {
 }
 
 impl Vault {
-    /// The vault of an account, or None while no backend can reach it.
-    pub fn of(account: Account) -> Option<Self> {
-        #[cfg(any(test, feature = "test-tools"))]
-        let backend = Some(Backend::StandIn(StandIn::default()));
+    /// The vault of an account: the `op` backend, or in a test build the stand-in, so no test reaches a real vault.
+    pub fn of(account: Account) -> Self {
+        let name = account.vault.clone();
         #[cfg(not(any(test, feature = "test-tools")))]
-        let backend = None;
-        backend.map(|backend| Vault {
-            name: account.vault,
-            backend,
-        })
+        let backend = Backend::Op(Op::new(
+            account,
+            std::env::var_os("PATH").unwrap_or_default(),
+            std::env::var_os("HOME").unwrap_or_default(),
+        ));
+        #[cfg(any(test, feature = "test-tools"))]
+        let backend = Backend::StandIn(StandIn::default());
+        Vault { name, backend }
     }
 }
 
-/// The backend of a vault. The `op` backend joins it (docs/design/secrets.md, build 2); until then only a test build
-/// has one.
+/// The backend of a vault.
 pub enum Backend {
+    Op(Op),
     #[cfg(any(test, feature = "test-tools"))]
     StandIn(StandIn),
 }
 
-#[cfg_attr(
-    not(any(test, feature = "test-tools")),
-    expect(
-        unused_variables,
-        reason = "a build with no backend has no call to pass them to"
-    )
-)]
 impl Secrets for Backend {
     async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
         match *self {
+            Backend::Op(ref op) => op.list(title).await,
             #[cfg(any(test, feature = "test-tools"))]
             Backend::StandIn(ref stand_in) => stand_in.list(title).await,
         }
@@ -146,6 +142,7 @@ impl Secrets for Backend {
 
     async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Secret>, SecretsError> {
         match *self {
+            Backend::Op(ref op) => op.r#use(pairs).await,
             #[cfg(any(test, feature = "test-tools"))]
             Backend::StandIn(ref stand_in) => stand_in.r#use(pairs).await,
         }
@@ -153,6 +150,7 @@ impl Secrets for Backend {
 
     async fn add(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
         match *self {
+            Backend::Op(ref op) => op.add(title, fields).await,
             #[cfg(any(test, feature = "test-tools"))]
             Backend::StandIn(ref stand_in) => stand_in.add(title, fields).await,
         }
@@ -160,6 +158,7 @@ impl Secrets for Backend {
 
     async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
         match *self {
+            Backend::Op(ref op) => op.change(title, field).await,
             #[cfg(any(test, feature = "test-tools"))]
             Backend::StandIn(ref stand_in) => stand_in.change(title, field).await,
         }
@@ -167,6 +166,7 @@ impl Secrets for Backend {
 
     async fn archive(&self, title: &str) -> Result<String, SecretsError> {
         match *self {
+            Backend::Op(ref op) => op.archive(title).await,
             #[cfg(any(test, feature = "test-tools"))]
             Backend::StandIn(ref stand_in) => stand_in.archive(title).await,
         }
@@ -174,6 +174,7 @@ impl Secrets for Backend {
 
     async fn delete(&self, title: &str) -> Result<String, SecretsError> {
         match *self {
+            Backend::Op(ref op) => op.delete(title).await,
             #[cfg(any(test, feature = "test-tools"))]
             Backend::StandIn(ref stand_in) => stand_in.delete(title).await,
         }
@@ -186,6 +187,7 @@ impl Secrets for Backend {
         expires: Duration,
     ) -> Result<String, SecretsError> {
         match *self {
+            Backend::Op(ref op) => op.share(title, addresses, expires).await,
             #[cfg(any(test, feature = "test-tools"))]
             Backend::StandIn(ref stand_in) => stand_in.share(title, addresses, expires).await,
         }

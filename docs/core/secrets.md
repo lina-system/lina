@@ -14,8 +14,9 @@ The trait has two backends:
 - `StandIn` keeps its items in memory. Only tests build it.
 
 `lina-core serve` reads `--secrets <vault>` and `LINA_SECRETS_TOKEN` at start ([README.md](README.md#lina-core-serve)).
-No path of the running core calls a backend yet. The claim, `terminal` and the `secrets` tool call one as they are
-built.
+With both, every turn reaches the vault as `Vault`, its name and its `Backend`: `Op` run with the core's `PATH` and
+`HOME`, or in a build with the `test-tools` feature the stand-in, so no test reaches a real vault. The
+[`secrets`](tools/secrets.md) tool calls it. The claim and `terminal` call it as they are built.
 
 ## How `op` runs
 
@@ -32,7 +33,7 @@ No call is sent twice, and nothing is cached. Each operation lists the vault aga
 | --- | --- |
 | `list` | `item list`, and with a title `item get <id>` |
 | `use` | `item list`, then one `item get <id>` for each item |
-| `add` | `item list --include-archive`, then `item create -` with the item on standard input |
+| `add` | `item list --include-archive`, then `item create --format json -` with the item on standard input |
 | `change` | `item list`, `item get <id>`, then `item edit <id>` with the whole item on standard input |
 | `archive` | `item list`, then `item delete <id> --archive` |
 | `delete` | `item list`, then `item delete <id>` |
@@ -40,6 +41,9 @@ No call is sent twice, and nothing is cached. Each operation lists the vault aga
 
 The reads ask for `--format json`. In that format `op` prints a field's value without `--reveal`, a flag that `op`
 has only from version 2.30.0.
+
+An `add`, a `change` and an `archive` return the item's id, which the record of secret uses needs. A `change` and an
+`archive` have it from the list. An `add` asks `item create` for JSON and reads the `id` of the item it answers with.
 
 An `add` makes an item of the category `LOGIN`. A field is concealed or plain as the caller says. A `change` sets
 the value of the first field with the label and keeps the field's type. When no field has the label, the `change`
@@ -63,7 +67,7 @@ archived items, so a title in the archive is refused.
 | The item has no field with the label, or that field has no value | `"<title>" has no field "<label>"` |
 | An `add` meets a title that an item carries | `An item is already titled "<title>" in this install's vault.` |
 | `op` does not start, does not end in 30 seconds, or fails | `The secrets backend did not answer: <line>. Nothing was read.` |
-| A write was sent and `op` did not end in 30 seconds | `The secrets backend did not answer. "<title>" may or may not have been changed. List the vault to see.` |
+| A write was sent and `op` did not end in 30 seconds, or an `add`'s answer holds no id | `The secrets backend did not answer. "<title>" may or may not have been changed. List the vault to see.` |
 
 `<line>` is the last line `op` wrote to standard error. The core does not sort failures by that text: a refused
 token, no network and a request limit all take this path. A write that `op` refuses takes it too. Before the line

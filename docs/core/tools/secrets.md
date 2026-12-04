@@ -54,7 +54,17 @@ A refusal is `{"error": ...}` with one of these, and nothing is written in the v
 | a `file` that cannot be read, or a scratch folder no command has made yet | `could not read <path>: <reason>` |
 | a `file` that is not UTF-8 | `<path> is not UTF-8 text` |
 | no item carries the title, on `change`, `archive` or `list` with a title | `No item is titled "<title>" in this install's vault.` |
+| two or more items carry the title, on `change`, `archive` or `list` with a title | `<count> items are titled "<title>"` |
 | an `add` whose title an item carries | `An item is already titled "<title>" in this install's vault.` |
+| `op` did not start, did not end in 30 seconds on a read, or failed | `The secrets backend did not answer: <line>. Nothing was read.` |
+
+`<line>` is the last line `op` wrote to standard error, with each value the call holds masked
+([secrets.md](../secrets.md#failure)).
+
+A write that was sent and got no answer is not a refusal: the item may or may not have been written. That is a write
+whose `op` did not end in 30 seconds, or an `add` whose answer holds no item id. The error is `The secrets backend did
+not answer. "<title>" may or may not have been changed. List the vault to see.` The core does not send the write
+again, writes no record and no decision, and a `file` source's file stays.
 
 ## What a write records
 
@@ -74,7 +84,7 @@ has it; a `generate` or `file` value is never in them.
 ## Where it is offered
 
 Every turn of a conversation and of a goal's session is offered `secrets` ([goal.md](../goal.md#the-tools)), also when
-secrets are off, so an agent asked to sign in can say why it cannot. Every action then answers the off sentence. Until
-the `op` backend is built (build 2 of the design), only a build with the `test-tools` feature has a backend, the
-stand-in that keeps its items in memory. So an install answers the off sentence even when it starts with `--secrets`
-and `LINA_SECRETS_TOKEN`.
+secrets are off, so an agent asked to sign in can say why it cannot. Every action then answers the off sentence. An
+install started with `--secrets <vault>` and `LINA_SECRETS_TOKEN` reaches its vault through `op`, run with the core's
+`PATH` and `HOME` ([secrets.md](../secrets.md)). A build with the `test-tools` feature reaches the stand-in that keeps
+its items in memory in place of `op`, so no test reaches a real vault.

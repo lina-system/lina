@@ -121,7 +121,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // compression runs the summary refiner itself.
         refine: Notify::new(),
         running: Running::default(),
-        secrets: run.secrets.and_then(Vault::of).map(Arc::new),
+        secrets: run.secrets.map(Vault::of).map(Arc::new),
         shells: Shells::default(),
         steers: Steers::default(),
         store,
