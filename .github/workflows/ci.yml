@@ -158,7 +158,8 @@ jobs:
           command: python -m scripts.ci.python_packages pytest==9.1.1 ruamel.yaml==0.18.16
 
       - name: Run tests/ci
-        run: python -m pytest tests/ci -q -p no:cacheprovider
+        # The runner takes HERMES_PYTHON (exported by the install step) when it has pytest.
+        run: scripts/run_tests.sh tests/ci
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
