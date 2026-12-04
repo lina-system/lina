@@ -1,11 +1,12 @@
 #!/bin/sh
-# Answers as `op` does, for the tests of the op backend (src/work/secrets/op.rs, tests/secrets_check.rs). A test copies
-# it into a folder of its own; its state is beside it, since the core gives it no other environment:
+# Answers as `op` does, for the tests of the op backend (src/work/secrets/op.rs, tests/secrets_check.rs). A test links
+# it into a folder of its own; its state is beside the link, since the core gives it no other environment:
 #   token        the token it takes
 #   items/<id>   a live item, archive/<id> an archived one, each the JSON `op item get --format json` prints
 #   vaults       what `op vault list --format json` prints
 #   hang         when present, `item edit` reads nothing and never ends
-#   refuse       when present, `item create` and `item edit` fail with a line that repeats their input
+#   refuse       when present, `item create` and `item edit` fail with a line that repeats their input three ways:
+#                as JSON with \u escapes, as HTML and quoted
 # `item create` answers with the item it made, as `--format json` asks.
 # It appends each call's arguments to `calls` and its environment's names to `env`.
 
@@ -16,6 +17,14 @@ env | sed 's/=.*//' >>"$dir/env"
 fail() {
     printf '[ERROR] 2026/12/04 09:00:00 %s\n' "$1" >&2
     exit 1
+}
+
+refuse() {
+    sent=$(cat)
+    escaped=$(printf '%s' "$sent" | sed 's/&/\\u0026/g; s/</\\u003c/g; s/>/\\u003e/g')
+    html=$(printf '%s' "$sent" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/\\"/\&quot;/g; s/\\n/<br>/g')
+    quoted=$(printf '%s' "$sent" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    fail "invalid item: $escaped $html \"$quoted\""
 }
 
 [ "$OP_SERVICE_ACCOUNT_TOKEN" = "$(cat "$dir/token")" ] ||
@@ -72,7 +81,7 @@ case "$1 $2" in
     cat "$item"
     ;;
 "item create")
-    [ -e "$dir/refuse" ] && fail "invalid item: $(cat)"
+    [ -e "$dir/refuse" ] && refuse
     id="created$(wc -l <"$dir/calls" | tr -d ' ')"
     sent=$(cat)
     printf '{"id":"%s",%s\n' "$id" "${sent#?}" >"$dir/items/$id"
@@ -81,7 +90,7 @@ case "$1 $2" in
 "item edit")
     held "$@"
     [ -e "$dir/hang" ] && exec sleep 60
-    [ -e "$dir/refuse" ] && fail "invalid item: $(cat)"
+    [ -e "$dir/refuse" ] && refuse
     cat >"$item"
     ;;
 "item delete")

@@ -12,6 +12,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::drive::LIMITS;
+use crate::failure::Failure;
 use crate::prompt;
 use crate::run_result::RunResult;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -437,7 +438,7 @@ pub async fn note(
     turn: &Turn,
     kind: Kind,
     timezone: &str,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     services
         .store
         .scoped(&turn.agent, async |transaction| {
@@ -461,7 +462,7 @@ pub async fn note(
             Ok(())
         })
         .await
-        .map_err(turn::stored)
+        .map_err(Failure::store)
 }
 
 /// A goal turn's note: what the person said about the goal elsewhere since its session last read it.
