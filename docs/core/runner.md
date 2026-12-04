@@ -95,7 +95,7 @@ upload, then the end report, until the core answers.
 `state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
 coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only.
 
-The tool table (`tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
+The tool table (`crates/lina-core/src/runner_tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
 2026.12.02, and agy 1.5.23 (lina#1636). Each tool runs without prompts. codex runs in its `workspace-write` sandbox,
 cursor-agent with `--sandbox enabled`, and agy in `--mode auto` with `--sandbox`; each sandbox holds the tool's shell
 to the task's folder. A machine that cannot start the sandbox of cursor-agent or agy (a kernel that refuses
