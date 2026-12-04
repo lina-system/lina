@@ -218,7 +218,9 @@ values, before it leaves:
   a commit made during the check is not pushed unchecked. A check that cannot run pushes nothing and says so in
   `log.txt`,
 - before the end report, the text of `RESULT.md` as the report would carry it,
-- before each upload, the file, read a chunk at a time, by either path.
+- before each upload, the file, by either path. The runner copies it to `tasks/<task id>/upload`, beside `work/`,
+  searches the bytes as it copies them, and sends the copy on every try, so a write to the file after the search is
+  not sent.
 
 When it finds one, the runner pushes and uploads nothing more for the run, and a value a push finds while the tool
 runs stops the tool at once. Its end report carries no result and no `limit_until`, and one new field, `leak`, with
@@ -242,8 +244,8 @@ its causes and its wait ([work.md](../core/work.md#a-tasks-secrets), [runner.md]
 after its commit, for 20 seconds at most, and then writes the rows under the claim.
 
 Built (lina#1672): steps 3 and 4, the mask of the log, the check and the folders removed at start, in
-`crates/lina-core/src/bin/lina-runner/secrets.rs` (`clear`, `hand`, `brief_note`, `mask`, `search`), `drive.rs` (the
-pipe and its copy, the stop, the checks of `RESULT.md` and the uploads), `folder.rs` (the check before a push),
+`crates/lina-core/src/bin/lina-runner/secrets.rs` (`clear`, `hand`, `brief_note`, `mask`, `search`, `snapshot`), `drive.rs` (the
+pipe and its copy, the stop, the check of `RESULT.md`, the searched copy of each upload), `folder.rs` (the check before a push),
 `protocol.rs` (`Handed` and `Leak`) and `main.rs` beside them. The mask is `Exact::labelled` in
 `crates/lina-core/src/redact.rs`, and the core's end of `leak` is `end` in `crates/lina-core/src/serve/runner.rs`
 ([runner.md](../core/runner.md)).
