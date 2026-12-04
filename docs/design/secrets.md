@@ -341,7 +341,7 @@ and tier 2: migration `0143_work_decision_data.sql` adds `work.decisions.data`, 
 row to exactly one of the two, and the goal's item gives `data` beside `sentence`. The record's rows are written in
 that transaction after the backend answered: one for each field of an `add`, one for the field of a `change` and one
 for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
-was taken can choose another and call again with the same file. The base text's line is `report-19`, and the
+was taken can choose another and call again with the same file. The base text's line is `report-20`, and the
 situation `vault-item` of the invented voice set makes an `add` when the check is given a vault
 ([voice.md](../core/voice.md)). A write `op` did not answer within 30 seconds, and an `add` whose answer holds no
 id, give the line for a write with no answer; the core sends nothing again, writes no record and no decision, and a

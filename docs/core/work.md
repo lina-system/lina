@@ -80,10 +80,14 @@ of a goal, whose decision it records.
   It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option`, `no_recommendation` or
   `judgement` (`rest` on a judgement), `404 unknown_item`, or `409 not_open` for an item that is not an open to-do.
 - `POST /api/lina/work/items/{id}/reopen` opens again a to-do the person ended (`ended_by` person). Its state goes
-  back to `open`, its answer, its note and who ended it are cleared, and the change is one `todo` event. It passes the
-  owner-device gate and answers the item. A to-do an answer ended (`ended_by` agent) or the core ended (`ended_by`
-  core), and one that is open, are `409 not_reopenable` and nothing is written. An id that is not a to-do is
-  `404 unknown_item`.
+  back to `open`, its answer, its note and who ended it are cleared, and the change is one `todo` event. It answers
+  the item. A to-do an answer ended (`ended_by` agent) or the core ended (`ended_by` core), and one that is open,
+  are `409 not_reopenable` and nothing is written. An id that is not a to-do is `404 unknown_item`.
+
+Ending a to-do (`POST /api/lina/work/items/{id}/answer`) and opening it again follow one rule. Both take the session
+token, and neither passes the owner-device gate. With no owner devices set, both are allowed. With owner devices set,
+both are allowed from any device that holds the token. The core has no separate edit of a to-do. A message in the
+conversation that ends a to-do follows this rule.
 
 Who is told of the person's answer, by the kind of to-do:
 

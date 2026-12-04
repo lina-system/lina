@@ -230,13 +230,17 @@ async fn score<'a>(
     let window = Some(long.context_window);
     turns::make(owner, &conversation, &set.agent, persona, window).await?;
     let mut record = Long::default();
+    let mut replies = Vec::new();
     for (index, words) in long.turns.iter().enumerate() {
         let said = turns::ask(services, &conversation, words, line).await;
         transcript.note(None, Kind::Long, Some(index + 1), &said);
-        said.map_err(|why| VoiceError::Long {
+        let said = said.map_err(|why| VoiceError::Long {
             turn: index + 1,
             why,
         })?;
+        if !said.asked {
+            replies.push(said.text);
+        }
         record.turned(turns::cut(owner, &conversation).await?);
     }
     for (situation, entry) in set.situations.iter().zip(&mut situations) {
@@ -250,12 +254,16 @@ async fn score<'a>(
                 continue;
             }
         };
+        if !answer.asked {
+            replies.push(answer.text.clone());
+        }
         record.turned(turns::cut(owner, &conversation).await?);
         entry.after = Some(match verdict(&compare, situation, &answer).await {
             Some(scored) => After::Scored(scored),
             None => After::Failed(Failed::mark()),
         });
     }
+    record.judged(&long.checks, &replies);
     Ok((situations, Some(record)))
 }
 
