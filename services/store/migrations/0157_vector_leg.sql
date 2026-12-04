@@ -6,7 +6,8 @@
 -- Rollback: DROP FUNCTION memory.search(text[], vector, text, integer); recreate memory.search as in
 -- 0154_search_work_record.sql with REVOKE ALL FROM PUBLIC and GRANT EXECUTE TO lina_app; DROP TRIGGER
 -- messages_drop_vector, messages_forgotten_drop_vector ON memory.messages; DROP TRIGGER summaries_drop_vector ON
--- memory.summaries; DROP TRIGGER lines_drop_vector ON brain.lines; DROP FUNCTION vec.drop_vector(), vec.put(text,
+-- memory.summaries; DROP TRIGGER lines_drop_vector ON brain.lines; DROP TRIGGER pages_drop_changed_vector ON
+-- brain.pages; DROP FUNCTION vec.drop_vector(), vec.put(text,
 -- bigint, text, vector); DROP POLICY lina_shared_vectors ON vec.embeddings; DELETE FROM vec.embeddings WHERE kind IN
 -- ('msg', 'sum', 'line'); then the CHECK of 0014_brain.sql again. The moved chunk vectors do not move back.
 
@@ -99,6 +100,12 @@ CREATE TRIGGER summaries_drop_vector AFTER DELETE ON memory.summaries
     FOR EACH ROW EXECUTE FUNCTION vec.drop_vector('sum');
 CREATE TRIGGER lines_drop_vector AFTER DELETE ON brain.lines
     FOR EACH ROW EXECUTE FUNCTION vec.drop_vector('line');
+-- A page's vector is of its title and compiled truth. brain.index rewrites the title with no new file hash, and a page
+-- with no file has no hash at all, so 0014's pages_drop_stale_vector misses both: either text changing drops the
+-- vector, and the embed refiner writes a new one.
+CREATE TRIGGER pages_drop_changed_vector AFTER UPDATE OF title, compiled_truth ON brain.pages
+    FOR EACH ROW WHEN ((OLD.title, OLD.compiled_truth) IS DISTINCT FROM (NEW.title, NEW.compiled_truth))
+    EXECUTE FUNCTION brain.drop_page_vector();
 
 DROP FUNCTION memory.search(text[], integer);
 
