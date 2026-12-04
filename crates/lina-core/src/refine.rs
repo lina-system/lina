@@ -16,7 +16,7 @@ use crate::model::{Message, Model, ModelError, Request};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Services};
 
-const AGENTS: &str = "SELECT id FROM work.agents ORDER BY id";
+const AGENTS: &str = "SELECT id FROM work.agents WHERE model IS NOT NULL ORDER BY id";
 
 /// One kind of row the loop derives, for one agent at a time: every call runs in a transaction scoped to that agent.
 pub trait Refiner: Send + Sync {
