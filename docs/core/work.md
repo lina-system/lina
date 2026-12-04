@@ -178,7 +178,7 @@ because secrets are off or the backend did not answer, waits 5 minutes with caus
 
 ## A task's secrets
 
-Migration `0132_task_secrets.sql` adds `work.tasks.secrets` (lina#1671,
+Migration `0134_task_secrets.sql` adds `work.tasks.secrets` (lina#1671,
 [secrets.md](../design/secrets.md#a-run)), a JSON list, `[]` for the rows that were there. Each entry names one vault
 item the task's run needs: `item`, the item's title, `field`, the field's label, `env`, the variable the tool reads,
 and `file`, true when that variable holds the path of a file that holds the value. Names only, never a value.
