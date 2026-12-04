@@ -171,7 +171,7 @@ const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts; wait
   return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { direction: fields.direction, decided: [], decisions: [], ...counts, waits: fields.waits ?? [] } };
 };
 
-const taskRow = (fields: Fields & { n: number; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });
+const taskRow = (fields: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, purpose: fields.purpose ?? null, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });
 
 /** An open wait on the person: a question an agent opened (a goal's, or one with options), or a to-do the person added. */
 const todoRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({
@@ -219,6 +219,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       since: options.delegatedTodos ? now : now - 12 * MIN,
       line: "변경마다 한 줄 요약을 붙이는 중",
       n: 1,
+      purpose: "릴리스 노트에 바뀐 점을 빠짐없이 실으려고",
       doneWhen: options.delegatedTodos ? "변경 목록의 항목마다 근거가 있음" : "병합된 변경이 빠짐없이 목록에 있음",
       runs: [
         run(1, "accepted", now - 2 * HOUR - 40 * MIN, machines[0], "초안을 남김"),

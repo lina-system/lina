@@ -31,7 +31,7 @@ const goal: GoalItem = {
 };
 
 function task(id: string, n: number, title: string, state: TaskItem["state"], runs: TaskItem["task"]["runs"]): TaskItem {
-  return { ...goal, id, kind: "task", title, state, since: NOW - 600, goal_id: "g1", task: { n, done_when: "끝남", after: [], runs } };
+  return { ...goal, id, kind: "task", title, state, since: NOW - 600, goal_id: "g1", task: { n, purpose: null, done_when: "끝남", after: [], runs } };
 }
 
 const run = (state: TaskItem["task"]["runs"][number]["state"]): TaskItem["task"]["runs"][number] => ({ run: `r-${state}`, attempt: 1, state, no_machine: false, artifacts: [], machine: null, silent_since: null, at: NOW - 600, pull_request: null, line: null });
