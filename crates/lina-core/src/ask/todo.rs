@@ -12,7 +12,7 @@ use super::{Asked, Question};
 use crate::point;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::tools::guard::canonical;
-use crate::work::{self, NewTodo};
+use crate::work::{self, NewTodo, OpenedBy};
 
 /// The option that approves an approval's to-do.
 pub const APPROVE: &str = "approve";
@@ -138,6 +138,7 @@ impl Todo {
             options: &self.options,
             due: None,
             judgement: self.judgement,
+            opened_by: OpenedBy::Agent,
         };
         if let Some(todo) = work::todo_open(transaction, keeper, new).await? {
             point::card(transaction, self.key.conversation, todo.0).await?;

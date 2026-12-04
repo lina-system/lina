@@ -1,6 +1,6 @@
-//! The agent that watches all goals (lina#1416): the person's `lina_agent` is told every agent's goals in its
-//! conversation's note, each with its keeper, and the stuck ones at its end, while it reads nothing of another agent's
-//! conversations.
+//! The agent that watches all goals (lina#1416): the person's `watch_agent` (lina#1697) is told every agent's goals in
+//! its conversation's note, each with its keeper, and the stuck ones at its end, while it reads nothing of another
+//! agent's conversations. No other agent, the `lina_agent` included, is told another agent's goal.
 
 use lina_mock_magpie as magpie;
 mod server;
@@ -26,10 +26,10 @@ fn content(message: &Value) -> &str {
     message["content"].as_str().unwrap_or_default()
 }
 
-/// One step of the person's talk with alpha.
-async fn talk(core: &Core, message: &str) {
+/// One step of the person's talk with `agent`.
+async fn talk(core: &Core, agent: &str, message: &str) {
     let response = reqwest::Client::new()
-        .post(format!("{}/alpha/talk", core.agents))
+        .post(format!("{}/{agent}/talk", core.agents))
         .header("x-hermes-session-token", TOKEN)
         .json(&json!({"message": message}))
         .send()
@@ -94,7 +94,7 @@ async fn the_watcher_is_told_every_stuck_goal_and_reads_no_conversation_of_anoth
         database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
     }
     database.lina_core(&["agent", "set", "beta", "--display-name", "Beta Keeper"]);
-    database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    database.lina_core(&["person", "set", "--watch-agent", "alpha"]);
     let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
     let goal = stuck_goal(&store).await;
     let magpie = Magpie::start(vec![Reply::Stream(
@@ -103,7 +103,7 @@ async fn the_watcher_is_told_every_stuck_goal_and_reads_no_conversation_of_anoth
     )]);
     let core = Core::start(&database, &magpie);
 
-    talk(&core, "What is stuck now?").await;
+    talk(&core, "alpha", "What is stuck now?").await;
 
     let [first] = <[Request; 1]>::try_from(magpie.requests()).unwrap();
     let steps = messages(&first);
@@ -121,5 +121,65 @@ async fn the_watcher_is_told_every_stuck_goal_and_reads_no_conversation_of_anoth
     assert!(
         !first.body.to_string().contains(PRIVATE),
         "the request carries beta's message"
+    );
+}
+
+#[tokio::test]
+async fn the_watch_agent_is_told_the_stuck_goal_and_the_lina_agent_is_not() {
+    let database = support::database("goal_watch_agent");
+    for agent in ["alpha", "beta", "gamma"] {
+        database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    database.lina_core(&[
+        "person",
+        "set",
+        "--lina-agent",
+        "alpha",
+        "--watch-agent",
+        "gamma",
+    ]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let goal = stuck_goal(&store).await;
+    let reply = || Reply::Stream(vec!["Noted.".to_owned()], None);
+    let magpie = Magpie::start(vec![reply(), reply()]);
+    let core = Core::start(&database, &magpie);
+
+    talk(&core, "gamma", "What is stuck now?").await;
+    talk(&core, "alpha", "What is stuck now?").await;
+
+    let [watcher, lina] = <[Request; 2]>::try_from(magpie.requests()).unwrap();
+    let steps = messages(&watcher);
+    let note = content(steps.last().unwrap());
+    assert!(
+        note.ends_with(&format!(
+            "Stuck now: Renew the lease (goal {}, kept by beta).",
+            goal.0
+        )),
+        "{note}"
+    );
+    assert!(
+        !lina.body.to_string().contains("Renew the lease"),
+        "the lina_agent is told another agent's goal"
+    );
+}
+
+#[tokio::test]
+async fn with_no_watch_agent_the_lina_agent_is_told_no_goal_of_another_agent() {
+    let database = support::database("goal_watch_unset");
+    for agent in ["alpha", "beta"] {
+        database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    stuck_goal(&store).await;
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Noted.".to_owned()], None)]);
+    let core = Core::start(&database, &magpie);
+
+    talk(&core, "alpha", "What is stuck now?").await;
+
+    let [lina] = <[Request; 1]>::try_from(magpie.requests()).unwrap();
+    assert!(
+        !lina.body.to_string().contains("Renew the lease"),
+        "the lina_agent is told another agent's goal"
     );
 }
