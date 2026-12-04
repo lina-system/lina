@@ -318,7 +318,7 @@ async fn a_new_conversation_starts_with_the_base_texts() {
     assert!(system.contains("[next]"), "{:?}", opening(system));
 }
 
-/// Two requests of one conversation on the same day send the same system message, its calendar last, so the prompt
+/// Two requests of one conversation on the same day send the same system message, its calendar first, so the prompt
 /// cache holds until the day changes (lina#1653).
 #[tokio::test]
 async fn two_requests_on_one_day_send_the_same_system_message() {
@@ -337,7 +337,8 @@ async fn two_requests_on_one_day_send_the_same_system_message() {
     let first = requests[0].body["messages"][0]["content"].as_str().unwrap();
     let second = requests[1].body["messages"][0]["content"].as_str().unwrap();
     assert_eq!(first, second);
-    let (_, calendar) = first.rsplit_once("\n\nToday is ").unwrap();
+    let (calendar, _) = first.split_once("\n\n").unwrap();
+    assert!(calendar.starts_with("Today is "), "{calendar:?}");
     assert!(calendar.contains(".\nThe next 14 days: "), "{calendar:?}");
 }
 

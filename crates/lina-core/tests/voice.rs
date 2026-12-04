@@ -336,14 +336,7 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     let (plain, tasted) = (&turns[2].body["messages"], &turns[3].body["messages"]);
     let taste = "You dislike tidying the logbook.";
     assert!(!plain[0]["content"].as_str().unwrap().contains(taste));
-    let tasted_system = tasted[0]["content"].as_str().unwrap();
-    assert!(
-        tasted_system
-            .rsplit_once("\n\nToday is ")
-            .unwrap()
-            .0
-            .ends_with(taste)
-    );
+    assert!(tasted[0]["content"].as_str().unwrap().ends_with(taste));
     assert_eq!(plain[1]["content"], tasted[1]["content"]);
     let pair: Value = serde_json::from_str(
         requests_of(&magpie, "test-compare")[3].body["messages"][1]["content"]
