@@ -27,7 +27,7 @@ const goal: GoalItem = {
   task_id: null,
   conversation_id: "c1",
   due: null,
-  goal: { direction: "금요일에 싱글을 낸다", decided: [], decisions: [], tasks_verified: 1, tasks_planned: 2, waits: [] },
+  goal: { purpose: null, direction: "금요일에 싱글을 낸다", decided: [], decisions: [], tasks_verified: 1, tasks_planned: 2, waits: [] },
 };
 
 function task(id: string, n: number, title: string, state: TaskItem["state"], runs: TaskItem["task"]["runs"]): TaskItem {

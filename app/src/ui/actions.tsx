@@ -81,6 +81,11 @@ export class Actions {
     return this.errors.get(key);
   }
 
+  /** Drops a refused write's line: what it was about was left. */
+  dismiss(key: string): void {
+    if (this.errors.delete(key)) this.notify();
+  }
+
   private showToast(text: string, onUndo: (() => void) | null, onEnd: (() => void) | null = null): void {
     this.endToast();
     const id = this.nextToast++;
@@ -184,6 +189,20 @@ export class Actions {
     // The detail's answer to it stood in for the box until now; it is open again, so its controls come back.
     else this.hiddenKeys.delete(`decide:${id}`);
     this.notify();
+  }
+
+  /** A goal's new title: a refusal is the core's own text under `title:<id>`. Resolves whether it was written. */
+  async rename(id: string, title: string): Promise<boolean> {
+    const key = `title:${id}`;
+    if (this.busyKeys.has(key)) return false;
+    this.busyKeys.add(key);
+    this.errors.delete(key);
+    this.notify();
+    const result = await this.store.write((source) => source.rename(id, { title }));
+    this.busyKeys.delete(key);
+    if (!result.ok) this.errors.set(key, { line: result.detail ?? W.writeFailed });
+    this.notify();
+    return result.ok;
   }
 
   /** A tile's option or the rest control on a card: sent at once; a refusal is the card's one-line error. */

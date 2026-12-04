@@ -170,9 +170,29 @@ export interface paths {
         put?: never;
         /**
          * The person opens again a to-do they ended.
-         * @description A to-do the person ended (`answered_by` person) goes back to open: its answer and who ended it are cleared, and the change is one `work` event. A to-do an answer ended (`answered_by` agent), or the core ended (`answered_by` core), stays ended, and an open to-do stays open. It passes the owner-device gate and answers the item.
+         * @description A to-do the person ended (`answered_by` person) goes back to open: its answer and who ended it are cleared, and the change is one `work` event. A to-do an answer ended (`answered_by` agent), or the core ended (`answered_by` core), stays ended, and an open to-do stays open. It takes the session token, as `POST /work/items/{id}/answer` does, and it does not pass the owner-device gate. It answers the item.
          */
         post: operations["reopenItem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/work/items/{id}/title": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The person renames a goal.
+         * @description Gives the goal this title and keeps the earlier one, as the agent's `goal_set` does. The title is trimmed. The same title again writes nothing. An empty title is refused. Nothing is written on a refusal. It passes the owner-device gate, answers the goal's item, and a change is one `work` event.
+         */
+        post: operations["renameGoal"];
         delete?: never;
         options?: never;
         head?: never;
@@ -358,8 +378,10 @@ export interface components {
                      */
                     tier: 1 | 2 | 3 | null;
                 }[];
-                /** @description Where the goal is headed, as the person set it. */
+                /** @description The working direction for the goal's session. */
                 direction: string;
+                /** @description Why the person wants the goal, in their terms. Null when the goal was opened before this field, and on a linked goal. */
+                purpose: string | null;
                 /** @description How many of its tasks are not dropped, or null when none remain that are not dropped. */
                 tasks_planned: number | null;
                 /** @description How many of its tasks the core marked done, or null when none remain that are not dropped. */
@@ -476,6 +498,10 @@ export interface components {
             /** @description What is asked, one sentence; trimmed, and not empty. */
             text: string;
         };
+        NewTitle: {
+            /** @description The goal's new title. Trimmed, and not empty. The earlier title stays. */
+            title: string;
+        };
         /** @description A card detail's checked lines: the `PlainLines` of its list row and its step record. */
         PlainDetailLines: {
             /** @description The card's earlier steps, newest first; empty or absent when none was recorded. */
@@ -565,11 +591,11 @@ export interface components {
             /** @description The time of its last state change. */
             at: number;
             attempt: number;
-            /** @description What the run says stands, in the person's language: `stands` of its RESULT.md. Null when it left no result the core reads; the run is then its state alone. Neither its cause nor its tool is handed. */
+            /** @description The sentence the task said while this run was running. When the run kept none, what its RESULT.md says stands, in the person's language. Null when it kept none and left no result the core reads; the run is then its state alone. Neither its cause nor its tool is handed. */
             line: string | null;
             /** @description The name of the machine it ran on, or null. */
             machine: string | null;
-            /** @description True when the run is queued, a machine would take it, and none joined can. */
+            /** @description True when the run is queued, a machine would take it, and none joined can. A machine that lacks what the task needs (`os`, `memory`, `permissions`, `steady`, `fast_link`) cannot. */
             no_machine: boolean;
             /** @description Its pull request, or null. */
             pull_request: string | null;
@@ -1455,15 +1481,6 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
             /** @description `unknown_item`: the id is not a uuid, or no to-do has it. */
             404: {
                 headers: {
@@ -1475,6 +1492,77 @@ export interface operations {
             };
             /** @description `not_reopenable`: the to-do is open, or an answer or the core ended it. Nothing is written. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    renameGoal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewTitle"];
+            };
+        };
+        responses: {
+            /** @description The goal's item. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description `empty_title`: the title is empty. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_item`: the id is not a uuid, or no goal has it. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

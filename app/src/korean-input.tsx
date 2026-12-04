@@ -8,6 +8,11 @@ type Props = {
   inline?: boolean;
   /** Enter sends, outside a form: an Enter that ends a Hangul composition only commits the syllable. */
   onEnter?: () => void;
+  /** Escape leaves the field; it is marked handled, so the frame around the field stays open. */
+  onEscape?: () => void;
+  onBlur?: () => void;
+  /** Takes focus, the caret at the end, as it appears and again when it is enabled again. */
+  autoFocus?: boolean;
   disabled?: boolean;
   /** A field that grows with its lines up to its CSS max-height, then scrolls: Enter sends, Shift+Enter breaks a line. */
   multiline?: boolean;
@@ -26,7 +31,7 @@ function grow(element: Field) {
   element.style.height = `${element.scrollHeight + element.offsetHeight - element.clientHeight}px`;
 }
 
-export function KoreanInput({ label, value, onValue, inline = false, onEnter, disabled = false, multiline = false }: Props) {
+export function KoreanInput({ label, value, onValue, inline = false, onEnter, onEscape, onBlur, autoFocus = false, disabled = false, multiline = false }: Props) {
   const ref = useRef<Field>(null);
   const composing = useRef(false);
 
@@ -38,6 +43,13 @@ export function KoreanInput({ label, value, onValue, inline = false, onEnter, di
     if (element.value !== value) element.value = value;
     grow(element);
   }, [value]);
+
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || !autoFocus || disabled) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, [autoFocus, disabled]);
 
   const commit = (element: Field) => {
     grow(element);
@@ -76,11 +88,17 @@ export function KoreanInput({ label, value, onValue, inline = false, onEnter, di
         }}
         onKeyDown={(event: KeyboardEvent) => {
           if (isImeEvent(event) || composing.current) return;
+          if (event.key === "Escape" && onEscape) {
+            event.preventDefault();
+            onEscape();
+            return;
+          }
           if (event.key !== "Enter" || !onEnter || (multiline && event.shiftKey)) return;
           event.preventDefault();
           commit(event.currentTarget as Field);
           onEnter();
         }}
+        onBlur={onBlur}
         onFocus={(event: FocusEvent) => {
           const element = event.currentTarget as Field;
           requestAnimationFrame(() => element.scrollIntoView?.({ block: "center" }));

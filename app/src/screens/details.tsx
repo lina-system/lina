@@ -345,14 +345,79 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   );
 }
 
+/** The key a goal title's write and its line go under, as Actions.rename keys them. */
+const titleKey = (id: string) => `title:${id}`;
+
+/**
+ * A goal's head title, changed in place (lina-app#412): Enter sends, Escape leaves it, and leaving the field sends a
+ * changed title. A refusal keeps the field open with what was typed; the core's line stands under the head.
+ */
+function GoalTitle({ detail, shown }: { detail: ItemDetail; shown: string }) {
+  const actions = useActions();
+  const key = titleKey(detail.id);
+  /** What the open field started from and reads now; null once closed, so the blur of a field that is going sends nothing. */
+  const field = useRef<{ from: string; text: string } | null>(null);
+  const [text, setText] = useState<string | null>(null);
+  /** False after a send from leaving the field, so its refusal does not pull focus back. */
+  const [holdFocus, setHoldFocus] = useState(true);
+  const open = () => {
+    const from = storedTitle(detail.title) ?? detail.title;
+    actions.dismiss(key);
+    field.current = { from, text: from };
+    setHoldFocus(true);
+    setText(from);
+  };
+  const close = () => {
+    field.current = null;
+    actions.dismiss(key);
+    setText(null);
+  };
+  const send = async (fromEnter: boolean) => {
+    if (!field.current || actions.busy(key)) return;
+    setHoldFocus(fromEnter);
+    if (await actions.rename(detail.id, field.current.text)) close();
+  };
+  // A field disabled by its own send may blur: that send is already out.
+  const leave = () => {
+    if (!field.current || actions.busy(key)) return;
+    if (field.current.text === field.current.from) close();
+    else void send(false);
+  };
+  if (text === null) {
+    return (
+      <button type="button" class="detail-title-edit" aria-label={W.renameGoal(shown)} onClick={open}>
+        {shown}
+      </button>
+    );
+  }
+  return (
+    <KoreanInput
+      label={W.goalTitle}
+      value={text}
+      onValue={(next) => {
+        if (field.current) field.current.text = next;
+        setText(next);
+      }}
+      onEnter={() => void send(true)}
+      onEscape={close}
+      onBlur={leave}
+      autoFocus={holdFocus}
+      disabled={actions.busy(key)}
+      inline
+    />
+  );
+}
+
 function GoalBody({ detail }: { detail: ItemDetail }) {
   const { model } = useApp();
+  const actions = useActions();
   const { cards } = goalCards(model, detail, undefined);
   const words = detail.basis.map((basis) => basis.text).filter((text, index, all) => Boolean(text) && all.indexOf(text) === index);
   const decisionRow = useDecisionRow(detail.id);
   return (
     <article class="detail" data-testid="screen-goal">
-      <Header title={itemHead(model, detail)} line={decisionRow?.text}>
+      <Header title={<GoalTitle key={detail.id} detail={detail} shown={itemHead(model, detail)} />} line={decisionRow?.text}>
+        <ErrorLine line={actions.error(titleKey(detail.id))?.line} />
         <DoneHead detail={detail} />
         {WORK_ONLY ? null : <TodoKeeper detail={detail} />}
       </Header>

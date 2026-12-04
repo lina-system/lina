@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, DeviceAsk, Item, Items, ItemTalkEvent, NewItem, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, DeviceAsk, Item, Items, ItemTalkEvent, NewItem, NewTitle, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -41,6 +41,8 @@ export interface Source {
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
   /** Opens again a to-do the person ended; the core refuses any other (409). */
   reopen(id: string): Promise<WriteResult<Item>>;
+  /** Gives a goal a new title; the core trims it and refuses an empty one (400). */
+  rename(id: string, body: NewTitle): Promise<WriteResult<Item>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   /** One turn with the agent that owns the item, in that agent's app conversation; `signal` stops reading the reply. */
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult<ItemTalkEvent>>;
