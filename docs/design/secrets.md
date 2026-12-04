@@ -2,8 +2,9 @@
 
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
 answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Build 1 is built:
-the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Each section changes in
-the pull request that builds it.
+the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Build 4 is built:
+`secrets` on `terminal`, with the mask of exact values moved to `redact`. Each section changes in the pull request that
+builds it.
 
 Where dev stands:
 
@@ -11,9 +12,10 @@ Where dev stands:
   `crates/lina-core/src/main.rs`, [README.md](../core/README.md)). No command sets a credential, and no setting may
   hold one ([settings.md](../core/settings.md)).
 - [`terminal`](../core/tools/terminal.md) runs a command with the core's environment less a fixed list of names
-  (`BLOCKED` in `crates/lina-core/src/tools/terminal/env.rs`). The variables a command exports carry to the next
-  command of the conversation. The output is masked by pattern (`crates/lina-core/src/redact.rs`). A mask of exact
-  values exists for MCP servers only (`mask` in `crates/lina-core/src/mcp.rs`).
+  (`BLOCKED` in `crates/lina-core/src/tools/terminal/env.rs`), plus the variables its `secrets` name for that one
+  command. The variables a command exports carry to the next command of the conversation, those of `secrets` aside.
+  The output is masked for the values of `secrets` before it is cut, and by pattern after
+  (`crates/lina-core/src/redact.rs`). The mask of exact values is `exact` there, and the MCP servers use it too.
 - The file tools refuse the credential stores of the LINA home (`file_policy.rs`, `write_policy.rs`).
 - A work machine's runner starts the tool with the runner's whole environment, writes the tool's output straight to
   `tasks/<task id>/log.txt`, and never removes that file. It pushes the tool's commits while the run goes and uploads
@@ -46,7 +48,7 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 | Operation | Takes | Returns | The person gets |
 | --- | --- | --- | --- |
 | `list` | nothing, or one title | the titles of the vault's items, or the field labels of that one item | nothing |
-| `use` | pairs of title and field | one `Secret` for each pair | nothing |
+| `use` | pairs of title and field | one `Secret` for each pair, with its item's id | nothing |
 | `add` | a title and its fields, each with a source | the title | the write's data |
 | `change` | a title, one field and a source | the title | the write's data |
 | `archive` | a title | the title | the write's data |
@@ -55,8 +57,9 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 
 **No operation returns a value to a caller that can put it into a model request.** `list` returns titles and labels.
 The writes return the title they were given. `share` returns a link, which opens only for the addresses it names.
-`use` returns `Secret`, and its two callers are in the core: the claim (`give` in
-`crates/lina-core/src/serve/runner.rs`) and `terminal`. Neither hands the value back to its own caller.
+`use` returns `Secret` beside the item's id, which is no secret and which the record stores. Its two callers are in
+the core: the claim (`give` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Neither hands the value back to
+its own caller.
 
 **What a model can call.** One tool, `secrets`, with an `action`: `list`, `add`, `change`, `archive`, `delete` or
 `share`. It has no `use`. A model uses an item by naming it on a `terminal` call or on a task
@@ -258,6 +261,11 @@ prints it, or to copy it into a file, gets around the mask. A fixed recipe for e
 the service and the core runs a command the model did not write, would close that. It needs a recipe before any
 service can be used, and a run on a work machine has the same gap whatever the core does. It is not built.
 
+Built (lina#1668): `secrets` on `terminal` ([terminal.md](../core/tools/terminal.md)), the vault the core holds as
+`Vault` in `crates/lina-core/src/work/secrets.rs`, the mask `exact` and `Exact` in `crates/lina-core/src/redact.rs`,
+and the declared names in `verdict` (`crates/lina-core/src/tools/terminal/danger.rs`). The `op` backend is not
+(lina#1666): until it is, every read answers secrets off, and tests use the stand-in.
+
 ## Writes
 
 `add`, `change` and `archive` are actions of the `secrets` tool. An agent calls them by itself.
@@ -421,7 +429,7 @@ result or the run's cause. No screen reads the table in the first cut. On its bu
 report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
-Nothing calls the writer yet.
+`terminal` calls the writer (lina#1668).
 
 ## Failure
 

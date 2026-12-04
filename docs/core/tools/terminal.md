@@ -43,7 +43,8 @@ line as the reason.
 The result has the output and the exit code; a signal that ended the shell counts as 128 plus its number. For a
 non-zero code, `exit_code_meaning` says what it usually means when that is known, such as no matches for `grep`. An
 output over 50,000 bytes keeps its first 20,000 and its last 30,000, with a notice of how many bytes were left out
-between them. Terminal escapes are removed and secrets are masked before the model reads the output.
+between them; the values of the call's `secrets` are masked before that cut (below). Terminal escapes are removed and
+secrets are masked by pattern before the model reads the output.
 
 The command's environment is the core's own without the credentials of the core (`LINA_APP_TOKEN`,
 `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`, `LINA_SECRETS_TOKEN`, `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`,
@@ -52,6 +53,25 @@ model providers, tools and gateways, and without the
 supervisor's `NOTIFY_SOCKET`, `WATCHDOG_PID` and `WATCHDOG_USEC`. Its `PATH` keeps its own entries and gains the usual
 tool folders it lacks, then `~/.local/bin`. The core finds `bash` on that `PATH` once, so a command that exports a
 `PATH` without bash does not stop the next command from starting.
+
+A call may name items of the install's vault in `secrets`, beside `command`: a list of entries
+`{"item": "<title>", "field": "<label>", "env": "SERVICE_TOKEN"}`, with `env` in capital letters, digits and `_`. The
+core reads each entry from the vault, writes one row of the record of secret uses for each, with the call's id, before
+any value is handed over ([work.md](../work.md#the-record-of-secret-uses)), sets the variables on that one command's
+shell, and runs it. The agent asks nobody. An entry that cannot be read is the tool's error, and the command does not
+run: secrets are off, no item has the title, the item has no field of the label, or the value is shorter than 8
+characters ([Failure](../../design/secrets.md#failure)). A value that short cannot be told apart from ordinary text,
+so an item whose value is a PIN or a short code cannot be used. The `op` backend is not built (lina#1666): until it
+is, an install started with `--secrets` and its token answers every read as secrets off, and tests use the stand-in.
+
+The output is masked for the exact values, each becoming `«redacted-secret»`, before it is cut to its head and tail,
+so a cut cannot leave half a value. The mask is `exact` in `crates/lina-core/src/redact.rs`, with `Exact` for output
+that arrives in pieces, and the MCP servers' credentials use the same one. The variables do not carry: the shell's
+saved state drops each declared name, and any exported variable whose value holds one of the values. The
+`secret_upload` guard leaves out the names the call's own entries declare, so a sign-in by a form runs without an
+approval; a credential file, or a secret-looking variable the call did not declare, still asks, and every other guard
+reads the command as before. A command written to change the value's form before it prints it, or to copy it to a
+file, gets around the mask ([the design](../../design/secrets.md#a-conversation)).
 
 These parts of the Python terminal are not carried: the login shell and the sourcing of rc files, the per-call
 `timeout`, `workdir`, `background` and `pty` parameters, background processes, sudo, remote and container
