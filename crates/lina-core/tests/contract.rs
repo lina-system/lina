@@ -555,7 +555,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     assert!(
         store
             .shared(async |transaction| {
-                work::todo_close(transaction, reopen, "", EndedBy::Person, None).await
+                work::todo_close(transaction, reopen, Some(""), EndedBy::Person, None).await
             })
             .await
             .unwrap()
@@ -1413,6 +1413,124 @@ async fn the_agents_read_lists_each_agent_with_its_name_and_specialty() {
             {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar."},
             {"id": "beta", "name": "Beta", "specialty": "Reviews the code."},
         ]})
+    );
+}
+
+/// 2030-01-01T00:00:00Z, later than a message stored while this test runs.
+const ON_ITS_OWN: f64 = 1_893_456_000.0;
+
+fn listed<'a>(body: &'a Value, id: &str) -> &'a Value {
+    body["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == id)
+        .unwrap()
+}
+
+async fn assistant_at(store: &Store, agent: &str, conversation: &str, uid: &str, at: &str) {
+    let id = AgentId::new(agent);
+    store
+        .scoped(&id, async |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role,
+                                                  scope, content, content_sha256, ts)
+                     VALUES ($1, 'agent', $2, $3, $3, 'assistant', 'agent', 'On my own.',
+                             encode(sha256(convert_to('On my own.', 'UTF8')), 'hex'), $4::text::timestamptz)",
+                    &[&uid, &agent, &conversation, &at],
+                )
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_agents_read_gives_each_conversation_s_last_message_time() {
+    let database = support::database("contract_agents_last_message");
+    agents(&database);
+    let store = store(&database).await;
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Alpha here.".into()], None)]);
+    let core = Core::start(&database, &magpie);
+
+    talk(&core, "alpha", "Hi, Alpha.").await;
+    let history = get(
+        &core,
+        "talk",
+        "GET /agents/{agent}/talk",
+        "/agents/alpha/talk",
+    )
+    .await;
+    let messages = history.json()["messages"].as_array().unwrap().clone();
+    let user_at = messages
+        .iter()
+        .find(|message| message["role"] == "user")
+        .unwrap()["timestamp"]
+        .as_f64()
+        .unwrap();
+    let agent_at = messages
+        .iter()
+        .find(|message| message["role"] == "assistant")
+        .unwrap()["timestamp"]
+        .as_f64()
+        .unwrap();
+    assert!(agent_at > user_at);
+
+    let answer = get(&core, "board", "GET /agents", "/agents").await;
+    assert_eq!(answer.status, 200);
+    let body = answer.json();
+    assert_eq!(
+        listed(&body, "alpha")["last_message_at"].as_f64(),
+        Some(agent_at)
+    );
+    assert!(listed(&body, "beta").get("last_message_at").is_none());
+
+    let app: String = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT conversation_id::text FROM memory.conversations
+                     WHERE agent_id = 'alpha' AND kind = 'app'",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assistant_at(
+        &store,
+        "alpha",
+        &app,
+        "agent:alpha:on-its-own",
+        "2030-01-01 00:00:00+00",
+    )
+    .await;
+
+    let answer = get(&core, "board", "GET /agents", "/agents").await;
+    let body = answer.json();
+    assert_eq!(
+        listed(&body, "alpha")["last_message_at"].as_f64(),
+        Some(ON_ITS_OWN)
+    );
+    assert!(listed(&body, "beta").get("last_message_at").is_none());
+
+    let (_, goal_conversation) = goal(&store, "alpha", "Plan the trip").await;
+    assistant_at(
+        &store,
+        "alpha",
+        &goal_conversation.to_string(),
+        "agent:alpha:in-a-goal",
+        "2031-01-01 00:00:00+00",
+    )
+    .await;
+
+    let answer = get(&core, "board", "GET /agents", "/agents").await;
+    assert_eq!(
+        listed(&answer.json(), "alpha")["last_message_at"].as_f64(),
+        Some(ON_ITS_OWN)
     );
 }
 

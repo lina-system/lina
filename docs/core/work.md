@@ -58,9 +58,11 @@ outside a non-empty `options`. Two views serve `lina-core serve`'s reads:
   `not_started` before.
   A to-do is `waiting` or `done`, and its `waits` are empty, as are a task's. `GET /api/lina/work/items` filters and
   orders it, and puts a goal's `waits` on `goal.waits`.
-- `work.agents` gives the id, name (the display name, else the id) and specialty of each agent with a
-  model that is not deleted. `memory.agents` forces row-level security, so this view runs with the rights of the
-  role that ran migrate, as `memory.recover_turns()` does, and shows those three facts only.
+- `work.agents` gives the id, name (the display name, else the id), specialty and `last_message_at` of each
+  agent with a model that is not deleted. `last_message_at` is the Unix epoch seconds of the newest message in
+  the person's conversation with that agent, null when there is none. `memory.agents` forces row-level security,
+  so this view runs with the rights of the role that ran migrate, as `memory.recover_turns()` does, and shows
+  those facts only.
 
 The work view's writes (lina#1367) go through the same functions. `todo_open` takes a to-do's `options` and `due`.
 `todo_revise` changes a to-do's question, options and recommendation in place and leaves it open, so its id stays.
@@ -97,6 +99,18 @@ message is marked `native.answers` with the to-do's id (lina#1662). The turn run
 ends no to-do on its own: the agent records it with `todo_close`, and the stored answer is the person's words. When
 that turn opened two or more such to-dos, or its last call is not such an open, the core takes the message as no
 answer.
+
+An agent's `todo_close` in a turn that holds no message of the person's is no answer (lina#1689). The to-do ends as
+the agent's (`ended_by` agent), its `answer` stays null and the agent's line is its `note`. The item read shows
+`todo.answered_by` agent, `todo.note` and a null `todo.answer`, and a run's brief lists no answer for it. On a goal
+the note is the agent's decision. A session that still needs the person's answer asks again in place: `todo_open`
+with no `same_as`, no `different` and the `what` of a to-do the agent keeps open, or ended with no answer, that the
+agent opened, with no `once_key`, opens no row when that to-do's goal and task each agree with the call's: none on
+either side, or the same. That to-do takes the call's `what`, `why`, `recommend`, `material`, options and `due` when the call
+gives one (else it keeps its own), and its goal
+and task when it had none; a judgement call makes it a judgement. It is open with no answer and no note, and keeps its
+id and its card. The call answers with its id. A to-do of the same `what` on another goal or task leaves the call to
+open a row of its own.
 
 A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
 
@@ -138,7 +152,7 @@ Migration `0091_work_decisions.sql` adds `work.decisions` (lina#1536) in place o
 carries each line of that list over as the agent's and each to-do the person had ended as the person's. `decision_add`
 is the one writer: it adds one row for a goal, marks the goal changed and appends a `goal` event. `todo_close` calls
 it for a to-do of a goal that the person ended, or that an agent ended, then as the person's when the agent's turn holds
-a message of theirs, which the row cites, and else as the agent's; a to-do the core ends is no decision. The `plan`
+a message of theirs, which the row cites, and else as the agent's, with its note; a to-do the core ends is no decision. The `plan`
 tool calls it for each `decided` entry and for the done condition of a handed part. No writer gives origin `default`
 yet.
 
@@ -172,8 +186,9 @@ Migration `0109_todo_no_awaited.sql` drops `work.todos.awaited` (lina#1628). A p
 A goal's `waits` and a to-do item carry no `awaited`.
 
 Migration `0117_todo_note.sql` adds `work.todos.note` (lina#1662), null for the rows that were there. `todo_close`
-stores the person's words as `answer` and the agent's line as `note` when the turn holds a message of theirs. The
-item read shows them apart, as `todo.answer` and `todo.note`.
+stores the person's words as `answer` and the agent's line as `note` when the turn holds a message of theirs, and
+with none, no `answer` and the agent's line as `note` (lina#1689). The item read shows them apart, as `todo.answer`
+and `todo.note`.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::drive::{self, LIMITS, Rejected};
 use crate::events;
 use crate::goal::{self, Goal};
@@ -70,6 +70,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["task", "verdict", "note"]
             }),
+            step: Step::Goal,
             preview: Box::new(|args| {
                 format!(
                     "task {} {}",
