@@ -450,6 +450,7 @@ def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
     ref = f"gh-readonly-queue/dev/pr-1677-{queue[:8]}"
     assert gate.main(["--repo", REPO, "--merge-group", ref, "--sha", queue]) == 0
     dev_posts = [args for args in posted if "context=dev green" in args]
+    assert posted[0] == dev_posts[0]
     assert dev_posts == [(
         "api", "-X", "POST", f"repos/{REPO}/statuses/{queue}",
         "-f", "state=pending", "-f", "context=dev green",
@@ -458,19 +459,19 @@ def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
     )]
 
 
-def test_dev_turning_red_during_the_other_posts_is_not_posted_green(monkeypatch):
-    """The dev reading that is written is the one taken after the other status posts."""
-    green = "b507bc1" + "a" * 33
-    red = "091b026" + "b" * 33
+def test_a_failed_final_dev_read_posts_nothing(monkeypatch, capsys):
+    """The dev read that is written happens before any status post. A failure posts none."""
     posted: list[tuple[str, ...]] = []
-    pull = {"number": 1677, "state": "open", "merged": False,
-            "head": {"sha": HEAD, "ref": "fix/1677-gate-older-reading-wins"}, "labels": [],
-            "html_url": "https://github.com/lina-system/lina/pull/1677"}
+    calls = {"n": 0}
+    pull = {"number": 11, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "fix/11-ok"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/11"}
 
     def latest(_repo: str):
-        if posted:
-            return {"conclusion": "failure", "head_sha": red}, frozenset({"Lint"})
-        return {"conclusion": "success", "head_sha": green}, frozenset()
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise subprocess.CalledProcessError(1, ["gh"], stderr="gh: HTTP 502")
+        return {"conclusion": "success", "head_sha": "e" * 40}, frozenset()
 
     def fake_gh(*args: str) -> str:
         if "POST" in args:
@@ -480,23 +481,18 @@ def test_dev_turning_red_during_the_other_posts_is_not_posted_green(monkeypatch)
             return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
                 "nodes": []}}}}})
         path = next((arg for arg in args if arg.startswith("repos/")), "")
-        if path == f"repos/{REPO}/pulls/1677":
+        if path == f"repos/{REPO}/pulls/11":
             return json.dumps(pull)
-        if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/1677/") or path.startswith(
-                f"repos/{REPO}/issues/1677/"):
+        if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/11/") or path.startswith(
+                f"repos/{REPO}/issues/11/"):
             return ""
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "latest_dev_run", latest)
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    assert gate.main(["--repo", REPO, "--pr", "1677"]) == 0
-    dev_posts = [args for args in posted if "context=dev green" in args]
-    assert dev_posts == [(
-        "api", "-X", "POST", f"repos/{REPO}/statuses/{HEAD}",
-        "-f", "state=pending", "-f", "context=dev green",
-        "-f", f"description=dev is red at {red[:7]} (Lint); only a 'dev-red-fix' PR merges",
-        "-f", f"target_url={pull['html_url']}",
-    )]
+    assert gate.main(["--repo", REPO, "--pr", "11"]) == 1
+    assert posted == []
+    assert "Could not judge #11" in capsys.readouterr().out
 
 
 def _no_wait(monkeypatch) -> list[float]:
