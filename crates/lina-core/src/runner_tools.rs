@@ -95,10 +95,12 @@ pub const TOOLS: [Tool; 5] = [
         // From `codex exec --help` of codex-cli 0.172.0, which no longer takes --full-auto: exec never asks, and the
         // workspace-write sandbox lets commands write only inside the folder. Its web search defaults to a cached
         // index; live reaches the web through the tool's own search and page opening, while commands stay offline.
-        // --ignore-user-config and --ignore-rules, from `codex exec --help` of codex-cli 0.172.0. The first does not
-        // load $CODEX_HOME/config.toml, and auth still uses CODEX_HOME. The second loads no execpolicy .rules. No
-        // flag of this version skips $CODEX_HOME/AGENTS.md while keeping that sign-in: project_doc_max_bytes = 0
-        // skips only project files. The proof marks the tool.
+        // --ignore-rules, from `codex exec --help` of codex-cli 0.172.0, loads no execpolicy .rules. The tool reads
+        // $CODEX_HOME/config.toml and $CODEX_HOME/AGENTS.md (lina#1800). --ignore-user-config is not used: config.toml
+        // also says how the tool reaches its model (model_provider and [model_providers.*]), and without it a machine
+        // set up through a provider falls back to a sign-in it does not have. No flag of this version skips
+        // AGENTS.md while keeping that setup: project_doc_max_bytes = 0 skips only project files. The proof marks the
+        // tool.
         args: &[
             "exec",
             "-c",
@@ -106,7 +108,6 @@ pub const TOOLS: [Tool; 5] = [
             "--sandbox",
             "workspace-write",
             "--skip-git-repo-check",
-            "--ignore-user-config",
             "--ignore-rules",
             "-",
         ],
