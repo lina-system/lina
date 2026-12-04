@@ -49,3 +49,22 @@ test("pressing a done card's file opens that file, not the card's item", async (
   expect(decodeURIComponent(window.location.hash)).toBe(`#/runs/${run}/이사 체크리스트.pdf`);
   await waitFor(() => expect(view.getByTestId("screen-file").textContent).toContain("240"));
 });
+
+// lina-app#492: the goal ends, leaves the open list for the final one, and its card in the chat reads its final line.
+test("a goal card in the chat shows the ended goal's final line once its event comes, with no reload", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  const source = new GoalSession({ cards: true, now: Math.floor(Date.now() / 1000) });
+  const id = CARD_IDS.goals[0];
+  const goal = source.scene.rows.find((row) => row.id === id)!;
+  const store = new Store(source);
+  const view = render(<App store={store} />);
+  const card = () => view.container.querySelector(`[data-testid=item-card][data-item="${id}"]`);
+  await waitFor(() => expect(card()?.querySelector(".item-card-status .one-line")?.textContent).toBe(goal.line));
+  await waitFor(() => expect(store.live).toBe("open"));
+  Object.assign(goal, { state: "done", since: Math.floor(Date.now() / 1000) });
+  source.writeLine(id, "견적서 세 장을 보냈어요.");
+  await waitFor(() => expect(card()?.classList.contains("is-struck")).toBe(true), { timeout: 3_000 });
+  expect(card()?.querySelector(".item-card-status .one-line")?.textContent).toBe("견적서 세 장을 보냈어요.");
+  expect(store.get("items")?.items.some((row) => row.id === id)).toBe(false);
+});
