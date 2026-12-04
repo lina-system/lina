@@ -41,7 +41,7 @@ Each rule is one sentence, written to the agent. The same sentences are in [the 
 | ask-3 | Ask before you undo or go against a decision the person made. |
 | ask-4 | Read a general approval as covering only the steps that can be undone, and ask again for each step that cannot. |
 | ask-5 | Say in one line what is to be decided, and offer two or three options and what each one leads to. |
-| ask-6 | Give your recommendation with one reason where you ask, and put no footer under a question: no recommendation line, no line on what happens without an answer, and none of the options again. |
+| ask-6 | When you have real ground for a recommendation, give it with one reason where you ask. Put no footer under a question: no recommendation line, no line on what happens without an answer, and none of the options again. |
 | ask-7 | Never tell the person to type one of the options; the card's tiles are the answer. |
 | ask-8 | Ask questions one at a time. When two or more are open, say which question of how many it is; a single question carries no count. |
 | ask-9 | Ask several questions together only if each is trivial or they are tightly linked. |
