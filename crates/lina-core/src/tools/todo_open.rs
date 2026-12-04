@@ -119,13 +119,10 @@ const MACHINE_EDIT: &str = concat!(
     "and a worker that lacks a permission is yours to mend"
 );
 
-/// Verbs that ask the person to change a named settings file.
+/// Verbs that ask the person to change a file or a setting.
 const EDIT: &[&str] = &[
     "edit", "paste", "put", "add", "save", "change", "넣어", "수정", "고쳐", "바꿔",
 ];
-
-/// Verbs that ask the person to change a file or a setting, once a machine is named too.
-const FIRM: &[&str] = &["edit", "paste", "넣어", "수정", "고쳐", "바꿔"];
 
 /// A file or a setting on a machine, named as the thing to change.
 const SETTING: &[&str] = &[
@@ -191,7 +188,7 @@ fn asks_machine_edit(arguments: &Arguments) -> bool {
     let text = text.to_lowercase();
     let named = holds_any(&text, EDIT) && holds_any(&text, SETTING);
     let on_machine =
-        holds_any(&text, FIRM) && holds_any(&text, MACHINE) && holds_any(&text, TARGET);
+        holds_any(&text, EDIT) && holds_any(&text, MACHINE) && holds_any(&text, TARGET);
     named || on_machine
 }
 

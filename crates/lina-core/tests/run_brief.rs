@@ -755,17 +755,39 @@ async fn a_run_that_fails_on_a_missing_permission_opens_no_todo_that_asks_for_a_
     let (database, store) = store("brief_missing_permission").await;
     let token = machine(&store).await;
     let (_, conversation, task) = one_task(&store).await;
-    let ask = json!({
-        "task": 1,
-        "what": "작업 기계의 설정 파일에서 permissions 항목에 아래 내용을 넣어 주세요",
-        "why": "The worker was not given web search or web page reading",
-        "recommend": "Grant those two tools",
-        "material": "{\"permissions\":{\"WebSearch\":\"allow\",\"WebFetch\":\"allow\"}}"
-    });
+    let ask = |what: &str| {
+        json!({
+            "task": 1,
+            "what": what,
+            "why": "The worker was not given web search or web page reading",
+            "recommend": "Grant those two tools",
+            "material": ""
+        })
+    };
     let magpie = Magpie::keyed(
         session,
         vec![
-            ("goal", call("todo_open", ask)),
+            (
+                "goal",
+                call(
+                    "todo_open",
+                    ask("작업 기계의 설정 파일에서 permissions 항목에 아래 내용을 넣어 주세요"),
+                ),
+            ),
+            (
+                "goal",
+                call(
+                    "todo_open",
+                    ask("Change the permission setting on the work machine"),
+                ),
+            ),
+            (
+                "goal",
+                call(
+                    "todo_open",
+                    ask("Add WebSearch to the permissions on the work machine"),
+                ),
+            ),
             (
                 "goal",
                 call(
@@ -789,12 +811,13 @@ async fn a_run_that_fails_on_a_missing_permission_opens_no_todo_that_asks_for_a_
     let cause = reaches(&store, task, given.run, "unverified").await;
     assert_eq!(cause, "exit: the run says it is blocked");
 
-    answered(&magpie, &store, conversation, 3).await;
+    answered(&magpie, &store, conversation, 5).await;
+    let refused = json!({
+        "error": "a to-do never asks the person to edit a file or a setting on a machine, and a worker that lacks a permission is yours to mend"
+    });
     assert_eq!(
-        tool_results(&magpie, 1),
-        vec![
-            json!({"error": "a to-do never asks the person to edit a file or a setting on a machine, and a worker that lacks a permission is yours to mend"})
-        ]
+        tool_results(&magpie, 3),
+        vec![refused.clone(), refused.clone(), refused]
     );
     let todos: i64 = store
         .shared(async |transaction| {
