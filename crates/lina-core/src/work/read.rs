@@ -125,7 +125,8 @@ const FINISHED: &str = concat!(
 
 const ITEM: &str = concat!(item_select!("$2"), " WHERE i.item_id = $1");
 
-const AGENT_SERVED: &str = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1)";
+const AGENT_SERVED: &str =
+    "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1 AND model IS NOT NULL)";
 
 /// A machine not removed, with its runs now and the runners its own runner reports, passing ones named by `tools` and
 /// failing ones by `failing`, each in the contract's `{name, state, failure, signIn, signingIn}`: why it fails,
@@ -164,7 +165,8 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
             CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END))
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
-const AGENTS: &str = "SELECT id, name, specialty, last_message_at FROM work.agents ORDER BY id";
+const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort
+    FROM work.agents ORDER BY id";
 
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM work.person";
 
@@ -214,7 +216,7 @@ pub struct Filter<'a> {
     pub hold: Duration,
 }
 
-/// One agent the core serves.
+/// One agent that is not deleted. One whose `model` is set is an agent the core serves.
 #[derive(Debug, Serialize)]
 pub struct Agent {
     pub id: String,
@@ -223,6 +225,10 @@ pub struct Agent {
     /// Unix epoch seconds. Absent when the person's conversation has no message yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_message_at: Option<f64>,
+    /// The model this agent runs on. Null when none is set.
+    pub model: Option<String>,
+    /// The reasoning effort this agent runs on. Null when no model is set.
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -386,7 +392,7 @@ pub async fn person(transaction: &Transaction<'_>) -> Result<Person, StoreError>
     }))
 }
 
-/// Every agent the core serves, by id.
+/// Every agent that is not deleted, by id. An agent the core serves is one whose model is set.
 pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreError> {
     let rows = transaction.query(AGENTS, &[]).await?;
     Ok(rows
@@ -396,6 +402,8 @@ pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreEr
             name: row.get(1),
             specialty: row.get(2),
             last_message_at: row.get(3),
+            model: row.get(4),
+            reasoning_effort: row.get(5),
         })
         .collect())
 }

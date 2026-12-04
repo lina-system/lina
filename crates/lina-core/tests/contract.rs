@@ -1410,8 +1410,48 @@ async fn the_agents_read_lists_each_agent_with_its_name_and_specialty() {
     assert_eq!(
         answer.json(),
         json!({"agents": [
-            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar."},
-            {"id": "beta", "name": "Beta", "specialty": "Reviews the code."},
+            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar.", "model": "test-model", "reasoning_effort": "medium"},
+            {"id": "beta", "name": "Beta", "specialty": "Reviews the code.", "model": "test-model", "reasoning_effort": "medium"},
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn the_agents_read_gives_the_model_and_the_effort_and_null_when_no_model_is_set() {
+    let database = support::database("contract_agents_model");
+    database.lina_core(&[
+        "agent",
+        "set",
+        "alpha",
+        "--model",
+        "picky",
+        "--reasoning-effort",
+        "high",
+        "--display-name",
+        "Alpha",
+        "--specialty",
+        "Keeps the calendar.",
+    ]);
+    database.lina_core(&[
+        "agent",
+        "set",
+        "beta",
+        "--display-name",
+        "Beta",
+        "--specialty",
+        "Reviews the code.",
+    ]);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let answer = get(&core, "board", "GET /agents", "/agents").await;
+
+    assert_eq!(answer.status, 200);
+    assert_eq!(
+        answer.json(),
+        json!({"agents": [
+            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar.", "model": "picky", "reasoning_effort": "high"},
+            {"id": "beta", "name": "Beta", "specialty": "Reviews the code.", "model": null, "reasoning_effort": null},
         ]})
     );
 }

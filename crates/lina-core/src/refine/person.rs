@@ -35,7 +35,7 @@ const CONTEXT: i32 = 2_000;
 const AGENT: &str = "SELECT public.lina_current_agent()";
 
 /// The same agents the refine pass reads, so the wait and the pass see one set of conversations.
-const AGENTS: &str = "SELECT id FROM work.agents ORDER BY id";
+const AGENTS: &str = "SELECT id FROM work.agents WHERE model IS NOT NULL ORDER BY id";
 
 /// Characters of one stored message. The due check sums these and the wait sums the same expression, so the two
 /// agree on [`LEAST`] and [`DUE`].
