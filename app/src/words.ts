@@ -2,7 +2,7 @@
  * Every fixed string the screens show, in one place: the shared term table.
  * Components never hold their own screen text; they read it from here.
  */
-import type { WorkState } from "./api/client";
+import type { ToolStep, WorkState } from "./api/client";
 
 export const STATE_WORD: Record<WorkState, string> = {
   planned: "예정",
@@ -481,6 +481,21 @@ export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "
 
 /** lina-app#156: what a stopped card that waits on the owner waits for, by the core's reason; no person is named. */
 export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 필요", feedback: "승인 필요" };
+
+/** The line above the chat's field while a tool runs, by the tool's step (lina-app#467, lina#1731). */
+export const STEP_WORD: Readonly<Record<ToolStep, string>> = {
+  searching_the_web: "웹에서 찾는 중",
+  reading_a_page: "페이지 읽는 중",
+  running_a_command: "명령 실행 중",
+  reading_a_file: "파일 보는 중",
+  writing_a_file: "파일 쓰는 중",
+  todo_list: "할 일 정리하는 중",
+  goal: "목표로 넘기는 중",
+  memory: "기억 찾는 중",
+  report: "보고서 쓰는 중",
+  asking_the_person: "물어보는 중",
+  other: "작업 중",
+};
 
 /** G138: what a card at work or waiting waits for, as its top line, when the core says so and gives no now line of its own. */
 export const NOW_WORD = {

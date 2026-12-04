@@ -155,8 +155,8 @@ paths:
             `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can
             carry several;
             `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started`
-            then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and
-            `preview`, all before the messages of the final answer. Once the turn is stored, one
+            then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`,
+            `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one
             `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
             `done`; a failed turn ends with `error` and `done`. A turn the owner stopped
             (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it
@@ -312,6 +312,8 @@ components:
         - $ref: "#/components/schemas/AssistantDeltaEvent"
         - $ref: "#/components/schemas/AssistantCompletedEvent"
         - $ref: "#/components/schemas/RunEndedEvent"
+        - $ref: "#/components/schemas/ToolEvent"
+        - $ref: "#/components/schemas/RelayToolEvent"
         - $ref: "#/components/schemas/ProgressEvent"
         - $ref: "#/components/schemas/ErrorEvent"
         - $ref: "#/components/schemas/DoneEvent"
@@ -362,6 +364,8 @@ components:
         - $ref: "#/components/schemas/AssistantDeltaEvent"
         - $ref: "#/components/schemas/AssistantCompletedEvent"
         - $ref: "#/components/schemas/RunEndedEvent"
+        - $ref: "#/components/schemas/ToolEvent"
+        - $ref: "#/components/schemas/RelayToolEvent"
         - $ref: "#/components/schemas/ProgressEvent"
         - $ref: "#/components/schemas/ClarifyRequestEvent"
         - $ref: "#/components/schemas/ErrorEvent"
@@ -670,13 +674,84 @@ components:
                     the stream started after it is not in the history.
                 usage:
                   type: object
+    ToolStep:
+      type: string
+      description: >
+        What the tool is, a fact of the tool and never of the call. One of searching the web
+        (`searching_the_web`), reading a page (`reading_a_page`), running a command (`running_a_command`),
+        reading a file (`reading_a_file`), writing a file (`writing_a_file`), the to-do list (`todo_list`),
+        a goal (`goal`), memory (`memory`), a report (`report`), asking the person (`asking_the_person`),
+        or other (`other`). A client draws a step it does not know as `other`.
+      enum:
+        - searching_the_web
+        - reading_a_page
+        - running_a_command
+        - reading_a_file
+        - writing_a_file
+        - todo_list
+        - goal
+        - memory
+        - report
+        - asking_the_person
+        - other
+    ToolEvent:
+      type: object
+      required: [event, data]
+      description: >
+        The core sends `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed,
+        before the messages of the final answer. `step` is a `ToolStep`. A tool with none, and every tool of an
+        outside server, is `other`.
+      properties:
+        event:
+          type: string
+          enum: [tool.started, tool.completed, tool.failed]
+        data:
+          allOf:
+            - $ref: "#/components/schemas/GatewayFrame"
+            - type: object
+              required: [call_id, tool_name, preview, step]
+              properties:
+                call_id:
+                  type: string
+                tool_name:
+                  type: string
+                preview:
+                  type: string
+                step:
+                  $ref: "#/components/schemas/ToolStep"
+    RelayToolEvent:
+      type: object
+      required: [event, data]
+      description: >
+        The Python relay sends `tool.started`, `tool.completed` or `tool.failed` with `message_id`, `tool_name`,
+        `preview` and `args`, and no `step`. The core's tool frame is a `ToolEvent`.
+      properties:
+        event:
+          type: string
+          enum: [tool.started, tool.completed, tool.failed]
+        data:
+          allOf:
+            - $ref: "#/components/schemas/GatewayFrame"
+            - type: object
+              required: [message_id, tool_name]
+              not:
+                required: [step]
+              properties:
+                message_id:
+                  type: string
+                tool_name:
+                  nullable: true
+                  type: string
+                preview:
+                  nullable: true
+                  type: string
+                args: {}
     ProgressEvent:
       type: object
       required: [event, data]
       description: >
-        Tool and commentary progress, and approval prompts, as the gateway sends them. The core sends `tool.started`
-        then `tool.completed` or `tool.failed` for each tool call it runs, with `call_id`, `tool_name` and `preview`,
-        before the messages of the final answer.
+        Commentary progress and approval prompts, as the gateway sends them. The core's tool frame is a `ToolEvent`.
+        The relay's tool frame is a `RelayToolEvent`.
         When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus
         the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`,
         `content_version`, `expires_at` and `state`. It comes before the `tool.started` of the call that asked; a
@@ -684,7 +759,7 @@ components:
       properties:
         event:
           type: string
-          enum: [tool.progress, tool.started, tool.completed, tool.failed, assistant.commentary, approval.request]
+          enum: [tool.progress, assistant.commentary, approval.request]
         data:
           $ref: "#/components/schemas/GatewayFrame"
     ClarifyRequestEvent:

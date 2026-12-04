@@ -83,7 +83,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /** @description One frame of the owner's window on an agent, as {event, data}. Each `message.started` opens one message and a turn can carry several; `assistant.delta` and `assistant.completed` name their message by `message_id`. The `assistant.completed` frames come after the turn is stored, and `run.completed` names the last message. */
-        AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ClarifyRequestEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
+        AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["RelayToolEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ClarifyRequestEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         AgentTalkHistory: {
             agent: string;
             messages: {
@@ -230,11 +230,22 @@ export interface components {
             /** @enum {string} */
             event: "message.started";
         };
-        /** @description Tool and commentary progress, and approval prompts, as the gateway sends them. The core sends `tool.started` then `tool.completed` or `tool.failed` for each tool call it runs, with `call_id`, `tool_name` and `preview`, before the messages of the final answer. When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`, `content_version`, `expires_at` and `state`. It comes before the `tool.started` of the call that asked; a rejected call sends no tool frame. */
+        /** @description Commentary progress and approval prompts, as the gateway sends them. The core's tool frame is a `ToolEvent`. The relay's tool frame is a `RelayToolEvent`. When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`, `content_version`, `expires_at` and `state`. It comes before the `tool.started` of the call that asked; a rejected call sends no tool frame. */
         ProgressEvent: {
             data: components["schemas"]["GatewayFrame"];
             /** @enum {string} */
-            event: "tool.progress" | "tool.started" | "tool.completed" | "tool.failed" | "assistant.commentary" | "approval.request";
+            event: "tool.progress" | "assistant.commentary" | "approval.request";
+        };
+        /** @description The Python relay sends `tool.started`, `tool.completed` or `tool.failed` with `message_id`, `tool_name`, `preview` and `args`, and no `step`. The core's tool frame is a `ToolEvent`. */
+        RelayToolEvent: {
+            data: components["schemas"]["GatewayFrame"] & {
+                args?: unknown;
+                message_id: string;
+                preview?: string | null;
+                tool_name: string | null;
+            };
+            /** @enum {string} */
+            event: "tool.started" | "tool.completed" | "tool.failed";
         };
         RunEndedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
@@ -268,7 +279,7 @@ export interface components {
             event: "talk.carried";
         };
         /** @description One frame as {event, data}. */
-        TalkEvent: components["schemas"]["TalkStartedEvent"] | components["schemas"]["TalkCarriedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
+        TalkEvent: components["schemas"]["TalkStartedEvent"] | components["schemas"]["TalkCarriedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["RelayToolEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         TalkRequest: {
             /**
              * @description The core only. Queue the message behind the turn that runs in the conversation instead of steering it.
@@ -298,6 +309,22 @@ export interface components {
             /** @enum {string} */
             event: "talk.started";
         };
+        /** @description The core sends `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, before the messages of the final answer. `step` is a `ToolStep`. A tool with none, and every tool of an outside server, is `other`. */
+        ToolEvent: {
+            data: components["schemas"]["GatewayFrame"] & {
+                call_id: string;
+                preview: string;
+                step: components["schemas"]["ToolStep"];
+                tool_name: string;
+            };
+            /** @enum {string} */
+            event: "tool.started" | "tool.completed" | "tool.failed";
+        };
+        /**
+         * @description What the tool is, a fact of the tool and never of the call. One of searching the web (`searching_the_web`), reading a page (`reading_a_page`), running a command (`running_a_command`), reading a file (`reading_a_file`), writing a file (`writing_a_file`), the to-do list (`todo_list`), a goal (`goal`), memory (`memory`), a report (`report`), asking the person (`asking_the_person`), or other (`other`). A client draws a step it does not know as `other`.
+         * @enum {string}
+         */
+        ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "other";
     };
     responses: {
         /** @description The relay only. The agent's gateway refused the key (`gateway_refused_key`, message "the gateway refused the key for <agent>: the web server's LINA_GATEWAY_KEY_<AGENT> does not match the API_SERVER_KEY in <agent>'s profile .env (lina doctor names the mismatch)"); the key itself is never in the body. */
@@ -379,7 +406,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name` and `preview`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error` and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
+            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`, `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error` and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
             200: {
                 headers: {
                     [name: string]: unknown;

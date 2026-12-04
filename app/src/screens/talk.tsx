@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, Item, TalkEvent } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, Item, TalkEvent, ToolStep } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
@@ -12,7 +12,7 @@ import { href, linkClick } from "../router";
 import { clock } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
 import { AgentMark, agentName, ErrorLine, useApp } from "../ui/parts";
-import { SEP, STATE_WORD, W } from "../words";
+import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
 
 /**
@@ -953,6 +953,8 @@ export interface Sent {
   absorbed?: boolean;
   /** Its stream has ended: a turn that took an answer is `done` between messages while it still runs. */
   ended?: boolean;
+  /** The core's tools this stream started and has not ended, oldest first, by call (lina-app#467). */
+  tools?: readonly { readonly call: string; readonly step: string }[];
   /** A steer an earlier load of this tab sent (`KeptSteer`). */
   restored?: boolean;
 }
@@ -1279,6 +1281,9 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
   const posting = box.turns.some((turn) => turn.state === "sending");
   const owns = outboxOwns(box.turns);
   const streaming = box.turns.some((turn) => turn.state === "streaming") || (!owns && flight.streaming);
+  // The newest tool still running in a stream of this page's (lina-app#467). A step the app has no word for reads 작업 중.
+  const running = box.turns.flatMap((turn) => turn.tools ?? []).at(-1)?.step;
+  const doing = running === undefined ? W.replying : Object.hasOwn(STEP_WORD, running) ? STEP_WORD[running as ToolStep] : STEP_WORD.other;
   const queued = box.turns.some((turn) => turn.state === "queued") || (!owns && flight.queued);
   // An address naming no agent the core lists (lina-app#154); unknown until the agents are read.
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
@@ -1564,6 +1569,17 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
             } else box.window?.redraw();
             break;
           }
+          case "tool.started":
+          case "tool.completed":
+          case "tool.failed":
+            // The core's frame carries the tool's step; the relay's has none and moves no line.
+            if ("step" in event.data) {
+              const call = event.data.call_id;
+              const others = (turn.tools ?? []).filter((tool) => tool.call !== call);
+              turn.tools = event.event === "tool.started" ? [...others, { call, step: event.data.step }] : others;
+              box.window?.redraw();
+            }
+            break;
           case "error":
             failed = true;
             turn.error = event.data.message || turn.error;
@@ -1581,6 +1597,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
       console.warn("agent talk stream ended early", reason);
     }
     turn.ended = true;
+    turn.tools = [];
     // A row that read the history mid-turn holds it going; the end of a stream that carried the reply is the history's
     // (lina-app#423). A steer or an answer with no reply of its own ends while the turn it joined still runs.
     if (turn.bubbles.length > 0 || handedOff.has(turn)) keepHistoryGoing(store.source, agent, false);
@@ -1758,7 +1775,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
           onStop={stop}
         >
           {/* Inside the field's bar: on a phone the bar is sticky and would cover a line drawn after it (lina-app#158). */}
-          <DoingLine agent={agent} turn={streaming ? W.replying : posting ? W.sendWhyBusy : null} />
+          <DoingLine agent={agent} turn={streaming ? doing : posting ? W.sendWhyBusy : null} />
           <ErrorLine line={error ?? undefined} />
         </TalkField>
       ) : null}
