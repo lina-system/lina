@@ -83,7 +83,8 @@ now. A file it cannot read ends the run `unverified` with cause `after: the file
 and reads that take more than 2 minutes end it with `after: the files were not read within 120 s`; either way the poll
 hands out no run. The runner waits 5 minutes for a poll's answer, 30 seconds for any other call. The brief names each
 file and the task it came from ([goal.md](goal.md)). The runner writes each file to `work/after/<task>/<name>` with mode
-0444, in a folder that holds its `.lina-runner` marker, and keeps `/after/` out of git as it does `/large/`. Before each
+0444, in a folder that holds its `.lina-runner` marker and a `.gitignore` of `*`, so git never sees the folder while a
+checkout's own `after/` stays in view. Before each
 run it removes `work/after/` only when the folder holds that marker and the checkout tracks nothing in it. Any other
 `work/after/` is left as it is, and a run that has files for it fails its set-up with
 `the checkout already holds after/`. A task handed to another agent, and the plain subagent's run, have no such files.
