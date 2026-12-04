@@ -106,7 +106,8 @@ function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkSt
     if (latest?.state === "queued") return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
     if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
   }
-  if (item.kind === "goal" && item.state === "waiting" && !item.on_person) {
+  // A goal that also waits on the person's to-do reads 결정 필요 below, before any queued wait is considered.
+  if (item.kind === "goal" && item.state === "waiting" && !item.on_person && !item.goal.waits.some((wait) => wait.kind === "todo")) {
     const queued = item.goal.waits.find((wait) => wait.kind === "queued");
     if (queued) {
       const task = tasks.find((each) => each.goal_id === item.id && each.title === queued.task);
