@@ -10,7 +10,8 @@ How an agent writes the text of a card in the app. These rules sit beside [the r
 - No task, issue, pull request or run number on the face. When a slot runs long, drop words rather than shorten them or put in a number.
 - Each sentence slot makes one point. A figure that is itself the outcome counts as content and may stay.
 - Lengths below count visible characters without spaces, in the person's language.
-- In Korean text a worker is "워커", never "일꾼". English "worker" is unchanged.
+- A card never names a worker, in any language: no "worker", "워커" or "일꾼".
+- A to-do's title and its options are in the person's words, never the work's inner words such as "자동 실행 흐름까지 승인" or "다른 워커로".
 
 ## The frame the app draws
 - A card is a full-width row in the chat column: a mark on the left, a large title, and one status line under the title. The status line carries the agent's small face. A tap anywhere on the row opens the card.
@@ -28,7 +29,7 @@ How an agent writes the text of a card in the app. These rules sit beside [the r
 - Question: the parts below. A question or an approval that the person answers while that turn waits is a question, and it lives in the conversation only. It becomes a to-do, with its keeper agent, when it outlives the turn (the turn ends, or its time runs out with no answer), and always when it comes from a goal session.
 - Answered: the card folds to one line (28): what was decided and the step it leads to. It carries no thanks, no confirmation phrase, none of the other options, no count and nothing of what happens without an answer.
 - Done: result line (28): the state that now holds, verified in the place the person would check it, not in a tool's wording. Then the artifact's name (14), never a path: the app shows it as a strip under a divider, and a tap on the strip opens the artifact. No artifact, no strip.
-- Report: conclusion (36), the answer and not the topic, as the title; action (28), what the person must do or that nothing is needed, on the status line with the agent's face. The whole row opens the report view, so there is no link slot.
+- Report: title (16), a short noun phrase, never a sentence; state (28), where the thing reported on now stands, never an instruction to the person, on the status line with the agent's face. The whole row opens the report view, so there is no link slot.
 
 ## A question's parts, in order
 When the person says to ask first, or that a choice is theirs, the agent asks with the question card (the clarify tool) before it starts: it opens no goal and no to-do and takes no step of the work until the answer is there.
@@ -84,3 +85,4 @@ A done card:
 - A card is no longer a small slip between bubbles: it is a full-width row with a mark, a large title and one status line.
 - A question no longer has a free answer field: what the person types next in the chat is the answer.
 - A report card no longer has a link: the whole row opens the report view.
+- A report card's title is no longer a sentence and its status line no longer tells the person what to do: a short noun phrase and a state.

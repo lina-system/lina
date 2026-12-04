@@ -12,6 +12,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::drive::LIMITS;
+use crate::failure::Failure;
 use crate::prompt;
 use crate::run_result::RunResult;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -66,6 +67,16 @@ const PROVEN: &str = "SELECT m.name, k,
         jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
     ORDER BY m.name, k";
+
+const NEEDED: &str = "SELECT DISTINCT ON (m.name, f.key) format('%s on %s: %s, exit %s, since %s',
+        f.key, m.name, f.value->>'kind', coalesce(f.value->>'exit_code', 'none'),
+        to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
+    FROM work.tasks t
+    JOIN work.goals g ON g.goal_id = t.goal_id
+    JOIN work.machines m ON m.keeper = g.agent AND m.removed_at IS NULL
+    CROSS JOIN LATERAL jsonb_each(m.failing) AS f
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.tool = f.key AND t.tool <> 'subagent'
+    ORDER BY m.name, f.key";
 
 /// The person's words of agent `$1` pointed at the goal `$2` from another conversation than the goal's own, `$3`, that
 /// its session may not have read: never told, or told by a turn of the goal's conversation that ended in one of the
@@ -307,6 +318,7 @@ pub async fn digest(
 ) -> Result<String, StoreError> {
     let record = transaction.query_one(RECORD, &[&goal.id.0]).await?;
     let tasks = transaction.query(TASKS, &[&goal.id.0]).await?;
+    let needed = transaction.query(NEEDED, &[&goal.id.0]).await?;
     let session = goal.conversation.to_string();
     let earlier = turn::entries(transaction, &goal.agent, Some(&session)).await?;
     let said = said(transaction, goal, turn).await?;
@@ -334,6 +346,11 @@ pub async fn digest(
     section(&mut lines, "Tasks:", plan(&tasks));
     let proven = transaction.query(PROVEN, &[]).await?;
     section(&mut lines, "Proven tools:", bullets(&proven_lines(&proven)));
+    section(
+        &mut lines,
+        "Failing tools this plan needs:",
+        bullets(&texts(&needed)),
+    );
     section(
         &mut lines,
         "Open to-dos:",
@@ -447,7 +464,7 @@ pub async fn note(
     turn: &Turn,
     kind: Kind,
     timezone: &str,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     services
         .store
         .scoped(&turn.agent, async |transaction| {
@@ -471,7 +488,7 @@ pub async fn note(
             Ok(())
         })
         .await
-        .map_err(turn::stored)
+        .map_err(Failure::store)
 }
 
 /// A goal turn's note: what the person said about the goal elsewhere since its session last read it.

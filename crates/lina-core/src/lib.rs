@@ -4,6 +4,7 @@ pub mod brain;
 mod compress;
 mod drive;
 mod events;
+pub mod failure;
 pub mod forge;
 mod frames;
 mod goal;

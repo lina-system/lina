@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use super::{App, Refusal, items};
 use crate::drive;
+use crate::failure::{Cause, Failure};
 use crate::frames::{Delivery, Envelope, Frame};
 use crate::references::{self, Scope, TooLarge};
 use crate::steer::Steer;
@@ -442,12 +443,19 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         &steer.images,
     )
     .await;
-    let message = match admitted {
+    let failure = match admitted {
         Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
-        Ok(Admission::UnknownAgent) => format!("no agent {}", steer.agent.as_str()),
-        Err(error) => turn::stored(error),
+        Ok(Admission::UnknownAgent) => {
+            let text = format!("no agent {}", steer.agent.as_str());
+            eprintln!("lina-core: {text}");
+            Failure {
+                cause: Cause::Store,
+                text,
+            }
+        }
+        Err(error) => Failure::store(error),
     };
-    turn::send(&steer.frames, Frame::Error { message });
+    turn::send(&steer.frames, Frame::Error(failure));
     turn::send(&steer.frames, Frame::Done);
     None
 }

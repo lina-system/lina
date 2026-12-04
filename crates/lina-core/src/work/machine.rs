@@ -3,15 +3,12 @@
 //! one of its services or a sign-in of one of its runners: the core cannot reach a machine, so the ask is a row its
 //! own runner carries out and ends.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
-use serde_json::json;
 use uuid::Uuid;
 
 use super::{Kind, MachineId, event, lock};
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn::{self, Turn};
 
 /// The machine an ask names, whether a run of it is running, and whether its runner reports the runner `$2`, passing or
 /// failing: a sign-in is what mends a failing tool. A `tools` that is not an object is no list of runners.
@@ -64,20 +61,6 @@ const FAILING: &str = "WITH next AS (
         FROM work.machines m WHERE m.machine_id = $1)
     UPDATE work.machines m SET failing = next.failing FROM next
     WHERE m.machine_id = next.machine_id AND m.failing IS DISTINCT FROM next.failing";
-
-/// One line for each failing tool of the machines the agent `$1` keeps.
-const FAILING_LINES: &str = "SELECT format('- %s on %s: %s, exit %s, since %s', f.key, m.name, f.value->>'kind',
-        coalesce(f.value->>'exit_code', 'none'),
-        to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
-    FROM work.machines m CROSS JOIN LATERAL jsonb_each(m.failing) AS f
-    WHERE m.keeper = $1 AND m.removed_at IS NULL
-    ORDER BY m.name, f.key";
-
-/// The note rows the conversation already has.
-const TOLD: &str =
-    "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'machines'";
-
-const NOTE: &str = "[LINA machines]\n\nTools that fail their proof on machines you keep:\n";
 
 const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
@@ -314,33 +297,6 @@ pub async fn machine_tools(
         event(transaction, Kind::Machine, machine.0).await?;
     }
     Ok(())
-}
-
-/// Writes the turn's note of the tools that fail on the machines its agent keeps and the conversation has not been told
-/// of yet: a failing tool is the keeper's to mend, so only the model reads it.
-pub(crate) async fn machines_note(
-    transaction: &Transaction<'_>,
-    turn: &Turn,
-) -> Result<(), StoreError> {
-    let told = transaction
-        .query(TOLD, &[&turn.conversation.to_string()])
-        .await?;
-    let told: HashSet<&str> = told
-        .iter()
-        .flat_map(|row| row.get::<_, &str>(0).lines())
-        .collect();
-    let fresh: Vec<String> = transaction
-        .query(FAILING_LINES, &[&turn.agent.as_str()])
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .filter(|line: &String| !told.contains(line.as_str()))
-        .collect();
-    if fresh.is_empty() {
-        return Ok(());
-    }
-    let content = format!("{NOTE}{}", fresh.join("\n"));
-    turn::insert_note(transaction, turn, &content, json!({"machines": true})).await
 }
 
 /// Removes a machine; its code and token stop working.

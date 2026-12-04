@@ -11,6 +11,7 @@ use tokio::sync::mpsc::Sender;
 
 use super::magpie::{MAX_ERROR_BYTES, error_message, failure, transport};
 use super::{Call, Completion, ModelError};
+use crate::failure::{Cause, Failure};
 
 const THINK_TAGS: [(&str, &str); 9] = [
     ("<think>", "</think>"),
@@ -134,13 +135,18 @@ pub(super) async fn read(
         }),
         Ok(_) => Err(ModelError::Retry {
             after: None,
+            cause: Cause::EndedEarly,
             message: "the model answered with no text".into(),
         }),
-        Err(message) if sent.is_empty() => Err(ModelError::Retry {
+        Err(Failure { cause, text }) if sent.is_empty() => Err(ModelError::Retry {
             after: None,
-            message,
+            cause,
+            message: text,
         }),
-        Err(message) => Err(ModelError::Final { message }),
+        Err(Failure { cause, text }) => Err(ModelError::Final {
+            cause,
+            message: text,
+        }),
     }
 }
 
@@ -150,7 +156,7 @@ async fn events(
     key: &str,
     order: &mut Order,
     sent: &mut String,
-) -> Result<(Option<Value>, Vec<Call>), String> {
+) -> Result<(Option<Value>, Vec<Call>), Failure> {
     let mut events = response.bytes_stream().eventsource();
     let mut redactor = Redactor::default();
     let mut scrubber = VisibleText::default();
@@ -159,16 +165,18 @@ async fn events(
     let mut calls: BTreeMap<usize, Call> = BTreeMap::new();
     let mut finished = false;
     while let Some(event) = events.next().await {
-        let event = event.map_err(|error| match error {
-            EventStreamError::Transport(error) => transport(&error, key),
-            _ => "invalid model response".to_owned(),
+        let event = event.map_err(|error| {
+            ended_early(match error {
+                EventStreamError::Transport(error) => transport(&error, key),
+                _ => "invalid model response".to_owned(),
+            })
         })?;
         if event.data.trim() == "[DONE]" {
             finished = true;
             break;
         }
         let chunk: Chunk =
-            serde_json::from_str(&event.data).map_err(|_| "invalid model response")?;
+            serde_json::from_str(&event.data).map_err(|_| ended_early("invalid model response"))?;
         if chunk.error.is_some() {
             return Err(stream_error(&event.data, key));
         }
@@ -218,7 +226,7 @@ async fn events(
         }
     }
     if !finished {
-        return Err("model stream ended before completion".into());
+        return Err(ended_early("model stream ended before completion"));
     }
     let mut visible = scrubber.push(&redactor.pending);
     visible.push_str(&scrubber.finish());
@@ -226,7 +234,7 @@ async fn events(
     Ok((usage, calls.into_values().collect()))
 }
 
-async fn emit(channel: &Sender<String>, sent: &mut String, text: String) -> Result<(), String> {
+async fn emit(channel: &Sender<String>, sent: &mut String, text: String) -> Result<(), Failure> {
     if text.is_empty() {
         return Ok(());
     }
@@ -234,10 +242,17 @@ async fn emit(channel: &Sender<String>, sent: &mut String, text: String) -> Resu
     channel
         .send(text)
         .await
-        .map_err(|_| "the turn stopped reading the reply".into())
+        .map_err(|_| ended_early("the turn stopped reading the reply"))
 }
 
-fn stream_error(data: &str, key: &str) -> String {
+fn ended_early(text: impl Into<String>) -> Failure {
+    Failure {
+        cause: Cause::EndedEarly,
+        text: text.into(),
+    }
+}
+
+fn stream_error(data: &str, key: &str) -> Failure {
     // Inspect the bounded error envelope only on the failure path. Normal token frames
     // deserialize directly into Chunk without allocating a JSON object tree.
     let body: Value = if data.len() > MAX_ERROR_BYTES {
@@ -260,7 +275,17 @@ fn stream_error(data: &str, key: &str) -> String {
         Some(status) => format!("magpie stream failed with HTTP {status}"),
         None => "magpie stream failed".to_owned(),
     };
-    failure(&context, error_message(&body), key)
+    let cause = match status {
+        Some(429) => Cause::Limit { resets: None },
+        // A timeout is no refusal.
+        Some(408) => Cause::EndedEarly,
+        Some(400..=499) => Cause::Refused,
+        _ => Cause::EndedEarly,
+    };
+    Failure {
+        cause,
+        text: failure(&context, error_message(&body), key),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
