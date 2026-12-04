@@ -950,8 +950,9 @@ describe("agent talk", () => {
     expect(field.value).toBe("오늘 어디까지 했어요?");
   });
 
-  // lina-app#200 item 1: a disabled 보내기 says why in the words 댓글 and 답 use, one line in the field's bar.
-  test("보내기 in the agent's window is a dim icon while it is off; a word beside it says why while the turn goes out and the reply comes in, and none on an empty field (lina-app#187, #200)", async () => {
+  // lina-app#200 item 1, #467: while a turn goes out and the reply comes in, the line above the field says so; between
+  // turns it is the agent's open goal again.
+  test("보내기 in the agent's window is a dim icon while it is off; the line above the field says the turn goes out and the reply comes in, then shows the goal again (lina-app#187, #200, #467)", async () => {
     let answer: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => (answer = resolve));
     class Held extends SyntheticSource {
@@ -962,27 +963,26 @@ describe("agent talk", () => {
     }
     const view = await open("#/talk/ag-1", { wide: true, source: new Held() });
     const { box, field, send } = parts(view);
-    const why = () => box.queryByTestId("send-why")?.textContent ?? null;
+    const line = () => box.queryByTestId("doing-line");
     expect(field.tagName).toBe("TEXTAREA");
     expect(send.textContent).toBe("");
     expect(send.disabled).toBe(true);
-    expect(why()).toBeNull();
+    expect(line()?.tagName).toBe("BUTTON");
     field.value = "가짜 질문 하나";
     fireEvent.input(field);
     await waitFor(() => expect(send.disabled).toBe(false));
-    expect(why()).toBeNull();
     fireEvent.click(send);
     await waitFor(() => expect(box.getAllByTestId("talk-mine").at(-1)?.dataset.state).toBe("sending"));
     expect(send.disabled).toBe(true);
-    expect(why()).toBe("보내는 중");
+    expect(line()?.textContent).toBe("보내는 중");
     answer();
     await waitFor(() => expect(box.getAllByTestId("talk-live")).toHaveLength(1));
     expect(send.disabled).toBe(true);
-    expect(why()).toBe("답하는 중");
-    // The reason sits in the field's bar, never in the turns.
+    expect(line()?.textContent).toBe("답하는 중");
+    // The line sits in the field's bar, never in the turns.
     expect(view.getByTestId("agent-talk").querySelector(".agent-talk-turns")?.textContent).not.toContain("답하는 중");
     await waitFor(() => expect(box.queryAllByTestId("talk-live")).toHaveLength(0), { timeout: 5000 });
-    expect(why()).toBeNull();
+    expect(line()?.tagName).toBe("BUTTON");
   });
 
   test("a refused turn puts the agent row's preview back to what it showed before the send (lina-app#143)", async () => {

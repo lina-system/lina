@@ -788,7 +788,7 @@ test("a steer after a reload keeps 답하는 중 while the history's turn still 
   }
   const view = await open("#/talk/ag-1", new Reloaded());
   const box = within(view.getByTestId("agent-talk"));
-  await waitFor(() => expect(box.getByTestId("send-why").textContent).toBe("답하는 중"));
+  await waitFor(() => expect(box.getByTestId("doing-line").textContent).toBe("답하는 중"));
   expect(box.getByTestId("talk-stop")).toBeTruthy();
   const { field, send } = fieldOf(box);
   type(field, "방향을 바꿔");
@@ -797,7 +797,7 @@ test("a steer after a reload keeps 답하는 중 while the history's turn still 
     await vi.advanceTimersByTimeAsync(0);
   });
   await waitFor(() => expect(box.getAllByTestId("talk-mine").some((row) => row.textContent?.includes("방향을 바꿔"))).toBe(true));
-  expect(box.getByTestId("send-why").textContent).toBe("답하는 중");
+  expect(box.getByTestId("doing-line").textContent).toBe("답하는 중");
   expect(box.getByTestId("talk-stop")).toBeTruthy();
 });
 

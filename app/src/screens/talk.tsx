@@ -12,7 +12,7 @@ import { clock } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
 import { AgentMark, agentName, ErrorLine, useApp } from "../ui/parts";
 import { SEP, STATE_WORD, W } from "../words";
-import { PinnedBar } from "./pinned-bar";
+import { DoingLine } from "./doing-line";
 
 /**
  * One agent message of a turn. `message.started` opens it under `id`. The relay sends no `message.started`, so its
@@ -386,7 +386,6 @@ function TalkField({
   return (
     <div class={className ? `comment-form talk-form ${className}` : "comment-form talk-form"}>
       <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={onEnter} inline multiline />
-      <SendWhy replying={streaming && !canSteer} sending={posting} />
       {canSteer ? (
         <button type="button" class="talk-after" aria-pressed={afterThis} data-testid="after-this" onClick={onAfterThis}>
           {W.afterThis}
@@ -400,21 +399,6 @@ function TalkField({
       <SendButton disabled={posting || !text.trim()} onSend={onSend} />
       {children}
     </div>
-  );
-}
-
-/**
- * Why 보내기 is off, in the words 댓글 and 답 use (lina-app#200): the reply coming in or the turn going out. An empty
- * field says nothing: the owner took 글 입력 대기 out of the chat as noise (11-15), and a dim 보내기 on an empty field
- * needs no reason. It sits beside 보내기 on the field's row, so the bar keeps its height and the field its place.
- */
-function SendWhy({ replying, sending }: { replying: boolean; sending: boolean }) {
-  const why = replying ? W.replying : sending ? W.sendWhyBusy : null;
-  if (!why) return null;
-  return (
-    <span class="send-why" data-testid="send-why">
-      {why}
-    </span>
   );
 }
 
@@ -1177,8 +1161,8 @@ export function TalkHead({ agent }: { agent: string }) {
  * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295). `field` is false when a goal
  * sheet already holds the one composer, so the window under it draws no second 메시지 (lina-app#153).
  */
-export function AgentTalk({ agent, card, children, field = true }: { agent: string; card?: string; children?: ComponentChildren; field?: boolean }) {
-  const { model, store, wide } = useApp();
+export function AgentTalk({ agent, card, field = true }: { agent: string; card?: string; field?: boolean }) {
+  const { model, store } = useApp();
   /** The core's history as last read; null until the first read lands. This page's own turns are drawn after it (`withTurns`). */
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
   const [flight, setFlight] = useState(NO_FLIGHT);
@@ -1615,9 +1599,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
 
   return (
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
-      {children}
       <div class="agent-talk-turns">
-        {wide ? <PinnedBar agent={agent} /> : null}
         {lines === null ? (
           <p class="empty" data-testid="talk-loading">
             {W.loading}
@@ -1646,6 +1628,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
           onStop={stop}
         >
           {/* Inside the field's bar: on a phone the bar is sticky and would cover a line drawn after it (lina-app#158). */}
+          <DoingLine agent={agent} turn={streaming ? W.replying : posting ? W.sendWhyBusy : null} />
           <ErrorLine line={error ?? undefined} />
         </TalkField>
       ) : null}

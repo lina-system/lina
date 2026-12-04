@@ -1220,14 +1220,6 @@ button:disabled {
   color: var(--on-accent);
 }
 
-/* Why 보내기 is off, beside it on the field's row (lina-app#200): the bar keeps its height, so the field stays where it is. */
-.talk-form > .send-why {
-  flex: none;
-  flex-basis: auto;
-  align-self: center;
-  white-space: nowrap;
-}
-
 .talk-send svg {
   width: 20px;
   height: 20px;
@@ -2580,89 +2572,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   padding: 16px var(--inset);
 }
 
-.pinned-bar {
-  margin: 0 0 8px;
-  border: var(--line) solid var(--separator);
-  border-radius: 10px;
-  background: var(--bg);
-  color: var(--label);
-}
-
-.agent-talk-turns > .pinned-bar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-}
-
-/* The scroller's padding and the card's round corners sit outside the card. Cover them so a line is never cut above or below the bar (lina-app#372). */
-.agent-talk-turns > .pinned-bar::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  left: calc(-1 * var(--inset));
-  right: calc(-1 * var(--inset));
-  top: -16px;
-  bottom: -8px;
-  background: var(--bg);
-}
-
-.pinned-bar > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: var(--hit, var(--row));
-  padding: 8px 12px;
-  list-style: none;
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.pinned-bar > summary::-webkit-details-marker {
-  display: none;
-}
-
-.pinned-bar > summary::before {
-  content: "\203A";
-  display: inline-block;
-  width: 12px;
-  color: var(--label-2);
-  transition: transform var(--motion);
-}
-
-.pinned-bar[open] > summary::before {
-  transform: rotate(90deg);
-}
-
-.pinned-bar:not([open]) > ul {
-  display: none;
-}
-
-.pinned-bar > ul {
-  margin: 0;
-  padding: 0 0 4px;
-  list-style: none;
-  border-top: var(--line) solid var(--separator);
-}
-
-.pinned-bar button {
-  display: block;
-  width: 100%;
-  min-height: var(--hit, var(--row));
-  padding: 8px 12px 8px 32px;
-  border: 0;
-  background: none;
-  color: var(--label);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pinned-bar > summary::before {
-    transition: none;
-  }
-}
-
 .agent-talk-form {
   margin: 0;
   padding: 10px var(--inset);
@@ -2697,24 +2606,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   background: var(--bar);
 }
 
-/* lina-app#206: the strip stays pinned under the bar while a conversation of many screens scrolls, the way the bar
-   itself stays: its room under the bar's edge is the window's grey, so no message shows between the bar and the strip.
-   The bar never moves, so the strip does not slide away and back either. */
-.stack .talk-strip {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  /* Out to the scrollport's edges, so a line never shows cut beside or above the bar (lina-app#372). */
-  margin-left: calc(-1 * var(--safe-left));
-  margin-right: calc(-1 * var(--safe-right));
-  padding: 10px calc(var(--inset) + var(--safe-right)) 8px calc(var(--inset) + var(--safe-left));
-  background: var(--bg-2);
-}
-
-.stack .talk-strip:empty {
-  display: none;
-}
-
 /* lina-app#153: opening or closing the detail beside the list never moves the list. The list narrows when the pane
    opens, and rows above the view that wrap differently would make the browser's scroll anchoring move it. */
 .list-pane {
@@ -2729,10 +2620,62 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   margin: 0 0 6px;
 }
 
+/* lina-app#467: what the agent is doing, one line inside the field's bar above the field: the turn's step, else one open
+   goal's title, its status and how many more. It is part of the bar, so it never covers the thread. */
+.agent-talk-form > .doing-line {
+  order: -1;
+  display: flex;
+  flex-basis: 100%;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--label-2);
+  font: inherit;
+  font-size: var(--text-small);
+  line-height: 20px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+button.doing-line {
+  cursor: pointer;
+}
+
+/* On a phone the goal line is a 44 px target, reaching up into the bar's top padding. */
+.stack .agent-talk-form > button.doing-line {
+  align-items: center;
+  min-height: var(--hit);
+  margin: -10px 0 0;
+}
+
+.doing-line > .doing-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--label);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.doing-line > .doing-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.doing-line > .doing-more {
+  flex: none;
+}
+
 /* The field bar's top above the bottom of the screen: the field, its padding, a refused send's line and what covers the
    bottom. A row brought into view stops above it, and 맨 아래로 sits over it (lina-app#143, #187). */
 .stack .phone-main:has(> .agent-talk) {
-  --talk-bar: calc(var(--hit) + 20px + var(--talk-error-line, 0px) + var(--phone-end));
+  --talk-bar: calc(var(--hit) + 20px + var(--talk-doing-line, 0px) + var(--talk-error-line, 0px) + var(--phone-end));
   scroll-padding-bottom: calc(var(--talk-bar) + 12px);
 }
 
@@ -2742,6 +2685,14 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
 
 .stack .phone-main:has(> .agent-talk .agent-talk-form > .write-error) {
   --talk-error-line: 32px;
+}
+
+.stack .phone-main:has(> .agent-talk .agent-talk-form > .doing-line) {
+  --talk-doing-line: 26px;
+}
+
+.stack .phone-main:has(> .agent-talk .agent-talk-form > button.doing-line) {
+  --talk-doing-line: calc(var(--hit) - 10px);
 }
 
 /* lina-app#162: on a phone the open card's goals scroll in their own region, sized to end above the field bar and the
