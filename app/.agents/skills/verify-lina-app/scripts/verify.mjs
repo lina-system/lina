@@ -768,7 +768,7 @@ const drivers = {
       await openApp(page, "#/items/k-101");
       await page.getByTestId("screen-item").waitFor();
       const why = (await page.getByTestId("item-why").innerText()).replace(/\s+/g, " ");
-      check(why.includes("병합된 변경이 빠짐없이 목록에 있음"), "왜 reads " + why);
+      check(why.includes("릴리스 노트에 바뀐 점을 빠짐없이 실으려고") && !why.includes("병합된 변경이 빠짐없이 목록에 있음"), "왜 reads " + why);
       const lines = await history();
       check(lines.length === 3 && !lines.includes("등록"), "기록 reads " + JSON.stringify(lines));
       check(lines.every((line) => clock.test(line) && !/글결|솔방울|징검돌|모래톱|물레방아/.test(line)), "a run is not its time, state word and line: " + JSON.stringify(lines));

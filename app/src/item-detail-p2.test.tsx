@@ -110,3 +110,29 @@ test("a goal's why draws its bullet lines as a list and its other lines as text"
   expect(within(why).getByText("릴리스 전에 끝낼 일:").tagName).toBe("P");
   expect(within(why).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["바뀐 점을 모두 적음", "노트를 한곳에 올림"]);
 });
+
+// lina-app#441: a goal's 왜 is its direction as the person wrote it; a task's is its purpose, never its check.
+test("a goal shows its direction under 왜 as written, its reference too", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const goal = source.scene.rows.find((row) => row.id === "G1")!;
+  (goal as { goal: { direction: string } }).goal.direction = "다음 달 안에 모임 날짜를 정해 주세요 (#1699 참고)";
+  const view = await open("#/items/G1", source);
+  const why = await waitFor(() => view.getByTestId("item-why"));
+  expect(within(why).getByText("다음 달 안에 모임 날짜를 정해 주세요 (#1699 참고)")).toBeTruthy();
+});
+
+test("a task shows its purpose under 왜 and never its check, and no 왜 without a purpose", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const tasks = source.scene.rows.filter((row): row is TaskItem => row.kind === "task");
+  tasks[0].task.purpose = "모두가 올 수 있는 날을 고르려고";
+  const view = await open(`#/items/${tasks[0].id}`, source);
+  const why = await waitFor(() => view.getByTestId("item-why"));
+  expect(why.textContent).toContain("모두가 올 수 있는 날을 고르려고");
+  expect(why.textContent).not.toContain(tasks[0].task.done_when);
+  view.unmount();
+
+  const none = await open(`#/items/${tasks[1].id}`, source);
+  await waitFor(() => none.getByTestId("item-history"));
+  expect(none.queryByTestId("item-why")).toBeNull();
+  expect(none.container.textContent).not.toContain(tasks[1].task.done_when);
+});

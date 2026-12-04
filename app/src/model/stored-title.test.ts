@@ -44,7 +44,7 @@ const task: TaskItem = {
   task_id: null,
   conversation_id: "conv-g1",
   due: null,
-  task: { n: 1, done_when: "ISRC와 UPC가 적힘", after: [], runs: [] },
+  task: { n: 1, purpose: null, done_when: "ISRC와 UPC가 적힘", after: [], runs: [] },
 };
 
 const agent: Person = { id: "ag", name: "리나" };

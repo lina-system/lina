@@ -634,6 +634,8 @@ export interface components {
                 done_when: string;
                 /** @description Its place in the goal's plan. */
                 n: number;
+                /** @description What the task is for, in the person's words. Null when the task was planned before this field. done_when is the check. */
+                purpose: string | null;
                 /** @description Every run of the task, first attempt first; the history behind the card. */
                 runs: components["schemas"]["Run"][];
             };

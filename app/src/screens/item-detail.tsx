@@ -28,12 +28,13 @@ function DetailLink({ id, children }: { id: string; children: ComponentChildren 
 const BULLET = /^\s*[-*]\s+/;
 
 /**
- * A why's lines as drawn (lina-app#407): a run of bullet lines (`- `, `* `) as one list, any other line as text. The why
- * shows or not as one sentence, by the rule a row's line reads (wholeTitle, lina-app#231).
+ * A why's lines as drawn (lina-app#407): a run of bullet lines (`- `, `* `) as one list, any other line as text. A
+ * to-do's reason is the agent's and shows or not as one sentence, by the rule a row's line reads (wholeTitle,
+ * lina-app#231); a goal's direction and a task's purpose are the person's words and show as written (lina-app#441).
  */
-function whyBlocks(why: string | null): (string | string[])[] | null {
+function whyBlocks(why: string | null, theirs: boolean): (string | string[])[] | null {
   const lines = (why ?? "").split("\n").filter((line) => line.trim());
-  if (!wholeTitle(lines.map((line) => line.replace(BULLET, "")).join(" "))) return null;
+  if (!lines.length || (!theirs && !wholeTitle(lines.map((line) => line.replace(BULLET, "")).join(" ")))) return null;
   const blocks: (string | string[])[] = [];
   for (const line of lines) {
     const text = asWritten(line.replace(BULLET, ""));
@@ -55,7 +56,7 @@ export function StoryBoxes({ id }: { id: string }) {
   const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? []), ...conversation];
   // A row in both lists counts once.
   const { follows, check, history, ...told } = story(item, [...new Map(rows.map((row) => [row.id, row])).values()]);
-  const why = whyBlocks(told.why);
+  const why = whyBlocks(told.why, item.kind !== "todo");
   return (
     <>
       {why ? (

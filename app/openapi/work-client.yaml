@@ -1682,11 +1682,15 @@ components:
         task:
           type: object
           additionalProperties: false
-          required: [n, done_when, after, runs]
+          required: [n, purpose, done_when, after, runs]
           properties:
             n:
               type: integer
               description: Its place in the goal's plan.
+            purpose:
+              type: string
+              nullable: true
+              description: What the task is for, in the person's words. Null when the task was planned before this field. done_when is the check.
             done_when:
               type: string
               description: What makes it done.
