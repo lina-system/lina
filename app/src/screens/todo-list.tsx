@@ -3,7 +3,7 @@ import type { Approval, Item } from "../api/client";
 import { chatHolding, localDay } from "../model";
 import { cardOf, type Card } from "../model/card";
 import { approvalTitle } from "../model/todos";
-import type { FinishedRow, GoalLine, TodoGroup, TodoRow } from "../model/items";
+import { reopenable, type FinishedRow, type GoalLine, type TodoGroup, type TodoRow } from "../model/items";
 import { back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../time";
 import { useActions } from "../ui/actions";
@@ -205,13 +205,20 @@ function FinishedFold({ cardFor }: { cardFor: (item: Item) => Card }) {
   );
 }
 
-/** A finished row: its card's mark, done or dropped, the day it closed and whose it was; it opens its detail. */
+/**
+ * A finished row: its card's mark, done or dropped, the day it closed and whose it was; it opens its detail. The mark of a
+ * to-do the person ended opens it again (lina-app#398).
+ */
 function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
   const actions = useActions();
   return (
     <li class="row todo-row" data-testid="finished-row" data-id={row.id}>
       <div class="todo-line">
-        <CardMark card={card} />
+        {reopenable(row.item) ? (
+          <button type="button" class="item-card-mark is-checkbox is-done" aria-pressed={true} aria-label={W.reopen(row.title)} disabled={actions.cardBusy(row.id)} onClick={() => void actions.reopen(row.id)} />
+        ) : (
+          <CardMark card={card} />
+        )}
         <button type="button" class="row-button" onClick={() => openDetail(row.item.id)}>
           <span class="lines">
             <span class="title wrap-line">{row.title}</span>

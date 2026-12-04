@@ -4,7 +4,7 @@ import type { TodoItem } from "./api/client";
 import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
-import { cardOf } from "./model/card";
+import { reopenable } from "./model/items";
 import { W } from "./words";
 
 // lina-app#398: in 완료 the mark of a to-do the person ended opens it again (lina#1639); one an answer or the core ended
@@ -28,11 +28,10 @@ const ended = (by: TodoItem["todo"]["answered_by"]): TodoItem => ({
   todo: { answer: "", answered_by: by, awaited: "person", judgement: false, material: "", options: [], reason: "", recommend: "" },
 });
 
-test("only a to-do the person ended has the mark that opens it again", () => {
-  const context = { rows: [], names: new Map(), today: "2026-12-04", ticked: false };
-  expect(cardOf(ended("person"), context).mark).toEqual({ kind: "reopen" });
-  expect(cardOf(ended("agent"), context).mark).toEqual({ kind: "done" });
-  expect(cardOf(ended("core"), context).mark).toEqual({ kind: "done" });
+test("only a to-do the person ended opens again; one an answer or the core ended keeps a plain mark", () => {
+  expect(reopenable(ended("person"))).toBe(true);
+  expect(reopenable(ended("agent"))).toBe(false);
+  expect(reopenable(ended("core"))).toBe(false);
 });
 
 async function finishedT3(source: SyntheticSource) {

@@ -32,9 +32,6 @@ export function CardMark({ card }: { card: Card }) {
   if (mark.kind === "checkbox") {
     return <button type="button" class={`item-card-mark is-checkbox${mark.ticked ? " is-done" : ""}`} aria-pressed={mark.ticked} aria-label={W.markDone(card.title)} onClick={() => actions.tick(card.id)} />;
   }
-  if (mark.kind === "reopen") {
-    return <button type="button" class="item-card-mark is-checkbox is-done" aria-pressed={true} aria-label={W.reopen(card.title)} disabled={actions.cardBusy(card.id)} onClick={() => void actions.reopen(card.id)} />;
-  }
   if (mark.kind === "ring") {
     const agent = model.agents.find((each) => each.id === card.agent);
     return (

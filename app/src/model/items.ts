@@ -132,6 +132,11 @@ export function stopResult(item: Item): string | null {
  * material, one of which every to-do an agent or the core opens carries. Only it has the checkbox and stands under 나중
  * with no due day; any other to-do is a question, which ends by its answer (lina-app#429).
  */
+/** A to-do the person ended: a row of 완료, and the core opens it again (lina#1639). An answer's or the core's end is final. */
+export function reopenable(item: Item): item is TodoItem {
+  return item.kind === "todo" && item.state === "done" && item.todo.answered_by === "person";
+}
+
 export function ownTodo(item: TodoItem): boolean {
   const { options, reason, recommend, material } = item.todo;
   return !item.goal_id && !item.task_id && !options.length && !reason && !recommend && !material;
@@ -265,7 +270,7 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
       .filter((each) => each.goals.length > 0),
     // The person's 완료 (lina-app#372): only a to-do the person ended. A task or goal the core dropped or finished is not a row here.
     finished: every
-      .filter((item) => item.kind === "todo" && item.state === "done" && item.todo.answered_by === "person")
+      .filter(reopenable)
       .sort((a, b) => b.since - a.since)
       .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? titles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since })),
     items: {

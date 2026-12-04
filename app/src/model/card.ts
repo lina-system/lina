@@ -1,4 +1,4 @@
-import type { GoalItem, Item, Run, TodoItem } from "../api/client";
+import type { GoalItem, Item, Run } from "../api/client";
 import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { SEP, W } from "../words";
@@ -34,10 +34,9 @@ export function resultFile(item: Item, rows: readonly Item[]): string | null {
   return newest?.artifacts[0] ?? null;
 }
 
-/** The mark on a card's left. Only the checkbox and a to-do the person ended (it opens again) are controls. */
+/** The mark on a card's left. Only the checkbox is a control. */
 export type Mark =
   | { readonly kind: "checkbox"; readonly ticked: boolean }
-  | { readonly kind: "reopen" }
   | { readonly kind: "question" }
   /** `part`: tasks_verified out of tasks_planned, 0 while either is null. */
   | { readonly kind: "ring"; readonly part: number }
@@ -88,9 +87,6 @@ export interface CardContext {
 
 const closed = (item: Item) => item.state === "done" || item.state === "dropped";
 
-/** An ended to-do's mark: a control when the person ended it (lina-app#398), else plain. */
-const endedMark = (item: TodoItem): Mark => (item.state === "done" && item.todo.answered_by === "person" ? { kind: "reopen" } : { kind: "done" });
-
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
   const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, file: null };
@@ -105,14 +101,14 @@ export function cardOf(item: Item, context: CardContext): Card {
   if (ownTodo(item)) {
     const done = closed(item);
     const due = item.due === null ? null : item.due === context.today ? W.dueToday : dayLabel(item.due);
-    return { ...card, mark: done ? endedMark(item) : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };
+    return { ...card, mark: done ? { kind: "done" } : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };
   }
   const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
   // A goal's to-do the core raised folds to its title and the answer's label, with or without the agent's sentence.
   const asked = goalAsk(item);
   if (closed(item)) {
     const answer = item.todo.answer === null ? "" : optionOf(choiceLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
-    return { ...card, mark: endedMark(item), folded: true, title: asked ? todoTitle(item, goal?.title) : item.line || item.title, status: item.line && !asked ? "" : answer };
+    return { ...card, folded: true, title: asked ? todoTitle(item, goal?.title) : item.line || item.title, status: item.line && !asked ? "" : answer };
   }
   const recommend = item.todo.recommend;
   const options = item.todo.options.map((value): CardOption => ({ value, ...optionOf(choiceLabel(item, value)), recommended: value === recommend }));
