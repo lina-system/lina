@@ -252,7 +252,9 @@ async fn open(
     };
     let todo = match same_as {
         Some(same_as) => match work::todo_same(transaction, agent, same_as, new).await? {
-            Same::Merged(todo) => return Ok((json!({"todo": todo.0}), None)),
+            Same::Merged(todo) => {
+                return reused(transaction, chat, conversation, todo, held).await;
+            }
             Same::Opened(todo) => todo,
             Same::NotHeld => {
                 let refusal = "same_as is not an open to-do you keep with these choices";
@@ -269,7 +271,7 @@ async fn open(
             if !arguments.different
                 && let Some(todo) = work::todo_ask_again(transaction, agent, new).await?
             {
-                return Ok((json!({"todo": todo.0}), None));
+                return reused(transaction, chat, conversation, todo, held).await;
             }
             work::todo_open(transaction, agent, new)
                 .await?
@@ -281,6 +283,20 @@ async fn open(
         return Ok((result, None));
     }
     result_with_card(transaction, chat, conversation, todo).await
+}
+
+/// The result of a call that made no row. One that does not hold shows a held to-do at once, with its card.
+async fn reused(
+    transaction: &Transaction<'_>,
+    chat: Uuid,
+    conversation: Uuid,
+    todo: TodoId,
+    held: bool,
+) -> Result<(Value, Option<(String, Pointer)>), StoreError> {
+    if !held && work::todo_release(transaction, todo).await? {
+        return result_with_card(transaction, chat, conversation, todo).await;
+    }
+    Ok((json!({"todo": todo.0}), None))
 }
 
 fn own_refused(arguments: &Arguments) -> bool {

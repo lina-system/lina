@@ -177,7 +177,9 @@ to-do when all of these are true:
 A held to-do is open with `shown_at` empty ([work.md](work.md)). The call writes no card and streams none, and its
 result is `{"todo": <id>, "shown": "at the next set time"}`. An open to-do parks the task it names, held or not, so
 rules 4 and 5 leave that task and the goal's other tasks go on. Approvals, questions that outlived their turn and
-to-dos that are no judgement are never held.
+to-dos that are no judgement are never held. A repeat call that would show at once (due today, the person's message in
+the turn, no judgement, or the person's conversation) shows a held to-do at once, and it does not count toward the
+ceiling.
 
 A pass shows held to-dos by rows alone. It takes the latest set time of today that has passed; before the first one it
 shows nothing. It shows the open held to-dos opened by that time, oldest first, while fewer than the ceiling were
@@ -266,8 +268,9 @@ false unless set, marks a decision on the person's ground ([work.md](work.md)). 
 the person's own. It needs no reason and takes no choices, no recommendation and no judgement. A goal's conversation refuses a call that sets it. A named goal is refused.
 A due day the person said as tomorrow is taken from the day line of the prompt. With options, a call opens nothing while the
 agent keeps an open to-do with the same set of choices, and answers with those to-dos instead; the agent calls again with
-`same_as` set to the one that is this decision, or `different: true`. A merged call makes no card ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it
-too, for the to-do its question becomes when nobody answers.
+`same_as` set to the one that is this decision, or `different: true`. A merged call makes no card unless it shows a held
+to-do at once ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it too, for the to-do its question becomes when
+nobody answers.
 
 The reading's detail for a run with no verdict is `verify: <task>`, a word of the view; the session answers such a wake
 with `verify`. A result that says it could not do the work as asked is not accepted: for example it had no web, it was written
