@@ -124,16 +124,18 @@ pub trait Secrets: Sync {
     /// Moves the item to the backend's archive; returns its id.
     fn archive(&self, title: &str) -> impl Future<Output = Result<String, SecretsError>> + Send;
 
-    /// Deletes the item; returns the title. Its caller asks the person first.
+    /// Deletes the item; returns its id. Its caller asks the person first.
     fn delete(&self, title: &str) -> impl Future<Output = Result<String, SecretsError>> + Send;
 
-    /// A link to the item that opens only for `addresses`, until `expires` from now. Its caller asks the person first.
+    /// A link to a copy of the item that opens only for `addresses`, until `expires` from now, and with `once` for one
+    /// view; returns the item's id and the link. Its caller asks the person first.
     fn share(
         &self,
         title: &str,
         addresses: &[String],
         expires: Duration,
-    ) -> impl Future<Output = Result<String, SecretsError>> + Send;
+        once: bool,
+    ) -> impl Future<Output = Result<(String, String), SecretsError>> + Send;
 }
 
 /// What the core's secrets operations run on.
@@ -219,11 +221,12 @@ impl Secrets for Vault {
         title: &str,
         addresses: &[String],
         expires: Duration,
-    ) -> Result<String, SecretsError> {
+        once: bool,
+    ) -> Result<(String, String), SecretsError> {
         match self {
-            Vault::Op(op) => op.share(title, addresses, expires).await,
+            Vault::Op(op) => op.share(title, addresses, expires, once).await,
             #[cfg(any(test, feature = "test-tools"))]
-            Vault::StandIn { items, .. } => items.share(title, addresses, expires).await,
+            Vault::StandIn { items, .. } => items.share(title, addresses, expires, once).await,
         }
     }
 }
@@ -387,9 +390,9 @@ mod stand_in {
         }
 
         async fn delete(&self, title: &str) -> Result<String, SecretsError> {
-            self.with(title, |_| Ok(()))?;
+            let id = self.with(title, |item| Ok(item.id.clone()))?;
             self.items.lock().unwrap().remove(title);
-            Ok(title.to_owned())
+            Ok(id)
         }
 
         async fn share(
@@ -397,8 +400,11 @@ mod stand_in {
             title: &str,
             _addresses: &[String],
             _expires: Duration,
-        ) -> Result<String, SecretsError> {
-            self.with(title, |_| Ok(format!("https://share.invalid/{title}")))
+            _once: bool,
+        ) -> Result<(String, String), SecretsError> {
+            self.with(title, |item| {
+                Ok((item.id.clone(), format!("https://share.invalid/{title}")))
+            })
         }
     }
 }
@@ -462,9 +468,11 @@ mod tests {
 
         let friend = ["friend@example.com".to_owned()];
         let link = vault
-            .share("mail", &friend, Duration::from_secs(3600))
+            .share("mail", &friend, Duration::from_secs(3600), false)
             .await;
-        assert!(link.unwrap().contains("mail"));
+        let (item, link) = link.unwrap();
+        assert_eq!(item, id);
+        assert!(link.contains("mail"));
         assert_eq!(vault.archive("mail").await.unwrap(), id);
         assert!(vault.list(None).await.unwrap().is_empty());
         assert!(matches!(
@@ -484,14 +492,14 @@ mod tests {
     #[tokio::test]
     async fn a_delete_leaves_no_item_behind() {
         let vault = StandIn::default();
-        vault
+        let id = vault
             .add(
                 "key",
                 vec![field("credential", "a-key-of-some-length", true)],
             )
             .await
             .unwrap();
-        assert_eq!(vault.delete("key").await.unwrap(), "key");
+        assert_eq!(vault.delete("key").await.unwrap(), id);
         assert!(vault.list(None).await.unwrap().is_empty());
         assert!(vault.add("key", Vec::new()).await.is_ok());
     }
