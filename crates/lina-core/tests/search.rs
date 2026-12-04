@@ -313,7 +313,8 @@ async fn on_one_connection_the_vector_leg_never_returns_another_agents_row_but_r
             .scoped(&AgentId::new("a"), async |transaction| {
                 transaction
                     .execute(
-                        "SELECT vec.put('msg', $1, 'm', $2::text::vector)",
+                        "SELECT vec.put('msg', $1, 'm', $2::text::vector, md5(content))
+                         FROM memory.messages WHERE message_id = $1",
                         &[&message, embedding],
                     )
                     .await?;

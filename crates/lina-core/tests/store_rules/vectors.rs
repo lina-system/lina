@@ -1,13 +1,14 @@
 //! The vectors' store rules (migration 0157): a vector goes with its row, and vec.put writes one only for a row the
-//! caller reads, owned as that row is.
+//! caller reads, owned as that row is, and of the text the row holds.
 
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 
 use crate::{agent, connect, support};
 
-/// One vec.put, of the same unit vector whatever the row.
-const PUT: &str = "SELECT vec.put($1, $2, 'm', ('[1' || repeat(',0', 1023) || ']')::vector)";
+/// One vec.put, of the same unit vector whatever the row, made of the text of a message.
+const PUT: &str = "SELECT vec.put($1, $2, 'm', ('[1' || repeat(',0', 1023) || ']')::vector,
+    md5('the parcel is at the neighbour'))";
 
 /// The kind, row and owner of every stored vector.
 async fn stored(client: &Client) -> Vec<(String, i64, String)> {
@@ -49,7 +50,8 @@ async fn a_deleted_message_summary_and_line_each_lose_their_vector() {
                  INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
                  VALUES (gen_random_uuid(), 'a', 'app', 'x') RETURNING conversation_id)
              INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
-             SELECT 'a', conversation_id, 0, 1, 1, 'a parcel' FROM conversation RETURNING summary_id",
+             SELECT 'a', conversation_id, 0, 1, 1, 'the parcel is at the neighbour' FROM conversation
+             RETURNING summary_id",
             &[],
         )
         .await
@@ -59,7 +61,7 @@ async fn a_deleted_message_summary_and_line_each_lose_their_vector() {
     // A shared line drawn from one of a's messages: it goes when that message goes.
     let line: i64 = a
         .query_one(
-            "SELECT brain.add_line(NULL, '미나', current_date, 'has a parcel', ARRAY[$1::bigint])",
+            "SELECT brain.add_line(NULL, '미나', current_date, 'the parcel is at the neighbour', ARRAY[$1::bigint])",
             &[&source],
         )
         .await
@@ -95,7 +97,8 @@ async fn a_deleted_message_summary_and_line_each_lose_their_vector() {
 }
 
 #[tokio::test]
-async fn vec_put_refuses_another_agents_private_row_and_writes_a_shared_rows_vector_for_everyone() {
+async fn vec_put_refuses_another_agents_private_row_and_a_changed_text_and_writes_a_shared_rows_vector_for_everyone()
+ {
     let database = support::database("vectors_put_scope");
     let owner = connect(&database.owner_dsn()).await;
     let private = message(&owner, "a:private", Some("a"), "agent").await;
@@ -105,6 +108,15 @@ async fn vec_put_refuses_another_agents_private_row_and_writes_a_shared_rows_vec
 
     let refused = b.execute(PUT, &[&"msg", &private]).await.unwrap_err();
     assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+    assert_eq!(stored(&owner).await, []);
+
+    // A vector of text the row no longer holds, as when the row changed while it was embedded.
+    b.execute(
+        "SELECT vec.put('msg', $1, 'm', ('[1' || repeat(',0', 1023) || ']')::vector, md5('an older text'))",
+        &[&shared],
+    )
+    .await
+    .unwrap();
     assert_eq!(stored(&owner).await, []);
 
     b.execute(PUT, &[&"msg", &shared]).await.unwrap();

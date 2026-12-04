@@ -111,9 +111,10 @@ L2-normalised again; an answer with fewer vectors than texts or with a narrower 
 once and ends after 30 seconds. A failed one writes a line to the core's standard error and leaves the rows for the
 next wake.
 
-`store` writes each vector through `vec.put`, which gives it its row's owner, `'*'` for a shared row. A deleted
-message, summary, line or page loses its vector, and so does a forgotten message. Migration `0157_vector_leg.sql` adds
-`vec.put` and these rules.
+`store` writes each vector through `vec.put`, which gives it its row's owner, `'*'` for a shared row. `vec.put` also
+takes the md5 of the text that was read, and writes nothing when the row's text changed during the call, so that row
+stays due for the next pass. A deleted message, summary, line or page loses its vector, and so does a forgotten
+message. Migration `0157_vector_leg.sql` adds `vec.put` and these rules.
 
 ## The tables
 

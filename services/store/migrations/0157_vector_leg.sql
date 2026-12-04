@@ -9,8 +9,8 @@
 -- messages_drop_vector, messages_forgotten_drop_vector ON memory.messages; DROP TRIGGER summaries_drop_vector ON
 -- memory.summaries; DROP TRIGGER lines_drop_vector ON brain.lines; DROP TRIGGER pages_drop_changed_vector ON
 -- brain.pages; DROP FUNCTION vec.drop_vector(), vec.put(text,
--- bigint, text, vector); DROP POLICY lina_shared_vectors ON vec.embeddings; DELETE FROM vec.embeddings WHERE kind IN
--- ('msg', 'sum', 'line'); then the CHECK of 0014_brain.sql again. The moved chunk vectors do not move back.
+-- bigint, text, vector, text); DROP POLICY lina_shared_vectors ON vec.embeddings; DELETE FROM vec.embeddings WHERE
+-- kind IN ('msg', 'sum', 'line'); then the CHECK of 0014_brain.sql again. The moved chunk vectors do not move back.
 
 ALTER TABLE vec.embeddings DROP CONSTRAINT embeddings_kind_check;
 ALTER TABLE vec.embeddings ADD CONSTRAINT embeddings_kind_check
@@ -40,28 +40,30 @@ CREATE POLICY lina_shared_vectors ON vec.embeddings
     FOR SELECT TO lina_app USING (kind IN ('msg', 'sum', 'line', 'page') AND agent_id = '*');
 
 -- The vector of one row the caller may read, owned as the row is. The row is locked until commit, so a delete or a
--- forget that runs beside this one waits and then takes the vector too.
-CREATE FUNCTION vec.put(kind text, item_id bigint, model text, embedding vector) RETURNS void
+-- forget that runs beside this one waits and then takes the vector too. digest is the md5 of the text the vector was
+-- made of: a row whose text changed while it was embedded gets no vector, so it stays due and is embedded again.
+CREATE FUNCTION vec.put(kind text, item_id bigint, model text, embedding vector, digest text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     row_owner text;
+    body text;
 BEGIN
     IF put.kind = 'msg' THEN
-        SELECT CASE WHEN m.scope = 'agents' THEN '*' ELSE m.agent_id END INTO row_owner
+        SELECT CASE WHEN m.scope = 'agents' THEN '*' ELSE m.agent_id END, m.content INTO row_owner, body
         FROM memory.messages AS m
         WHERE m.message_id = put.item_id AND (m.agent_id = public.lina_current_agent() OR m.scope = 'agents')
             AND m.role IN ('user', 'assistant') AND m.forgotten_at IS NULL
         FOR SHARE;
     ELSIF put.kind = 'sum' THEN
-        SELECT s.agent_id INTO row_owner FROM memory.summaries AS s
+        SELECT s.agent_id, s.text INTO row_owner, body FROM memory.summaries AS s
         WHERE s.summary_id = put.item_id AND s.agent_id = public.lina_current_agent()
         FOR SHARE;
     ELSIF put.kind = 'line' THEN
-        SELECT l.agent_id INTO row_owner FROM brain.lines AS l
+        SELECT l.agent_id, l.text INTO row_owner, body FROM brain.lines AS l
         WHERE l.line_id = put.item_id AND l.agent_id IN ('*', public.lina_current_agent())
         FOR SHARE;
     ELSIF put.kind = 'page' THEN
-        SELECT p.agent_id INTO row_owner FROM brain.pages AS p
+        SELECT p.agent_id, p.title || ' ' || p.compiled_truth INTO row_owner, body FROM brain.pages AS p
         WHERE p.page_id = put.item_id AND p.agent_id IN ('*', public.lina_current_agent())
         FOR SHARE;
     END IF;
@@ -69,14 +71,17 @@ BEGIN
         RAISE EXCEPTION 'no % row % that the caller may read', put.kind, put.item_id
             USING ERRCODE = 'insufficient_privilege';
     END IF;
+    IF md5(body) IS DISTINCT FROM put.digest THEN
+        RETURN;
+    END IF;
     INSERT INTO vec.embeddings (kind, item_id, agent_id, model, dim, embedding)
     VALUES (put.kind, put.item_id, row_owner, put.model, public.vector_dims(put.embedding), put.embedding)
     ON CONFLICT ON CONSTRAINT embeddings_pkey
     DO UPDATE SET agent_id = excluded.agent_id, dim = excluded.dim, embedding = excluded.embedding;
 END $$;
 
-REVOKE ALL ON FUNCTION vec.put(text, bigint, text, vector) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vec.put(text, bigint, text, vector) TO lina_app;
+REVOKE ALL ON FUNCTION vec.put(text, bigint, text, vector, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION vec.put(text, bigint, text, vector, text) TO lina_app;
 
 -- A vector must not outlive its row, whoever deletes it, so this runs with its owner's rights. Pages have
 -- pages_drop_vector (0014).
