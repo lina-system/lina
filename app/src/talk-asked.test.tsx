@@ -124,17 +124,17 @@ test("a to-do's question answered in the chat folds to a line found by its role 
   expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();
 });
 
-test("a declined approval fold carries no green tick, before and after a reload", async () => {
+test("a declined approval folds with a closed mark of its own, neither the dashed ring nor the green tick, before and after a reload", async () => {
   vi.useFakeTimers(TIMERS);
   const source = new SyntheticSource();
   history(source, () => [said("u-1", "user", "올려 주세요"), asked("call-1", "clarify", "어느 쪽으로 할까요?", ["그림", "제목"], "제목", "그림"), asked("call-2", "approval", "git force push", ["approve", "reject"], null, "reject")]);
   const mark = (box: Awaited<ReturnType<typeof open>>["box"], text: string) => box.getAllByTestId("talk-answered").find((folded) => folded.textContent === text)?.querySelector(".item-card-mark");
   const first = await open(source);
-  expect(mark(first.box, "승인 · 거절")?.className).toBe("item-card-mark is-question");
+  expect(mark(first.box, "승인 · 거절")?.className).toBe("item-card-mark is-declined");
   expect(mark(first.box, "어느 쪽으로 할까요? · 그림")?.className).toContain("is-done");
   first.view.unmount();
   const reloaded = await open(source);
-  expect(mark(reloaded.box, "승인 · 거절")?.className).toBe("item-card-mark is-question");
+  expect(mark(reloaded.box, "승인 · 거절")?.className).toBe("item-card-mark is-declined");
 });
 
 test("an open question of the history is a card, and a tapped option is sent and folds into it", async () => {
