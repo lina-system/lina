@@ -19,12 +19,13 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.routines` | one routine of an agent, a timed prompt: cron, time zone, state `on` or `off` and the next time it is due |
 | `work.fires` | one time a routine fired, and the turn it started |
 | `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
+| `work.notices` | one line an agent tells the person, never a to-do and never a card (migration `0153_work_notices.sql`, [notices.md](notices.md)) |
 
 Rows change only through the functions of `crates/lina-core/src/work.rs`. Each takes the caller's transaction, so a
 caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
 then leaves one state for another with one guarded `UPDATE` (or a guarded `INSERT`); from the wrong state it changes
 no row and returns false or None. For each row it inserts or moves it appends one event to `memory.events` in the
-same transaction: `{source: "work", kind: goal|task|run|todo|machine|routine, id: <the row's uuid>}`; a fire's
+same transaction: `{source: "work", kind: goal|task|run|todo|machine|routine|notice, id: <the row's uuid>}`; a fire's
 event has its routine's id. A change to a goal or to one of its tasks, runs or to-dos also sets the goal's
 `changed_at` and resets `wake_tries` to 0. The store holds only the sha256 of a machine's join code and token.
 
