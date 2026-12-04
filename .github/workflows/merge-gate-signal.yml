@@ -1,0 +1,21 @@
+name: Merge gate signal
+
+# A pull request's own events cannot start Merge gates. pull_request_target is blocked on
+# public repositories, and a pull_request workflow runs the file from the pull request, so
+# Merge gates must not be one. This workflow is only the event. It has no token and checks
+# nothing out. Merge gates, from the default branch, follows the completed run.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    branches: [dev]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Signal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: "true"
