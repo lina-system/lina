@@ -34,7 +34,7 @@ async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
                 .await?
                 .expect("a to-do with no once_key opens");
             if let Some(by) = by {
-                assert!(work::todo_close(transaction, todo, "done", by, None).await?);
+                assert!(work::todo_close(transaction, todo, Some("done"), by, None).await?);
             }
             Ok(todo)
         })

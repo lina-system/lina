@@ -41,6 +41,14 @@ const REVISE: &str =
     WHERE todo_id = $1
     RETURNING goal_id";
 
+/// The to-do of the agent's with this question, open or ended by the agent with no answer of the person's; an open one
+/// first, then the latest ended.
+const ASKED: &str = "SELECT todo_id FROM work.todos
+    WHERE keeper = $1 AND goal_id IS NOT DISTINCT FROM $2 AND what = $3 AND once_key IS NULL
+        AND recommend <> '' AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
+    ORDER BY state = 'open' DESC, state_at DESC, todo_id
+    LIMIT 1";
+
 const STATE: &str =
     "SELECT state, options, recommend, goal_id, judgement FROM work.todos WHERE todo_id = $1";
 
@@ -354,12 +362,13 @@ pub async fn todo_reopen(
     Ok(Reopened::Open)
 }
 
-/// Ends an open to-do with the answer and who ended it. `note` is the agent's line when `answer` is the person's
-/// words. On a goal, the person's or an agent's answer is also a decision of the goal.
+/// Ends an open to-do with the answer and who ended it. `note` is the agent's line: beside the person's words, or alone
+/// when the agent ended it with no answer of theirs. On a goal, the person's or an agent's answer, or else the agent's
+/// note, is also a decision of the goal.
 pub async fn todo_close(
     transaction: &Transaction<'_>,
     todo: TodoId,
-    answer: &str,
+    answer: Option<&str>,
     ended_by: EndedBy,
     note: Option<&str>,
 ) -> Result<bool, StoreError> {
@@ -375,7 +384,8 @@ pub async fn todo_close(
         let goal = GoalId(goal);
         touch(transaction, goal).await?;
         if let Some((origin, message)) = ended_by.decides() {
-            let sentence = format!("{} -> {answer}", row.get::<_, &str>(1));
+            let said = answer.or(note).unwrap_or_default();
+            let sentence = format!("{} -> {said}", row.get::<_, &str>(1));
             let decision = Decision {
                 sentence: &sentence,
                 origin,
@@ -418,6 +428,36 @@ pub async fn todo_revise(
         touch(transaction, GoalId(goal)).await?;
     }
     Ok(true)
+}
+
+/// Asks again, in place, the question `new` puts when its keeper holds it open or ended it with no answer of the
+/// person's: that to-do takes `new`'s words and choices and is open, so the question keeps one card. None when there is
+/// no such to-do.
+pub async fn todo_ask_again(
+    transaction: &Transaction<'_>,
+    keeper: &AgentId,
+    new: NewTodo<'_>,
+) -> Result<Option<TodoId>, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction
+        .query_opt(
+            ASKED,
+            &[&keeper.as_str(), &new.goal.map(|goal| goal.0), &new.what],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let todo = TodoId(row.get(0));
+    let revision = Revision {
+        what: new.what,
+        why: new.why,
+        recommend: new.recommend,
+        material: new.material,
+        options: new.options,
+    };
+    todo_revise(transaction, todo, revision).await?;
+    Ok(Some(todo))
 }
 
 /// Ends the open to-do with the person's answer, each to-do it ends as the person's, with every open to-do the agent
@@ -480,7 +520,7 @@ async fn person_close(
 ) -> Result<(), StoreError> {
     let group = transaction.query(GROUP, &[&todo.0, &rest]).await?;
     for closing in std::iter::once(todo).chain(group.iter().map(|other| TodoId(other.get(0)))) {
-        if todo_close(transaction, closing, answer, EndedBy::Person, None).await? {
+        if todo_close(transaction, closing, Some(answer), EndedBy::Person, None).await? {
             ended.push(closing);
         }
     }
