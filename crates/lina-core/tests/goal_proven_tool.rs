@@ -39,7 +39,7 @@ fn text(words: &str) -> Reply {
 }
 
 fn add(tool: &str) -> Value {
-    json!({"title": "Collect vendors", "done_when": "RESULT.md names vendors.md", "kind": "other",
+    json!({"title": "Collect vendors", "purpose": "Find the vendors", "done_when": "RESULT.md names vendors.md", "kind": "other",
            "brief": "Collect five vendors.", "tool": tool})
 }
 
