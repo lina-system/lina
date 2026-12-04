@@ -112,6 +112,8 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // compression runs the summary refiner itself.
         refine: Notify::new(),
         running: Running::default(),
+        // A voice check has no vault.
+        secrets: None,
         shells: Shells::default(),
         steers: Steers::default(),
         store,
