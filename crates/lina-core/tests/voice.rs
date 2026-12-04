@@ -388,7 +388,7 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     assert_eq!(total["after"]["score"], json!(1.0));
     assert_eq!(total["positions"], json!([1.0, 1.0]));
     assert_eq!(total["after"]["positions"], json!([1.0, 1.0]));
-    assert_eq!(scores["long"], json!({"compressions": 0}));
+    assert_eq!(scores["long"], json!({"compressions": 0, "broken": []}));
     assert!(total["chosen"].as_u64().unwrap() <= 5);
     assert!(total["after"]["chosen"].as_u64().unwrap() <= 5);
     assert_eq!(
@@ -943,11 +943,47 @@ fn the_long_conversations_compressions_are_counted_with_the_turn_of_the_first() 
         "pell",
     );
 
-    assert_eq!(scores["long"], json!({"compressions": 1, "first": 2}));
+    assert_eq!(
+        scores["long"],
+        json!({"compressions": 1, "first": 2, "broken": []})
+    );
     let turns = requests_of(&magpie, "test-model");
     let second = turns[8].body["messages"][0]["content"].as_str().unwrap();
     assert!(second.contains("Keeper counted the wicks."), "{second}");
     assert_eq!(magpie.requests().len(), count);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_long_conversation_that_ends_its_replies_with_the_same_sentence_fails_the_repeat_check() {
+    let db = support::database("voice_repeat");
+    let mut script = replies(GREETING);
+    // The long conversation's replies follow the twelve of the fresh situations.
+    for (at, reply) in [
+        (12, LONG[0]),
+        (13, LONG[1]),
+        (14, GREETING_AFTER),
+        (16, STORM_AFTER),
+        (18, LOGBOOK_AFTER),
+    ] {
+        script[at] = said(&format!("{reply} The lamp stays lit."));
+    }
+    let magpie = Magpie::start(script);
+    let folder = scratch("repeat");
+    copy_fixture(&folder.join("set"));
+
+    let scores = check(
+        &db,
+        &magpie,
+        &folder.join("set"),
+        &folder.join("scores"),
+        "pell",
+    );
+
+    assert_eq!(
+        scores["long"]["broken"],
+        json!([{"kind": "repeat", "position": 0}])
+    );
     fs::remove_dir_all(folder).unwrap();
 }
 

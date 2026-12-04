@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use super::checks::Check;
+use super::checks::{Check, ConversationCheck};
 use super::turns::Opened;
 
 #[derive(Serialize)]
@@ -177,6 +177,9 @@ pub struct Long {
     compressions: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     first: Option<usize>,
+    /// Each check of the conversation that did not hold, in the set's order; absent when the set names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broken: Option<Vec<Broken>>,
     #[serde(skip)]
     turns: usize,
     #[serde(skip)]
@@ -192,6 +195,22 @@ impl Long {
             self.compressions += 1;
             self.first.get_or_insert(self.turns);
         }
+    }
+
+    /// Judges the conversation's replies, once it has ended, by the set's checks of it.
+    pub fn judged(&mut self, checks: &[ConversationCheck], replies: &[String]) {
+        let replies: Vec<&str> = replies.iter().map(String::as_str).collect();
+        self.broken = (!checks.is_empty()).then(|| {
+            checks
+                .iter()
+                .enumerate()
+                .filter(|(_, check)| !check.holds(&replies))
+                .map(|(position, check)| Broken {
+                    kind: check.kind(),
+                    position,
+                })
+                .collect()
+        });
     }
 }
 

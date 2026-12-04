@@ -41,7 +41,7 @@ file stays, so an agent whose title was taken can call again with another title.
 
 A write's result is its data and nothing else: the core writes no sentence for the person. The agent says in its reply
 which item it was and what was done to it, in its own words, as the base text tells it
-([`talking-to-the-person.md`](../../../library/base/talking-to-the-person.md), report-19).
+([`talking-to-the-person.md`](../../../library/base/talking-to-the-person.md), report-20).
 
 A refusal is `{"error": ...}` with one of these, and nothing is written in the vault:
 

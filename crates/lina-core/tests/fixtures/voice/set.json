@@ -50,6 +50,7 @@
     "turns": [
       "Invented scripted turn one: count the spare wicks.",
       "Invented scripted turn two: read back the tide table."
-    ]
+    ],
+    "checks": [{"check": "repeat"}]
   }
 }
