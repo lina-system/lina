@@ -27,6 +27,7 @@ mod todo_close;
 mod todo_open;
 mod v4a;
 mod verify;
+mod work_list;
 mod write_file;
 mod write_policy;
 
@@ -191,6 +192,7 @@ impl Tools {
                     terminal::register(&mut tools, needs);
                     todo_close::register(&mut tools, needs);
                     todo_open::register(&mut tools, needs);
+                    work_list::register(&mut tools, needs);
                     write_file::register(&mut tools, needs, checkpoint);
                     // The servers' tools go in after the core's own.
                     needs.services.servers.register(&mut tools, needs).await;
@@ -206,6 +208,7 @@ impl Tools {
                 todo_close::register(&mut tools, needs);
                 todo_open::register(&mut tools, needs);
                 verify::register(&mut tools, needs);
+                work_list::register(&mut tools, needs);
             }
         }
         tools
@@ -664,6 +667,7 @@ mod tests {
             ("todo_close", "todo_list"),
             ("todo_open", "todo_list"),
             ("verify", "goal"),
+            ("work_list", "other"),
             ("write_file", "writing_a_file"),
         ]
         .into_iter()
