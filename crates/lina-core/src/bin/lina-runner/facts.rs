@@ -18,6 +18,7 @@ pub fn read(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool) -> Facts 
         gpus: Vec::new(),
         permissions: Permissions::default(),
         unconfined: Vec::new(),
+        user_setup: Vec::new(),
         slots,
         gpu_slots,
         steady,

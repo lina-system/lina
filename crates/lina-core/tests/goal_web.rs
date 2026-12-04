@@ -68,6 +68,7 @@ async fn machine(store: &Store, name: &str, tools: &[&str], unconfined: &[&str])
                 gpus: Vec::new(),
                 permissions: work::Permissions::default(),
                 unconfined: open,
+                user_setup: Vec::new(),
                 slots: 1,
                 gpu_slots: 1,
                 steady: true,
