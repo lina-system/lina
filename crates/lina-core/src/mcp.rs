@@ -33,7 +33,7 @@ use crate::tools::{Entry, Needs, Sharing, Tools};
 const PROTOCOL: &str = "2025-06-18";
 /// The notification a server sends when its tool list changed.
 const LIST_CHANGED: &str = "notifications/tools/list_changed";
-const SECRET: &str = "«redacted-secret»";
+pub(crate) const SECRET: &str = "«redacted-secret»";
 const MAX_NAME: usize = 64;
 const HASH_CHARS: usize = 8;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);

@@ -155,10 +155,11 @@ impl Tools {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match needs.kind {
             Kind::App => match needs.services.app_tools {
-                // A voice check scores a persona on this machine. It offers the tools that open a goal or a to-do
-                // and its card, and the tools that search the store and open a hit. No terminal, file write, or
-                // MCP server.
+                // A voice check scores a persona on this machine. It offers the question card, the tools that open a
+                // goal or a to-do and its card, and the tools that search the store and open a hit. No terminal,
+                // file write, or MCP server.
                 AppTools::Cards => {
+                    clarify::register(&mut tools);
                     goal_open::register(&mut tools, needs);
                     open::register(&mut tools, needs);
                     search::register(&mut tools, needs);
