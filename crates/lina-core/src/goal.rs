@@ -29,9 +29,10 @@ const OF_CONVERSATION: &str =
 const TASK: &str = "SELECT task_id FROM work.tasks WHERE goal_id = $1 AND n = $2";
 
 /// The digest's read of the goal: its reading, its decisions in order, each with who made it, the open to-dos, and
-/// the limits used. Runs count as the run limit counts them: the ones that moved since the goal last opened.
+/// the limits used. A decision that holds the data of a write reads as that data, so the session reads its own write.
+/// Runs count as the run limit counts them: the ones that moved since the goal last opened.
 const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
-        ARRAY(SELECT d.sentence || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')'
+        ARRAY(SELECT coalesce(d.sentence, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')'
               FROM work.decisions d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
         ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why
                      || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.'

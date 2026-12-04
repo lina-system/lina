@@ -68,6 +68,7 @@ are described together in [goal.md](goal.md#the-tools).
 - [`report`](tools/report.md)
 - [`search`](tools/search.md)
 - [`search_files`](tools/search_files.md)
+- [`secrets`](tools/secrets.md)
 - [`skill_view`](tools/skill_view.md)
 - [`skills_list`](tools/skills_list.md)
 - [`terminal`](tools/terminal.md)

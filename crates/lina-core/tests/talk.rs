@@ -68,6 +68,8 @@ mod roles;
 mod round;
 #[path = "talk/search_files.rs"]
 mod search_files;
+#[path = "talk/secrets.rs"]
+mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
 #[path = "talk/steer.rs"]

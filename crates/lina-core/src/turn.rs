@@ -224,7 +224,8 @@ const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 pub enum AppTools {
     /// Every app tool, and the home's MCP servers.
     All,
-    /// `goal_open`, `todo_open`, `search` and `open`.
+    /// `goal_open`, `todo_open`, `search` and `open`, and `secrets` when [`Services::secrets`] is some, since
+    /// `--secrets <vault>` is the switch that names a vault for the check to write to.
     Cards,
 }
 
@@ -246,8 +247,8 @@ pub struct Services {
     pub refine: Notify,
     /// The unstored reply of each conversation's running turn. This process's memory, as the steers are.
     pub running: Running,
-    /// The install's vault: `terminal` reads an item from it for one command, and a task reaches it through the plan
-    /// tool and the claim. None answers `secrets_off`.
+    /// The install's vault: `terminal` reads an item from it for one command, a task reaches it through the plan tool
+    /// and the claim, and the `secrets` tool lists and writes. None answers `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home. An app turn offers their tools when [`AppTools`] is [`AppTools::All`].
     pub servers: Servers,
