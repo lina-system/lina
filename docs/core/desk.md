@@ -14,21 +14,29 @@ work).
 
 - `GET /desk/tree`: every folder and file at the head of each Desk repository. A folder whose path is a goal's id also carries that id and the goal's current title.
 - `GET /desk/file`: a file's bytes at the head or at a commit, typed by its extension. A pointer is answered
-  `application/vnd.lina.large-file+json`, `{sha256, size, url, expires_at}`, with an address signed for the app, or
-  `503 large_files_off` on a core with no large-file store.
+  `application/vnd.lina.large-file+json`, `{sha256, size, url, expires_at}`, with a GET signed for `--large-files-app`
+  (or `--large-files` when unset) for one hour without calling the store, or `503 large_files_off` on a core with no
+  large-file store. A large file already committed as a blob in a repository's history is read as its bytes through the
+  core, and each read decides by the bytes at its commit.
 - `PUT /desk/file`: writes a file as one commit on the head of the default branch, `Save <path>`. A body that is
   exactly a pointer of a large file ([verify.md](verify.md#files)) is refused with `422 pointer_as_file`, since only
   the core writes one. A body may be up to 8 MiB on a core with a large-file store (`413 large_file` over it) and
   64 MiB on one without. Over 8 MiB, the core reads and drops the rest of the body up to 64 MiB before it answers, so
   the client reads the 413; past 64 MiB it answers and closes the connection. A run's file sent through the core
   (`PUT /api/lina/runner/runs/{run}/artifacts/{name}`, [verify.md](verify.md#files)) has the same limit and bound.
-- `POST /desk/large-file`: saves a file over 8 MiB. The app is answered `202` with a signed PUT of the store until the
-  store holds the named sha256 and size, then the core commits the pointer as `Save <path>`. An object of `brain` is in
-  the store's second bucket, any other in the first.
+- `POST /desk/large-file`: saves a file over 8 MiB. The app is answered `202` with a PUT signed for `--large-files-app`
+  (or `--large-files` when unset) for one hour, carrying `x-amz-checksum-sha256` and `Content-Type` for the path's
+  extension, until the store holds the named sha256 and size, then the core commits the pointer as `Save <path>` and
+  answers `200` with `{commit}`. An object of `brain` is in the store's second bucket, any other in the first. It
+  refuses 8 MiB or less with `422 small_file`, over 5 GiB with `413 too_large`, answers `503 large_files_off` with no
+  store (so the app sends the file by `PUT /desk/file`), and answers `502 large_files_error` when the store cannot be
+  reached. With the forge away (`502 forge_error`), an uploaded object stays in the store so the next request commits
+  the pointer without a second upload.
 - `GET /desk/history`: the commits that changed a file, newest first; a commit by the core is the agents'.
-- `GET /desk/diff`: git's unified diff of a file between two commits.
+- `GET /desk/diff`: git's unified diff of a file between two commits. For a large file it is the diff of its pointer.
 - `POST /desk/restore`: writes a file's bytes at an earlier commit as one new commit on top,
-  `Restore <path> to <12 digits>`. The branch's history is never rewritten.
+  `Restore <path> to <12 digits>`. For a large file it writes the earlier commit's pointer back while the store still
+  holds that object. The branch's history is never rewritten.
 - `GET /desk/lookup`: the runs, tasks and goals whose files of `work.artifacts` are this file. It reads only the
   store, so it answers with no forge.
 - `POST /desk/accept`: the person accepts a run's file; it answers the lookup. It writes only the store.
@@ -57,13 +65,15 @@ of the agents' files are. The committer is always the core.
 The core is the forge's one writer: its writes run one at a time, from the clone to the push, so a write never loses
 its push to another write of the same core. A write whose bytes the head holds already makes no commit and answers
 the head. Each read clones into a folder of its own under `LINA_HOME/forge` and removes it, so reads never share a
-folder. The tree, history and diff clone without the files' contents when the forge allows it.
+folder, and the core empties `LINA_HOME/forge` when it starts since a crash can leave a clone behind. The tree,
+history and diff clone without the files' contents when the forge allows it.
 
 ## The inbox for the agents
 
-The core checks out the inbox's head at `LINA_HOME/desk/inbox`, when it starts with a forge and again after each of
-its own commits to the inbox. A commit another writer pushed shows there at the next of these. `read_file` and
-`search_files` name that folder in their descriptions, so the agents read what the person put in the inbox.
+The core checks out the inbox's head at `LINA_HOME/desk/inbox`, where a pointer stays a pointer, when it starts with
+a forge and again after each of its own commits to the inbox. A commit another writer pushed shows there at the next of
+these. `read_file` and `search_files` name that folder in their descriptions, so the agents read what the person put in
+the inbox.
 
 ## The brain repository
 

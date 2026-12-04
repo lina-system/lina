@@ -58,9 +58,11 @@ queued.
   goal's agent. It is answered `204`, and a stale claim still `409 stale_claim`.
 - `POST /runs/{run}/large-artifacts/{name}` records a file over 8 MiB of a `running` run under its claim, with the
   file's sha256 and size. It answers `202` with a signed PUT of the large-file store when the store does not hold the
-  object, and `204` once it does and the row is written ([verify.md](verify.md#files)).
-- `GET /large-files/{sha256}` answers a signed GET of that object in the store's first bucket, for one hour. It needs
-  no claim, since a download changes no run.
+  object, and `204` once it does and the row is written ([verify.md](verify.md#files)). It refuses a size of 8 MiB or
+  less with `422 small_file`, a size over 5 GiB with `413 too_large`, and an unreachable store with
+  `502 large_files_error`.
+- `GET /large-files/{sha256}` answers a signed GET of that object in the store's first bucket, never `brain`, signed
+  for `--large-files` (not `--large-files-app`) for one hour. It needs no claim, since a download changes no run.
 
 On a core with no large-file store both answer `503 large_files_off`.
 
@@ -172,13 +174,17 @@ The first machine's poll then lists the claim under `stop`, and its upload or en
 so a runner gets a whole lease to poll again.
 
 Past `--hold`, the item read gives the run `silent_since`, the time of its machine's last poll. The person may then
-cancel it with `POST /runs/{run}/cancel`: it becomes `cancelled` with cause `lost`, and the next attempt is queued.
+cancel it with `POST /api/lina/runs/{run}/cancel` behind the owner-device gate. It answers `204`, moves the run to
+`cancelled` with cause `lost` (which counts as no attempt of the task), and queues the next attempt in the same
+transaction. A run that is not silent is answered `409 not_silent`.
 
 A run with no machine, the plain subagent's, is not held. Every 10 seconds, first one lease after the core started,
 the core rejects such a run whose lease ran out with cause `lost` and queues its task's next attempt, in one commit.
 
 A runner that cannot reach the core lets the tool finish and keeps the result in the task's folder. It retries each
-upload, then the end report, until the core answers.
+upload, then the end report, until the core answers. A large file's upload waits for the core too, because it needs a
+signed address from the core. A runner that was restarted and no longer has its claim may take the run after the hold
+and continue in the task's folder.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
 `state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
