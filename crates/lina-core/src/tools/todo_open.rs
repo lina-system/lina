@@ -26,6 +26,7 @@ const BUDGET: usize = 1_000;
 #[derive(Deserialize)]
 struct Arguments {
     what: String,
+    #[serde(default)]
     why: String,
     recommend: Option<String>,
     #[serde(default)]
@@ -40,6 +41,7 @@ struct Arguments {
     #[serde(default)]
     different: bool,
     #[serde(default)]
+    own: bool,
     goal: Option<String>,
 }
 
@@ -63,12 +65,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "same_as": {"type": "string", "description": "The id of an open to-do you already keep that is this same decision, when the call told you of it"},
             "different": {"type": "boolean", "description": "True when you already keep an open to-do with these choices and this one is another decision"}
         },
-        "required": ["what", "why"]
+        "required": ["what"]
     });
+    let with_person = needs.kind != Kind::Goal;
     if needs.kind == Kind::Goal {
         parameters["properties"]["task"] = json!({"type": "integer", "description": "The number of the task that waits on it; it does not start until the to-do is done"});
     } else {
         parameters["properties"]["goal"] = json!({"type": "string", "description": "The id of a goal you keep that is not done, when this to-do is that goal's"});
+        parameters["properties"]["own"] = json!({"type": "boolean", "description": "True when the person asked for this on their list"});
     }
     tools.register(
         "todo_open",
@@ -81,7 +85,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 the person the recommendation as your own, with its reason, or not at all, never \
                 as something this tool asked for. A decision a goal of yours needs is asked here, \
                 on that goal, as one card the goal session sees, never with clarify; from your \
-                conversation, name the goal with `goal`."
+                conversation, name the goal with `goal`. When the person asked for this on their list, set own true and \
+                leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow \
+                is taken from the day line of the prompt."
                 .to_owned(),
             parameters,
             step: Step::TodoList,
@@ -99,12 +105,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         Ok(arguments) => arguments,
                         Err(error) => return json!({"error": format!("todo_open arguments: {error}")}),
                     };
-                    let due = match checked(&arguments) {
+                    let due = match checked(&arguments, with_person) {
                         Ok(due) => due,
                         Err(refusal) => return json!({"error": refusal}),
                     };
                     let opened = store
                         .scoped(&agent, async |transaction| {
+                            if arguments.own {
+                                return open_own(transaction, &agent, conversation, &arguments, due)
+                                    .await;
+                            }
                             open(transaction, &agent, conversation, &arguments, due).await
                         })
                         .await;
@@ -123,14 +133,21 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 }
 
 /// The due date, or the refusal of arguments the record would not take.
-fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
-    if [&arguments.what, &arguments.why]
-        .iter()
-        .any(|text| text.trim().is_empty())
-    {
+fn checked(arguments: &Arguments, with_person: bool) -> Result<Option<NaiveDate>, String> {
+    if arguments.own && !with_person {
+        return Err("own is taken only in a conversation with the person".to_owned());
+    }
+    if arguments.what.trim().is_empty() || (!arguments.own && arguments.why.trim().is_empty()) {
         return Err("a to-do needs what and why: it is recorded only with its reason".to_owned());
     }
-    if let Some(recommend) = &arguments.recommend
+    if arguments.own {
+        if own_refused(arguments) {
+            return Err(
+                "a to-do on the person's list takes no choices, recommendation, judgement or task"
+                    .to_owned(),
+            );
+        }
+    } else if let Some(recommend) = &arguments.recommend
         && (recommend.trim().is_empty()
             || !arguments.options.is_empty() && !arguments.options.contains(recommend))
     {
@@ -223,6 +240,61 @@ async fn open(
                 .expect("a to-do with no once key always opens")
         }
     };
+    result_with_card(transaction, chat, conversation, todo).await
+}
+
+fn own_refused(arguments: &Arguments) -> bool {
+    arguments
+        .recommend
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty())
+        || !arguments.options.is_empty()
+        || arguments.judgement
+        || arguments.same_as.is_some()
+        || arguments.different
+        || arguments.task.is_some()
+        || arguments.goal.is_some()
+}
+
+async fn open_own(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    arguments: &Arguments,
+    due: Option<NaiveDate>,
+) -> Result<(Value, Option<(String, Pointer)>), StoreError> {
+    let Some(chat) = goal::chat(transaction, agent).await? else {
+        return Ok((json!({"error": goal::UNSERVED}), None));
+    };
+    let options: &[String] = &[];
+    let todo = work::todo_open(
+        transaction,
+        agent,
+        NewTodo {
+            goal: None,
+            task: None,
+            what: &arguments.what,
+            why: &arguments.why,
+            recommend: "",
+            material: &arguments.material,
+            once_key: None,
+            options,
+            due,
+            judgement: false,
+            opened_by: OpenedBy::Person,
+        },
+    )
+    .await?
+    .expect("a to-do with no once key always opens");
+    result_with_card(transaction, chat, conversation, todo).await
+}
+
+async fn result_with_card(
+    transaction: &Transaction<'_>,
+    chat: Uuid,
+    conversation: Uuid,
+    todo: TodoId,
+) -> Result<(Value, Option<(String, Pointer)>), StoreError> {
     let card = point::card(transaction, chat, todo.0).await?;
     // Only a card in the turn's own conversation is the turn's to stream.
     let streamed = card.filter(|_| chat == conversation).map(|card| {

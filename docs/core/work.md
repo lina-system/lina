@@ -124,8 +124,12 @@ A keeper the core no longer serves hears nothing: the answer ends the to-do and 
 
 `todo_open` takes `recommend` only when the agent has real ground for it: it may be left out, and then the item read
 has no `recommend`, while `rest` leaves the to-do open as for any to-do with none. Who opened a to-do is its own mark,
-`opened_by`: `POST /work/items` writes `person`; `todo_open`, a goal's ask and a question that lapsed into a to-do write
-`agent`. The item read carries it beside `answered_by`, and no rule reads the recommendation to tell the two apart.
+`opened_by`: `POST /work/items` writes `person`, and `todo_open` with `own` true writes `person`. A to-do opened with
+`own` true, offered only in a conversation with the person, needs no reason, takes no choices, no recommendation and no judgement, is not a goal's task, a named goal is refused, and it is not counted
+against the ceiling on new judgement to-dos. A goal's conversation refuses a call that sets `own`. The item read gives `opened_by` `person`, so the to-do view draws the
+person's tick and places the row by its due day. `todo_open` otherwise, a goal's ask and a question that lapsed into
+a to-do write `agent`. The item read carries `opened_by` beside `answered_by`, and no rule reads the recommendation
+to tell the two apart.
 
 An agent that keeps an open to-do with the same choices as a new one does not get a second card by chance: `todo_open`
 with options, and neither `same_as` nor `different`, opens nothing and answers with the to-dos it keeps that offer the
