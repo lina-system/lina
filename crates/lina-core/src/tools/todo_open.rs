@@ -63,15 +63,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"},
             "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"},
             "same_as": {"type": "string", "description": "The id of an open to-do you already keep that is this same decision, when the call told you of it"},
-            "different": {"type": "boolean", "description": "True when you already keep an open to-do with these choices and this one is another decision"},
-            "own": {"type": "boolean", "description": "True when the person asked for this on their list"}
+            "different": {"type": "boolean", "description": "True when you already keep an open to-do with these choices and this one is another decision"}
         },
         "required": ["what"]
     });
+    let with_person = needs.kind != Kind::Goal;
     if needs.kind == Kind::Goal {
         parameters["properties"]["task"] = json!({"type": "integer", "description": "The number of the task that waits on it; it does not start until the to-do is done"});
     } else {
         parameters["properties"]["goal"] = json!({"type": "string", "description": "The id of a goal you keep that is not done, when this to-do is that goal's"});
+        parameters["properties"]["own"] = json!({"type": "boolean", "description": "True when the person asked for this on their list"});
     }
     tools.register(
         "todo_open",
@@ -104,7 +105,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         Ok(arguments) => arguments,
                         Err(error) => return json!({"error": format!("todo_open arguments: {error}")}),
                     };
-                    let due = match checked(&arguments) {
+                    let due = match checked(&arguments, with_person) {
                         Ok(due) => due,
                         Err(refusal) => return json!({"error": refusal}),
                     };
@@ -132,7 +133,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 }
 
 /// The due date, or the refusal of arguments the record would not take.
-fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
+fn checked(arguments: &Arguments, with_person: bool) -> Result<Option<NaiveDate>, String> {
+    if arguments.own && !with_person {
+        return Err("own is taken only in a conversation with the person".to_owned());
+    }
     if arguments.what.trim().is_empty() || (!arguments.own && arguments.why.trim().is_empty()) {
         return Err("a to-do needs what and why: it is recorded only with its reason".to_owned());
     }
