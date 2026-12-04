@@ -71,9 +71,9 @@ const FAILED: &str =
     "SELECT error FROM memory.turns WHERE conversation_id = $1 AND state = 'failed'
     ORDER BY seq DESC LIMIT 1";
 
-/// The person's answers on a task: its to-dos that are done.
+/// The person's answers on a task: its to-dos that are done with an answer.
 const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM work.todos
-    WHERE task_id = $1 AND state = 'done'
+    WHERE task_id = $1 AND state = 'done' AND answer IS NOT NULL
     ORDER BY created_at, todo_id";
 
 /// The skills the task names, written into the run's brief.

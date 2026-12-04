@@ -41,6 +41,20 @@ const REVISE: &str =
     WHERE todo_id = $1
     RETURNING goal_id";
 
+/// The to-do of the agent's with this question, open or ended by the agent with no answer of the person's, whose goal
+/// and task each agree with the call's ($2, $4): none on either side, or the same. An open one first, then the latest
+/// ended.
+const ASKED: &str = "SELECT todo_id FROM work.todos
+    WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent'
+        AND (goal_id IS NULL OR $2::uuid IS NULL OR goal_id = $2)
+        AND (task_id IS NULL OR $4::uuid IS NULL OR task_id = $4)
+        AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
+    ORDER BY state = 'open' DESC, state_at DESC, todo_id
+    LIMIT 1";
+
+/// A to-do asked again takes the call's due date when it gives one, and keeps its own when it gives none.
+const DUE: &str = "UPDATE work.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
+
 const STATE: &str =
     "SELECT state, options, recommend, goal_id, judgement FROM work.todos WHERE todo_id = $1";
 
@@ -373,12 +387,13 @@ pub async fn todo_reopen(
     Ok(Reopened::Open)
 }
 
-/// Ends an open to-do with the answer and who ended it. `note` is the agent's line when `answer` is the person's
-/// words. On a goal, the person's or an agent's answer is also a decision of the goal.
+/// Ends an open to-do with the answer and who ended it. `note` is the agent's line: beside the person's words, or alone
+/// when the agent ended it with no answer of theirs. On a goal, the person's or an agent's answer, or else the agent's
+/// note, is also a decision of the goal.
 pub async fn todo_close(
     transaction: &Transaction<'_>,
     todo: TodoId,
-    answer: &str,
+    answer: Option<&str>,
     ended_by: EndedBy,
     note: Option<&str>,
 ) -> Result<bool, StoreError> {
@@ -394,7 +409,8 @@ pub async fn todo_close(
         let goal = GoalId(goal);
         touch(transaction, goal).await?;
         if let Some((origin, message)) = ended_by.decides() {
-            let sentence = format!("{} -> {answer}", row.get::<_, &str>(1));
+            let said = answer.or(note).unwrap_or_default();
+            let sentence = format!("{} -> {said}", row.get::<_, &str>(1));
             let decision = Decision {
                 sentence: &sentence,
                 origin,
@@ -437,6 +453,57 @@ pub async fn todo_revise(
         touch(transaction, GoalId(goal)).await?;
     }
     Ok(true)
+}
+
+/// Asks again, in place, the question `new` puts when its keeper holds it open or ended it with no answer of the
+/// person's, on the goal and task of `new` or none: that to-do takes `new`'s words and choices, its due date when `new`
+/// gives one, its goal and task when it had none, becomes a judgement when `new` is one, and is open, so the question keeps one card. None when there is no
+/// such to-do.
+pub async fn todo_ask_again(
+    transaction: &Transaction<'_>,
+    keeper: &AgentId,
+    new: NewTodo<'_>,
+) -> Result<Option<TodoId>, StoreError> {
+    lock(transaction).await?;
+    let Some(row) = transaction
+        .query_opt(
+            ASKED,
+            &[
+                &keeper.as_str(),
+                &new.goal.map(|goal| goal.0),
+                &new.what,
+                &new.task.map(|task| task.0),
+            ],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let todo = TodoId(row.get(0));
+    // The revise that follows writes the event and marks the goal it now has changed.
+    transaction
+        .execute(
+            ADOPT,
+            &[
+                &todo.0,
+                &new.goal.map(|goal| goal.0),
+                &new.task.map(|task| task.0),
+                &new.judgement,
+            ],
+        )
+        .await?;
+    transaction
+        .execute(DUE, &[&todo.0, &new.due.map(|due| due.to_string())])
+        .await?;
+    let revision = Revision {
+        what: new.what,
+        why: new.why,
+        recommend: new.recommend,
+        material: new.material,
+        options: new.options,
+    };
+    todo_revise(transaction, todo, revision).await?;
+    Ok(Some(todo))
 }
 
 /// Ends the open to-do with the person's answer, each to-do it ends as the person's, with every open to-do the agent
@@ -499,7 +566,7 @@ async fn person_close(
 ) -> Result<(), StoreError> {
     let group = transaction.query(GROUP, &[&todo.0, &rest]).await?;
     for closing in std::iter::once(todo).chain(group.iter().map(|other| TodoId(other.get(0)))) {
-        if todo_close(transaction, closing, answer, EndedBy::Person, None).await? {
+        if todo_close(transaction, closing, Some(answer), EndedBy::Person, None).await? {
             ended.push(closing);
         }
     }

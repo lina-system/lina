@@ -838,12 +838,12 @@ pub async fn admit(
             };
             // Before the conversation's row lock: a work change takes the events lock first.
             for raised in work::todos_raised(transaction, &todo::prefix(conversation)).await? {
-                work::todo_close(transaction, raised, words, EndedBy::Person, None).await?;
+                work::todo_close(transaction, raised, Some(words), EndedBy::Person, None).await?;
             }
             let goal = goal::of_conversation(transaction, conversation).await?;
             let mut answered = None;
             if let Some(todo) = plain_opened(transaction, conversation).await?
-                && work::todo_close(transaction, todo, words, EndedBy::Person, None).await?
+                && work::todo_close(transaction, todo, Some(words), EndedBy::Person, None).await?
             {
                 answered = Some(todo);
             }
