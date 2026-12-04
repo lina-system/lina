@@ -61,7 +61,13 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
 const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
 
-const NEEDS_SET: &str = "UPDATE work.tasks SET needs = $2 WHERE task_id = $1";
+/// A row only when the joined needs changed, which is what the match and the `no_machine` reading read.
+const NEEDS_SET: &str = "UPDATE work.tasks t SET needs = $2
+    FROM (SELECT needs FROM work.tasks WHERE task_id = $1) AS was
+    WHERE t.task_id = $1 AND was.needs->'joined' IS DISTINCT FROM $2::jsonb->'joined'
+    RETURNING t.task_id";
+
+const VERSION_SET: &str = "UPDATE work.tasks SET needs = $2 WHERE task_id = $1";
 
 /// Only under the claim that holds the run; a renewal moves no state, so it appends no event.
 const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
@@ -535,15 +541,21 @@ pub async fn runs_with_skills(
         .collect())
 }
 
-/// Writes the task's needs joined again for its queued run.
+/// Writes the task's needs joined again for its queued run. A change of the joined needs may change what its run's
+/// `no_machine` reads, so it is a task event; a new version alone is not. It does not touch the goal: no agent is woken
+/// for it.
 pub async fn task_needs_set(
     transaction: &Transaction<'_>,
     task: TaskId,
     needs: &TaskNeeds,
 ) -> Result<(), StoreError> {
-    transaction
-        .execute(NEEDS_SET, &[&task.0, &Json(needs)])
-        .await?;
+    lock(transaction).await?;
+    let needs = Json(needs);
+    if transaction.execute(NEEDS_SET, &[&task.0, &needs]).await? > 0 {
+        event(transaction, Kind::Task, task.0).await?;
+    } else {
+        transaction.execute(VERSION_SET, &[&task.0, &needs]).await?;
+    }
     Ok(())
 }
 
