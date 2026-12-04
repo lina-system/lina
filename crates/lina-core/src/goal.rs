@@ -1,7 +1,8 @@
 //! The goal session (build 3 design on lina#1306): one goal, one conversation of kind `goal`. A turn there stands alone
 //! on a digest rendered from the rows, and what the person said about the goal elsewhere reaches it once, through a
 //! note, or again when the turn that carried it failed or was interrupted. A step of the person's own conversation gets
-//! a note too, when the agent's goals changed since its last.
+//! a note too, when the agent's goals or open to-dos changed since its last, or the person answered a goal's to-do. One
+//! view of what the agent asked the person serves both: its to-do lines are the same in the digest and the note.
 
 use std::collections::HashMap;
 
@@ -111,11 +112,96 @@ const GOALS: &str =
     WHERE i.kind = 'goal' AND (w.watches OR i.agent = $1)
     ORDER BY i.born, i.item_id";
 
+/// Where a to-do is, as the agent reads it: its goal with the goal's title and id, then its task, else the agent's own
+/// conversation.
+macro_rules! place {
+    () => {
+        "coalesce('goal \"' || g.title || '\" (' || g.goal_id || ')' || coalesce(', task ' || t.n, ''),
+            'your conversation')"
+    };
+}
+
+/// The to-dos of one agent's view, each `w` with its goal `g` and its task `t`.
+macro_rules! todos {
+    ($columns:expr, $rest:literal) => {
+        concat!(
+            "SELECT ",
+            $columns,
+            " FROM work.todos w LEFT JOIN work.goals g ON g.goal_id = w.goal_id
+            LEFT JOIN work.tasks t ON t.task_id = w.task_id WHERE w.keeper = $1 AND ",
+            $rest
+        )
+    };
+}
+
+/// A to-do's line: its id, what it asks, its choices when it offers any, and where it is.
+macro_rules! line {
+    () => {
+        concat!(
+            "w.todo_id::text || ' ' || w.what || '.'
+            || CASE WHEN cardinality(w.options) > 0 THEN ' Choices: ' || array_to_string(w.options, ' / ') || '.' ELSE '' END
+            || ' Where: ' || ",
+            place!()
+        )
+    };
+}
+
+/// An answered to-do's line: what it asked, the person's answer, and where it was.
+macro_rules! answered_line {
+    () => {
+        concat!(
+            "w.what || ' -> ' || coalesce(w.answer, '') || '. Where: ' || ",
+            place!()
+        )
+    };
+}
+
+/// The open to-dos of agent `$1` that are not goal `$2`'s, oldest first.
+const OTHERS: &str = concat!(
+    todos!(
+        line!(),
+        "w.state = 'open' AND w.goal_id IS DISTINCT FROM $2"
+    ),
+    " ORDER BY w.created_at, w.todo_id"
+);
+
+/// What the person answered of agent `$1`'s to-dos that are not goal `$2`'s since the latest turn of conversation `$3`
+/// other than turn `$4`; none when there is no such turn.
+const ANSWERED: &str = concat!(
+    todos!(
+        answered_line!(),
+        "w.state = 'done' AND w.ended_by = 'person' AND w.goal_id IS DISTINCT FROM $2
+        AND w.state_at > (SELECT created_at FROM memory.turns
+                          WHERE conversation_id = $3::uuid AND turn_id <> $4 ORDER BY seq DESC LIMIT 1)"
+    ),
+    " ORDER BY w.state_at, w.todo_id"
+);
+
+/// Every open to-do of agent `$1`, oldest first, with its id.
+const LIVE_TODOS: &str = concat!(
+    todos!(concat!("w.todo_id::text, ", line!()), "w.state = 'open'"),
+    " ORDER BY w.created_at, w.todo_id"
+);
+
+/// What the person answered of agent `$1`'s goals' to-dos since conversation `$2`'s last note, else since its latest
+/// turn other than turn `$3`; none when there is neither. A to-do of no goal has its own answer turn.
+const ANSWERED_APP: &str = concat!(
+    todos!(
+        answered_line!(),
+        "w.state = 'done' AND w.ended_by = 'person' AND w.goal_id IS NOT NULL
+        AND w.state_at > coalesce(
+            (SELECT max(ts) FROM memory.messages WHERE conversation_id = $2::uuid::text AND native ? 'note'),
+            (SELECT created_at FROM memory.turns
+             WHERE conversation_id = $2::uuid AND turn_id <> $3 ORDER BY seq DESC LIMIT 1))"
+    ),
+    " ORDER BY w.state_at, w.todo_id"
+);
+
 /// The readings of the watcher's account, in its order; a done goal is left out.
 const READINGS: [&str; 4] = ["running", "waiting", "stuck", "stopped"];
 
-/// The goal lines the conversation's last note carried.
-const SEEN: &str = "SELECT native #> '{note,goals}' FROM memory.messages
+/// The goal and to-do lines the conversation's last note carried.
+const SEEN: &str = "SELECT native #> '{note,goals}', native #> '{note,todos}' FROM memory.messages
     WHERE conversation_id = $1 AND native ? 'note'
     ORDER BY message_id DESC LIMIT 1";
 
@@ -213,6 +299,15 @@ pub async fn digest(
     let session = goal.conversation.to_string();
     let earlier = turn::entries(transaction, &goal.agent, Some(&session)).await?;
     let said = said(transaction, goal, turn).await?;
+    let others = transaction
+        .query(OTHERS, &[&goal.agent.as_str(), &goal.id.0])
+        .await?;
+    let answered = transaction
+        .query(
+            ANSWERED,
+            &[&goal.agent.as_str(), &goal.id.0, &goal.conversation, &turn],
+        )
+        .await?;
     let (direction, reading): (&str, &str) = (record.get(0), record.get(1));
     let mut lines = vec![
         format!("Goal: {}", goal.title),
@@ -230,6 +325,16 @@ pub async fn digest(
         &mut lines,
         "Open to-dos:",
         bullets(&record.get::<_, Vec<String>>(4)),
+    );
+    section(
+        &mut lines,
+        "Your other open to-dos:",
+        bullets(&texts(&others)),
+    );
+    section(
+        &mut lines,
+        "Answered by the person since your last turn:",
+        bullets(&texts(&answered)),
     );
     let (runs, wakes): (i64, i32) = (record.get(5), record.get(6));
     lines.push(format!(
@@ -374,17 +479,17 @@ async fn heard(
     Ok(Some((words, by_core())))
 }
 
-/// A conversation turn's note: the line of each goal of the agent that changed since the conversation's last note. A
-/// done goal is told once, then left out. An agent with no goal never gets one. The watcher's note covers every
-/// agent's goals, names each one's keeper, and ends with an account of the goals open now and the ones stuck.
+/// A conversation turn's note: the line of each goal of the agent that changed since the conversation's last note, all
+/// its open to-dos when they differ from that note's, and what the person answered of its goals' to-dos since. A done
+/// goal is told once, then left out. The watcher's goal part covers every agent's goals, names each one's keeper, and
+/// ends with an account of the goals open now and the ones stuck.
 async fn changed(
     transaction: &Transaction<'_>,
     turn: &Turn,
 ) -> Result<Option<(String, Value)>, StoreError> {
-    let rows = transaction.query(GOALS, &[&turn.agent.as_str()]).await?;
-    let Some(watches) = rows.first().map(|row| row.get::<_, bool>(6)) else {
-        return Ok(None);
-    };
+    let agent = turn.agent.as_str();
+    let rows = transaction.query(GOALS, &[&agent]).await?;
+    let watches = rows.first().is_some_and(|row| row.get::<_, bool>(6));
     let goals: Vec<(String, String, bool)> = rows
         .iter()
         .map(|row| {
@@ -396,17 +501,33 @@ async fn changed(
             )
         })
         .collect();
-    let seen: HashMap<String, String> = transaction
-        .query_opt(SEEN, &[&turn.conversation.to_string()])
+    let todos: Vec<(String, String)> = transaction
+        .query(LIVE_TODOS, &[&agent])
         .await?
-        .and_then(|row| row.get::<_, Option<Json<HashMap<String, String>>>>(0))
-        .map_or_else(HashMap::new, |Json(seen)| seen);
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let seen = transaction
+        .query_opt(SEEN, &[&turn.conversation.to_string()])
+        .await?;
+    let lines = |column| {
+        seen.as_ref()
+            .and_then(|row| row.get::<_, Option<Json<HashMap<String, String>>>>(column))
+            .map_or_else(HashMap::new, |Json(seen)| seen)
+    };
+    let (seen_goals, seen_todos) = (lines(0), lines(1));
     let changed: Vec<String> = goals
         .iter()
-        .filter(|(id, line, done)| (!done || seen.contains_key(id)) && seen.get(id) != Some(line))
+        .filter(|(id, line, done)| {
+            (!done || seen_goals.contains_key(id)) && seen_goals.get(id) != Some(line)
+        })
         .map(|(_, line, _)| line.clone())
         .collect();
-    if changed.is_empty() {
+    let live_todos: HashMap<String, String> = todos.iter().cloned().collect();
+    let answered = transaction
+        .query(ANSWERED_APP, &[&agent, &turn.conversation, &turn.id])
+        .await?;
+    if changed.is_empty() && live_todos == seen_todos && answered.is_empty() {
         return Ok(None);
     }
     let live: Map<String, Value> = goals
@@ -414,19 +535,48 @@ async fn changed(
         .filter(|(_, _, done)| !done)
         .map(|(id, line, _)| (id, Value::String(line)))
         .collect();
-    let words = if watches {
-        format!(
-            "Goals of every agent changed since your last step:\n{}\n{}",
-            bullets(&changed).join("\n"),
-            account(&rows)
-        )
+    let mut words = Vec::new();
+    if watches && !changed.is_empty() {
+        section(
+            &mut words,
+            "Goals of every agent changed since your last step:",
+            bullets(&changed),
+        );
+        words.push(account(&rows));
     } else {
-        format!(
-            "Your goals changed since your last step:\n{}",
-            bullets(&changed).join("\n")
-        )
-    };
-    Ok(Some((words, json!({"note": {"goals": live}}))))
+        section(
+            &mut words,
+            "Your goals changed since your last step:",
+            bullets(&changed),
+        );
+    }
+    if live_todos != seen_todos {
+        let open = if todos.is_empty() {
+            vec!["none".to_owned()]
+        } else {
+            bullets(
+                &todos
+                    .iter()
+                    .map(|(_, line)| line.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        section(&mut words, "Your open to-dos:", open);
+    }
+    section(
+        &mut words,
+        "The person answered:",
+        bullets(&texts(&answered)),
+    );
+    Ok(Some((
+        words.join("\n"),
+        json!({"note": {"goals": live, "todos": live_todos}}),
+    )))
+}
+
+/// The one text column of each row.
+fn texts(rows: &[Row]) -> Vec<String> {
+    rows.iter().map(|row| row.get(0)).collect()
 }
 
 /// The watcher's account from every goal's row: how many open goals stand at each reading, then the stuck ones.
