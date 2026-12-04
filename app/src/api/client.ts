@@ -157,7 +157,6 @@ export function noticeReadPath(id: string): string {
 /** POST marks every unread notice written at or before one of them (answers `{unread}`). */
 export const NOTICES_READ_PATH = `${BOARD_BASE}/notices/read`;
 
-/** The `notices` route id for the page older than this notice. */
 export function noticesBefore(id: string): string {
   return `before:${id}`;
 }

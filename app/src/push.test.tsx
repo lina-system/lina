@@ -296,11 +296,18 @@ describe("the bell's notices", () => {
     const { view } = await openBell(source, browser().host);
     const lines = () => within(view.getByTestId("notices")).queryAllByTestId("notice-line").map((line) => line.textContent);
     await waitFor(() => expect(lines()).toHaveLength(100));
-    const dialog = view.getByTestId("notices");
-    atEnd(dialog);
+    await waitFor(() => expect(view.queryByTestId("bell-dot")).toBeNull());
+    atEnd(view.getByTestId("notices"));
     await waitFor(() => expect(lines()).toHaveLength(150));
     expect(lines().at(-1)).toBe("기록 1");
-    expect(through).toHaveBeenCalledTimes(1);
+    fireEvent.click(view.getByTestId("bell"));
+    expect(view.queryByTestId("notices")).toBeNull();
+    fireEvent.click(view.getByTestId("bell"));
+    await waitFor(() => expect(lines()).toHaveLength(100));
+    atEnd(view.getByTestId("notices"));
+    await waitFor(() => expect(lines()).toHaveLength(150));
+    expect(lines().at(-1)).toBe("기록 1");
+    expect(through).toHaveBeenCalledTimes(2);
   });
 
   test("with push on, a new notice is shown on the device with the same line as its row; one already there is not", async () => {

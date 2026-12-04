@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { FINAL_LIMIT, finalItems, type Approval, type ApprovalDecision, type ApprovalResolved, type ItemDetail, type RouteName, type Routes, type WorkCardDetail } from "../api/client";
+import { FINAL_LIMIT, finalItems, noticesBefore, type Approval, type ApprovalDecision, type ApprovalResolved, type ItemDetail, type RouteName, type Routes, type WorkCardDetail } from "../api/client";
 import { WORK_ONLY } from "../mode";
 import type { ModelInput } from "../model";
 import { itemDetail, recordView, workCardDetail, type RecordView } from "../model/items";
@@ -555,6 +555,17 @@ export class Store {
       this.changed();
       this.keep();
     }).then(() => read);
+  }
+
+  /**
+   * The next older page of notices (lina-app#504). The list drops what it showed when it closes, and the next read of
+   * that page is a 304: the store keeps the page, so the list can show it again.
+   */
+  readOlderNotices(before: string): Promise<Routes["notices"] | undefined> {
+    const id = noticesBefore(before);
+    return this.queue(async () => {
+      await this.load("notices", id);
+    }).then(() => this.get("notices", id));
   }
 
   /**

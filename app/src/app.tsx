@@ -15,7 +15,7 @@ import { AgentTalk, TalkHead, TalkNameLine, TalkPreview } from "./screens/talk";
 import { GoalScreen, ItemScreen } from "./screens/details";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
-import { conversationItems, NOTICE_PAGE, noticesBefore, reportKey, SETTINGS_HISTORY, type Notice } from "./api/client";
+import { conversationItems, NOTICE_PAGE, reportKey, SETTINGS_HISTORY, type Notice } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
 import { BackIcon, BellIcon, DoneIcon, GearIcon, MenuIcon, ReportIcon } from "./ui/icons";
 import { AgentMark, CountPair, Ctx, Disclosure, PersonFace, useApp, type AppContext } from "./ui/parts";
@@ -388,7 +388,6 @@ export function Bell() {
   const list = store.get("notices");
   const head = list?.notices ?? [];
   openRef.current = open;
-  // Kept across a head refresh, so a row that falls off the newest page stays until the list closes.
   const shown = open ? mergeNotices(mergeNotices(kept.current, older), head) : head;
   if (open) kept.current = shown;
   const shut = () => {
@@ -429,12 +428,11 @@ export function Bell() {
     const oldest = shown[shown.length - 1];
     if (!oldest) return;
     reading.current = true;
-    void store.source.read("notices", noticesBefore(oldest.id)).then((result) => {
+    void store.readOlderNotices(oldest.id).then((page) => {
       reading.current = false;
-      if (!openRef.current || result.kind !== "data") return;
-      const page = result.data.notices;
-      setOlder((current) => mergeNotices(current, page));
-      if (page.length < NOTICE_PAGE) setMore(false);
+      if (!openRef.current || !page) return;
+      setOlder((current) => mergeNotices(current, page.notices));
+      if (page.notices.length < NOTICE_PAGE) setMore(false);
     });
   };
   return (
