@@ -1,86 +1,31 @@
 #!/usr/bin/env python3
 """Classify a PR's changed files into CI work lanes.
 
-Reads newline-separated changed paths on stdin and writes ``key=value``
-booleans (one per lane) to ``$GITHUB_OUTPUT`` and stdout. The
-``detect-changes`` composite action consumes them so steps gate on
-``if: steps.changes.outputs.<lane> == 'true'``.
+Reads newline-separated changed paths on stdin and writes ``key=value`` booleans (one per lane)
+to ``$GITHUB_OUTPUT`` and stdout, for the ``detect-changes`` composite action. A pull request and
+a merge-queue entry both follow their diff. An empty diff fails open: every lane is on.
 
 Lanes:
 
-* ``python``      — pytest / ruff / ty / footguns.
-* ``python_prod`` — Python changes OUTSIDE tests/. A tests-only PR keeps
-  ``python`` (pytest must run) while this stays off.
-* ``docker_meta`` — Dockerfiles etc.
-* ``docker``      — the image build: docker meta, the dependency manifests, PM,
-  and the image's own tests.
-* ``nix``         — ``nix flake check``: the flake files and the dependency
-  manifests.
-* ``e2e_desktop_core``, ``e2e_desktop_update`` — the Desktop end-to-end suites.
-  The classifier still says which suites a diff touches (``_E2E_LANES``, the
-  ``run-e2e`` label), but ci.yaml's ``detect`` gate forces these lanes off on
-  pull requests and pushes to main: the E2E suites run only on a release run
-  or a manual dispatch.
-* ``frontend``    — TS typecheck matrix + desktop build.
-* ``site``        — Docusaurus + generated skill docs.
-* ``scan``        — supply-chain scan (Python files, .pth, setup hooks).
-* ``deps``        — pyproject.toml dependency bounds check.
-* ``uv_lock``     — ``PM lock check``. Re-resolves the whole graph against
-  PyPI, so a diff that touches neither ``pyproject.toml`` nor ``uv.lock``
-  must not run it.
-* ``npm_lock``    — semantic package-lock.json diff PR comment.
-* ``bootstrap``   — the bootstrap installer lane: install.sh sandbox install,
-  pin-fragment drift check, and shipped version-stamp verification.
-* ``rust``        — ``cargo test`` for the Tauri bootstrap installer. ``.rs``
-  lives under ``apps/``, so without this lane a Rust change matched ``frontend``
-  and only the TypeScript matrix ran.
-* ``macos``       — LINA's macOS-marked tests (ci.yml ``Python tests (macOS)``). Not from
-  :func:`classify`: :func:`macos_lane` sets it. A pull request or merge-queue entry runs it
-  for a path under ``helper/``, ``crates/lina-turn-host/`` or ``.github/``, a path whose
-  name contains ``macos``, ``darwin``, ``launchd`` or ``keychain``, a test file with a
-  ``platforms()`` call that runs on macOS and not on Linux, or the ``dev-red-fix`` label.
-  An empty diff fails open.
-  Pushes and manual runs run the job whatever this lane says.
-* ``head_diff``   — not a lane: the changed paths, one per line, when a pull request head runs
-  only the Linux test files its diff selects (:func:`selected_tests`). Empty, the shards run
-  the full suite: on every other event, with the ``dev-red-fix`` label, for an empty diff, or
-  for a change :data:`_FULL_SUITE_PATHS` or a non-test file under ``tests/`` covers. A
-  selection with no test file turns ``python`` and ``rust`` off, so no shard starts.
-* ``remote_backends`` — the SSH and Docker terminal backends against a real
-  sshd container and the runner's Docker daemon (remote-backends.yml). Every
-  other test of those backends is mocked, so a change to the backends, the
-  terminal tool, or the real-backend tests runs it on the PR.
+* ``python``       — the Linux Python suite and its checks. A denylist: off only when every path
+  is prose, a frontend package, nix or docker meta, the Rust core, or a ``.github/`` file other
+  than ``ci.yml`` and the composite actions (:func:`_py_irrelevant`).
+* ``scan``         — supply-chain scan (Python files, ``.pth``, setup hooks).
+* ``deps``         — pyproject.toml dependency bounds check.
+* ``uv_lock``      — PM project-lock check (``pyproject.toml`` / ``uv.lock``).
+* ``helper``       — the LINA Helper macOS job (``helper/``).
+* ``macos``        — the Rust tests on macOS (:func:`macos_lane`).
+* ``macos_python`` — the macOS-marked Python tests (:func:`macos_python_lane`).
+* ``ci_scripts``   — CI's own script tests (``tests/ci/``).
 
-``docker``, ``nix`` and the E2E lanes take most of the larger-runner minutes.
-An ordinary product change does not start them on a pull request. Every push
-to main runs them all (a push has no diff, so every lane is on), so a
-regression they catch shows up on main after the merge. A stable-release run
-forces every lane on.
+A ``.github/`` change also turns ``scan``, ``deps``, ``uv_lock``, ``helper``, ``macos`` and
+``ci_scripts`` on.
 
-Contract — *fail open, never closed*. We may run a lane we didn't need, but
-must never skip one a change could break:
-
-* The slow lanes above are the one deliberate exception. On a pull request
-  they skip changes that could still break them, and main is where those
-  changes meet the suite. Their path lists decide which PRs run them early.
-* An empty diff, or any ``.github/`` change, runs everything.
-* ``python`` is a denylist: skipped only when *every* file is provably prose
-  or a frontend-only package; an unrecognized path keeps it on.
-* ``skills/`` (incl. ``SKILL.md``) is python-relevant — the skill-doc tests
-  read that tree, so a doc-looking edit can still break Python.
-* ``nix/``, ``flake.nix`` and ``flake.lock`` are the exception the other way:
-  only the flake reads them, so they skip the Python lanes and run ``nix``
-  alone. ``pyproject.toml`` and ``uv.lock`` are flake inputs too, but the
-  packaging tests read them, so they keep every Python lane.
-* ``website/static/oauth/`` is python-relevant too: it publishes the OAuth
-  Client ID Metadata Document that ``tests/tools/test_mcp_cimd.py`` checks
-  against the pinned callback ports in ``tools/mcp_oauth.py``.
-* ``website/docs/`` and ``website/scripts/`` are python-relevant for the same
-  reason: the docs tree generates ``llms.txt``, and
-  ``tests/website/test_generate_llms_txt.py`` asserts every page reaches it.
-* A cross-language fixture (``_SHARED_FIXTURE_CONSUMERS``) selects the test
-  lanes of every consumer that reads it: the update-marker corpus runs pytest,
-  cargo and vitest, not only ``python``.
+``head_diff`` is not a lane: the changed paths, one per line, when a pull request head runs only
+the Linux test files its diff selects (:func:`selected_tests`). Empty, the shards run the full
+suite: on every other event, with the ``dev-red-fix`` label, for an empty diff, or for a change
+:data:`_FULL_SUITE_PATHS` or a non-test file under ``tests/`` covers. A selection with no test
+file turns ``python`` off, so no shard starts.
 """
 
 from __future__ import annotations
@@ -99,8 +44,10 @@ _ROOT_NPM = {"package.json", "package-lock.json"}  # shifts every package's tree
 _DOCKER_META = ("docker/", "Dockerfile", ".dockerignore") # docker setup
 _NIX_PATHS = ("nix/",) # nix files
 _NIX_FILES = {"flake.nix", "flake.lock"} # base nix files
-_SITE = ("website/", "skills/", "optional-skills/")  # docs site + skill pages
-# Prose/frontend trees that can't touch Python. skills/ is excluded on purpose.
+# The Rust core: cargo reads these, no Python test does.
+_RUST_FILENAMES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml"}
+# Prose/frontend trees that can't touch Python. skills/ is excluded on purpose: the skill-doc
+# tests read it, so a doc-looking edit there can still break Python.
 _PY_SKIP = ("docs/", "website/") + _FRONTEND
 # Published artifacts that live under website/ but that Python asserts about.
 # The OAuth Client ID Metadata Document is cross-checked against the pinned
@@ -131,241 +78,15 @@ _HELPER_PATHS = ("helper/",)
 _SCAN_EXTS = (".py", ".pth")
 _SCAN_FILES = {"setup.cfg", "pyproject.toml"}
 
-# Bootstrap installer: the POSIX shell installer, the dev-checkout wrapper
-# that carries the same pin fragment, and the Tauri app's non-Rust sources
-# (the .rs/Cargo files are the ``rust`` lane's job). Changes here get the
-# bootstrap-installer.yml lane — a real sandboxed install + stamp check.
-_BOOTSTRAP_PATHS = ("apps/bootstrap-installer/",)
-_BOOTSTRAP_FILES = {"scripts/install.sh", "setup-hermes.sh"}
+# What tests/ci/ asserts about.
+_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
+_CI_SCRIPT_FILES = {"hermes_cli/codex_review_gate.py"}
 
-# Cross-language fixtures: one data file that tests in several languages read as
-# their shared contract. Editing it is editing every consumer, so it selects each
-# lane that runs one (a path-prefix rule would see only ``tests/`` -> python, and
-# the cargo / vitest readers of the same cases would never run).
-# tests/ci/test_update_ci_routing.py finds the consumers in the tree and fails
-# until every one is listed here.
-_SHARED_FIXTURE_CONSUMERS: dict[str, tuple[str, ...]] = {
-    # A7 rule 7: the update-marker parse / judge / release corpus.
-    "tests/fixtures/update_marker_corpus.json": (
-        "tests/hermes_cli/test_update_marker_corpus.py",  # Python: update_lock
-    ),
-}
-# What a fixture inherits from its consumers: the lanes that run them as tests.
-# Not the slow suites a consumer's path also matches (an Electron test file under
-# electron/update-* starts the Desktop update E2E, which never reads the corpus).
-_FIXTURE_CONSUMER_LANES = ("python", "rust", "frontend")
-
-# Rust crates — currently just the Tauri bootstrap installer (Hermes-Setup).
-# These live under ``apps/``, so before this lane existed a ``.rs`` edit matched
-# ``frontend`` and nothing more: the TypeScript matrix built, cargo never ran,
-# and the crate's unit tests had never executed in CI at all.
-_RUST_PATHS = ("apps/bootstrap-installer/src-tauri/",)
-_RUST_FILENAMES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
-
-# The real SSH/Docker backend lane: the backends, the terminal tool that drives
-# them, the tests it runs, the sshd it starts, and the runner's env allowlist
-# that carries the sshd/image coordinates into each pytest process.
-_REMOTE_BACKEND_PATHS = (
-    "tools/environments/",
-    "tools/terminal_tool",
-    "tests/tools/test_ssh_environment.py",
-    "tests/tools/test_docker_backend_real.py",
-    "scripts/ci/start_test_sshd.sh",
-    "scripts/ci/test_sshd_container_setup.sh",
-    "scripts/run_tests.sh",
-)
-
-# The slow lanes and the paths that start each one on a pull request. A path
-# belongs here when the lane is the only CI that exercises it for real: the
-# suite itself, its harness, and the product code the suite exists to guard.
-# Everything else reaches these lanes on the next push to main.
-_DEP_MANIFESTS = ("pyproject.toml", "uv.lock", "setup.py")
-_NPM_MANIFESTS = ("package.json", "package-lock.json")
-# Both Desktop suites package the app and share this harness (the update
-# suite imports the core suite's harness and provider).
-_DESKTOP_E2E_SHARED = (
-    "apps/desktop/package.json",
-    "apps/desktop/electron-builder.config.cjs",
-    "apps/desktop/scripts/",
-    "apps/desktop/e2e/core/harness",
-    "apps/desktop/e2e/core/provider",
-    "apps/desktop/e2e/electron-binary",
-    "apps/desktop/e2e/fix-electron-tracing",
-    "apps/desktop/e2e/run-tmp",
-)
-# The Tauri updater (update.rs, its marker claim marker.rs, the paths.rs both resolve) is
-# compiled and tested by ``cargo test`` alone (the ``rust`` lane, via ``.rs``): no slow lane
-# builds the bootstrap installer, so none of the three starts one.
-# The entry points that build or verify the Desktop app inside an update
-# (`hermes desktop --build-only`, the source build/completion that feeds it).
-_DESKTOP_BUILD_ENTRY_POINTS = (
-    "hermes_cli/source_build.py",
-    "hermes_cli/source_completion.py",
-    "hermes_cli/main_desktop.py",
-    "hermes_cli/desktop_build_lock.py",
-)
-# What the Desktop build entry points import, outside the update_* family.
-_UPDATE_DEPENDENCIES = (
-    "hermes_cli/_subprocess_compat.py",  # update git env, process-tree kill, probe job custody
-    "agent/deadline.py",  # bounded probes' process-tree timeout cleanup
-    "agent/memory_provider.py",
-    "pm/plugins_state.py",
-    "pm/install.py",  # also sealed()/lazy_installs_allowed(): every update's default-tool install
-    "hermes_cli/desktop_build_lock.py",
-    "hermes_cli/desktop_build_reuse.py",  # source_build keeps the packaged app when no input changed
-    "hermes_cli/desktop_release_holders.py",  # main_desktop names/closes a holder of release/ on a failed swap
-    "hermes_cli/left_core_migration.py",  # source_build migrates plugins that left core
-    "hermes_cli/config_version_stamp.py",  # post_update converts legacy AGENT_BROWSER_* before stamping
-    "hermes_cli/web_build_limits.py",  # source_build caps the dashboard Node build
-    "hermes_cli/bundled_app.py",
-    "hermes_cli/gui_uninstall.py",
-    "hermes_cli/linux_desktop_entry.py",
-    "hermes_cli/github_api.py",  # source_check's release lookup
-    "hermes_cli/build_info.py",
-    "hermes_cli/image_provenance.py",
-    "hermes_cli/backup.py",  # pre-update backup
-    "hermes_cli/backup_cron_prompts.py",  # restore_cron_prompt_fields_if_degraded (update_cmd_config)
-    "hermes_cli/backup_restore.py",
-    "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
-    "hermes_cli/env_loader.py",  # update_proxy_env keeps proxy keys a .env load wrote
-    "agent/proxy_bypass.py",  # update_proxy_env reads NO_PROXY entries with it
-    "hermes_cli/relay_plugin_migrate.py",
-    "hermes_cli/macos_tcc_anchor.py",
-    "hermes_cli/model_catalog.py",
-    "hermes_cli/sqlite_runtime.py",
-    "hermes_cli/sqlite_safe_read.py",
-    "hermes_cli/sizefmt.py",
-    "hermes_cli/tools_config_cua.py",
-    "hermes_cli/_startup_fast.py",
-    "hermes_cli/_parser.py",
-    "hermes_cli/gateway_multiplex_mode.py",
-    "hermes_cli/steward.py",
-    "hermes_cli/observability/shared_metrics_update.py",
-    "hermes_cli/main_install_repair.py",
-    "hermes_logging.py",
-    "hermes_platform/host/__init__.py",
-    "hermes_platform/host/facts.py",
-    "hermes_platform/resolver/__init__.py",  # update_cmd_commit's interpreter lookup
-    "hermes_platform/resolver/base.py",
-    "hermes_platform/resolver/core.py",
-    "agent/curator.py",
-    "plugins/memory/__init__.py",
-    "tools/checkpoint_maintenance.py",
-    "tools/skills_sync.py",
-    "tools/environments/local_env_policy.py",
-    "pm/progress.py",
-    # The compilers source_build / the Desktop build run (freshness, node-deps,
-    # tui, web, desktop and their shared frontend-common).
-    "scripts/build/",
-    "apps/desktop/scripts/build-webapp.mjs",  # source_build's Webapp renderer build
-    "hermes_cli/webapp.py",  # source_build rebuilds the Webapp bundle a home serves
-    "gateway/webapp_listener.py",  # source_build reads which homes serve the Webapp
-)
-# General-purpose modules an entry point imports but that half the product
-# imports too. The unit lanes cover them on every PR and the update suites on
-# every push to main; routing each config.py / utils.py edit through the update
-# suites would make them run on most PRs. Never an update-specific module: own
-# those above.
-_SHARED_HUBS = frozenset({
-    "hermes_cli/__init__.py",
-    "hermes_cli/config.py",
-    "hermes_cli/profiles.py",
-    "hermes_cli/version_info.py",
-    "utils.py",
-    "agent/__init__.py",
-    "cron/jobs.py",
-    "tools/environments/local.py",
-    "hermes_constants.py",
-    "gateway/status.py",
-    "pm/__init__.py",
-    "pm/paths.py",
-    "pm/environments.py",
-})
-_E2E_LANES: dict[str, tuple[str, ...]] = {
-    "e2e_desktop_core": (
-        *_DESKTOP_E2E_SHARED,
-        "apps/desktop/e2e/",
-        "apps/desktop/electron/backend-",
-        "apps/shared/src/",
-        "apps/desktop/src/store/session",
-        "apps/desktop/src/store/transcript",
-        # Every core spec drives open/resume/switch; #132017 changed resume
-        # without running them and main sat red on remote-secondary.
-        "apps/desktop/src/app/session/",
-        "apps/desktop/src/app/open-session",
-        # fleet-condensed-default.spec.ts: the profile rail's doors per gateway.
-        "apps/desktop/src/app/chat/sidebar/profile-switcher",
-        "apps/desktop/src/app/chat/sidebar/fleet-",
-        # reconnect-turn-state.spec.ts: the lost-turn card and Discard live in the queue panel.
-        "apps/desktop/src/app/chat/composer/queue-",
-    ),
-    "e2e_desktop_update": (
-        *_DESKTOP_E2E_SHARED,
-        "apps/desktop/e2e/update/",
-        "apps/desktop/electron/updater",
-        "apps/desktop/electron/update-",
-        "apps/desktop/electron/app-updater",
-        "apps/desktop/electron/gateway-stop-before-update",
-        "apps/desktop/electron/pre-update-",
-        "apps/desktop/electron/install-stamp",
-        # The rest of the Electron update path (codemap desktop-update §1):
-        # main.ts owns the gate / backend stop / hand-off launch hunks (the
-        # classifier sees files, not hunks), the result reader, the install
-        # kind, the attach-time version check and the in-place app swap.
-        "apps/desktop/electron/main.ts",
-        "apps/desktop/electron/handoff-result",
-        "apps/desktop/electron/desktop-installation",
-        "apps/desktop/electron/backend-discovery",
-        "apps/desktop/electron/local-gateway",  # gateway ensure: code_sha vs checkout, restart on skew
-        "apps/desktop/electron/bundle-swap",
-        "apps/desktop/electron/app-installer-file",
-        "scripts/install.sh",
-        "hermes_cli/update_",
-        "hermes_cli/main_desktop",  # the entry point and the main_desktop_* siblings it imports
-        *_DESKTOP_BUILD_ENTRY_POINTS,
-        *_UPDATE_DEPENDENCIES,
-        # Pipeline modules the Desktop build entry points import directly.
-        "hermes_cli/main.py",  # `hermes desktop --build-only`
-        "hermes_cli/venv_sync.py",
-        "hermes_cli/source_stamp.py",
-        # Imported by the Desktop build's scripts.
-        "apps/desktop/product-identity.cjs",
-        # The launchers the Desktop relaunches through reach the launch-time repair first.
-        "hermes_cli/_launchers.py",
-    ),
-}
-
-
-def _with_package_inits(paths: tuple[str, ...]) -> tuple[str, ...]:
-    """Importing a/b/c.py runs a/__init__.py and a/b/__init__.py first, so a routed module
-    routes the package inits above it. A shared hub's inits run whenever the hub is imported, so
-    they are routed too; only an init that is itself a hub stays out."""
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    inits = [f"{'/'.join(parts[:i])}/__init__.py"
-             for p in (*paths, *sorted(_SHARED_HUBS)) if p.endswith(".py")
-             for parts in [p.split("/")[:-1]] for i in range(1, len(parts) + 1)]
-    return tuple(dict.fromkeys([*paths, *(i for i in inits if i not in _SHARED_HUBS
-                                          and os.path.isfile(os.path.join(root, i)))]))
-
-
-_E2E_LANES["e2e_desktop_update"] = _with_package_inits(_E2E_LANES["e2e_desktop_update"])
-# The update suite shares apps/desktop/e2e/ with the core suite but not its specs.
-_E2E_LANE_EXCLUDES = {
-    "e2e_desktop_core": ("apps/desktop/e2e/update/",),
-}
-# The image builds the Webapp (webapp_build stage), so its manifests and build
-# recipe route here; Desktop sources stay out, as web/ and ui-tui/ do.
-_DOCKER_PATHS = (*_DOCKER_META, *_DEP_MANIFESTS, *_NPM_MANIFESTS, "pm/", "tests/docker/",
-                 "apps/desktop/package.json", "apps/desktop/scripts/build-webapp.mjs",
-                 "apps/shared/package.json", "scripts/build/")
-_NIX_LANE_PATHS = (*_NIX_PATHS, *_NIX_FILES, *_DEP_MANIFESTS, *_NPM_MANIFESTS)
-
-# A pull request with this label runs every slow lane, whatever it touches.
-RUN_E2E_LABEL = "run-e2e"
 # A pull request with this label runs the macOS tests, whatever it touches: a fix for a red dev
 # must prove itself on macOS before it merges, not after (#86).
 DEV_RED_FIX_LABEL = "dev-red-fix"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+
 
 def _is_docs(p: str) -> bool:
     if p.startswith(("skills/", "optional-skills/")):
@@ -377,6 +98,16 @@ def _is_nix(p: str) -> bool:
     return p.startswith(_NIX_PATHS) or p in _NIX_FILES
 
 
+def _is_rust(p: str) -> bool:
+    return p.startswith("crates/") or p.endswith(".rs") or posixpath.basename(p) in _RUST_FILENAMES
+
+
+def _is_other_ci(p: str) -> bool:
+    """A ``.github/`` file that cannot change how the Python suite runs."""
+    return (p.startswith(".github/") and not p.startswith(".github/actions/")
+            and p != ".github/workflows/ci.yml")
+
+
 def _py_irrelevant(p: str) -> bool:
     if p.startswith(_PY_RELEVANT_SITE) or p in _PY_RELEVANT_CONTRACT_FILES:
         return False
@@ -386,109 +117,33 @@ def _py_irrelevant(p: str) -> bool:
         or p.startswith(_PY_SKIP)
         or p.startswith(_DOCKER_META)
         or _is_nix(p)
+        or _is_rust(p)
+        or _is_other_ci(p)
     )
-
-
-def _py_test_only(p: str) -> bool:
-    """Is ``p`` inside the test suite (never shipped / imported by the product)?
-
-    Product jobs (Desktop E2E's ``hermes serve`` backend, the Docker image)
-    run installed code — nothing under ``tests/`` is packaged or importable
-    there. scripts/run_tests.sh and scripts/run_tests_parallel.py are deliberately
-    NOT test-only: they are runner infrastructure, and a bad edit there can
-    mask real failures, so they stay conservative (python_prod=true).
-    """
-    return p.startswith("tests/")
 
 
 def _is_scan(p: str) -> bool:
     return p.endswith(_SCAN_EXTS) or p in _SCAN_FILES
 
 
-def _is_rust(p: str) -> bool:
-    return (
-        p.endswith(".rs")
-        or p.startswith(_RUST_PATHS)
-        or os.path.basename(p) in _RUST_FILENAMES
-    )
-
-
-def _slow_lanes(files: list[str]) -> dict[str, bool]:
-    """The slow lanes a pull request with this diff runs; see ``_E2E_LANES``."""
-    lanes = {
-        lane: any(
-            f.startswith(paths) and not f.startswith(_E2E_LANE_EXCLUDES.get(lane, ()))
-            for f in files
-        )
-        for lane, paths in _E2E_LANES.items()
-    }
-    lanes["docker"] = any(f.startswith(_DOCKER_PATHS) for f in files)
-    lanes["nix"] = any(f.startswith(_NIX_LANE_PATHS) for f in files)
-    return lanes
-
-
-def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
-    """Map changed paths to ``{lane: should_run}``.
-
-    ``run_e2e`` is the pull request's ``run-e2e`` label: it turns every slow
-    lane on.
-    """
+def classify(files: list[str]) -> dict[str, bool]:
+    """Map changed paths to ``{lane: should_run}``."""
     files = [f.strip() for f in files if f.strip()]
-    python = any(not _py_irrelevant(f) for f in files)
-    python_prod = any(not _py_irrelevant(f) and not _py_test_only(f) for f in files)
-    frontend = any(
-        f.startswith(_FRONTEND) or f in _ROOT_NPM
-        or f.startswith("tests-js/")
-        or (f.startswith("scripts/build/") and f.endswith((".mjs", ".js", ".ts")))
-        for f in files
-    )
-    deps = any(f == "pyproject.toml" for f in files)
-    npm_lock = any(f.split("/")[-1] == "package-lock.json" for f in files)
-    docker_meta = any(f.startswith(_DOCKER_META) for f in files)
-
-    ret = {
-        "python": python,
-        "python_prod": python_prod,
-        "docker_meta": docker_meta,
-        "frontend": frontend,
-        "site": any(f.startswith(_SITE) for f in files),
-        "scan": any(_is_scan(f) for f in files),
-        "deps": deps,
-        "uv_lock": any(f in ("pyproject.toml", "uv.lock") for f in files),
-        "npm_lock": npm_lock,
-        "bootstrap": any(
-            f.startswith(_BOOTSTRAP_PATHS) or f in _BOOTSTRAP_FILES for f in files
-        ),
-        "rust": any(_is_rust(f) for f in files),
-        "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
+    every = not files
+    wide = every or any(f.startswith(".github/") for f in files)
+    return {
+        "python": every or any(not _py_irrelevant(f) for f in files),
+        "scan": wide or any(_is_scan(f) for f in files),
+        "deps": wide or "pyproject.toml" in files,
+        "uv_lock": wide or any(f in ("pyproject.toml", "uv.lock") for f in files),
         # LINA: helper/macos (LINA Helper) runs its Swift and native checks on macOS.
-        "helper": any(f.startswith(_HELPER_PATHS) for f in files),
-        # Every detect output needs a key here. main() replaces this with macos_lane().
-        "macos": False,
-        **{lane: run_e2e or on for lane, on in _slow_lanes(files).items()},
+        "helper": wide or any(f.startswith(_HELPER_PATHS) for f in files),
+        # main() replaces these two with macos_lane() and macos_python_lane(), which read the tree.
+        "macos": wide,
+        "macos_python": every,
+        "ci_scripts": every or any(
+            f.startswith(_CI_SCRIPT_PATHS) or f in _CI_SCRIPT_FILES for f in files),
     }
-    consumers = [c for f in files for c in _SHARED_FIXTURE_CONSUMERS.get(f, ())]
-    if consumers:
-        inherited = classify(consumers)
-        for lane in _FIXTURE_CONSUMER_LANES:
-            ret[lane] = ret[lane] or inherited[lane]
-    if not files or any(f.startswith(".github/") for f in files):
-        ret["python"] = True
-        ret["python_prod"] = True
-        ret["docker_meta"] = True
-        ret["frontend"] = True
-        ret["site"] = True
-        ret["scan"] = True
-        ret["deps"] = True
-        ret["uv_lock"] = True
-        ret["npm_lock"] = True
-        ret["bootstrap"] = True
-        ret["rust"] = True
-        ret["remote_backends"] = True
-        ret["helper"] = True
-        ret["macos"] = True
-        ret.update(dict.fromkeys(_slow_lanes([]), True))
-    return ret
 
 
 _MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/", "rust-toolchain.toml")
@@ -529,7 +184,9 @@ def _macos_not_linux_tests(root: Path) -> set[str]:
 
 
 def macos_lane(files: list[str], *, red_fix: bool = False, root: Path = _REPO_ROOT) -> bool:
-    """Whether a pull request or merge-queue diff runs the macOS tests (``macos`` in the module doc)."""
+    """Whether a pull request or merge-queue diff runs the Rust tests on macOS: a path under
+    ``_MACOS_PREFIXES`` or naming a ``_MACOS_NAME_TOKENS`` word, a test file that runs on macOS
+    and not on Linux, the ``dev-red-fix`` label, or an empty diff."""
     files = [f.strip() for f in files if f.strip()]
     if red_fix or not files:
         return True
@@ -539,10 +196,25 @@ def macos_lane(files: list[str], *, red_fix: bool = False, root: Path = _REPO_RO
     return any(f in exclusive for f in files)
 
 
+def macos_python_lane(files: list[str], *, red_fix: bool = False, root: Path = _REPO_ROOT) -> bool:
+    """Whether the diff runs the macOS-marked Python tests: :func:`macos_lane`'s rule over the
+    Python-relevant paths alone, so the Rust core never starts them."""
+    files = [f.strip() for f in files if f.strip()]
+    if red_fix or not files:
+        return True
+    python = [f for f in files if not _py_irrelevant(f)]
+    if any(_macos_path(f) for f in python):
+        return True
+    if not python:
+        return False
+    exclusive = _macos_not_linux_tests(root)
+    return any(f in exclusive for f in python)
+
+
 # A pull request head that changes one of these runs the full Linux suite: every test leans on
 # them (#1279). So does a non-test file under tests/ (a conftest, fixture or helper).
 _FULL_SUITE_PATHS = (".github/", "scripts/ci/", "scripts/run_tests", "pyproject.toml", "uv.lock",
-                     "toolsets.py", "tools/registry.py", "rust-toolchain.toml")
+                     "toolsets.py", "tools/registry.py")
 
 
 def _is_test_file(path: str) -> bool:
@@ -676,7 +348,7 @@ def pull_request_labels() -> list[str]:
     """The pull request's labels as they are now, not as the event saw them.
 
     A re-run replays the original event payload, so the payload alone would
-    miss a ``run-e2e`` label added after the push. The API answer wins; the
+    miss a ``dev-red-fix`` label added after the push. The API answer wins; the
     payload is the fallback when the API call fails. A merge-queue entry has
     no labels in its payload, so the same API call reads the pull request
     named by the queue ref.
@@ -691,16 +363,6 @@ def pull_request_labels() -> list[str]:
             return live
     labels = (_event_payload().get("pull_request") or {}).get("labels") or []
     return [label["name"] for label in labels if isinstance(label, dict) and label.get("name")]
-
-
-# LINA: a merge-queue entry is the last gate before dev, so the Python suite runs on it
-# whatever the diff says (docs/delivery.md, step 7). The macOS lane follows the diff, like
-# helper, uv_lock and the other path-bound lanes.
-MERGE_GROUP_FULL_LANES = ("python", "python_prod")
-
-
-def merge_group_lanes(lanes: dict[str, bool]) -> dict[str, bool]:
-    return {**lanes, **dict.fromkeys(MERGE_GROUP_FULL_LANES, True)}
 
 
 def main() -> int:
@@ -720,16 +382,15 @@ def main() -> int:
             )
             files = recovered
     labels = pull_request_labels()
-    lanes = classify(files, run_e2e=RUN_E2E_LABEL in labels)
+    lanes = classify(files)
     lanes["macos"] = macos_lane(files, red_fix=DEV_RED_FIX_LABEL in labels)
-    if os.environ.get("EVENT_NAME") == "merge_group":
-        lanes = merge_group_lanes(lanes)
+    lanes["macos_python"] = macos_python_lane(files, red_fix=DEV_RED_FIX_LABEL in labels)
     head_diff = [f.strip() for f in files if f.strip()]
     if (os.environ.get("EVENT_NAME") != "pull_request" or DEV_RED_FIX_LABEL in labels
             or not head_diff or _full_suite(head_diff)):
         head_diff = []
     elif not selected_tests(head_diff):
-        lanes["python"] = lanes["rust"] = False
+        lanes["python"] = False
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
     out += "\nhead_diff<<HEAD_DIFF_END\n" + "".join(f"{f}\n" for f in head_diff) + "HEAD_DIFF_END"
     if dest := os.environ.get("GITHUB_OUTPUT"):
