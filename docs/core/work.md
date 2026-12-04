@@ -58,9 +58,11 @@ outside a non-empty `options`. Two views serve `lina-core serve`'s reads:
   `not_started` before.
   A to-do is `waiting` or `done`, and its `waits` are empty, as are a task's. `GET /api/lina/work/items` filters and
   orders it, and puts a goal's `waits` on `goal.waits`.
-- `work.agents` gives the id, name (the display name, else the id) and specialty of each agent with a
-  model that is not deleted. `memory.agents` forces row-level security, so this view runs with the rights of the
-  role that ran migrate, as `memory.recover_turns()` does, and shows those three facts only.
+- `work.agents` gives the id, name (the display name, else the id), specialty and `last_message_at` of each
+  agent with a model that is not deleted. `last_message_at` is the Unix epoch seconds of the newest message in
+  the person's conversation with that agent, null when there is none. `memory.agents` forces row-level security,
+  so this view runs with the rights of the role that ran migrate, as `memory.recover_turns()` does, and shows
+  those facts only.
 
 The work view's writes (lina#1367) go through the same functions. `todo_open` takes a to-do's `options` and `due`.
 `todo_revise` changes a to-do's question, options and recommendation in place and leaves it open, so its id stays.

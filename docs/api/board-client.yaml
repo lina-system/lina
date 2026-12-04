@@ -2377,6 +2377,12 @@ components:
         specialty:
           type: string
           description: What it is for, in the person's words; empty when unset.
+        last_message_at:
+          type: number
+          description: >
+            Unix epoch seconds of the newest message in the person's conversation with this agent,
+            the person's or the agent's, a message the agent sent by itself included.
+            Absent when that conversation has no such message.
     Error:
       type: object
       required: [error]
