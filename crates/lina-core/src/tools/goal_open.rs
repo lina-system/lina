@@ -34,7 +34,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "properties": {
                     "title": {"type": "string", "description": "A short title of the goal, as the person would name it"},
                     "purpose": {"type": "string", "description": "Why the person wants the goal, in their terms, apart from the direction"},
-                    "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit"}
+                    "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit the person gave"}
                 },
                 "required": ["title", "purpose", "direction"]
             }),
