@@ -52,14 +52,15 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 | --- | --- | --- | --- |
 | `list` | nothing, or one title | the titles of the vault's items, or the field labels of that one item | nothing |
 | `use` | pairs of title and field | one `Secret` for each pair, with its item's id | nothing |
-| `add` | a title and its fields, each with a source | the title | the write's data |
-| `change` | a title, one field and a source | the title | the write's data |
-| `archive` | a title | the title | the write's data |
+| `add` | a title and its fields, each with a source | the item's id | the write's data |
+| `change` | a title, one field and a source | the item's id | the write's data |
+| `archive` | a title | the item's id | the write's data |
 | `delete` | a title | the title | an approval first |
 | `share` | a title, addresses, a time | a link | an approval first |
 
 **No operation returns a value to a caller that can put it into a model request.** `list` returns titles and labels.
-The writes return the title they were given. `share` returns a link, which opens only for the addresses it names.
+`add`, `change` and `archive` return the item's id, and `delete` the title it was given. `share` returns a link, which
+opens only for the addresses it names.
 `use` returns `Secret` beside the item's id, which is no secret and which the record stores. Its two callers are in
 the core: the claim (`handed` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Both reach the backend through
 `Vault`, in the same file. Neither hands the value back to its own caller.
