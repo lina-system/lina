@@ -23,7 +23,7 @@ const todo = (id: string, title: string, fields: Partial<TodoItem["todo"]> = {})
   task_id: null,
   conversation_id: null,
   due: null,
-  todo: { answer: null, answered_by: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", ...fields },
+  todo: { answer: null, answered_by: null, answer_source: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", ...fields },
 });
 
 /** As `POST /work/items` writes it. */

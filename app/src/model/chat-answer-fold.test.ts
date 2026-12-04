@@ -22,7 +22,7 @@ const answered = {
   task_id: null,
   conversation_id: "c1",
   due: null,
-  todo: { answer: "정원으로 해 주세요.", note: "정원 쪽으로 정하셨어요.", answered_by: "agent", opened_by: "agent", judgement: false, material: "", options: [], reason: "예약을 오늘 넣어야 해요", recommend: "정원" },
+  todo: { answer: "정원으로 해 주세요.", note: "정원 쪽으로 정하셨어요.", answered_by: "agent", answer_source: "this_turn", opened_by: "agent", judgement: false, material: "", options: [], reason: "예약을 오늘 넣어야 해요", recommend: "정원" },
 } as TodoItem;
 
 test("a to-do answered in the chat folds as its title and the person's own words, not the agent's note", () => {
@@ -34,10 +34,12 @@ test("a to-do answered in the chat folds as its title and the person's own words
 
 // lina-app#438: the agent's close in a turn with no message of the person's stores no answer and its line as the note
 // (lina#1689). That to-do folds as its title alone, struck; the one the person answered folds as before.
-const ended = { ...answered, id: "t2", line: "답은 아직 없음.", todo: { ...answered.todo, answer: null, note: "답은 아직 없음." } } as TodoItem;
+// lina-app#477: an agent's close says where the answer came from (lina#1756). One ended on the person's earlier word or on
+// evidence stores no answer and folds with the agent's mark and its line; one ended with that turn's words folds as before.
+const earlier = { ...answered, id: "t2", line: "지난번에 정원으로 하자고 하셨어요.", todo: { ...answered.todo, answer: null, answer_source: "earlier", note: "지난번에 정원으로 하자고 하셨어요." } } as TodoItem;
 
-test("a to-do the agent ended with no answer folds as its title alone, struck; an answered one as its title and answer", () => {
-  const context = { rows: [answered, ended], names: new Map([["ag", "리나"]]), today: "2026-12-04", ticked: false };
-  expect(cardOf(ended, context)).toMatchObject({ folded: true, struck: true, title: "점심은 어디로 할까요?", status: "" });
-  expect(cardOf(answered, context)).toMatchObject({ folded: true, struck: false, title: "점심은 어디로 할까요?", status: "정원으로 해 주세요." });
+test("a to-do the agent ended on the person's earlier word folds with the agent's mark and line; one answered this turn with a tick and the person's words", () => {
+  const context = { rows: [answered, earlier], names: new Map([["ag", "리나"]]), today: "2026-12-04", ticked: false };
+  expect(cardOf(earlier, context)).toMatchObject({ folded: true, struck: false, mark: { kind: "agent" }, agent: "ag", title: "점심은 어디로 할까요?", status: "지난번에 정원으로 하자고 하셨어요." });
+  expect(cardOf(answered, context)).toMatchObject({ folded: true, struck: false, mark: { kind: "done" }, title: "점심은 어디로 할까요?", status: "정원으로 해 주세요." });
 });
