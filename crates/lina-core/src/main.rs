@@ -22,7 +22,7 @@ use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::work::secrets::{Account, Secret, SecretsError};
+use lina_core::work::secrets::{Account, Op, Secret, SecretsError, Vault};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -285,6 +285,26 @@ fn account(vault: Option<&str>, token: Option<String>) -> Result<Account, &'stat
     }
 }
 
+/// The vault the core's secrets operations run on; None once the line that says why is printed.
+fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
+    // The integration tests' seam, as LINA_CORE_PROBE is: the variable holds a path, the file the values.
+    #[cfg(feature = "test-tools")]
+    if let (Some(name), Some(path)) = (name, env::var_os("LINA_CORE_STAND_IN")) {
+        let items = lina_core::work::secrets::StandIn::read(&PathBuf::from(path))?;
+        let name = name.to_owned();
+        return Ok(Some(Vault::StandIn { name, items }));
+    }
+    let account = account(name, env::var("LINA_SECRETS_TOKEN").ok());
+    Ok(account
+        .inspect_err(|line| eprintln!("{line}"))
+        .ok()
+        .map(|account| {
+            let path = env::var_os("PATH").unwrap_or_default();
+            let home = env::var_os("HOME").unwrap_or_default();
+            Vault::Op(Op::new(account, path, home))
+        }))
+}
+
 /// A shut-down core ends every terminal command with its process group: they are its children, and a default
 /// SIGTERM or SIGINT would leave a shell and what it started running with nobody to stop them.
 async fn end_terminals() -> Result<(), Error> {
@@ -317,9 +337,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
-    let secrets = account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok())
-        .inspect_err(|line| eprintln!("{line}"))
-        .ok();
+    let secrets = vault(flags.secrets)?;
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;

@@ -14,7 +14,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, oneshot};
 
-use super::{Asked, LIST_CHANGED, hand, is_response, mask, outcome, reply_to};
+use super::{Asked, LIST_CHANGED, hand, is_response, outcome, reply_to};
+use crate::redact;
 
 const CLOSED: &str = "the server closed the connection";
 /// The only variables a server inherits: the core's own hold store DSNs and API keys.
@@ -213,6 +214,6 @@ async fn read(
 async fn forward(stderr: impl AsyncRead + Unpin, name: String, secrets: Vec<String>) {
     let mut reader = BufReader::new(stderr);
     while let Some(line) = next_line(&mut reader).await {
-        eprintln!("lina-core: mcp {name}: {}", mask(&secrets, &line));
+        eprintln!("lina-core: mcp {name}: {}", redact::exact(&secrets, &line));
     }
 }
