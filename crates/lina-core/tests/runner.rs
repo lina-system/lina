@@ -13,6 +13,7 @@ mod server;
 mod support;
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -617,8 +618,8 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     assert_eq!(
         starts,
         [
-            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch",
-            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --continue"
+            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode",
+            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --continue"
         ]
     );
 }
@@ -977,4 +978,93 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     assert_eq!(parent(&third_head), second_head);
     let branch = format!("lina/{}", task.0);
     assert_eq!(lina_runner::tip(&origin, &branch), Some(third_head));
+}
+
+/// Aside's stand-in. The brief is the argument after `exec`. `--version` and `update` succeed, so its proof can pass.
+const ASIDE: &str = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n[ \"$1\" = update ] && exit 0\nbrief=$2\nexec /bin/sh -ec \"${brief%%Rules of this run:*}\"\n";
+
+#[tokio::test]
+async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_named() {
+    let (database, store, magpie) = core_and_store("runner_user_setup").await;
+    let scratch = Scratch::new("user-setup");
+    let bin = lina_runner::stand_in(&scratch.0);
+    lina_runner::install(&bin, "aside", ASIDE);
+    let home = scratch.0.join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude/CLAUDE.md"), "brindle\n").unwrap();
+
+    // Without the switch the stand-in writes the marker the user file names, so a run that lacks it is the switch.
+    let bare = scratch.0.join("bare");
+    fs::create_dir_all(&bare).unwrap();
+    let mut child = std::process::Command::new(bin.join("claude"))
+        .current_dir(&bare)
+        .env("HOME", &home)
+        .arg("-p")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"printf done > RESULT.md\n")
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let leaked = fs::read_to_string(bare.join("RESULT.md")).unwrap();
+    assert!(leaked.contains("brindle"), "{leaked}");
+
+    let (_, _, run) = queued_task(
+        &store,
+        TaskKind::Other { doer: None },
+        "printf done > RESULT.md",
+    )
+    .await;
+    // The run is claude's, so only that start can put the user file's marker in the result.
+    shared(&store, async |transaction| {
+        transaction
+            .execute(
+                "UPDATE work.runs SET tool = 'claude' WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?;
+        Ok(())
+    })
+    .await;
+    let (_, token) = machine(&store, "only").await;
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let folder = scratch.0.join("machine");
+    let runner_home = lina_runner::home(&folder);
+    fs::create_dir_all(runner_home.join(".claude")).unwrap();
+    fs::write(runner_home.join(".claude/CLAUDE.md"), "brindle\n").unwrap();
+    let _runner = lina_runner::Runner::start(&folder, &core, &token, 1, &bin, &[]);
+
+    let (cause, exit_code, run_result, _) = reaches(&store, run, "unverified").await;
+    assert_eq!(
+        (cause.as_str(), exit_code, run_result.as_deref()),
+        (format!("exit{UNREAD}").as_str(), Some(0), Some("done"))
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let named = loop {
+        let setup = shared(&store, async |transaction| {
+            let machines = work::machines(transaction).await?;
+            Ok(machines
+                .into_iter()
+                .find(|machine| machine.name == "only")
+                .unwrap()
+                .user_setup)
+        })
+        .await;
+        if setup.iter().any(|tool| tool == "aside") {
+            break setup;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "aside is not named in the machine's facts: {setup:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(named, ["aside"]);
 }

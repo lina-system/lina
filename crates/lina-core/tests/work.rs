@@ -1069,6 +1069,7 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
         gpus: Vec::new(),
         permissions: work::Permissions::default(),
         unconfined: Vec::new(),
+        user_setup: Vec::new(),
         slots: 1,
         gpu_slots: 1,
         steady: true,

@@ -50,6 +50,7 @@ newest ended sign-in ask for it ended with, or null.
 The same read shows `os`, `arch`, `cpus`, `memory` (MiB), `steady` and `fastLink` from the machine's last poll
 (lina#1601). Each is null before that poll. `cap` stays `slots` from the same poll, 0 before it. `unconfined` lists
 the runners the machine runs without their sandbox (lina#1636), empty when none and before the first poll.
+`userSetup` lists the runners that still read the machine user's own setup (lina#1760), empty then too.
 
 ## The runner side
 

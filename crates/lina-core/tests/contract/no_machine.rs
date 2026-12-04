@@ -59,6 +59,7 @@ async fn a_queued_run_reads_no_machine_until_a_machine_that_can_take_it_joins() 
                 gpus: Vec::new(),
                 permissions: work::Permissions::default(),
                 unconfined: Vec::new(),
+                user_setup: Vec::new(),
                 slots: 1,
                 gpu_slots: 1,
                 steady: true,
