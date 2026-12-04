@@ -63,6 +63,7 @@ When the person says to ask first, or that a choice is theirs, the agent asks wi
 | A tool step such as "running the test command" | "Checking that the fix holds" |
 | Praise of the agent's own work | The result only |
 | A "(recommended)" label | First position and filled style |
+| A question card for a decision a goal needs | `todo_open` on that goal |
 
 ## Two examples
 

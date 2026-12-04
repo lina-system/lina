@@ -38,7 +38,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Entry {
             description: "Pass what the person just said to one of your open or stopped goals. Use it when their \
                 message is about a goal you already have (a change of direction, an answer, a new wish): the goal's \
-                own session reads their words at its next step. Nothing is written to the chat."
+                own session reads their words at its next step. When they have already answered what the goal needs, \
+                pass that decision as decided, so the session records it and opens no to-do for it. Nothing is \
+                written to the chat."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
