@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::artifacts::Unread;
 use super::large_files::{FileBody, pointer_as_file, stored};
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
@@ -175,11 +176,45 @@ fn after_note(rows: &[AfterRow]) -> String {
     note
 }
 
+/// How long the core reads the files of the tasks a run comes after before it gives up on the run. lina-runner's poll
+/// waits 5 minutes for its answer, so what is left of that carries the files to it.
+const AFTER_READ_LIMIT: Duration = Duration::from_secs(120);
+
 /// Reads the bytes of the given run's files of the tasks it comes after, outside the claim's transaction: a forge read
-/// fetches from the network, and the work lock is not held across it. A file that cannot be read ends the run
-/// unverified under its claim, as a missing skill does, and the poll hands out no run.
+/// fetches from the network, and the work lock is not held across it. A file that cannot be read, or reads that pass
+/// [`AFTER_READ_LIMIT`], end the run unverified under its claim, as a missing skill does, and the poll hands out no run.
 async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, StoreError> {
-    for row in std::mem::take(&mut given.after_rows) {
+    let rows = std::mem::take(&mut given.after_rows);
+    let read = tokio::time::timeout(AFTER_READ_LIMIT, read_after(app, rows)).await;
+    let cause = match read {
+        Ok(Ok(files)) => {
+            given.after = files;
+            return Ok(Some(given));
+        }
+        Ok(Err(Failed::Store(error))) => return Err(error),
+        Ok(Err(Failed::Unread(cause))) => cause,
+        Err(_) => format!(
+            "after: the files were not read within {} s",
+            AFTER_READ_LIMIT.as_secs()
+        ),
+    };
+    let (run, claim) = (RunId(given.run), Claim(given.claim));
+    app.services
+        .store
+        .shared(async |transaction| work::run_unstarted(transaction, run, claim, &cause).await)
+        .await?;
+    Ok(None)
+}
+
+enum Failed {
+    Store(StoreError),
+    /// The run's cause.
+    Unread(String),
+}
+
+async fn read_after(app: &App, rows: Vec<AfterRow>) -> Result<Vec<AfterFile>, Failed> {
+    let mut files = Vec::with_capacity(rows.len());
+    for row in rows {
         let content = if row.artifact.large {
             Pointer {
                 sha256: stored(&row.artifact.sha256),
@@ -187,31 +222,47 @@ async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, StoreError> 
             }
             .bytes()
         } else {
-            match super::artifacts::read(app, row.run, &row.name, &row.artifact).await {
-                Ok(bytes) => bytes,
-                Err(unread) => {
-                    let cause = format!(
-                        "after: the file {} of task {} was not read: {unread}",
-                        row.name, row.task
-                    );
-                    let (run, claim) = (RunId(given.run), Claim(given.claim));
-                    app.services
-                        .store
-                        .shared(async |transaction| {
-                            work::run_unstarted(transaction, run, claim, &cause).await
-                        })
-                        .await?;
-                    return Ok(None);
-                }
-            }
+            read_one(app, &row).await.map_err(|failed| match failed {
+                Failed::Unread(why) => Failed::Unread(format!(
+                    "after: the file {} of task {} was not read: {why}",
+                    row.name, row.task
+                )),
+                store => store,
+            })?
         };
-        given.after.push(AfterFile {
+        files.push(AfterFile {
             task: row.task,
             name: row.name,
             content,
         });
     }
-    Ok(Some(given))
+    Ok(files)
+}
+
+/// The bytes of one file. The forge pass may commit it and drop its staged copy after the claim read its row, so a
+/// staged copy that is gone sends the read to the commit the row names now.
+async fn read_one(app: &App, row: &AfterRow) -> Result<Vec<u8>, Failed> {
+    let unread = match super::artifacts::read(app, row.run, &row.name, &row.artifact).await {
+        Ok(bytes) => return Ok(bytes),
+        Err(unread) => unread,
+    };
+    if !matches!(unread, Unread::Missing) || row.artifact.commit.is_some() {
+        return Err(Failed::Unread(unread.to_string()));
+    }
+    let now = app
+        .services
+        .store
+        .shared(async |transaction| work::artifact(transaction, row.run, &row.name).await)
+        .await
+        .map_err(Failed::Store)?;
+    match now {
+        Some(artifact) if artifact.commit.is_some() => {
+            super::artifacts::read(app, row.run, &row.name, &artifact)
+                .await
+                .map_err(|unread| Failed::Unread(unread.to_string()))
+        }
+        _ => Err(Failed::Unread(unread.to_string())),
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
