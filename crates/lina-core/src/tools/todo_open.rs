@@ -106,7 +106,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         Err(error) => return json!({"error": turn::stored(error)}),
                     };
                     if let Some((card, pointer)) = streamed {
-                        turn::pointed(&frames, card, pointer, "");
+                        turn::pointed(&frames, card, pointer, "", None);
                     }
                     result
                 })
