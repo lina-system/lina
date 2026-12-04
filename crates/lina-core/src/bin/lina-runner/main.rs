@@ -13,6 +13,7 @@ mod large;
 mod limit;
 mod permissions;
 mod protocol;
+mod secrets;
 mod skills;
 mod upkeep;
 
@@ -80,6 +81,8 @@ enum Error {
     Write(io::Error),
     #[error(transparent)]
     Fetch(#[from] FetchError),
+    #[error("could not remove the secrets an earlier run left: {0}")]
+    Secrets(io::Error),
 }
 
 /// state.json of the runner's folder.
@@ -569,6 +572,7 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
         reported,
         notes,
     };
+    secrets::clear(folder).map_err(Error::Secrets)?;
     runner.serve(reports, noted).await;
     Ok(())
 }
