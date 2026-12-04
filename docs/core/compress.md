@@ -50,11 +50,12 @@ with magpie's message.
    the first and last characters of its input ([refine.md](refine.md#the-summary-refiner)), so a compression never
    waits on a second model call. The refiner is never given the conversation's system prompt.
 2. Place. In one transaction the conversation row is locked. When it is not `stale` and no leaf ends after
-   `after_turn`, nothing is written. Otherwise one `UPDATE` sets `system_prompt` to a freshly rendered prompt, `summary`
-   to the block, `after_turn` to the `to_turn` of the newest leaf, and `stale` to false. The row is whole or unchanged,
+   `after_turn`, nothing is written. Otherwise one `UPDATE` sets `system_prompt` to a freshly rendered prompt,
+   with the briefing as it reads then ([talk.md](talk.md#the-briefing)), `summary` to the block, `after_turn` to the `to_turn` of the newest leaf, and `stale` to false. The row is whole or unchanged,
    so a core killed during a compression leaves no block half applied.
 
-A changed persona reaches a conversation at its next compression, never between two.
+A changed persona, and a new line or file text for a card, reaches a conversation at its next compression, never between
+two.
 
 The refine loop and a compression may make a summary of the same turns at once; the store keeps the first and drops
 the second (`ON CONFLICT DO NOTHING` on the exclusion constraint), and the refiner reads what is due again.
