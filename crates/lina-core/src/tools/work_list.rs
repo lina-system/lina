@@ -12,8 +12,12 @@ use crate::turn;
 /// Each list is at most this many lines. The `LIMIT` in each read is this number.
 const LINES: i64 = 20;
 
-/// A full list fits under this, so the round does not page it out.
+/// A full list fits under this, so the round does not page it out. A goal turn has no `read_file`, and the paged
+/// result tells the agent to open the saved file with that tool.
 const BUDGET: usize = 16_000;
+
+/// Forty lines of this length still fit [`BUDGET`] when every character is escaped to two in the JSON.
+const LINE: usize = 180;
 
 const WATCHES: &str = "SELECT EXISTS (SELECT FROM work.person WHERE watch_agent = $1)";
 
@@ -201,7 +205,7 @@ fn todo_line(row: &Row) -> String {
     if !open {
         line.push_str(" Closed.");
     }
-    line
+    cut(line)
 }
 
 async fn goals(
@@ -235,7 +239,14 @@ fn goal_line(row: &Row, every: bool) -> String {
         text.push_str(". ");
         text.push_str(&line);
     }
-    text
+    cut(text)
+}
+
+fn cut(line: String) -> String {
+    if line.chars().count() <= LINE {
+        return line;
+    }
+    line.chars().take(LINE).collect()
 }
 
 fn total(rows: &[Row], column: usize) -> i64 {

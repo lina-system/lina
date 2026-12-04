@@ -74,5 +74,5 @@ are described together in [goal.md](goal.md#the-tools).
 - [`todo_close`](goal.md#the-tools)
 - [`todo_open`](goal.md#the-tools): `recommend` is left out when the agent has no real ground for it; with options, it opens nothing while the agent keeps an open to-do with the same set of choices, and answers with `held`, those to-dos with their ids, `what` and place, and an `error`; the agent calls again with `same_as` (a to-do id) or `different: true` ([work.md](work.md))
 - [`verify`](goal.md#the-tools)
-- [`work_list`](goal.md#the-tools): the agent's open to-dos and the goals that are not done, one line each, as the work view has them. `closed_days` and `done_days` add closed to-dos and done goals of that many days. Past 20 of either, the rest is a count. `every` asks for every agent's goals, and only the agent that watches all goals may ask
+- [`work_list`](goal.md#the-tools): the agent's open to-dos and the goals that are not done, one line each, as the work view has them. `closed_days` and `done_days` add closed to-dos and done goals of that many days. Past 20 of either, the rest is a count. A line is cut at 180 characters so the result stays within what the turn reads, including a goal turn, which has no `read_file`. `every` asks for every agent's goals, and only the agent that watches all goals may ask
 - [`write_file`](tools/write_file.md)

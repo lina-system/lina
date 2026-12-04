@@ -28,16 +28,20 @@ fn finish() -> Reply {
     Reply::Stream(vec!["Noted.".into()], None)
 }
 
-fn result_of(requests: &[Request], id: &str) -> Value {
-    let (_, content) = requests
+fn content_of(requests: &[Request], id: &str) -> String {
+    requests
         .iter()
         .find_map(|request| {
             results(&request.body)
                 .into_iter()
                 .find(|(call, _)| call == id)
+                .map(|(_, content)| content)
         })
-        .unwrap_or_else(|| panic!("no result of {id}"));
-    serde_json::from_str(&content).unwrap()
+        .unwrap_or_else(|| panic!("no result of {id}"))
+}
+
+fn result_of(requests: &[Request], id: &str) -> Value {
+    serde_json::from_str(&content_of(requests, id)).unwrap()
 }
 
 fn lines(value: &Value, key: &str) -> Vec<String> {
@@ -304,6 +308,40 @@ async fn a_list_past_twenty_is_twenty_lines_and_a_count() {
     assert!(todos[0].contains(" item-00."));
     assert!(todos[19].contains(" item-19."));
     assert!(todos.iter().all(|line| !line.contains(" item-20.")));
+}
+
+#[tokio::test]
+async fn a_long_line_is_cut_so_the_result_fits_the_budget() {
+    let database = support::database("talk_work_list_cut");
+    alpha(&database);
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let long = "x".repeat(1_000);
+    for n in 0..20 {
+        let id = goal(&store, "alpha", &format!("g{n:02}")).await;
+        assert!(
+            store
+                .shared(async |transaction| work::line_set(transaction, id, &long).await)
+                .await
+                .unwrap()
+        );
+    }
+    let magpie = Magpie::start(vec![calls(vec![("call_cut", json!({}))]), finish()]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "List them.").await;
+
+    let content = content_of(&magpie.requests(), "call_cut");
+    assert!(
+        content.chars().count() <= 16_000,
+        "{}",
+        content.chars().count()
+    );
+    assert!(!content.contains("persisted-output"), "{content}");
+    let listed: Value = serde_json::from_str(&content).unwrap();
+    let goals = lines(&listed, "goals");
+    assert_eq!(goals.len(), 20);
+    assert!(goals.iter().all(|line| line.chars().count() <= 180));
+    assert!(goals.iter().any(|line| line.starts_with("g00 (goal ")));
 }
 
 #[tokio::test]
