@@ -11,7 +11,7 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::Core;
 use crate::support::{self, Database};
 
-use super::{alpha, base, data, events, opening, owner, post, send};
+use super::{alpha, base, data, events, opening, owner, post, send, stored_prompt};
 
 /// The sentence the refiner's system prompt keeps verbatim.
 const PRESERVE: &str = "Preserve decisions, rationale, constraints, active tasks, file paths, commands, and specific values.";
@@ -128,10 +128,10 @@ async fn only_a_compression_changes_what_the_next_request_starts_with() {
     }
     assert_eq!(changed, [6]);
 
-    let first = sent[0][0]["content"].as_str().unwrap();
+    let first = stored_prompt(sent[0][0]["content"].as_str().unwrap());
     assert!(first.ends_with(&format!("\n\n{PERSONA}")), "{first:?}");
     // Request 6 and, since nothing changes after it, every later one, the restarted core's too.
-    let compressed = sent[5][0]["content"].as_str().unwrap();
+    let compressed = stored_prompt(sent[5][0]["content"].as_str().unwrap());
     let block = compressed
         .strip_prefix(first)
         .unwrap_or_else(|| panic!("{compressed:?} does not start with the stored prompt"));
@@ -187,10 +187,7 @@ async fn an_old_prompt_is_kept_until_the_next_compression() {
         .iter()
         .filter(|request| !is_refine(request))
         .map(|request| {
-            request.body["messages"][0]["content"]
-                .as_str()
-                .unwrap()
-                .to_owned()
+            stored_prompt(request.body["messages"][0]["content"].as_str().unwrap()).to_owned()
         })
         .collect();
     assert_eq!(systems.len(), 5);
