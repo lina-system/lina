@@ -40,6 +40,7 @@ pub struct Failing {
 struct Poll<'a> {
     facts: &'a Facts,
     room: u32,
+    free_gpus: &'a [u32],
     tools: &'a [&'a str],
     failing: &'a [Failing],
     claims: &'a [Held],
@@ -71,6 +72,9 @@ pub struct Given {
     /// The vault items the run needs, each with its value. An older core sends none.
     #[serde(default)]
     pub secrets: Vec<Handed>,
+    /// The GPU a batch run holds, by its index on this machine. An older core sends none.
+    #[serde(default)]
+    pub gpu: Option<u32>,
 }
 
 /// One vault item of the run. It has no Debug, Clone or Serialize, so its value goes nowhere the runner does not put
@@ -200,6 +204,7 @@ impl Core {
         &self,
         facts: &Facts,
         room: u32,
+        free_gpus: &[u32],
         tools: &[&str],
         failing: &[Failing],
         claims: &[Held],
@@ -212,6 +217,7 @@ impl Core {
             .json(&Poll {
                 facts,
                 room,
+                free_gpus,
                 tools,
                 failing,
                 claims,

@@ -2,22 +2,24 @@
 
 Design for lina#1579. An install of LINA has three roles: the core, storage (lina#1578) and work machines. Nothing in
 the product names a machine. A work machine says what it has, a task says what it needs, and the core hands a run only
-to a machine that has it. Builds 1, 2, 3 and 5 are built, and the devices read shows the facts build 1 stores. Each
-later section changes in the pull request that builds it.
+to a machine that has it. Builds 1, 2, 3, 5 and 7 are built, and the devices read shows the facts build 1 stores and
+each offered GPU. Each later section changes in the pull request that builds it.
 
 Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.yaml)):
 
-- A work machine joins with its code alone. Every poll names its free slots, the tools that passed their proof run,
-  and its `facts`: `os`, `arch`, `cpus`, `memory`, `slots`, `steady` and `fast_link` (build 1), `permissions`
-  (build 2), and `gpus` and `gpu_slots` (build 3).
+- A work machine joins with its code alone. Every poll names its free slots, its free GPUs as `free_gpus` (build 7),
+  the tools that passed their proof run, and its `facts`: `os`, `arch`, `cpus`, `memory`, `slots`, `steady` and
+  `fast_link` (build 1), `permissions` (build 2), and `gpus` and `gpu_slots` (build 3).
 - `run_claim` (`crates/lina-core/src/work/run.rs`) gives a machine the oldest queued run whose tool it named and whose
-  task's needs its facts meet. Every run takes one slot.
-- `plan` takes `needs` on a task. `os`, `memory`, `permissions`, `steady` and `fast_link` are matched in `run_claim`,
-  `run_take` and `no_machine` (build 5). `joined` is `own` until build 6.
+  task's needs its facts meet, a batch GPU run only with a free GPU that fits (build 7). An ordinary run takes one slot,
+  a batch GPU run holds `gpu_slots`.
+- `plan` takes `needs` on a task. `os`, `memory`, `permissions`, `steady` and `fast_link` (build 5) and `gpu_memory`
+  (build 7) are matched in `run_claim`, `run_take` and `no_machine`. The `plan` tool's schema does not offer
+  `gpu_memory`. `joined` is `own` until build 6.
 - The core stores, for a machine, its name, its keeper, its tools and its facts (`work.machines.facts`, with a
   `machine` event when they change). `GET /api/lina/devices` shows `os`, `arch`, `cpus`, `memory`, `steady` and
-  `fast_link` from the last poll, null before that poll, and the slots as `cap`. It does not show `permissions`,
-  `gpus` or `busy` yet; those are later builds.
+  `fast_link` from the last poll, null before that poll, the slots as `cap`, and `gpus`, each with `busy` (build 7),
+  empty before that poll. It does not show `permissions` yet; that is a later build.
 
 Three rules hold through the whole document:
 
@@ -193,9 +195,10 @@ it is.
 A run whose task has `gpu_memory` is a batch GPU run. Nothing else marks it.
 
 - **The poll says which GPUs are free.** `PollRequest` gains `free_gpus`, the indexes of the offered GPUs that are
-  free. A GPU is free when the runner holds no run on it, proves no tool on it, and no process it started for an
-  earlier run on it is still alive. The runner holds a run until its end report is in, as today. The core trusts
-  `free_gpus` as it trusts `room`: only the runner knows whether a process is still on the GPU.
+  free. A GPU is free when the runner holds no run on it, proves no tool on it, the drive of the run given it has
+  ended, and no process of the process group that run's tool led is still alive. The runner holds a run until its end
+  report is in, as today. The core trusts `free_gpus` as it trusts `room`: only the runner knows whether a process is
+  still on the GPU.
 - **One batch run per GPU.** The claim gives a batch run the smallest free GPU that fits, so a large GPU is not spent
   on a small job. It writes the GPU's index on the run (`work.runs.gpu`) and in the answer (`Given.gpu`). The runner
   starts the tool so that it sees that GPU only. A run takes one GPU, never two.
