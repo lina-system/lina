@@ -71,6 +71,10 @@ const KNOWN: &str = "SELECT FROM work.goals WHERE goal_id = $1";
 const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
     WHERE goal_id = $1 AND state = 'open'";
 
+/// The title each goal has now. The Desk names a goal's folder from this, so a rename shows on the next tree read.
+/// `work.goal_titles` keeps the titles a goal leaves.
+const CURRENT_TITLES: &str = "SELECT goal_id, title FROM work.goals";
+
 /// A new open goal of `agent` in `conversation`, a conversation of kind `goal` the caller made.
 pub async fn goal_open(
     transaction: &Transaction<'_>,
@@ -228,6 +232,18 @@ pub async fn goal_done_by_person(
     } else {
         Marked::Unknown
     })
+}
+
+/// Each goal's id and the title it has now.
+pub async fn goal_titles_now(
+    transaction: &Transaction<'_>,
+) -> Result<Vec<(Uuid, String)>, StoreError> {
+    Ok(transaction
+        .query(CURRENT_TITLES, &[])
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
 }
 
 /// Counts one wake of an open goal's agent. It leaves `changed_at` alone, so three wakes in a row that changed nothing
