@@ -207,6 +207,7 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
                 skills: Vec::new(),
                 tool: Some("claude".to_owned()),
                 after: Vec::new(),
+                needs: Default::default(),
             };
             let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
             let new = NewTodo {
@@ -684,6 +685,7 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
                     skills: Vec::new(),
                     tool: Some("claude".to_owned()),
                     after: Vec::new(),
+                    needs: Default::default(),
                 };
                 let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
                 let new = NewTodo {
