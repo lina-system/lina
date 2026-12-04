@@ -249,6 +249,7 @@ async fn open_goal(store: &Store, title: &str, tasks: Vec<NewTask>) -> (GoalId, 
 fn one_task(title: &str) -> NewTask {
     NewTask {
         title: title.to_owned(),
+        purpose: title.to_owned(),
         done_when: format!("{title}: RESULT.md names the notes."),
         kind: TaskKind::Other { doer: None },
         brief: format!("{title}, and upload the notes."),
