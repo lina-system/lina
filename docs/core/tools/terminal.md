@@ -59,10 +59,12 @@ A call may name items of the install's vault in `secrets`, beside `command`: a l
 core reads each entry from the vault, writes one row of the record of secret uses for each, with the call's id, before
 any value is handed over ([work.md](../work.md#the-record-of-secret-uses)), sets the variables on that one command's
 shell, and runs it. The agent asks nobody. An entry that cannot be read is the tool's error, and the command does not
-run: secrets are off, no item has the title, the item has no field of the label, or the value is shorter than 8
-characters ([Failure](../../design/secrets.md#failure)). A value that short cannot be told apart from ordinary text,
-so an item whose value is a PIN or a short code cannot be used. The `op` backend is not built (lina#1666): until it
-is, an install started with `--secrets` and its token answers every read as secrets off, and tests use the stand-in.
+run: secrets are off, the backend fails, no item has the title or two have it, the item has no field of the label,
+or the value is shorter than 8 characters ([Failure](../../design/secrets.md#failure)). A failure of the backend
+carries the backend's own line, or the core's when `op` wrote none. A value that short cannot be told apart from
+ordinary text, so an item whose value is a PIN or a short code cannot be used. An install started with
+`--secrets <vault>` and `LINA_SECRETS_TOKEN` reads through the `op` backend ([secrets.md](../secrets.md)), and tests
+use the stand-in.
 
 The output is masked for the exact values, each becoming `«redacted-secret»`, before it is cut to its head and tail,
 so a cut cannot leave half a value. The mask is `exact` in `crates/lina-core/src/redact.rs`, with `Exact` for output

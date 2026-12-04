@@ -3,6 +3,7 @@ mod machine_invite;
 mod migrate;
 mod person;
 mod routine_set;
+mod secrets_check;
 mod storage_backup;
 mod storage_check;
 
@@ -21,7 +22,7 @@ use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::work::secrets::{Account, Secret, Vault};
+use lina_core::work::secrets::{Account, Op, Secret, SecretsError, Vault};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -34,6 +35,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
+       lina-core secrets check --secrets <vault>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
                        [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
@@ -44,7 +46,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check <set folder> <output folder>";
+       lina-core voice check [--transcripts] <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -85,6 +87,8 @@ enum Error {
     Store(#[from] StoreError),
     #[error(transparent)]
     Routine(#[from] RoutineError),
+    #[error(transparent)]
+    Secrets(#[from] SecretsError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]
@@ -294,7 +298,11 @@ fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
     Ok(account
         .inspect_err(|line| eprintln!("{line}"))
         .ok()
-        .map(Vault::Op))
+        .map(|account| {
+            let path = env::var_os("PATH").unwrap_or_default();
+            let home = env::var_os("HOME").unwrap_or_default();
+            Vault::Op(Op::new(account, path, home))
+        }))
 }
 
 /// A shut-down core ends every terminal command with its process group: they are its children, and a default
@@ -375,7 +383,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
 }
 
 /// `lina-core voice check`: the environment as `serve` reads it, and the owner's connection as `agent set` reads it.
-async fn voice_check(set: &str, output: &str) -> Result<(), Error> {
+async fn voice_check(set: &str, output: &str, transcripts: bool) -> Result<(), Error> {
     let run = voice::Run {
         set: PathBuf::from(set),
         output: PathBuf::from(output),
@@ -385,6 +393,7 @@ async fn voice_check(set: &str, output: &str) -> Result<(), Error> {
         home: home()?,
         question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,
+        transcripts,
     };
     Ok(voice::check(run).await?)
 }
@@ -402,10 +411,12 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             person::set(&mut owner_client().await?, &set).await
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
+        ["secrets", "check", flags @ ..] => secrets_check::run(flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
-        ["voice", "check", set, output] => voice_check(set, output).await,
+        ["voice", "check", "--transcripts", set, output] => voice_check(set, output, true).await,
+        ["voice", "check", set, output] => voice_check(set, output, false).await,
         _ => Err(Error::Usage),
     }
 }

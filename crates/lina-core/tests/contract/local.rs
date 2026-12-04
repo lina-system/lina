@@ -164,6 +164,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
                     memory: 128_000,
                     gpus: Vec::new(),
                     permissions: work::Permissions::default(),
+                    unconfined: Vec::new(),
                     slots: 2,
                     gpu_slots: 1,
                     steady: false,
