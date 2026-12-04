@@ -650,6 +650,13 @@ components:
           type: string
           nullable: true
           description: The commit the runner pushed.
+        line:
+          type: string
+          nullable: true
+          description: >
+            The tool's last non-empty line. When the core cannot read a result from a run of another kind than code,
+            the cause carries how the tool ended, its exit code when it had one, and this line. Left out when the tool
+            wrote nothing. An older runner sends none.
         limit_until:
           type: integer
           nullable: true
