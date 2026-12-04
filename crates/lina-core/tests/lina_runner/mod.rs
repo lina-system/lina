@@ -227,8 +227,19 @@ impl Runner {
         bin: &Path,
         flags: &[&str],
     ) -> Self {
-        fs::create_dir_all(folder).unwrap();
         let state = serde_json::json!({"core": base, "token": token, "room": room});
+        Self::start_with(folder, &state, bin, flags)
+    }
+
+    /// A runner of a machine joined with `--unconfined`.
+    pub fn start_unconfined(folder: &Path, core: &Core, token: &str, bin: &Path) -> Self {
+        let state =
+            serde_json::json!({"core": base(core), "token": token, "room": 1, "unconfined": true});
+        Self::start_with(folder, &state, bin, &[])
+    }
+
+    fn start_with(folder: &Path, state: &serde_json::Value, bin: &Path, flags: &[&str]) -> Self {
+        fs::create_dir_all(folder).unwrap();
         fs::write(folder.join("state.json"), state.to_string()).unwrap();
         // No folder of the test machine's own: the runner proves every coding tool it finds, and must find only the
         // stand-ins.

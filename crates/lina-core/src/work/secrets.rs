@@ -4,6 +4,10 @@
 
 use std::time::Duration;
 
+mod op;
+
+pub use op::Op;
+
 /// A value of the vault. It has no `Debug`, `Display`, `Clone`, `PartialEq` or `Serialize`, so no log line, message,
 /// row or model request can hold it by accident.
 pub struct Secret(String);
@@ -58,6 +62,17 @@ pub enum SecretsError {
     Taken(String),
     #[error("The value of \"{0}\" is too short to be used")]
     TooShort(String),
+    /// The backend tells items apart by id, and the core never chooses between two of one title.
+    #[error("{count} items are titled \"{title}\"")]
+    Doubled { count: usize, title: String },
+    /// The backend did not start, did not end in time, or failed: its own line, masked.
+    #[error("The secrets backend did not answer: {0}. Nothing was read.")]
+    Away(String),
+    /// A write was sent and no answer came; the core never sends it again.
+    #[error(
+        "The secrets backend did not answer. \"{0}\" may or may not have been changed. List the vault to see."
+    )]
+    Unanswered(String),
 }
 
 /// The operations on the vault. Each names one item; none takes a list of titles, a pattern or "all", and only `use`
@@ -107,7 +122,7 @@ pub trait Secrets: Sync {
 /// What the core's secrets operations run on.
 pub enum Vault {
     /// The vault `--secrets` names, read with the account's token.
-    Op(Account),
+    Op(Op),
     #[cfg(any(test, feature = "test-tools"))]
     StandIn { name: String, items: StandIn },
 }
@@ -116,25 +131,17 @@ impl Vault {
     /// The vault's name, which the record of uses stores.
     pub fn name(&self) -> &str {
         match self {
-            Vault::Op(account) => &account.vault,
+            Vault::Op(op) => op.vault(),
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn { name, .. } => name,
         }
     }
 }
 
-// Until lina#1666 builds the op backend, Op answers Off to every operation.
-#[cfg_attr(
-    not(any(test, feature = "test-tools")),
-    expect(
-        unused_variables,
-        reason = "only the stand-in reads the arguments until the op backend is built"
-    )
-)]
 impl Secrets for Vault {
     async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
         match self {
-            Vault::Op(_) => Err(SecretsError::Off),
+            Vault::Op(op) => op.list(title).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn { items, .. } => items.list(title).await,
         }
@@ -144,7 +151,7 @@ impl Secrets for Vault {
     /// claim and `terminal` share the one refusal whatever the backend.
     async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
         let used: Vec<Used> = match self {
-            Vault::Op(_) => Err(SecretsError::Off),
+            Vault::Op(op) => op.r#use(pairs).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn { items, .. } => items.r#use(pairs).await,
         }?;
@@ -160,7 +167,7 @@ impl Secrets for Vault {
 
     async fn add(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
         match self {
-            Vault::Op(_) => Err(SecretsError::Off),
+            Vault::Op(op) => op.add(title, fields).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn { items, .. } => items.add(title, fields).await,
         }
@@ -168,7 +175,7 @@ impl Secrets for Vault {
 
     async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
         match self {
-            Vault::Op(_) => Err(SecretsError::Off),
+            Vault::Op(op) => op.change(title, field).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn { items, .. } => items.change(title, field).await,
         }
@@ -176,7 +183,7 @@ impl Secrets for Vault {
 
     async fn archive(&self, title: &str) -> Result<String, SecretsError> {
         match self {
-            Vault::Op(_) => Err(SecretsError::Off),
+            Vault::Op(op) => op.archive(title).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn { items, .. } => items.archive(title).await,
         }
@@ -184,7 +191,7 @@ impl Secrets for Vault {
 
     async fn delete(&self, title: &str) -> Result<String, SecretsError> {
         match self {
-            Vault::Op(_) => Err(SecretsError::Off),
+            Vault::Op(op) => op.delete(title).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn { items, .. } => items.delete(title).await,
         }
@@ -197,7 +204,7 @@ impl Secrets for Vault {
         expires: Duration,
     ) -> Result<String, SecretsError> {
         match self {
-            Vault::Op(_) => Err(SecretsError::Off),
+            Vault::Op(op) => op.share(title, addresses, expires).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn { items, .. } => items.share(title, addresses, expires).await,
         }
