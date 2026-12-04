@@ -206,6 +206,7 @@ fn todo(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewTodo<'_> {
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Person,
     }
 }

@@ -10,7 +10,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.tasks` | one task of a goal, numbered `n` in the goal: `purpose` (what it is for, in the person's words; null when the task was planned before that field) and done-when (the check a run is verified by), kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, the `secrets` its run needs ([below](#a-tasks-secrets)), state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done`. `line` is the sentence the task said while that run was running; null when it said none |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
-| `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation (empty when the agent gave none), who opened it (`opened_by`, `person` or `agent`), whether it is a judgement, state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
+| `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation (empty when the agent gave none), who opened it (`opened_by`, `person` or `agent`), whether it is a judgement, `shown_at` (when it reached the person; null while it is held), state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.decisions` | one decision of a goal: one sentence, or the `data` of a write the core made, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.secret_uses` | one use or change of a secret by an agent: the action, the item's title and id, the field's label, the vault, and the run or the tool call it was for. Titles, labels and ids only; a row never changes ([below](#the-record-of-secret-uses)) |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
@@ -52,8 +52,8 @@ to-dos gain `options`, the answers they offer, and the check `todos_recommend_is
 outside a non-empty `options`. Two views serve `lina-core serve`'s reads:
 
 - `work.items` gives one row for each goal, task and to-do: its kind, title, state, detail, `since`, line, agent,
-  doer, `on_person` (an open to-do), its goal, task and conversation, `due`, and `waits`. A goal's state is its
-  `work.goal_stand` reading and its `waits` are the stand's. A stuck goal's detail is empty, so the app is not given
+  doer, `on_person` (an open to-do that is shown), its goal, task and conversation, `due`, and `waits`. A goal's state
+  is its `work.goal_stand` reading and its `waits` are the stand's. A stuck goal's detail is empty, so the app is not given
   the core's lines for the agent. Any other goal's detail is the stand's. A planned task is `waiting` while an open
   to-do names it, with one `detail` line for each such to-do (its `what`), `running` once it had a run and
   `not_started` before.
@@ -182,7 +182,13 @@ is. The agent says so when it opens the to-do with `todo_open`, or when it asks 
 ([questions.md](questions.md#when-nobody-answers)). An approval's to-do is always a judgement: it asks for what
 cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own and one the person adds are no
 judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
-tier 3. The daily ceiling on to-dos, when it is built, does not hold an approval back.
+tier 3. The daily ceiling on new judgement to-dos never holds an approval back
+([goal.md](goal.md#held-judgements)).
+
+Migration `0162_todo_shown_at.sql` adds `work.todos.shown_at` (lina#1540), set to `created_at` for the rows that were
+there. A to-do shown at once has `shown_at` equal to `created_at`. A held one has null until a pass shows it, and then
+a later time, which is what the day's ceiling counts. `work.items` reads a to-do `on_person` only when it is open and
+shown. A held to-do is still open, so it holds its task and its goal waits on it as on any open to-do.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one

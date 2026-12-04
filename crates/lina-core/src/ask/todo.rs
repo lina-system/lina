@@ -138,6 +138,7 @@ impl Todo {
             options: &self.options,
             due: None,
             judgement: self.judgement,
+            held: false,
             opened_by: OpenedBy::Agent,
         };
         if let Some(todo) = work::todo_open(transaction, keeper, new).await? {

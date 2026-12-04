@@ -113,6 +113,7 @@ fn todo<'a>(what: &'a str, key: &'a str) -> NewTodo<'a> {
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     }
 }

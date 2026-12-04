@@ -4,6 +4,9 @@
 //! stuck rule or the limits rule is not a turn: [`phrase`] makes one request after that to-do has committed. Nor is the
 //! sentence of a core event's notice: [`owed`] claims the notices owed one, and [`tell`] makes one request for each.
 
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
 use tokio_postgres::Row;
 
 use crate::briefing::Briefing;
@@ -87,6 +90,8 @@ const SAID: &str = "the person said something about this goal";
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
 
 const ANSWERED_OPEN: &str = "a to-do of this goal was answered";
+
+const ZONE: &str = "SELECT timezone FROM memory.agents WHERE agent_id = $1";
 
 /// What the caller asks the goal's agent to say about a to-do this pass opened.
 pub(crate) struct Say {
@@ -220,12 +225,65 @@ pub(crate) async fn live(transaction: &Transaction<'_>, goal: GoalId) -> Result<
     Ok(transaction.query_one(LIVE, &[&goal.0]).await?.get(0))
 }
 
-/// One pass: the checking runs are checked (rule 1), then each goal that is open or stopped gets the rules in one
-/// transaction of its agent; then each goal that ended gets its keeper's turn (crate::goal_end). Returns the turns it
-/// admitted, for the caller to run in their conversations' queues, and the sentences to ask for after those
-/// transactions commit. An error in one goal is reported and the pass moves on.
+/// The person's time zone: their LINA agent's, or UTC when none is named. The agent's row is under row-level security,
+/// so it is read in that agent's scope.
+pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
+    let person = store
+        .shared(async |transaction| work::person(transaction).await)
+        .await?;
+    let Some(lina) = person.lina_agent.map(AgentId::new) else {
+        return Ok("UTC".to_owned());
+    };
+    store
+        .scoped(&lina, async |transaction| {
+            let row = transaction.query_opt(ZONE, &[&lina.as_str()]).await?;
+            Ok(row.map_or_else(|| "UTC".to_owned(), |row| row.get(0)))
+        })
+        .await
+}
+
+/// Shows the person the held to-dos that are due at `at` (work::todos_due), each with its card in its keeper's chat in
+/// the same commit. A to-do of an agent the core does not serve is shown with no card. An error in one is reported and
+/// the next one goes on.
+pub async fn show_held(store: &Store, at: DateTime<Utc>) {
+    let due = async {
+        let zone = person_zone(store).await?;
+        let due = store
+            .shared(async |transaction| work::todos_due(transaction, at, &zone).await)
+            .await?;
+        Ok::<_, StoreError>((zone, due))
+    };
+    let (zone, due) = match due.await {
+        Ok(due) => due,
+        Err(error) => return turn::report(&error),
+    };
+    for (todo, keeper) in due {
+        let shown = store
+            .scoped(&keeper, async |transaction| {
+                let row = turn::agent(transaction, &keeper).await?;
+                if work::todo_show(transaction, todo, at, &zone).await?
+                    && let Some(row) = row
+                {
+                    let chat = turn::app_conversation(transaction, &keeper, &row).await?;
+                    point::card(transaction, chat, todo.0).await?;
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(error) = shown {
+            turn::report(&error);
+        }
+    }
+}
+
+/// One pass: the checking runs are checked (rule 1), the held to-dos that are due are shown ([`show_held`]), then each
+/// goal that is open or stopped gets the rules in one transaction of its agent; then each goal that ended gets its
+/// keeper's turn (crate::goal_end). Returns the turns it admitted, for the caller to run in their conversations'
+/// queues, and the sentences to ask for after those transactions commit. An error in one goal is reported and the pass
+/// moves on.
 pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     verify::drive(store).await;
+    show_held(store, SystemTime::now().into()).await;
     let goals = store
         .shared(async |transaction| {
             Ok(transaction
@@ -479,6 +537,7 @@ async fn ask(
         options: asked.options,
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {
