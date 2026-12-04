@@ -291,7 +291,8 @@ mod tests {
         let folder = folder(true);
         let given = Folder::read(&folder)
             .unwrap()
-            .gather(&["plan".to_owned()], |_, _| true).unwrap();
+            .gather(&["plan".to_owned()], |_, _| true)
+            .unwrap();
         let names: Vec<_> = given.skills.iter().map(|skill| &skill.name).collect();
         assert_eq!(names, ["plan", "review"]);
         fs::remove_dir_all(folder).unwrap();
@@ -302,7 +303,8 @@ mod tests {
         let folder = folder(false);
         let error = Folder::read(&folder)
             .unwrap()
-            .gather(&["plan".to_owned()], |_, _| true).unwrap_err();
+            .gather(&["plan".to_owned()], |_, _| true)
+            .unwrap_err();
         assert!(matches!(error, GatherError::Missing(name) if name == "review"));
         fs::remove_dir_all(folder).unwrap();
     }
