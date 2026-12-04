@@ -159,7 +159,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
 
 const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 
-const PERSON: &str = "SELECT lina_agent, name FROM work.person";
+const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM work.person";
 
 /// Only `todo_open` writes a to-do with no goal, no once_key and a recommendation: the person's own has none.
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, '') FROM work.todos
@@ -218,6 +218,7 @@ pub struct Agent {
 #[derive(Debug, Default)]
 pub struct Person {
     pub lina_agent: Option<String>,
+    pub watch_agent: Option<String>,
     pub name: Option<String>,
 }
 
@@ -364,7 +365,8 @@ pub async fn person(transaction: &Transaction<'_>) -> Result<Person, StoreError>
     let row = transaction.query_opt(PERSON, &[]).await?;
     Ok(row.map_or_else(Person::default, |row| Person {
         lina_agent: row.get(0),
-        name: row.get(1),
+        watch_agent: row.get(1),
+        name: row.get(2),
     }))
 }
 
