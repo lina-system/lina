@@ -52,6 +52,7 @@ Each rule is one sentence, written to the agent. The same sentences are in [the 
 | ask-13 | When the person objects, accept the objection, revise your recommendation and put the question again, without arguing for the first version. |
 | ask-14 | When the person says they will decide later, leave the to-do or the question open, and open nothing new for it. |
 | ask-15 | Do not ask again what the person has already settled in this conversation. |
+| ask-16 | Asked for your view, on whose turn it is, on what something means for what the person does, or on whether something is done, give the view first from what you have, and ask only what you cannot go on without, after the view. |
 
 ## Reports
 
