@@ -2,25 +2,54 @@
 //! only a backend turns them into a value, and the value is a [`Secret`], which cannot be printed, compared, copied
 //! into JSON or logged.
 
+#[cfg(any(test, feature = "test-tools"))]
+use std::sync::Arc;
 use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+
+use super::{SecretAction, SecretBy, SecretUse, secret_use};
+use crate::store::{StoreError, Transaction};
+
+/// The stand-in's vault, as the record names it.
+#[cfg(any(test, feature = "test-tools"))]
+const STAND_IN: &str = "stand-in";
 
 /// A value of the vault. It has no `Debug`, `Display`, `Clone`, `PartialEq` or `Serialize`, so no log line, message,
 /// row or model request can hold it by accident.
-pub struct Secret(
-    #[cfg_attr(
-        not(any(test, feature = "test-tools")),
-        expect(
-            dead_code,
-            reason = "opened only by the claim's answer and a command's environment, which come in later builds"
-        )
-    )]
-    String,
-);
+pub struct Secret(String);
 
 impl From<String> for Secret {
     fn from(value: String) -> Self {
         Secret(value)
     }
+}
+
+impl Secret {
+    /// The value in base64, for the claim's answer. It is one of the two ways a value leaves the core; the other sets a
+    /// command's environment.
+    pub(crate) fn base64(&self) -> String {
+        STANDARD.encode(&self.0)
+    }
+}
+
+/// One item a task's run needs: the item's title, the field's label, and the variable the tool reads it from, which
+/// with `file` holds the path of a file that holds the value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub item: String,
+    pub field: String,
+    pub env: String,
+    #[serde(default)]
+    pub file: bool,
+}
+
+/// One value `use` read, with the backend's id of its item, which is no secret: the record names the item by it.
+pub struct Used {
+    pub item: String,
+    pub value: Secret,
 }
 
 /// The vault and the token the core starts with: secrets are on only with both.
@@ -50,6 +79,12 @@ pub enum SecretsError {
     /// An `add` never replaces, and an archived item keeps its title.
     #[error("An item is already titled \"{0}\" in this install's vault.")]
     Taken(String),
+    /// The backend's own line says which: no network, a refused token or a limit.
+    #[error("The secrets backend did not answer: {0}. Nothing was read.")]
+    Away(String),
+    /// A shorter value cannot be told apart from ordinary text in a result, so neither the mask nor the check finds it.
+    #[error("The value of \"{0}\" is too short to be used")]
+    Short(String),
 }
 
 /// The operations on the vault. Each names one item; none takes a list of titles, a pattern or "all", and only `use`
@@ -65,7 +100,7 @@ pub trait Secrets: Sync {
     fn r#use(
         &self,
         pairs: &[(&str, &str)],
-    ) -> impl Future<Output = Result<Vec<Secret>, SecretsError>> + Send;
+    ) -> impl Future<Output = Result<Vec<Used>, SecretsError>> + Send;
 
     /// Makes one item; returns its title.
     fn add(
@@ -96,6 +131,98 @@ pub trait Secrets: Sync {
     ) -> impl Future<Output = Result<String, SecretsError>> + Send;
 }
 
+/// The backend the core's callers reach the vault through. A caller never sees an item's id or the vault's name: the
+/// record does.
+#[derive(Clone)]
+pub enum Vault {
+    /// Every operation answers [`SecretsError::Off`].
+    Off,
+    #[cfg(any(test, feature = "test-tools"))]
+    StandIn(Arc<StandIn>),
+}
+
+impl Vault {
+    /// The titles of the vault's items, or with a title the field labels of that one item.
+    #[cfg_attr(
+        not(any(test, feature = "test-tools")),
+        expect(
+            unused_variables,
+            reason = "only a backend reads the title, and the op backend is not built yet"
+        )
+    )]
+    pub async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
+        match self {
+            Vault::Off => Err(SecretsError::Off),
+            #[cfg(any(test, feature = "test-tools"))]
+            Vault::StandIn(stand_in) => stand_in.list(title).await,
+        }
+    }
+
+    /// One value for each pair of title and field label, in their order. Each has its row of the record in the
+    /// caller's transaction before it is handed over, and a refused read writes none.
+    #[cfg_attr(
+        not(any(test, feature = "test-tools")),
+        expect(
+            unused_variables,
+            reason = "only a backend reads the pairs, and the op backend is not built yet"
+        )
+    )]
+    pub async fn r#use(
+        &self,
+        transaction: &Transaction<'_>,
+        by: SecretBy<'_>,
+        pairs: &[(&str, &str)],
+    ) -> Result<Result<Vec<Secret>, SecretsError>, StoreError> {
+        match self {
+            Vault::Off => Ok(Err(SecretsError::Off)),
+            #[cfg(any(test, feature = "test-tools"))]
+            Vault::StandIn(stand_in) => {
+                recorded(stand_in.as_ref(), STAND_IN, transaction, by, pairs).await
+            }
+        }
+    }
+}
+
+/// Reads every pair from `backend`, refuses a value shorter than 8 characters, and writes one row for each pair
+/// before it returns the values.
+#[cfg_attr(
+    not(any(test, feature = "test-tools")),
+    expect(
+        dead_code,
+        reason = "the stand-in is the one backend until the op backend is built"
+    )
+)]
+async fn recorded(
+    backend: &impl Secrets,
+    vault: &str,
+    transaction: &Transaction<'_>,
+    by: SecretBy<'_>,
+    pairs: &[(&str, &str)],
+) -> Result<Result<Vec<Secret>, SecretsError>, StoreError> {
+    let used = match backend.r#use(pairs).await {
+        Ok(used) => used,
+        Err(error) => return Ok(Err(error)),
+    };
+    let short = pairs
+        .iter()
+        .zip(&used)
+        .find(|(_, used)| used.value.0.chars().count() < 8);
+    if let Some(((title, _), _)) = short {
+        return Ok(Err(SecretsError::Short((*title).to_owned())));
+    }
+    for ((title, field), used) in pairs.iter().zip(&used) {
+        let row = SecretUse {
+            action: SecretAction::Use(field),
+            title,
+            item: &used.item,
+            vault,
+            by,
+        };
+        secret_use(transaction, row).await?;
+    }
+    Ok(Ok(used.into_iter().map(|used| used.value).collect()))
+}
+
 #[cfg(any(test, feature = "test-tools"))]
 pub use stand_in::StandIn;
 
@@ -105,9 +232,12 @@ mod stand_in {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use super::{Field, Secret, Secrets, SecretsError};
+    use uuid::Uuid;
+
+    use super::{Field, Secret, Secrets, SecretsError, Used};
 
     struct Item {
+        id: String,
         fields: Vec<Field>,
         archived: bool,
     }
@@ -116,9 +246,23 @@ mod stand_in {
     #[derive(Default)]
     pub struct StandIn {
         items: Mutex<BTreeMap<String, Item>>,
+        /// The line `list` and `use` answer while the backend is away.
+        away: Mutex<Option<String>>,
     }
 
     impl StandIn {
+        /// Sets the backend away with the line it answers, or with None back.
+        pub fn away(&self, line: Option<&str>) {
+            *self.away.lock().unwrap() = line.map(str::to_owned);
+        }
+
+        fn answers(&self) -> Result<(), SecretsError> {
+            match &*self.away.lock().unwrap() {
+                Some(line) => Err(SecretsError::Away(line.clone())),
+                None => Ok(()),
+            }
+        }
+
         /// Runs `then` on the live item titled `title`.
         fn with<T>(
             &self,
@@ -135,6 +279,7 @@ mod stand_in {
 
     impl Secrets for StandIn {
         async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
+            self.answers()?;
             match title {
                 Some(title) => self.with(title, |item| {
                     Ok(item
@@ -151,7 +296,8 @@ mod stand_in {
             }
         }
 
-        async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Secret>, SecretsError> {
+        async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
+            self.answers()?;
             pairs
                 .iter()
                 .map(|&(title, label)| {
@@ -161,7 +307,10 @@ mod stand_in {
                             title: title.to_owned(),
                             label: label.to_owned(),
                         })?;
-                        Ok(Secret(field.value.0.clone()))
+                        Ok(Used {
+                            item: item.id.clone(),
+                            value: Secret(field.value.0.clone()),
+                        })
                     })
                 })
                 .collect()
@@ -173,6 +322,7 @@ mod stand_in {
                 return Err(SecretsError::Taken(title.to_owned()));
             }
             let item = Item {
+                id: Uuid::new_v4().to_string(),
                 fields,
                 archived: false,
             };
@@ -216,7 +366,7 @@ mod stand_in {
 mod tests {
     use std::time::Duration;
 
-    use super::{Field, Secret, Secrets, SecretsError, StandIn};
+    use super::{Field, Secret, Secrets, SecretsError, StandIn, Used};
 
     fn field(label: &str, value: &str, concealed: bool) -> Field {
         Field {
@@ -226,8 +376,8 @@ mod tests {
         }
     }
 
-    fn values(secrets: Vec<Secret>) -> Vec<String> {
-        secrets.into_iter().map(|secret| secret.0).collect()
+    fn values(used: Vec<Used>) -> Vec<String> {
+        used.into_iter().map(|used| used.value.0).collect()
     }
 
     #[tokio::test]

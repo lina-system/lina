@@ -26,6 +26,7 @@ use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::{Running, Services};
+use crate::work::secrets::Vault;
 use compare::Compare;
 use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
@@ -112,6 +113,8 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // compression runs the summary refiner itself.
         refine: Notify::new(),
         running: Running::default(),
+        // A voice check reads no vault.
+        secrets: Vault::Off,
         shells: Shells::default(),
         steers: Steers::default(),
         store,

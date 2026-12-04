@@ -21,7 +21,7 @@ use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::work::secrets::{Account, Secret};
+use lina_core::work::secrets::{Account, Secret, Vault};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -313,9 +313,9 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
-    let secrets = account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok())
-        .inspect_err(|line| eprintln!("{line}"))
-        .ok();
+    if let Err(line) = account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok()) {
+        eprintln!("{line}");
+    }
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;
@@ -345,7 +345,9 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         model,
         owner: flags.owner,
         question_limit: flags.question_limit,
-        secrets,
+        // The op backend is build 2 of docs/design/secrets.md. Until it is built no install has a backend to read its
+        // vault with, so secrets are off whatever the flag and the token say.
+        secrets: Vault::Off,
         servers,
         store,
         ticket_life: flags.ticket_life,

@@ -153,6 +153,7 @@ async fn the_persons_answer_wakes_a_goal_that_reads_waiting() {
                 skills: Vec::new(),
                 tool: Some("claude".to_owned()),
                 after: Vec::new(),
+                secrets: Vec::new(),
             };
             work::plan_change(transaction, goal, &[task], &[]).await?;
             let mut opened = Vec::new();

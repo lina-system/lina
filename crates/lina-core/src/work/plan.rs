@@ -1,15 +1,16 @@
 //! A goal's plan: its tasks, numbered in the goal, planned until a run proves them done or its agent drops them.
 
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, TaskId, event, goal_stop, lock, run, touch};
+use super::{GoalId, Kind, RunId, TaskId, event, goal_stop, lock, run, secrets, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// Numbers the task after the goal's last one; a goal that is not open gets no task.
 const ADD: &str = "INSERT INTO work.tasks (task_id, goal_id, n, title, done_when, kind, repo, base, brief, skills,
-                                           tool, doer, after)
+                                           tool, doer, after, secrets)
     SELECT $1, g.goal_id, (SELECT coalesce(max(n), 0) + 1 FROM work.tasks WHERE goal_id = g.goal_id),
-           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
     FROM work.goals g WHERE g.goal_id = $2 AND g.state = 'open'";
 
 const DROP: &str = "UPDATE work.tasks SET state = 'dropped', state_why = $3, state_at = now()
@@ -30,6 +31,8 @@ pub struct NewTask {
     pub tool: Option<String>,
     /// The `n` of each task of the goal that must be done first.
     pub after: Vec<i32>,
+    /// The vault items its run needs, by name.
+    pub secrets: Vec<secrets::Entry>,
 }
 
 /// Shaped so the table's rules hold by type: only code names a repository, only other work a doer.
@@ -73,6 +76,7 @@ pub async fn plan_change(
                     &task.tool,
                     &doer,
                     &task.after,
+                    &Json(&task.secrets),
                 ],
             )
             .await?;
