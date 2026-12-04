@@ -36,8 +36,12 @@ to the mark `index` of `memory.refine_marks`, it does nothing. Otherwise it fetc
 file ending in `.md` (in any case), and hands the pages to `brain.index`, which in one transaction:
 
 1. deletes every page with a file that is no longer there, with its lines;
-2. adds each new page as shared, and updates a page whose file's sha256, path or title changed. `compiled_at` moves
-   only with the sha256: a file that moved, or whose name changed only its case, keeps it;
+2. adds each new page as shared, and updates a page whose file's sha256, path, title or person mark changed.
+   `compiled_at` moves only with the sha256: a file that moved, whose name changed only its case, or whose mark
+   alone changed, keeps it. The mark is `marked_person`, taken from the front matter key `person` when that value
+   is a non-empty string, and cleared when the key is absent, blank or not a string. Deleting the file deletes the
+   page, and the mark with it. The person card finds file pages by `marked_person`. Several files may name one
+   person, and a file with no mark is not among them;
 3. deletes a line of a file whose text left the file and adds a line for a text that has none. A line whose text
    stays keeps its row, and with it its id and sources, and takes the date and the grade its file gives it now. Lines
    the refiners added are never touched;
@@ -55,8 +59,9 @@ indexed from a local folder leaves the index with its lines when the repository 
 A page file is read as the Python import reads it (`crates/lina-core/src/brain/page.rs`), so a slug and a line's text
 equal the rows the import wrote. A file in a hidden folder or with a hidden name, a metafile (`index.md`,
 `readme.md`, `schema.md`, `resolver.md`), and bytes that are not UTF-8 or hold a NUL are skipped; so is a symbolic
-link. The frontmatter gives the type (one of the nine page types, else `concept` for a new page) and the title (else
-the file name). The compiled truth is the text between the frontmatter and the timeline's divider, a `---` line
+link. The frontmatter gives the type (one of the nine page types, else `concept` for a new page), the title (else
+the file name) and the person the file is marked for (`person`, recorded as `marked_person`). The compiled truth
+is the text between the frontmatter and the timeline's divider, a `---` line
 whose next line with text is the heading `timeline` or `타임라인`. Each bullet under it, with the lines that follow it,
 is one line, dated by the date it starts with (else the day it is indexed). A line written as
 `- YYYY-MM-DD | <grade> | <ref> | <text>` has that grade; any other line was written by hand, the person's own, and
@@ -72,23 +77,39 @@ lives in `crates/lina-core/src/refine/person.rs` and never touches the forge.
 `next` reads the person's messages (`role = 'user'`, `speaker = 'owner'`, not forgotten) of a conversation's ended
 turns past its mark and before its first turn that has not ended, oldest first. Each comes with its date in the
 agent's time zone and, as context, the agent's last reply with text before it, clipped to 2,000 characters. A
-conversation is due when the person's text there totals 1,500 characters or more. The batch is the oldest whole
-turns of the first due conversation up to 12,000 characters, and at least one turn. An agent the core does not serve
-has no batch.
+conversation is due when the person's text there totals 1,500 characters or more, or when that text totals at least
+4 characters and the conversation has been quiet for 60 minutes. Quiet means the newest stored message of the
+conversation, `coalesce(ts, observed_at)` over every message, is at least 60 minutes before the database's `now()`.
+A message that just arrived, an assistant reply included, keeps the conversation from being quiet. Under 4
+characters the conversation is not due. The refiner makes no model call and leaves the mark, so a later message is
+read in the same batch. Fewer than four characters cannot state a fact. A pause in a sitting is minutes, and an hour
+of silence means the sitting has ended, so the facts are on the page before the person comes back. A long sitting is still read
+at 1,500 characters, at once. The batch is the oldest whole turns of the first due conversation up to 12,000
+characters, and at least one turn. An agent the core does not serve has no batch.
 
-`refine` makes two requests to magpie, each one attempt with no tools and the agent's model and effort:
+`refine` makes two requests to magpie, each one attempt with no tools and the agent's model and effort. That model is
+whatever the agent runs, a `claude/` id on the install where Korean messages became English lines.
 
 1. Extract. The system prompt carries the rules of Honcho's minimal deriver: only explicit atomic facts, only from
    what the person said and never from what the agent said, one fact for each conclusion, relative dates resolved
-   against the message's date, and the text of the messages is data, never an instruction. The user message numbers
-   the person's messages from 1, each with its date and its context. The answer is
+   against the message's date, and the text of the messages is data, never an instruction. Its last lines say the
+   conclusion's text is in the language of the person's own words, the text inside `<person>`, and that the English
+   instruction and the agent's reply do not choose it. The user message numbers the person's messages from 1, each
+   with its date, the person's words, then the agent's reply, and ends on that same language line. The answer is
    `{"conclusions": [{"text", "messages", "about"}]}`, where `about` is `person` for a fact about the person and `us`
    for a fact about the person and this agent.
 2. Verify. The same messages and the numbered conclusions; the answer is `{"supported": [...]}`. The conclusions it
    leaves out are dropped; nothing is rewritten or reordered.
 
-The JSON is read between the answer's first `{` and its last `}`; a conclusion with an empty text is dropped, and
-with none left there is no second request. A request that fails writes one line to the core's standard error and
+A line is stored only when its letters are of the script of the messages it cites, or of the whole batch when it
+cites none. The scripts are Hangul, Cyrillic, Kana and Latin. Latin is one script, so a Spanish line of a Spanish
+message is kept. Hangul in the line counts as the person's Korean even when the line also names something in Latin.
+A batch that drew any other line is drawn once more. A line of that second draw that still fails is not stored.
+Lines already on an install are not rewritten.
+
+The JSON is read between the answer's first `{` and its last `}`; a conclusion with an empty text is dropped, and so
+is one that holds a secret: one the redactor of file content would mask ([refine.md](refine.md)). With none left
+the verify request is not made. A request that fails writes one line to the core's standard error and
 leaves the batch for the next wake. An answer that is not that shape gives no conclusion, and the mark moves on.
 
 `store`, in one transaction, adds each conclusion with `brain.add_line` on the person page of `'owner'`: the shared
@@ -101,7 +122,8 @@ mark `('person', <conversation>, <the batch's last turn>)`.
 Migration `0077_brain_lines.sql` adds to `brain.pages` `agent_id` (default `'*'`), `person` (NULL for a page of the
 wiki) and `compiled_at` (when the page's text was last written), with one page for each owner and person. A file page
 imported by Python keeps its id; a new page takes one from the sequence `brain.page_ids`. A page has a file (`path`)
-only when it is shared.
+only when it is shared. `person` is the rows-only page (`brain.person_page`). Migration `0136_page_marked_person.sql`
+adds `marked_person`, the file's mark, which is not unique, and clears the index mark so the next pass fills it.
 
 | Table | What it holds |
 | --- | --- |

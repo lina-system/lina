@@ -20,6 +20,8 @@ mod compress;
 mod compress_order;
 #[path = "talk/desk_inbox.rs"]
 mod desk_inbox;
+#[path = "talk/ended.rs"]
+mod ended;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/hooks.rs"]
@@ -30,6 +32,8 @@ mod hooks_turn;
 mod hooks_webhook;
 #[path = "talk/images.rs"]
 mod images;
+#[path = "talk/look_up.rs"]
+mod look_up;
 #[path = "talk/mcp.rs"]
 mod mcp;
 #[path = "talk/mcp_elicit.rs"]
@@ -82,6 +86,8 @@ mod todo_close;
 mod turn;
 #[path = "talk/web.rs"]
 mod web;
+#[path = "talk/work_list.rs"]
+mod work_list;
 #[path = "talk/write_file.rs"]
 mod write_file;
 

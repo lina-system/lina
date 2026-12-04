@@ -1,4 +1,7 @@
-//! The fixed checks a set names: each holds or not for one answer, with no model.
+//! The fixed checks a set names: each holds or not for one answer, or for the replies of the long conversation, with
+//! no model.
+
+use std::collections::HashSet;
 
 use regex::Regex;
 use serde::Deserialize;
@@ -58,6 +61,40 @@ impl Check {
     }
 }
 
+/// A check on a whole conversation: what no reply shows on its own.
+#[derive(Deserialize)]
+#[serde(tag = "check", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConversationCheck {
+    /// No two replies begin with the same sentence and no two end with the same one. A line said by habit shows as
+    /// that repeat, so the replies are compared with each other and no phrase is listed. A reply with no sentence is
+    /// skipped.
+    // Braces, since serde refuses an unknown field of a tagged variant only when the variant has them.
+    Repeat {},
+}
+
+impl ConversationCheck {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Repeat {} => "repeat",
+        }
+    }
+
+    pub fn holds(&self, replies: &[&str]) -> bool {
+        match self {
+            Self::Repeat {} => {
+                let mut firsts = HashSet::new();
+                let mut lasts = HashSet::new();
+                replies.iter().all(|reply| {
+                    let said = prose_sentences(reply);
+                    said.first().is_none_or(|first| {
+                        firsts.insert(*first) && lasts.insert(said[said.len() - 1])
+                    })
+                })
+            }
+        }
+    }
+}
+
 /// Words that mark English once the letters are Latin.
 const ENGLISH: &[&str] = &[
     "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "here", "his", "in", "is",
@@ -89,6 +126,41 @@ pub(crate) fn keeps(reference: &str, said: &str) -> bool {
         (Some(wanted), Some(got)) => wanted == got,
         _ => true,
     }
+}
+
+/// The same script, which is all a refiner can decide. Latin is one script, so a Spanish line of a Spanish message
+/// stays: `keeps` would drop it, because a short message with no Spanish marker word is read as English and a
+/// paraphrase that says `La` is read as Spanish. When either side has no letters of these scripts, this does not guess.
+pub(crate) fn same_script(reference: &str, said: &str) -> bool {
+    match (script(reference), script(said)) {
+        (Some(wanted), Some(got)) => wanted == got,
+        _ => true,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Hangul,
+    Cyrillic,
+    Kana,
+    Latin,
+}
+
+fn script(text: &str) -> Option<Script> {
+    let text = aside(text);
+    if text.chars().any(hangul) {
+        return Some(Script::Hangul);
+    }
+    if text.chars().any(cyrillic) {
+        return Some(Script::Cyrillic);
+    }
+    if text.chars().any(kana) {
+        return Some(Script::Kana);
+    }
+    if text.chars().any(|ch| ch.is_ascii_alphabetic()) {
+        return Some(Script::Latin);
+    }
+    None
 }
 
 /// A class of one script names one language. Latin names English, so Spanish does not hold. Any other class keeps the
@@ -261,6 +333,61 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         })
         .map(str::trim)
         .filter(|said| !said.is_empty())
+}
+
+/// The sentences the agent wrote in `text`, for [`ConversationCheck::Repeat`]. A fenced code block is not prose, a mark
+/// ends a sentence only before whitespace or a line end, so `tides.md` ends none, and a piece with no letter, such as a
+/// list's `1.`, is no sentence.
+fn prose_sentences(text: &str) -> Vec<&str> {
+    // The open fence's mark and length: only a fence of the same mark, at least as long, closes it.
+    let mut fence: Option<(char, usize)> = None;
+    let mut said = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let mark = trimmed
+            .chars()
+            .next()
+            .filter(|mark| ['`', '~'].contains(mark));
+        let run = mark.map_or(0, |mark| {
+            trimmed.chars().take_while(|ch| *ch == mark).count()
+        });
+        match (fence, mark) {
+            (None, Some(mark)) if run >= 3 => {
+                fence = Some((mark, run));
+                continue;
+            }
+            (Some((open, length)), Some(mark))
+                if mark == open && run >= length && trimmed[run..].trim().is_empty() =>
+            {
+                fence = None;
+                continue;
+            }
+            (Some(_), _) => continue,
+            _ => {}
+        }
+        let mut start = 0;
+        let mut chars = line.char_indices().peekable();
+        while let Some((at, mark)) = chars.next() {
+            if !ENDS.contains(&mark) {
+                continue;
+            }
+            let mut end = at + mark.len_utf8();
+            while let Some((at, closing)) =
+                chars.next_if(|(_, next)| ENDS.contains(next) || QUOTES.contains(next))
+            {
+                end = at + closing.len_utf8();
+            }
+            if chars.peek().is_none_or(|(_, next)| next.is_whitespace()) {
+                said.push(&line[start..end]);
+                start = end;
+            }
+        }
+        said.push(&line[start..]);
+    }
+    said.into_iter()
+        .map(str::trim)
+        .filter(|piece| piece.chars().any(char::is_alphabetic))
+        .collect()
 }
 
 /// Whether `text` is one line and one sentence. A line end ends a sentence, and so does `.`, `?`, `!` or `…` with

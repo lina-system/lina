@@ -1,8 +1,7 @@
 name: Detect affected areas
 description: >-
-  Classify a PR's changed files into CI work lanes (python, frontend, site,
-  scan, deps) so the orchestrator can conditionally call only
-  the sub-workflows a PR can affect. Outputs are always "true" on push/dispatch
+  Classify a PR's changed files into CI work lanes so the orchestrator starts
+  only the jobs a diff can affect. Outputs are always "true" on push/dispatch
   events and fail open (everything "true") when the diff cannot be computed.
 
 inputs:
@@ -13,32 +12,8 @@ inputs:
 
 outputs:
   python:
-    description: Run Python tests / ruff / ty / windows-footguns.
+    description: Run the Linux Python tests and Python checks.
     value: ${{ steps.classify.outputs.python }}
-  python_prod:
-    description: Python changes outside tests/.
-    value: ${{ steps.classify.outputs.python_prod }}
-  frontend:
-    description: Run the TypeScript testing matrix + desktop build.
-    value: ${{ steps.classify.outputs.frontend }}
-  docker_meta:
-    description: Docker setup and meta files have changed.
-    value: ${{ steps.classify.outputs.docker_meta }}
-  docker:
-    description: Build and test the Docker image (docker meta, dependency manifests, PM, tests/docker).
-    value: ${{ steps.classify.outputs.docker }}
-  nix:
-    description: Run `nix flake check` (flake files and dependency manifests).
-    value: ${{ steps.classify.outputs.nix }}
-  e2e_desktop_core:
-    description: Run the Desktop core Electron suite (apps/desktop/e2e/core).
-    value: ${{ steps.classify.outputs.e2e_desktop_core }}
-  e2e_desktop_update:
-    description: Run the Desktop install/update Electron suite (apps/desktop/e2e/update).
-    value: ${{ steps.classify.outputs.e2e_desktop_update }}
-  site:
-    description: Build the Docusaurus docs site.
-    value: ${{ steps.classify.outputs.site }}
   scan:
     description: Run the supply-chain critical-pattern scanner.
     value: ${{ steps.classify.outputs.scan }}
@@ -46,28 +21,22 @@ outputs:
     description: Check pyproject.toml dependency upper bounds.
     value: ${{ steps.classify.outputs.deps }}
   uv_lock:
-    description: Run the PM project-lock check (pyproject.toml / uv.lock changes only).
+    description: Run the PM project-lock check (pyproject.toml / uv.lock changes).
     value: ${{ steps.classify.outputs.uv_lock }}
-  npm_lock:
-    description: Post/update the semantic package-lock.json diff PR comment.
-    value: ${{ steps.classify.outputs.npm_lock }}
-  bootstrap:
-    description: Run the bootstrap installer lane (install.sh sandbox + stamp verification).
-    value: ${{ steps.classify.outputs.bootstrap }}
-  rust:
-    description: Run `cargo test` for the Tauri bootstrap installer.
-    value: ${{ steps.classify.outputs.rust }}
-  remote_backends:
-    description: Run the SSH and Docker terminal backends against a real sshd and Docker daemon.
-    value: ${{ steps.classify.outputs.remote_backends }}
   helper:
     description: Run the LINA Helper macOS job (helper/ changes).
     value: ${{ steps.classify.outputs.helper }}
   macos:
-    description: Run LINA's macOS-marked tests (a macOS-specific path, a macOS-not-Linux test file, or the dev-red-fix label).
+    description: Run the Rust tests on macOS.
     value: ${{ steps.classify.outputs.macos }}
+  macos_python:
+    description: Run the macOS-marked Python tests.
+    value: ${{ steps.classify.outputs.macos_python }}
+  ci_scripts:
+    description: Run CI's own script tests (tests/ci).
+    value: ${{ steps.classify.outputs.ci_scripts }}
   head_diff:
-    description: The changed paths when a pull request head runs only the Linux tests they select; empty for the full suite.
+    description: Changed paths when a pull request head runs only the Linux tests they select; empty for the full suite.
     value: ${{ steps.classify.outputs.head_diff }}
 
 runs:
@@ -93,9 +62,8 @@ runs:
         # Only pull_request events are gated. Other events (push, release,
         # dispatch) leave CHANGED empty, so the classifier fails open and every
         # lane runs. Post-merge / on-demand validation is never weakened.
-        # A merge-queue entry (merge_group) compares its base and head the same way. The
-        # classifier forces the Python suite on and leaves macos on the lane
-        # (classify_changes.py, merge_group).
+        # A merge-queue entry (merge_group) compares its base and head the same way, and its
+        # lanes follow that diff.
         if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
           # Use the compare endpoint with the pinned base/head SHAs from the
           # event payload instead of the "current PR files" endpoint. The SHAs

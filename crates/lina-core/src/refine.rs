@@ -2,18 +2,21 @@
 //! next input from the rows in one scoped transaction, works on it with the model while no transaction is open, and
 //! stores what it made in a second. What is due is recomputed from the rows each time, so the loop keeps no queue and
 //! no state, and a killed core repeats at most the one model call that was in flight. It runs once at start and again
-//! each time a turn ends (`Services::refine`); no turn waits for it.
+//! each time a turn ends (`Services::refine`); no turn waits for it. A short conversation that is not quiet yet also
+//! wakes it when that conversation has been quiet for an hour.
 
 pub mod person;
 pub mod summary;
 
+use std::time::SystemTime;
+
 use tokio::sync::mpsc;
 
 use crate::model::{Message, Model, ModelError, Request};
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Services};
 
-const AGENTS: &str = "SELECT id FROM work.agents ORDER BY id";
+const AGENTS: &str = "SELECT id FROM work.agents WHERE model IS NOT NULL ORDER BY id";
 
 /// One kind of row the loop derives, for one agent at a time: every call runs in a transaction scoped to that agent.
 pub trait Refiner: Send + Sync {
@@ -46,12 +49,32 @@ pub trait Refiner: Send + Sync {
 }
 
 /// A pass at once, then one after each wake. A wake that comes during a pass is kept, so the pass after it sees the
-/// turn that woke it.
+/// turn that woke it. A short conversation that is not quiet yet wakes the loop when its hour ends, unless a turn
+/// ends first. The sleep holds no transaction.
 pub async fn run(services: &Services) {
     loop {
+        // The clock at the start of the pass. A short conversation that becomes quiet during the pass was not due
+        // when `next` looked, so the wait below still owes it a pass. One that was already quiet is left out, and a
+        // failed model call waits for the next turn.
+        let opened = opened(&services.store).await;
         pass(services).await;
-        services.refine.notified().await;
+        if let Some(wait) = person::quiet_wait(&services.store, opened).await {
+            tokio::select! {
+                () = services.refine.notified() => {}
+                () = tokio::time::sleep(wait) => {}
+            }
+        } else {
+            services.refine.notified().await;
+        }
     }
+}
+
+/// The database clock as the pass opens, or none when the store cannot say.
+async fn opened(store: &Store) -> Option<SystemTime> {
+    store
+        .shared(async |transaction| Ok(transaction.query_one("SELECT now()", &[]).await?.get(0)))
+        .await
+        .ok()
 }
 
 /// Every refiner of every agent the core serves, until none has an input.
