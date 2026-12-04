@@ -33,6 +33,9 @@ pub struct Tool {
     args: &'static [&'static str],
     /// None for a tool whose run is the same on every machine.
     pub unconfined: Option<Unconfined>,
+    /// The row has no switch that leaves out the machine user's own instruction files, memory and settings and still
+    /// keeps the tool's sign-in. A proof that passes marks the tool in the machine's facts.
+    pub reads_user: bool,
     pub brief: Brief,
     /// Added when the run continues in a folder an earlier run of the task left.
     continued: &'static [&'static str],
@@ -51,19 +54,26 @@ pub const UPDATE: &str = "update";
 /// The tools in the order a runner offers them, each an unattended run of the build 3 design. Checked on Linux
 /// (lina#1636) with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and 2026.12.02, and agy 1.5.23. Each
 /// tool's own web search and page fetch run unasked (lina#1696): reading the public web sends, buys and changes nothing.
+/// What a start reads of the machine user's own files was checked (lina#1760) with claude 2.1.332, codex-cli 0.172.0,
+/// cursor-agent 2026.12.02 and agy 1.5.20. No version of aside was there to check.
 pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "claude",
         binary: "claude",
         // -p refuses every tool call that would prompt, WebSearch and WebFetch among them, unless it is allowed.
+        // --safe-mode, from `claude --help` of 2.1.332: CLAUDE.md and the rest of the machine user's customizations
+        // are off, auto-memory with them, and auth still works. --bare is not used: it never reads OAuth or the
+        // keychain. The brief still names the skills this runner wrote into the task's folder.
         args: &[
             "-p",
             "--permission-mode",
             "acceptEdits",
             "--allowedTools",
             "WebSearch,WebFetch",
+            "--safe-mode",
         ],
         unconfined: None,
+        reads_user: false,
         brief: Brief::Stdin,
         continued: &["--continue"],
         skills: Some(".claude/skills"),
@@ -74,6 +84,10 @@ pub const TOOLS: [Tool; 5] = [
         // From `codex exec --help` of codex-cli 0.172.0, which no longer takes --full-auto: exec never asks, and the
         // workspace-write sandbox lets commands write only inside the folder. Its web search defaults to a cached
         // index; live reaches the web through the tool's own search and page opening, while commands stay offline.
+        // --ignore-user-config and --ignore-rules, from `codex exec --help` of codex-cli 0.172.0. The first does not
+        // load $CODEX_HOME/config.toml, and auth still uses CODEX_HOME. The second loads no execpolicy .rules. No
+        // flag of this version skips $CODEX_HOME/AGENTS.md while keeping that sign-in: project_doc_max_bytes = 0
+        // skips only project files. The proof marks the tool.
         args: &[
             "exec",
             "-c",
@@ -81,9 +95,12 @@ pub const TOOLS: [Tool; 5] = [
             "--sandbox",
             "workspace-write",
             "--skip-git-repo-check",
+            "--ignore-user-config",
+            "--ignore-rules",
             "-",
         ],
         unconfined: None,
+        reads_user: true,
         brief: Brief::Stdin,
         continued: &[],
         skills: Some(".agents/skills"),
@@ -94,7 +111,8 @@ pub const TOOLS: [Tool; 5] = [
         // Sandbox mode runs each command in the sandbox, held to the folder, so the run does not hang on the
         // allowlist of the person's own config, which in print mode refuses every shell command not on it. Print mode
         // allows the web search and fetch only with --force, which also lets commands run outside the sandbox, so
-        // only the unconfined run reads the web.
+        // only the unconfined run reads the web. `cursor-agent --help` of 2026.12.02 has no flag that skips the
+        // machine user's rules, memory or settings. The proof marks the tool.
         args: &[
             "-p",
             "--trust",
@@ -117,6 +135,7 @@ pub const TOOLS: [Tool; 5] = [
             ],
             refused: "Sandbox mode is enabled but not available on this system",
         }),
+        reads_user: true,
         brief: Brief::After("-p"),
         continued: &[],
         skills: Some(".cursor/skills"),
@@ -126,7 +145,9 @@ pub const TOOLS: [Tool; 5] = [
         binary: "agy",
         // Auto mode approves edits inside the folder and runs commands in the terminal sandbox. Where that sandbox
         // cannot start, it says so and goes on in the default mode, which denies every command in print mode. Its web
-        // search runs unasked in every mode.
+        // search runs unasked in every mode. `agy --help` of 1.5.20, and the settings keys its documentation lists,
+        // have no switch that skips ~/.gemini/GEMINI.md or the other global rules and still keeps the sign-in. The
+        // proof marks the tool.
         args: &[
             "-p",
             "--print-timeout",
@@ -147,6 +168,7 @@ pub const TOOLS: [Tool; 5] = [
             ],
             refused: "--mode auto is not available",
         }),
+        reads_user: true,
         brief: Brief::After("-p"),
         continued: &[],
         skills: Some(".agent/skills"),
@@ -154,8 +176,11 @@ pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "aside",
         binary: "aside",
+        // No version of aside was present to read its help, so no switch is known. The proof marks the tool until a
+        // checked version shows one.
         args: &["exec"],
         unconfined: None,
+        reads_user: true,
         brief: Brief::After("exec"),
         continued: &[],
         skills: None,

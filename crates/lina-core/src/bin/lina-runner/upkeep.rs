@@ -100,6 +100,11 @@ impl Kept {
         self.passed() == Some(Mode::Unconfined)
     }
 
+    /// Its last proof passed, and the row has no way to leave out the machine user's own files.
+    pub fn reads_user(&self) -> bool {
+        self.passed().is_some() && self.tool.reads_user
+    }
+
     fn passed(&self) -> Option<Mode> {
         let proof = self.proof.as_ref()?;
         (proof.failed.is_none() && !proof.gone).then_some(proof.mode)

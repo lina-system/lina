@@ -12,7 +12,7 @@ names and the time it was seen.
 
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
 `os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`,
-`permissions`, `gpus`, `gpu_slots` and `unconfined`. `unconfined` names the tools the machine runs without their
+`permissions`, `gpus`, `gpu_slots`, `unconfined` and `user_setup`. `unconfined` names the tools the machine runs without their
 sandbox (see the tools below), and is absent when every tool runs confined. `permissions` names `screen_recording` and `accessibility` only when the screen
 driver says the grant holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or
 any operating system but macOS, leaves the list empty. The runner does not read these grants from its own process.
@@ -27,7 +27,8 @@ as 1.
 
 When `facts` differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so
 the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that
-object, null before the first poll, and `unconfined`, empty then and whenever no tool runs unconfined; it does not show
+object, null before the first poll, `unconfined`, empty then and whenever no tool runs unconfined, and `userSetup`,
+empty then and whenever no proved tool still reads the machine user's own files; it does not show
 `permissions` or `gpus` yet. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 Each poll also names in `failing` the tools that failed their proof run, each with `kind`, `exit_code` and `tail`
@@ -104,6 +105,16 @@ fails with kind `sandbox` and that line as its `tail`, so the tool takes no run 
 proves such a tool again without its sandbox (cursor-agent `--force --sandbox disabled`, agy with
 `{"toolPermission":"always-proceed"}` for that session alone), runs it so, and names it in `facts.unconfined`. The
 runner changes no settings file of a tool.
+
+A run reads none of the machine user's own instruction files, memory or settings where the tool has a switch for that:
+only the brief, the task's folder and what the runner hands it (lina#1760). claude 2.1.332 starts with `--safe-mode`
+(`claude --help`: CLAUDE.md and the rest of the user's customizations are off, auto-memory with them, and auth still
+works; `--bare` is not used, because it never reads the sign-in). codex-cli 0.172.0 starts with `--ignore-user-config`
+and `--ignore-rules` (`codex exec --help`: `config.toml` and execpolicy rules are not loaded, and auth still uses
+`CODEX_HOME`). No flag of that version skips `$CODEX_HOME/AGENTS.md` while keeping the sign-in. cursor-agent 2026.12.02
+and agy 1.5.20 document no such switch, and no version of aside was present to check. A tool whose row has no switch is
+named in `facts.user_setup` once its proof passes. The devices read shows that list as `userSetup`. The core still
+hands the tool a run, because the tool has no switch that keeps its sign-in, and the list is what the person sees.
 
 A run reads the public web with its tool's own search and page fetch, and nothing asks the person for it (lina#1696,
 checked with the versions above): claude runs with `--allowedTools WebSearch,WebFetch`, codex with

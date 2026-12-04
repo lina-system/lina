@@ -239,6 +239,12 @@ impl Runner {
             .filter(|kept| kept.unconfined())
             .map(|kept| kept.tool.name.to_owned())
             .collect();
+        self.facts.user_setup = self
+            .tools
+            .iter()
+            .filter(|kept| kept.reads_user())
+            .map(|kept| kept.tool.name.to_owned())
+            .collect();
         self.facts.gpus = gpus::read(self.offered.as_deref(), self.facts.memory).await;
         let mut room = self
             .facts
