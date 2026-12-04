@@ -259,9 +259,15 @@ runs has ended, and to reject now a run that waits for a verdict.
 
 `goal_set` with `done` takes `line`, one sentence for the person on what now stands. It is refused while a task is
 planned or a run has no verdict, and the refusal names each. When it is taken, one transaction ends the goal with its
-retro, `worked` and `failed`, and sets the goal's line to that sentence. It writes no message and no card: the goal's
-item reads `done` with the agent's sentence, the note of the agent's app conversation carries the line at its next
-step, and the driver has the agent tell the person ([Telling the end](#telling-the-end)).
+retro, `worked` and `failed`, and sets the goal's line to that sentence. It then opens one judgement to-do for each
+decision of that goal with origin `agent`, tier 3 and a sentence, quoting that sentence. A decision below tier 3
+opens none. The to-do's `once_key` is `decision:<decision_id>`, so a second `goal_set` or a restart opens no second
+to-do for the same decision. It offers `keep` and `change`, with `keep` first and recommended. `keep` ends it.
+`change`, or the person's own words, starts one turn in the agent's conversation that carries the answer. The goal is
+already done, so the driver wakes nobody for that answer. Each new to-do gets one card in the agent's app
+conversation, and the call writes no other message. The goal's item reads `done` with the agent's sentence, the note
+of the agent's app conversation carries the line at its next step, and the driver has the agent tell the person
+([Telling the end](#telling-the-end)).
 
 ## Telling the end
 

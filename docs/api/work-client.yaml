@@ -189,7 +189,9 @@ paths:
         refused, and `rest` on another to-do of its goal leaves it open. The core writes `answered_by` as `person`. It
         answers the items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a
         question became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn
-        in the conversation that asked, which carries the answer; the response is the same.
+        in the conversation that asked, which carries the answer; the response is the same. A to-do a goal's end opened
+        for an agent's tier-3 decision (`once_key` `decision:<id>`) starts that turn in the agent's conversation when
+        the answer is `change` or the person's own words. `keep` ends it and starts none.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
