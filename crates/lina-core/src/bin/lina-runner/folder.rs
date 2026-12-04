@@ -96,10 +96,13 @@ impl Drop for Group {
 }
 
 /// git in `dir`, in a process group of its own. It never asks on the terminal: a credential it lacks fails the
-/// command at once, where a prompt nobody answers would hold the run until its wall time.
+/// command at once, where a prompt nobody answers would hold the run until its wall time. It runs no hook: the tool can
+/// write the checkout's hooks, and a hook of the runner's git would run outside the tool's sandbox, and at a push after
+/// the search for the run's secrets.
 fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
+        .args(["-c", "core.hooksPath=/dev/null"])
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .process_group(0)
