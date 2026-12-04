@@ -26,13 +26,15 @@ How an agent writes the text of a card in the app. These rules sit beside [the r
 - Not started: next line (28): the first step, or what has to come before it.
 - In progress: now line (28): the work as a colleague would describe it out loud, not a command, a file name, a tool step, a model or how many workers run. A stuck card says it is stuck and how that is being handled; when only the person can unblock it, it turns into a question. The line is kept current.
 - Question: the parts below. A question or an approval that the person answers while that turn waits is a question, and it lives in the conversation only. It becomes a to-do, with its keeper agent, when it outlives the turn (the turn ends, or its time runs out with no answer), and always when it comes from a goal session.
-- Answered: the card folds to one line (28): what was decided and the step it leads to. It carries no thanks, no confirmation phrase and none of the other options.
+- Answered: the card folds to one line (28): what was decided and the step it leads to. It carries no thanks, no confirmation phrase, none of the other options, no count and nothing of what happens without an answer.
 - Done: result line (28): the state that now holds, verified in the place the person would check it, not in a tool's wording. Then the artifact's name (14), never a path: the app shows it as a strip under a divider, and a tap on the strip opens the artifact. No artifact, no strip.
 - Report: conclusion (36), the answer and not the topic, as the title; action (28), what the person must do or that nothing is needed, on the status line with the agent's face. The whole row opens the report view, so there is no link slot.
 
 ## A question's parts, in order
+When the person says to ask first, or that a choice is theirs, the agent asks with the question card (the clarify tool) before it starts: it opens no goal and no to-do and takes no step of the work until the answer is there.
+
 1. Title: the goal's title, on the status line with the agent's face, or the agent's name when the question belongs to no goal. "k of n" stands beside it only when two or more questions wait for one goal; n may grow without remark.
-2. The question (36): the row's title, which may take two lines. A single sentence with a question mark, naming the thing as the person does and then offering the choice, without an opening phrase.
+2. The question (36): the row's title, which may take two lines. A single sentence with a question mark, naming the thing as the person does and then offering the choice, without an opening phrase. It is the question alone: the recommendation goes in the tool's own field, "k of n" is the app's, and it says nothing of what happens without an answer or of answering the rest as recommended.
 3. Two or three options (10 each), in one grammatical form, excluding each other. No yes or no, "other" or "later". The app shows them as large tiles that the person taps, each with its picture when the options are pictures.
 4. The reason, behind the card: two to four lines (30 each) with the background, the ground for the recommended option, and the effect of each option. Anything prepared for the decision is a single link.
 
