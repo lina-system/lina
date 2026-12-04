@@ -3,13 +3,13 @@ import type { DeskRepo } from "../api/client";
 /** One folder or file of a Desk repository, with what lies under it, folders first, each in name order. */
 export type DeskNode = { readonly name: string; readonly path: string; readonly kind: "folder" | "file"; readonly children: readonly DeskNode[] };
 
-/** The repository's flat entries (path order) as the nodes at its root. */
+/** The repository's flat entries (path order) as the nodes at its root; a goal's folder is named by the goal's title (lina-app#439). */
 export function deskNodes(repo: DeskRepo): DeskNode[] {
   const children = new Map<string, DeskNode[]>([["", []]]);
   for (const entry of repo.entries) if (entry.kind === "folder") children.set(entry.path, []);
   for (const entry of repo.entries) {
     const cut = entry.path.lastIndexOf("/");
-    const node = { name: entry.path.slice(cut + 1), path: entry.path, kind: entry.kind, children: children.get(entry.path) ?? [] };
+    const node = { name: entry.goal?.title ?? entry.path.slice(cut + 1), path: entry.path, kind: entry.kind, children: children.get(entry.path) ?? [] };
     children.get(cut < 0 ? "" : entry.path.slice(0, cut))?.push(node);
   }
   for (const list of children.values()) list.sort((a, b) => Number(a.kind === "file") - Number(b.kind === "file") || a.name.localeCompare(b.name));

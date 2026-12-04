@@ -48,7 +48,7 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
   }
 }
 
-/** The synthetic Desk (lina-app#78): an area with a folder in a folder and a large file, a second area, and the inbox. */
+/** The synthetic Desk (lina-app#78): an area with a folder in a folder and a large file, a second area, and the inbox with goal G1's folder (lina-app#439). */
 const DESK: DeskTree = {
   areas: [
     { area: "home", repos: [{ repo: "home", entries: [{ path: "list.md", kind: "file" }] }] },
@@ -70,7 +70,14 @@ const DESK: DeskTree = {
       ],
     },
   ],
-  inbox: { repo: "inbox", entries: [{ path: "quote.pdf", kind: "file" }] },
+  inbox: {
+    repo: "inbox",
+    entries: [
+      { path: "G1", kind: "folder", goal: { id: "G1", title: "릴리스 노트 정리" } },
+      { path: "G1/changes.md", kind: "file" },
+      { path: "quote.pdf", kind: "file" },
+    ],
+  },
 };
 
 /** A one-page PDF with one line of ASCII text, its cross-reference offsets counted from the bytes before each object. */
@@ -100,6 +107,7 @@ const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>
   "studio/notes/plan.md": ["text/markdown", "# 녹음 계획\n\n- 드럼 먼저\n- 보컬은 마지막\n\n| 곡 | 테이크 |\n| --- | ---: |\n| 첫 곡 | 3 |\n| 둘째 곡 | 5 |\n"],
   "studio/notes/mix/take-1.txt": ["text/plain", "take 1\nvocal -3 dB\ndrums +1 dB\n"],
   "studio/readme.md": ["text/markdown", "녹음 파일과 메모.\n"],
+  "inbox/G1/changes.md": ["text/markdown", "# 변경 목록\n\n- 검색 속도 개선\n- 결제 오류 문구\n"],
   "inbox/quote.pdf": ["application/pdf", syntheticPdf("Studio quote: 2 days, mix included")],
 };
 
