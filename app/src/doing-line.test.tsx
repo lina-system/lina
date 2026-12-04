@@ -1,5 +1,6 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
+import type { AgentTalkEvent } from "./api/client";
 import { App } from "./app";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -54,4 +55,68 @@ test("with no turn running and no open goal there is no line", async () => {
   source.scene.rows.find((row) => row.id === "G1")!.state = "done";
   const talk = await chat("ag-1", source);
   expect(talk.queryByTestId("doing-line")).toBeNull();
+});
+
+const session = { session_id: "app-ag-1", run_id: "run-step", seq: 1, ts: 1 };
+
+function frame(event: string, data: Record<string, unknown> = {}): AgentTalkEvent {
+  return { event, data } as AgentTalkEvent;
+}
+
+function tool(event: "tool.started" | "tool.completed" | "tool.failed", call: string, step: string): AgentTalkEvent {
+  return frame(event, { ...session, call_id: call, tool_name: "any_tool", preview: "", step });
+}
+
+// lina-app#467, lina#1731: the line reads the step of the newest tool that has not ended, in the app's words.
+test("during a turn the line follows the tools' frames, and the turn's end takes the step away", async () => {
+  const source = new SyntheticSource();
+  const gates = Array.from({ length: 5 }, () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => (resolve = done));
+    return { promise, resolve };
+  });
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({
+    ok: true as const,
+    events: (async function* () {
+      yield frame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: "u-step" });
+      yield frame("run.started", session);
+      yield tool("tool.started", "c1", "running_a_command");
+      await gates[0].promise;
+      yield tool("tool.started", "c2", "reading_a_page");
+      await gates[1].promise;
+      yield tool("tool.completed", "c2", "reading_a_page");
+      await gates[2].promise;
+      yield tool("tool.failed", "c1", "running_a_command");
+      await gates[3].promise;
+      yield tool("tool.started", "c3", "a_step_of_a_newer_core");
+      await gates[4].promise;
+      yield tool("tool.completed", "c3", "a_step_of_a_newer_core");
+      yield frame("message.started", { ...session, message: { id: "a-1", role: "assistant" } });
+      yield frame("assistant.completed", { ...session, message_id: "a-1", content: "다 했어요." });
+      yield frame("run.completed", { ...session, message_id: "a-1" });
+      yield frame("done", session);
+    })(),
+  }));
+  const talk = await chat("ag-1", source);
+  const line = () => talk.queryByTestId("doing-line");
+  const field = talk.getByRole("textbox") as HTMLTextAreaElement;
+  field.value = "정리해 주세요";
+  fireEvent.input(field);
+  await waitFor(() => expect((talk.getByRole("button", { name: "보내기" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+  await waitFor(() => expect(line()?.textContent).toBe("명령 실행 중"));
+  expect(talk.getByTestId("talk-stop")).toBeTruthy();
+  gates[0].resolve();
+  await waitFor(() => expect(line()?.textContent).toBe("페이지 읽는 중"));
+  gates[1].resolve();
+  await waitFor(() => expect(line()?.textContent).toBe("명령 실행 중"));
+  gates[2].resolve();
+  await waitFor(() => expect(line()?.textContent).toBe("답하는 중"));
+  gates[3].resolve();
+  await waitFor(() => expect(line()?.textContent).toBe("작업 중"));
+  gates[4].resolve();
+  await waitFor(() => expect(line()?.tagName).toBe("BUTTON"), { timeout: 5000 });
+  expect(line()?.querySelector(".doing-title")?.textContent).toBe("릴리스 노트 정리");
+  // No tool name of the core is drawn.
+  expect(document.querySelector("[data-testid=agent-talk]")?.textContent ?? "").not.toContain("any_tool");
 });
