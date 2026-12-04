@@ -195,7 +195,7 @@ goal, never by id.
 | `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
 | `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent; on a goal the answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
 
-A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused. A call that asks the person to edit a file or a setting on a machine is refused. A worker that lacks a permission is the keeper's to mend. `judgement`,
+A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused. A call that asks the person to edit a file or a setting on a machine is refused. A worker that lacks a permission is the keeper's to mend. A call that asks the person to turn a work machine on and connect it is refused. A queued run no joined machine can take already says so on its line. `judgement`,
 false unless set, marks a decision on the person's ground ([work.md](work.md)). With options, a call opens nothing while the
 agent keeps an open to-do with the same set of choices, and answers with those to-dos instead; the agent calls again with
 `same_as` set to the one that is this decision, or `different: true`. A merged call makes no card ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it

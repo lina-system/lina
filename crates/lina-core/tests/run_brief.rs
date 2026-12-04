@@ -23,7 +23,7 @@ use lina_core::store::{AgentId, Store};
 use lina_core::work::{self, GoalId, NewTask, RunId, TaskId, TaskKind};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use uuid::Uuid;
@@ -750,8 +750,8 @@ async fn a_runs_line_in_the_item_read_is_its_state_and_its_line_in_the_persons_l
 /// A worker that was not given a tool is the keeper's to mend. The session may try to ask the person to edit the
 /// tool's settings file, and that to-do does not open (lina#1650).
 #[tokio::test]
-async fn a_run_that_fails_on_a_missing_permission_opens_no_todo_that_asks_for_a_file_or_setting_edit(
-) {
+async fn a_run_that_fails_on_a_missing_permission_opens_no_todo_that_asks_for_a_file_or_setting_edit()
+ {
     let (database, store) = store("brief_missing_permission").await;
     let token = machine(&store).await;
     let (_, conversation, task) = one_task(&store).await;
