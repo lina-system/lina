@@ -1,6 +1,7 @@
 //! The vector leg through the talk path (lina#1030): the refine loop embeds a turn's messages by itself, the search
 //! finds a fact by meaning with no word shared, and with the embedding endpoint failing it answers from the words and
-//! says the vector leg is missing. An edited brain page gets a new vector.
+//! says the vector leg is missing. An edited brain page gets a new vector, also when the edit lands while its old text
+//! is being embedded.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::{Duration, Instant};
@@ -195,6 +196,50 @@ async fn an_edited_page_gets_the_vector_of_its_new_text() {
         .await
         .unwrap();
     post(&core, "alpha", "고마워").await;
+
+    page_vector(&database, |first| first == 1.0).await;
+}
+
+#[tokio::test]
+async fn a_page_edited_while_its_text_is_embedded_gets_the_vector_of_its_new_text() {
+    let database = support::database("talk_vectors_page_race");
+    alpha(&database);
+    // No turn: the loop runs once as the core starts, and the mock answers one request at a time.
+    let magpie = Magpie::start(Vec::new());
+    // The first call for the old text waits until the test has edited the page.
+    let (called, on_call) = std::sync::mpsc::channel();
+    let (go, on_go) = std::sync::mpsc::channel::<()>();
+    let on_go = std::sync::Mutex::new(on_go);
+    let held = std::sync::atomic::AtomicBool::new(false);
+    magpie.embeddings(move |text| {
+        if text.contains("곤충") && !held.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            called.send(()).unwrap();
+            on_go.lock().unwrap().recv().unwrap();
+        }
+        concept(text)
+    });
+    owner(&database)
+        .await
+        .batch_execute(
+            "INSERT INTO brain.pages (slug, page_id, path, type, title, compiled_truth, content_sha256)
+             VALUES ('나비', 7, 'concepts/나비.md', 'concept', '나비', '봄에 나는 곤충.', 'x')",
+        )
+        .await
+        .unwrap();
+    let _core = Core::start(&database, &magpie);
+    tokio::task::spawn_blocking(move || on_call.recv().unwrap())
+        .await
+        .unwrap();
+
+    // Between the call and the write, as brain.index rewrites a page.
+    owner(&database)
+        .await
+        .batch_execute(
+            "UPDATE brain.pages SET compiled_truth = '우리 고양이 이름.' WHERE page_id = 7",
+        )
+        .await
+        .unwrap();
+    go.send(()).unwrap();
 
     page_vector(&database, |first| first == 1.0).await;
 }
