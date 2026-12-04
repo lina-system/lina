@@ -1397,7 +1397,7 @@ async fn call(
     })
 }
 
-fn retract(tools: &Tools, calls: &[Call], frames: &UnboundedSender<Frame>) {
+pub(crate) fn retract(tools: &Tools, calls: &[Call], frames: &UnboundedSender<Frame>) {
     for call in calls
         .iter()
         .filter(|call| call.name == "report" && !call.id.is_empty())

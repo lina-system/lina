@@ -23,7 +23,7 @@ use crate::model::{Call, with_images};
 use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
-use crate::turn::{Reply, Services, Turn, insert_reply, report, send, uid};
+use crate::turn::{Reply, Services, Turn, insert_reply, report, retract, send, uid};
 
 const STAGE: &str =
     "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
@@ -163,8 +163,8 @@ impl Round {
                 (call, parsed.unwrap_or_else(|_| json!({})), answer)
             })
             .collect();
-        let mut seen = HashSet::new();
-        calls.retain(|(call, arguments, _)| seen.insert((call.name.clone(), canonical(arguments))));
+        let removed = dedupe(&mut calls);
+        retract(&self.tools, &removed, frames);
         reply.calls = calls.iter().map(|(call, ..)| call.clone()).collect();
 
         let reply = &*reply;
@@ -594,6 +594,19 @@ fn take_images(result: &mut Value) -> Vec<String> {
 }
 
 /// Empty arguments are the empty object, which a tool with no required parameter takes.
+fn dedupe(calls: &mut Vec<(Call, Value, Option<String>)>) -> Vec<Call> {
+    let mut seen = HashSet::new();
+    let mut removed = Vec::new();
+    calls.retain(|(call, arguments, _)| {
+        let keep = seen.insert((call.name.clone(), canonical(arguments)));
+        if !keep {
+            removed.push(call.clone());
+        }
+        keep
+    });
+    removed
+}
+
 fn parse(arguments: &str) -> Result<Value, serde_json::Error> {
     if arguments.trim().is_empty() {
         return Ok(json!({}));
