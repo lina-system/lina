@@ -6,8 +6,9 @@ the interface, its stand-in, the token's flag and variable, and the four names i
 `op` backend and `lina-core secrets check` ([what is built](../core/secrets.md)). Build 3 is built: the record of
 secret uses. Build 4 is built: `secrets` on `terminal`, with the mask of exact values moved to `redact`. Build 5 is
 built: the `secrets` tool with `list`, `add`, `change` and `archive`, which reaches the vault through the `op`
-backend. Build 7 is built: a task's `secrets`, `plan`'s refusals, `Given.secrets`, and the claim's read, its causes
-and its wait. Each section changes in the pull request that builds it.
+backend. Build 6 is built: its `delete` and `share`, each after an approval. Build 7 is built: a task's `secrets`,
+`plan`'s refusals, `Given.secrets`, and the claim's read, its causes and its wait. Each section changes in the pull
+request that builds it.
 
 Where dev stands:
 
@@ -55,15 +56,14 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 | `add` | a title and its fields, each with a source | the item's id | the write's data |
 | `change` | a title, one field and a source | the item's id | the write's data |
 | `archive` | a title | the item's id | the write's data |
-| `delete` | a title | the title | an approval first |
-| `share` | a title, addresses, a time | a link | an approval first |
+| `delete` | a title | the item's id | an approval first |
+| `share` | a title, addresses, a time, whether the link opens once | the item's id and a link | an approval first |
 
 **No operation returns a value to a caller that can put it into a model request.** `list` returns titles and labels.
-`add`, `change` and `archive` return the item's id, and `delete` the title it was given. `share` returns a link, which
-opens only for the addresses it names.
-`use` returns `Secret` beside the item's id, which is no secret and which the record stores. Its two callers are in
-the core: the claim (`handed` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Both reach the backend through
-`Vault`, in the same file. Neither hands the value back to its own caller.
+`add`, `change`, `archive` and `delete` return the item's id. `share` returns it beside a link, which opens only for
+the addresses it names. `use` returns `Secret` beside the item's id, which is no secret and which the record stores.
+Its two callers are in the core: the claim (`handed` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Both
+reach the backend through `Vault`, in the same file. Neither hands the value back to its own caller.
 
 **What a model can call.** One tool, `secrets`, with an `action`: `list`, `add`, `change`, `archive`, `delete` or
 `share`. It has no `use`. A model uses an item by naming it on a `terminal` call or on a task
@@ -109,13 +109,14 @@ would go stale when another install writes ([The vault's edge](#the-vaults-edge)
 
 Built (lina#1669): the `secrets` tool with `list`, `add`, `change` and `archive`, and the three sources, with `concealed` on
 `text` ([tools/secrets.md](../core/tools/secrets.md)). It is offered in a conversation and in a goal's
-session, also when secrets are off. `delete` and `share` are not actions yet. The trait's `add`, `change` and
-`archive` return the item's id to the core, which the record needs and only the backend knows; the tool gives the
-caller the title in the write's data. A turn reaches the vault as `Vault`, which has one variant for each backend:
-an install started with `--secrets` and `LINA_SECRETS_TOKEN` reaches its vault through `op`, and a build with the
-`test-tools` feature reaches the stand-in in its place only when `LINA_CORE_STAND_IN` names a file of its items.
-Through `op` a call on a title two items carry answers `2 items are titled "<title>"`; the stand-in keeps one item for
-each title. An `add` asks `op` for the new item's JSON and returns its id.
+session, also when secrets are off. `delete` and `share` came with lina#1670 ([The two
+approvals](#the-two-approvals)). The trait's `add`, `change` and `archive` return the item's id to the core, which the
+record needs and only the backend knows; the tool gives the caller the title in the write's data. A turn reaches the
+vault as `Vault`, which has one variant for each backend: an install started with `--secrets` and `LINA_SECRETS_TOKEN`
+reaches its vault through `op`, and a build with the `test-tools` feature reaches the stand-in in its place only when
+`LINA_CORE_STAND_IN` names a file of its items. Through `op` a call on a title two items carry answers `2 items are
+titled "<title>"`; the stand-in keeps one item for each title. An `add` asks `op` for the new item's JSON and returns
+its id.
 
 ## The token
 
@@ -416,6 +417,15 @@ the question's limit, the question becomes a to-do that is a judgement, with no 
 After a yes and the backend's answer, the core writes the row of the record with the call's id. After a no nothing is
 written but the answer.
 
+Built (lina#1670): `delete` and `share` as actions of the `secrets` tool, each asked by an approval with its code as
+`action_summary` and `code`, the title as `target`, and `data`
+([tools/secrets.md](../core/tools/secrets.md#delete-and-share)). `data` is on the `approval.request` frame and the
+`Approval` item, is stored in the call's `question`, and is on the history's `approval` entry. After a yes and the
+backend's answer the core writes one row of the record, and no decision of a goal. The trait's `delete` returns the
+item's id, and its `share` takes `once` and returns the item's id and the link; through `op` a share that opens once
+adds `--view-once`. A `share` with no address, or with an empty one, is refused before the vault. No store migration
+is needed.
+
 ## The vault's edge
 
 **One named vault for an install.** `lina-core serve --secrets <vault>` names it, by the vault's name or id. It is a
@@ -472,7 +482,7 @@ report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
 `terminal` calls the writer for a `use` (lina#1668), the claim after its read, under the claim (lina#1671), and the
-`secrets` tool for `add`, `change` and `archive` (lina#1669).
+`secrets` tool for `add`, `change` and `archive` (lina#1669), and for `delete` and `share` after a yes (lina#1670).
 
 ## Failure
 

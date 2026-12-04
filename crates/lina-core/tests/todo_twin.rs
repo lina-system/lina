@@ -196,6 +196,7 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
                 GOAL,
                 "Find each deadline.",
                 None,
+                None,
             )
             .await?;
             let task = NewTask {
@@ -565,7 +566,8 @@ async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
                 ("발매 홍보 일정 조사", second_conversation),
             ] {
                 goals.push(
-                    work::goal_open(transaction, &agent, conversation, title, "", None).await?,
+                    work::goal_open(transaction, &agent, conversation, title, "", None, None)
+                        .await?,
                 );
             }
             let new = |goal: GoalId, what| NewTodo {

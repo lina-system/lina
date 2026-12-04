@@ -444,9 +444,17 @@ components:
               code:
                 type: string
                 description: >
-                  On an `approval` entry, the code of the terminal danger rule that asked. The codes are the `code`
-                  enum of `Approval` in `docs/api/approval-client.yaml`. Absent when no danger rule matched, on every
-                  other role, and on an approval kept before this field was stored.
+                  On an `approval` entry, the code of the terminal danger rule that asked, or `secret_delete` or
+                  `secret_share`. The codes are the `code` enum of `Approval` in `docs/api/approval-client.yaml`.
+                  Absent on an approval with no code, on every other role, and on an approval kept before this field
+                  was stored.
+              data:
+                type: object
+                additionalProperties: true
+                description: >
+                  On an `approval` entry whose `code` is `secret_delete` or `secret_share`, the named values the open
+                  approval carried (`data` of `Approval` in `docs/api/approval-client.yaml`). Absent on every other
+                  entry.
               timestamp:
                 type: number
                 nullable: true
@@ -810,7 +818,8 @@ components:
         The relay's tool frame is a `RelayToolEvent`.
         When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus
         the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`,
-        `code`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched.
+        `code`, `data`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule
+        matched and on the two approvals of the `secrets` tool, and `data` on those two only.
         The frame comes before the `tool.started` of the call that asked. A rejected call sends no tool frame.
       properties:
         event:

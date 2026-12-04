@@ -87,6 +87,7 @@ async fn open_goal(name: &str) -> (Database, Store, GoalId) {
                 "Paint the shed",
                 "do it well",
                 None,
+                None,
             )
             .await
         })

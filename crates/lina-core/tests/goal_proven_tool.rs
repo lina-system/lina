@@ -130,6 +130,7 @@ async fn goal(store: &Store) -> GoalId {
                 "Find chair vendors",
                 "do it well",
                 None,
+                None,
             )
             .await
         })

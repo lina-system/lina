@@ -57,8 +57,16 @@ async fn queued_runs(store: &Store, n: usize) -> Vec<RunId> {
         .await
         .unwrap();
     shared(store, async |transaction| {
-        let goal =
-            work::goal_open(transaction, &owner, conversation, "ship", "do it", None).await?;
+        let goal = work::goal_open(
+            transaction,
+            &owner,
+            conversation,
+            "ship",
+            "do it",
+            None,
+            None,
+        )
+        .await?;
         let tasks: Vec<NewTask> = (1..=n)
             .map(|i| NewTask {
                 title: format!("part {i}"),
