@@ -271,7 +271,8 @@ async fn unread(
         | SecretsError::Doubled { .. }
         | SecretsError::Taken(_)
         | SecretsError::Unanswered(_)
-        | SecretsError::TooShort(_)) => {
+        | SecretsError::TooShort(_)
+        | SecretsError::NotWritten { .. }) => {
             let cause = format!("secrets: {error}");
             work::run_unstarted(transaction, run, claim, &cause).await?;
         }

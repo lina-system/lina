@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -107,23 +108,40 @@ pub(super) fn pointer_as_file() -> Refusal {
 }
 
 /// A file as a PUT carries it, a run's or a Desk save. On a core with a store, a body over the limit is refused in the
-/// `Error` shape; on one without, the refusal stays axum's own.
+/// `Error` shape, after the core reads and drops the rest of it up to [`DRAINED`], so the sender reads the refusal and
+/// not a reset connection; on one without, the refusal stays axum's own.
 pub(super) struct FileBody(pub(super) Bytes);
+
+/// How much of a body over the limit the core reads before it answers; past it, it answers and closes.
+const DRAINED: usize = 64 * 1024 * 1024;
 
 impl FromRequest<Arc<App>> for FileBody {
     type Rejection = Response;
 
     async fn from_request(request: Request, app: &Arc<App>) -> Result<Self, Response> {
-        match Bytes::from_request(request, app).await {
-            Ok(bytes) => Ok(Self(bytes)),
-            Err(rejection)
-                if app.large_files.is_some()
-                    && rejection.status() == StatusCode::PAYLOAD_TOO_LARGE =>
-            {
-                Err(large_file().into_response())
-            }
-            Err(rejection) => Err(rejection.into_response()),
+        if app.large_files.is_none() {
+            return Bytes::from_request(request, app)
+                .await
+                .map(Self)
+                .map_err(IntoResponse::into_response);
         }
+        let mut body = request.into_body().into_data_stream();
+        let mut bytes = Vec::new();
+        let mut read = 0;
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+            read += chunk.len();
+            if read > DRAINED {
+                break;
+            }
+            if read <= POINTER_LIMIT as usize {
+                bytes.extend_from_slice(&chunk);
+            }
+        }
+        if read > POINTER_LIMIT as usize {
+            return Err(large_file().into_response());
+        }
+        Ok(Self(bytes.into()))
     }
 }
 
