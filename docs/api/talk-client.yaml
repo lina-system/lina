@@ -690,7 +690,8 @@ components:
       description: >
         What the tool is, a fact of the tool and never of the call. One of searching the web
         (`searching_the_web`), reading a page (`reading_a_page`), running a command (`running_a_command`),
-        reading a file (`reading_a_file`), writing a file (`writing_a_file`), the to-do list (`todo_list`),
+        reading a file (`reading_a_file`), writing a file (`writing_a_file`),
+        opening, closing or listing the person's to-dos (`todo_list`),
         a goal (`goal`), memory (`memory`), a report (`report`), asking the person (`asking_the_person`),
         or other (`other`). A client draws a step it does not know as `other`.
       enum:
