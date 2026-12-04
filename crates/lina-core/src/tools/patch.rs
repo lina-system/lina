@@ -71,6 +71,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
                 summary: format!("patch: edit {target}"),
                 target,
                 code: None,
+                data: None,
             })
         }),
         body: Box::new(move |args, _, _, _| {

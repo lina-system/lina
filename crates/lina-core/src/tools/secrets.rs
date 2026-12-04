@@ -1,16 +1,19 @@
-//! secrets: lists, adds, changes and archives one item of the install's vault (docs/design/secrets.md). Nothing it
-//! returns holds a value: list gives titles and labels, and a write gives its data. A write's data is recorded with the
-//! call, and in a goal's conversation it is also a tier 2 decision of the goal.
+//! secrets: lists, adds, changes, archives, deletes and shares one item of the install's vault
+//! (docs/design/secrets.md). Nothing it returns holds a value: list gives titles and labels, and a write gives its
+//! data. A write's data is recorded with the call, and in a goal's conversation it is also a tier 2 decision of the
+//! goal. A delete and a share always ask the person first, with a code and data and no words of the core.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools, terminal};
+use crate::ask::Question;
 use crate::goal;
 use crate::store::{AgentId, Store};
 use crate::turn;
@@ -28,6 +31,9 @@ const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 /// The bytes at or above this are dropped, so every letter or digit is as likely as the next.
 const UNBIASED: u8 = (256 - 256 % ALPHABET.len()) as u8;
 
+/// How long a share's link opens when the call names no time: 7 days, in seconds.
+const WEEK: u64 = 7 * 24 * 60 * 60;
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum Call {
@@ -35,6 +41,22 @@ enum Call {
     Add { title: String, fields: Vec<Input> },
     Change { title: String, field: Input },
     Archive { title: String },
+    Delete { title: String },
+    Share(Share),
+}
+
+#[derive(Deserialize)]
+struct Share {
+    title: String,
+    addresses: Vec<String>,
+    #[serde(default = "week")]
+    expires_in: u64,
+    #[serde(default)]
+    once: bool,
+}
+
+fn week() -> u64 {
+    WEEK
 }
 
 /// One field of a write, with where its value comes from.
@@ -77,14 +99,18 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         vault: needs.services.secrets.clone(),
     });
     let shared = scope.scratch.clone();
+    let asked = scope.vault.clone();
     tools.register(
         "secrets",
         Entry {
-            description: "List, add, change or archive one item of this install's vault. list gives the titles of \
-                the vault's items, or with a title the labels of that item's fields; nothing returns a value. Each \
-                write names one item by its exact title: add makes an item with its fields, change sets one field of \
-                an item, and archive moves an item to the vault's archive, from where the person restores it in the \
-                vault's own app. A field takes its value from a source: generate makes a new random password or key; \
+            description: "List, add, change, archive, delete or share one item of this install's vault. list gives \
+                the titles of the vault's items, or with a title the labels of that item's fields; nothing returns a \
+                value. Each write names one item by its exact title: add makes an item with its fields, change sets \
+                one field of an item, and archive moves an item to the vault's archive, from where the person restores \
+                it in the vault's own app. delete and share ask the person first: delete moves an item to the vault's \
+                Recently Deleted, gone after 30 days; share gives a link to a copy of the item that opens only for the \
+                addresses named, for expires_in seconds (7 days unless given), and with once true for one view; give \
+                the link to the person, who sends it. A field takes its value from a source: generate makes a new random password or key; \
                 file reads a file a command wrote in $TMPDIR, this conversation's scratch folder, such as a \
                 credential a service gave, and removes it once stored; text stores the call's text as a plain field, \
                 such as a user name or an address; text with concealed true stores a value the person typed in the \
@@ -94,10 +120,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "add", "change", "archive"], "description": "What to do"},
+                    "action": {"type": "string", "enum": ["list", "add", "change", "archive", "delete", "share"], "description": "What to do"},
                     "title": {"type": "string", "description": "The item's exact title; for list, leave it out to list the titles"},
                     "fields": {"type": "array", "items": schema("One field of the item"), "description": "For add: the item's fields"},
-                    "field": schema("For change: the one field to set")
+                    "field": schema("For change: the one field to set"),
+                    "addresses": {"type": "array", "items": {"type": "string"}, "description": "For share: the email addresses the link opens for, at least one"},
+                    "expires_in": {"type": "integer", "description": "For share: how long the link opens, in seconds; 7 days unless given"},
+                    "once": {"type": "boolean", "description": "For share: true for a link that opens once"}
                 },
                 "required": ["action"]
             }),
@@ -114,7 +143,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 writes: args["action"] != "list",
             }),
             budget: Some(BUDGET),
-            ask: Box::new(|_| None),
+            ask: Box::new(move |args| question(args, asked.as_deref()?)),
             body: Box::new(move |args, _, _, call| {
                 let scope = scope.clone();
                 Box::pin(async move { run(&scope, args, &call).await })
@@ -151,6 +180,62 @@ fn files(args: &Value, scratch: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The approval a delete or a share asks before it runs: its code as the summary, and its data. The call's title is
+/// the target. Any other call, and one the body refuses before it reaches the vault, asks nothing.
+fn question(args: &Value, vault: &Vault) -> Option<Question> {
+    let (code, data) = match parse(args.clone()).ok()? {
+        Call::Delete { title } => (
+            "secret_delete",
+            json!({"title": title, "vault": vault.name()}),
+        ),
+        Call::Share(share) => (
+            "secret_share",
+            json!({
+                "title": share.title,
+                "vault": vault.name(),
+                "addresses": share.addresses,
+                "expires_in": share.expires_in,
+                "once": share.once,
+            }),
+        ),
+        _ => return None,
+    };
+    Some(Question::Approval {
+        target: data["title"].as_str()?.to_owned(),
+        summary: code.to_owned(),
+        code: Some(code),
+        data: Some(data),
+    })
+}
+
+/// The call, or what refuses it before the vault is reached. The body and the approval read the call through this one
+/// reading, so no delete or share reaches the vault that was not asked.
+fn parse(args: Value) -> Result<Call, String> {
+    let call = serde_json::from_value::<Call>(args)
+        .map_err(|error| format!("secrets arguments: {error}"))?;
+    // The record refuses an empty title or label, and a row refused after the backend answered would leave a write
+    // with no record.
+    let (title, labels) = match &call {
+        Call::List { .. } => return Ok(call),
+        Call::Add { fields, .. } if fields.is_empty() => {
+            return Err("add needs at least one field".to_owned());
+        }
+        Call::Add { title, fields } => (title, fields.iter().collect()),
+        Call::Change { title, field } => (title, vec![field]),
+        Call::Archive { title } | Call::Delete { title } => (title, Vec::new()),
+        Call::Share(share) => {
+            if share.addresses.is_empty() || share.addresses.iter().any(|a| a.trim().is_empty()) {
+                return Err("share needs at least one address, and no empty one".to_owned());
+            }
+            (&share.title, Vec::new())
+        }
+    };
+    if title.trim().is_empty() || labels.iter().any(|input| input.label.trim().is_empty()) {
+        return Err("a write needs a title, and each of its fields a label".to_owned());
+    }
+    Ok(call)
+}
+
 /// A write the call asks for, with the fields it sends.
 enum Write {
     Add(Vec<Input>),
@@ -180,25 +265,16 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
     let Some(vault) = scope.vault.as_deref() else {
         return json!({"error": SecretsError::Off.to_string()});
     };
-    let parsed = match serde_json::from_value::<Call>(args) {
-        Ok(parsed) => parsed,
-        Err(error) => return json!({"error": format!("secrets arguments: {error}")}),
+    let (title, write) = match parse(args) {
+        Err(refusal) => return json!({"error": refusal}),
+        Ok(Call::List { title }) => return list(vault, title).await,
+        Ok(Call::Delete { title }) => return delete(scope, vault, title, call).await,
+        Ok(Call::Share(share)) => return share_item(scope, vault, share, call).await,
+        Ok(Call::Add { title, fields }) => (title, Write::Add(fields)),
+        Ok(Call::Change { title, field }) => (title, Write::Change(field)),
+        Ok(Call::Archive { title }) => (title, Write::Archive),
     };
-    let (title, write) = match parsed {
-        Call::List { title } => return list(vault, title).await,
-        Call::Add { fields, .. } if fields.is_empty() => {
-            return json!({"error": "add needs at least one field"});
-        }
-        Call::Add { title, fields } => (title, Write::Add(fields)),
-        Call::Change { title, field } => (title, Write::Change(field)),
-        Call::Archive { title } => (title, Write::Archive),
-    };
-    // The record refuses an empty title or label, and a row refused after the backend answered would leave a write
-    // with no record.
     let (action, labels) = (write.action(), write.labels());
-    if title.trim().is_empty() || labels.iter().any(|label| label.trim().is_empty()) {
-        return json!({"error": "a write needs a title, and each of its fields a label"});
-    }
     let mut files = Vec::new();
     let sent = match write {
         Write::Add(inputs) => {
@@ -241,14 +317,62 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
                 .collect(),
         ),
     };
-    let recorded = scope
+    let recorded = record(scope, vault, &title, &id, uses, call, Some(&data)).await;
+    match recorded {
+        Ok(()) => data,
+        Err(error) => json!({"error": turn::stored(error)}),
+    }
+}
+
+/// Deletes the item the person said yes to deleting, and records it.
+async fn delete(scope: &Scope, vault: &Vault, title: String, call: &str) -> Value {
+    let id = match vault.delete(&title).await {
+        Ok(id) => id,
+        Err(error) => return json!({"error": error.to_string()}),
+    };
+    let uses = vec![SecretAction::Delete];
+    match record(scope, vault, &title, &id, uses, call, None).await {
+        Ok(()) => json!({"action": "delete", "title": title, "vault": vault.name()}),
+        Err(error) => json!({"error": turn::stored(error)}),
+    }
+}
+
+/// Makes the link the person said yes to, and records it with its addresses.
+async fn share_item(scope: &Scope, vault: &Vault, share: Share, call: &str) -> Value {
+    let expires = Duration::from_secs(share.expires_in);
+    let (id, link) = match vault
+        .share(&share.title, &share.addresses, expires, share.once)
+        .await
+    {
+        Ok(shared) => shared,
+        Err(error) => return json!({"error": error.to_string()}),
+    };
+    let uses = vec![SecretAction::Share(&share.addresses)];
+    match record(scope, vault, &share.title, &id, uses, call, None).await {
+        Ok(()) => json!({"action": "share", "title": share.title, "link": link}),
+        Err(error) => json!({"error": turn::stored(error)}),
+    }
+}
+
+/// Writes the rows of the record for a write the backend made, and in a goal's conversation `decision` as a tier 2
+/// decision of the goal, in one transaction.
+async fn record(
+    scope: &Scope,
+    vault: &Vault,
+    title: &str,
+    id: &str,
+    uses: Vec<SecretAction<'_>>,
+    call: &str,
+    decision: Option<&Value>,
+) -> Result<(), crate::store::StoreError> {
+    scope
         .store
         .scoped(&scope.agent, async |transaction| {
             for action in uses {
                 let row = SecretUse {
                     action,
-                    title: &title,
-                    item: &id,
+                    title,
+                    item: id,
                     vault: vault.name(),
                     by: SecretBy::Call {
                         conversation: scope.conversation,
@@ -257,9 +381,12 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
                 };
                 work::secret_use(transaction, row).await?;
             }
+            let Some(data) = decision else {
+                return Ok(());
+            };
             if let Some(goal) = goal::of_conversation(transaction, scope.conversation).await? {
                 let decision = Decision {
-                    content: Content::Data(&data),
+                    content: Content::Data(data),
                     origin: Origin::Agent,
                     tier: Some(2),
                     todo: None,
@@ -272,11 +399,7 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
             }
             Ok(())
         })
-        .await;
-    match recorded {
-        Ok(()) => data,
-        Err(error) => json!({"error": turn::stored(error)}),
-    }
+        .await
 }
 
 /// The field `input` gives, its value read from its source. A `file` source's path joins `files`, to be removed once

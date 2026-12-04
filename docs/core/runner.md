@@ -184,6 +184,16 @@ else one hour from now. With `limit_until` set, the runner uploads no file. The 
 later only on the files it uploads then. A later run of a task in a folder the machine already has
 first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
 
+After the tool has had a checkout, the runner's git does not use that checkout as its repository. It copies the
+checkout's objects and refs into a git directory it creates for the command, and fetches, merges and pushes from
+there, at the repository URL the task was given. The copy leaves out the checkout's config, hooks, grafts and
+replacement refs, and the commands pass `--no-replace-objects` and `core.hooksPath=/dev/null`. A hook or a program
+the checkout's config names is never started, nor is one a later Git adds: Git reads that setting from the
+checkout's config, and this directory does not have it. The commands are `fetch` and `merge --ff-only` when a later
+run continues a checkout, `rev-list` and `push` while the tool runs and once at its end, and `ls-files` when the
+runner asks whether a folder it rendered is tracked. The commit origin's branch of the task was last seen at is
+read from the ref file. A machine joined `--unconfined` does the same. The rule is the runner's, not the sandbox's.
+
 The runner chooses how to send each file of the result by its size. A file of 8 MiB or less goes by
 `PUT /runs/{run}/artifacts/{name}`, as before. For a larger one it hashes the file as it reads it and asks the large
 path. On `202` it sends `PUT <url>` with exactly the answer's headers and the file as a streamed body with its

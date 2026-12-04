@@ -14,7 +14,7 @@ The agent opens a goal from its app conversation with `goal_open`. One transacti
 whose system prompt is the one an app conversation gets ([talk.md](talk.md#how-a-turn-is-stored)), then the fixed goal
 section (`crates/lina-core/src/goal.md`, the same for every agent), the goal row, and the goal's one card in the turn's
 conversation ([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the
-driver wakes its session.
+driver wakes its session. `purpose` is why the person wants it, stored on the goal, and the item read returns it.
 
 ## A turn stands alone
 
@@ -168,7 +168,7 @@ that is not code is a task with tool `subagent` ([verify.md](verify.md#the-plain
 - `plan` takes `agent` on a task it adds. It refuses the goal's own agent, an agent the core does not serve, a task of
   kind `code`, and a task with `tool` or `after`: a part is handed when it can start.
 - The same commit adds the task, opens the linked goal and writes its card in the first agent's app conversation. The
-  linked goal's title is the task's title, its direction the task's brief and its first decision, of origin `agent`
+  linked goal's title is the task's title, its direction the task's brief, its purpose null, and its first decision, of origin `agent`
   with no tier, the task's `done_when`. The call returns the task's number, title and linked goal.
 - The handed task never gets a run. While it is planned and the linked goal is open, the first goal reads `waiting`
   with the line `<doer>: <title>`, and the digest says `handed to <doer>`.
@@ -217,7 +217,7 @@ goal, never by id.
 
 | Tool | Takes | Does |
 | --- | --- | --- |
-| `goal_open` | `title`, `direction` | opens a goal with its conversation and its one card, as above |
+| `goal_open` | `title`, `purpose`, `direction` | opens a goal with its conversation and its one card, as above |
 | `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; when those words are a decision the person already made, the session records it and opens no to-do; writes no message |
 | `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows and the shared rows ([tools/search.md](tools/search.md)) |
 | `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |
@@ -233,7 +233,9 @@ goal, never by id.
 | `work_list` | `closed_days`, `done_days`, `every` | lists this agent's open to-dos (id, what, choices, where, due, who opened it) and the goals that are not done (id, title, state, detail, line), one line each, as the work view has them. `closed_days` and `done_days` add closed to-dos and done goals of that many days; none of them otherwise. Past 20 lines of either, the rest is a count. A line is cut at 180 characters, keeping the goal id, the state, and a closed mark, so the result stays within what the turn reads. `every` lists every agent's goals, and only the agent that watches all goals may ask |
 
 A to-do needs `what` and `why`; `recommend` may be left out, and one given outside non-empty `options` is refused. `judgement`,
-false unless set, marks a decision on the person's ground ([work.md](work.md)). With options, a call opens nothing while the
+false unless set, marks a decision on the person's ground ([work.md](work.md)). `own` is offered only in a conversation with the person, false unless set, and records the to-do as
+the person's own. It needs no reason and takes no choices, no recommendation and no judgement. A goal's conversation refuses a call that sets it. A named goal is refused.
+A due day the person said as tomorrow is taken from the day line of the prompt. With options, a call opens nothing while the
 agent keeps an open to-do with the same set of choices, and answers with those to-dos instead; the agent calls again with
 `same_as` set to the one that is this decision, or `different: true`. A merged call makes no card ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it
 too, for the to-do its question becomes when nobody answers.

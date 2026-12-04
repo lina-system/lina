@@ -210,6 +210,7 @@ fn entry(
                     target: command.to_owned(),
                     summary: hit.why.to_owned(),
                     code: Some(hit.code),
+                    data: None,
                 }),
                 Verdict::Runs
                     if !sandbox::available() && danger::leaves_scratch(command, &asked) =>
@@ -218,6 +219,7 @@ fn entry(
                         target: command.to_owned(),
                         summary: HAND_OFF.to_owned(),
                         code: None,
+                        data: None,
                     })
                 }
                 Verdict::Runs | Verdict::Refused(_) => None,

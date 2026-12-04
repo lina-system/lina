@@ -6,7 +6,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | Table | What it holds |
 | --- | --- |
 | `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
-| `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
+| `work.goals` | one goal of an agent, with its own conversation: title, `purpose` (why the person wants the goal, in their terms; null when the goal was opened before that field, and on a linked goal), direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
 | `work.tasks` | one task of a goal, numbered `n` in the goal: `purpose` (what it is for, in the person's words; null when the task was planned before that field) and done-when (the check a run is verified by), kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, the `secrets` its run needs ([below](#a-tasks-secrets)), state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done`. `line` is the sentence the task said while that run was running; null when it said none |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
@@ -125,8 +125,12 @@ A keeper the core no longer serves hears nothing: the answer ends the to-do and 
 
 `todo_open` takes `recommend` only when the agent has real ground for it: it may be left out, and then the item read
 has no `recommend`, while `rest` leaves the to-do open as for any to-do with none. Who opened a to-do is its own mark,
-`opened_by`: `POST /work/items` writes `person`; `todo_open`, a goal's ask and a question that lapsed into a to-do write
-`agent`. The item read carries it beside `answered_by`, and no rule reads the recommendation to tell the two apart.
+`opened_by`: `POST /work/items` writes `person`, and `todo_open` with `own` true writes `person`. A to-do opened with
+`own` true, offered only in a conversation with the person, needs no reason, takes no choices, no recommendation and no judgement, is not a goal's task, a named goal is refused, and it is not counted
+against the ceiling on new judgement to-dos. A goal's conversation refuses a call that sets `own`. The item read gives `opened_by` `person`, so the to-do view draws the
+person's tick and places the row by its due day. `todo_open` otherwise, a goal's ask and a question that lapsed into
+a to-do write `agent`. The item read carries `opened_by` beside `answered_by`, and no rule reads the recommendation
+to tell the two apart.
 
 An agent that keeps an open to-do with the same choices as a new one does not get a second card by chance: `todo_open`
 with options, and neither `same_as` nor `different`, opens nothing and answers with the to-dos it keeps that offer the
@@ -260,6 +264,7 @@ event and takes no lock, since no screen reads the table. It has three callers. 
 their `use` rows before the values are handed over. `terminal` calls it for each entry of a call's `secrets`
 ([terminal.md](tools/terminal.md)). The claim calls it for each entry of the task's `secrets`, with the run. It reads
 the values with `use` after the claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused
-read writes none. The `secrets` tool calls it for `add`, `change` and `archive`, after the backend answered: one row for
-each field of an `add`, one for the field of a `change` and one for an `archive`, with the item's id the backend
-returned and the call.
+read writes none. The `secrets` tool calls it for `add`, `change`, `archive`, `delete` and `share`, after the backend
+answered: one row for each field of an `add`, one for the field of a `change`, one for an `archive`, and one for a
+`delete` or a `share` after the person's yes, a share's with its addresses in `shared_with`, each with the item's id
+the backend returned and the call.
