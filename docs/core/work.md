@@ -259,6 +259,7 @@ event and takes no lock, since no screen reads the table. It has three callers. 
 their `use` rows before the values are handed over. `terminal` calls it for each entry of a call's `secrets`
 ([terminal.md](tools/terminal.md)). The claim calls it for each entry of the task's `secrets`, with the run. It reads
 the values with `use` after the claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused
-read writes none. The `secrets` tool calls it for `add`, `change` and `archive`, after the backend answered: one row for
-each field of an `add`, one for the field of a `change` and one for an `archive`, with the item's id the backend
-returned and the call.
+read writes none. The `secrets` tool calls it for `add`, `change`, `archive`, `delete` and `share`, after the backend
+answered: one row for each field of an `add`, one for the field of a `change`, one for an `archive`, and one for a
+`delete` or a `share` after the person's yes, a share's with its addresses in `shared_with`, each with the item's id
+the backend returned and the call.

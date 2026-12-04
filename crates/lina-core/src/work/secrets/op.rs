@@ -350,7 +350,7 @@ impl Secrets for Op {
         let id = self.id(title).await?;
         let args = ["item", "delete", &id, "--vault", &self.vault];
         self.write(title, &args, None).await?;
-        Ok(title.to_owned())
+        Ok(id)
     }
 
     async fn share(
@@ -358,11 +358,12 @@ impl Secrets for Op {
         title: &str,
         addresses: &[String],
         expires: Duration,
-    ) -> Result<String, SecretsError> {
+        once: bool,
+    ) -> Result<(String, String), SecretsError> {
         let id = self.id(title).await?;
         let emails = addresses.join(",");
         let expires = format!("{}s", expires.as_secs());
-        let args = [
+        let mut args = vec![
             "item",
             "share",
             &id,
@@ -373,8 +374,11 @@ impl Secrets for Op {
             "--expires-in",
             &expires,
         ];
+        if once {
+            args.push("--view-once");
+        }
         let link = self.write(title, &args, None).await?;
-        Ok(String::from_utf8_lossy(&link).trim().to_owned())
+        Ok((id, String::from_utf8_lossy(&link).trim().to_owned()))
     }
 }
 
@@ -723,16 +727,22 @@ mod tests {
         );
 
         let addresses = ["a@example.com".to_owned(), "b@example.com".to_owned()];
-        let link = op
-            .share("mail", &addresses, Duration::from_secs(3600))
+        let shared = op
+            .share("mail", &addresses, Duration::from_secs(3600), true)
             .await;
-        assert_eq!(link.unwrap(), "https://share.example.invalid/s#mailid1");
+        assert_eq!(
+            shared.unwrap(),
+            (
+                "mailid1".to_owned(),
+                "https://share.example.invalid/s#mailid1".to_owned()
+            )
+        );
         assert_eq!(
             fake.calls().last().unwrap(),
-            "item share mailid1 --vault Shared --emails a@example.com,b@example.com --expires-in 3600s"
+            "item share mailid1 --vault Shared --emails a@example.com,b@example.com --expires-in 3600s --view-once"
         );
 
-        assert_eq!(op.delete("mail").await.unwrap(), "mail");
+        assert_eq!(op.delete("mail").await.unwrap(), "mailid1");
         assert!(op.list(None).await.unwrap().is_empty());
         assert_eq!(
             error(op.r#use(&[("mail", "password")]).await),
