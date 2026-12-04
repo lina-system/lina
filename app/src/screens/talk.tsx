@@ -1530,9 +1530,10 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
           }
           case "tool.started": {
             // The model's text before its tools is complete; each message's `assistant.completed` comes only at the turn's end (lina-app#478).
+            // A relay's bubble has no id and takes the text after the tools too, so it stays open.
             const fed = liveOwner.get(turn) ?? turn;
             if (fed.state !== "streaming") break;
-            const closed = fed.bubbles.map((bubble) => (bubble.text ? { ...bubble, open: false } : bubble));
+            const closed = fed.bubbles.map((bubble) => (bubble.text && bubble.id !== null ? { ...bubble, open: false } : bubble));
             fed.bubbles = closed.some((bubble) => bubble.open) ? closed : [...closed, OPEN_BUBBLE];
             box.window?.redraw();
             break;

@@ -268,3 +268,29 @@ test("a bubble said before a tool shows while the tool runs, the dots after it",
   const rest = await watch(root, "찾아봐 주세요", 4_000);
   expect(rest.at(-1)?.shown).toEqual([ONE, TWO]);
 });
+
+test("a relay's reply with a tool in it ends as one settled bubble", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({
+    ok: true as const,
+    events: (async function* () {
+      // A relay sends no `message.started`: its deltas name a message the window never saw open.
+      yield frame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: "u-relay" });
+      yield frame("run.started", session);
+      yield frame("assistant.delta", { ...session, message_id: "r-1", delta: ONE });
+      yield frame("tool.started", { ...session, call_id: "call-1", tool_name: "terminal", preview: "ls" });
+      yield frame("tool.completed", { ...session, call_id: "call-1", tool_name: "terminal", preview: "ls" });
+      yield frame("assistant.delta", { ...session, message_id: "r-1", delta: ` ${TWO}` });
+      yield frame("assistant.completed", { ...session, message_id: "r-1", content: `${ONE} ${TWO}` });
+      yield frame("run.completed", { ...session, message_id: "r-1" });
+      yield frame("done", session);
+    })(),
+  }));
+  const view = await open(source);
+  view.send("릴레이로요");
+  const root = view.getByTestId("agent-talk");
+  const seen = await watch(root, "릴레이로요", 4_000);
+  expect(seen.at(-1)?.shown).toEqual([`${ONE} ${TWO}`]);
+  expect(document.body.textContent).not.toContain("답을 받지 못함");
+});
