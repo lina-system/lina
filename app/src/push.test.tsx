@@ -232,6 +232,22 @@ describe("the bell's notices", () => {
     await waitFor(() => expect(view.getByTestId("bell-dot")).toBeTruthy());
   });
 
+  test("a failed read of the notices offers 다시 시도 in the head, which brings the list and its dot back", async () => {
+    const source = new SyntheticSource();
+    const read = source.read.bind(source);
+    let failing = true;
+    source.read = ((name, id) => (failing && name === "notices" ? Promise.resolve({ kind: "failed", offline: false, at: 0 }) : read(name, id))) as typeof source.read;
+    setWide();
+    window.history.replaceState(null, "", "/app/#/todos");
+    const view = render(<App store={new Store(source)} pushHost={browser().host} />);
+    await waitFor(() => expect(view.getByTestId("read-again")).toBeTruthy());
+    expect(view.queryByTestId("bell-dot")).toBeNull();
+    failing = false;
+    fireEvent.click(view.getByTestId("read-again"));
+    await waitFor(() => expect(view.getByTestId("bell-dot")).toBeTruthy());
+    expect(view.queryByTestId("read-again")).toBeNull();
+  });
+
   test("with push on, a new notice is shown on the device with the same line as its row; one already there is not", async () => {
     const source = new SyntheticSource();
     const device = browser();

@@ -424,7 +424,7 @@ export class Store {
    */
   healable(): boolean {
     if (this.refused || this.denied) return false;
-    return [...this.lists(), ["approvals"] as const].some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
+    return [...this.lists(), ["approvals"] as const, ["notices"] as const].some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
   }
 
   /** A route read once with ensure (a stopped card's comments) whose last read failed: nothing else reads it again (lina-app#209). */

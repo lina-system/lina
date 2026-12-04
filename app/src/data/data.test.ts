@@ -441,6 +441,29 @@ test("a route read once with ensure whose read failed is healable and is read ag
   expect(store.healable()).toBe(false);
 });
 
+test("the bell's notices whose read failed are healable and are read again, so the list and its dot come back", async () => {
+  const inner = new SyntheticSource();
+  let failing = true;
+  const source = new Proxy(inner, {
+    get(target, key, receiver) {
+      if (key !== "read") return Reflect.get(target, key, receiver);
+      return (name: Parameters<SyntheticSource["read"]>[0], id?: string) => {
+        if (failing && name === "notices") return Promise.resolve({ kind: "failed", offline: false } as Awaited<ReturnType<SyntheticSource["read"]>>);
+        return target.read(name, id);
+      };
+    },
+  });
+  const store = new Store(source);
+  await store.refresh();
+  expect(store.status("notices")).toBe("failed");
+  expect(store.get("notices")).toBeUndefined();
+  expect(store.healable()).toBe(true);
+  failing = false;
+  await store.readFailed();
+  expect(store.get("notices")?.unread).toBe(2);
+  expect(store.healable()).toBe(false);
+});
+
 // lina-app#114: a report's own image route sits outside /api and admits a request by the session token header or the
 // gate's cookie only, so an <img> pointed at it fails on a loopback core. The source reads the bytes itself.
 describe("a report image", () => {
