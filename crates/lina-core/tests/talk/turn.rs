@@ -318,6 +318,29 @@ async fn a_new_conversation_starts_with_the_base_texts() {
     assert!(system.contains("[next]"), "{:?}", opening(system));
 }
 
+/// Two requests of one conversation on the same day send the same system message, its calendar last, so the prompt
+/// cache holds until the day changes (lina#1653).
+#[tokio::test]
+async fn two_requests_on_one_day_send_the_same_system_message() {
+    let database = support::database("talk_same_day");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["Hi.".into()], None),
+        Reply::Stream(vec!["Again.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Hello.").await;
+    post(&core, "alpha", "Hello again.").await;
+
+    let requests = magpie.requests();
+    let first = requests[0].body["messages"][0]["content"].as_str().unwrap();
+    let second = requests[1].body["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(first, second);
+    let (_, calendar) = first.rsplit_once("\n\nToday is ").unwrap();
+    assert!(calendar.contains(".\nThe next 14 days: "), "{calendar:?}");
+}
+
 /// Magpie got `count` requests, each with the key, the conversation and the agent's effort.
 fn sent(magpie: &Magpie, frames: &[Frame], count: usize, effort: &str) {
     let requests = magpie.requests();
