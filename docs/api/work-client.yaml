@@ -289,8 +289,8 @@ paths:
       description: >
         A to-do the person ended (`answered_by` person) goes back to open: its answer and who ended it are cleared,
         and the change is one `work` event. A to-do an answer ended (`answered_by` agent), or the core ended
-        (`answered_by` core), stays ended, and an open to-do stays open. It passes the owner-device gate and answers
-        the item.
+        (`answered_by` core), stays ended, and an open to-do stays open. It takes the session token, as
+        `POST /work/items/{id}/answer` does, and it does not pass the owner-device gate. It answers the item.
       parameters:
         - $ref: "#/components/parameters/Id"
       responses:
@@ -302,12 +302,6 @@ paths:
                 $ref: "#/components/schemas/Item"
         "401":
           description: "`unauthorized`: no token, or a wrong one."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "403":
-          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
           content:
             application/json:
               schema:

@@ -3,9 +3,10 @@
 //! the row names the repository and the commit. A file is a draft until the person accepts it, on the Desk or by
 //! marking its goal done; the core's verdict on the run accepts nothing.
 
+use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::{Claim, GoalId, RunId, lock};
+use super::{Claim, GoalId, RunId, TaskId, lock};
 use crate::forge;
 use crate::store::{StoreError, Transaction};
 
@@ -21,6 +22,19 @@ const HELD: &str = "SELECT 1 FROM work.runs WHERE run_id = $1 AND claim = $2 AND
 const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo, a.large
     FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
     WHERE a.run_id = $1 AND a.name = $2";
+
+/// The files of the last proven or accepted run of each task in `$1`'s `after`, by task number and name. Each row has
+/// the task's number and title and the run, then the columns ONE reads.
+const AFTER: &str =
+    "SELECT d.n, d.title, a.run_id, a.name, a.sha256, a.bytes, a.commit, d.goal_id, a.repo, a.large
+    FROM work.tasks t
+    JOIN work.tasks d ON d.goal_id = t.goal_id AND d.n = ANY (t.after)
+    JOIN LATERAL (SELECT run_id FROM work.runs r
+                  WHERE r.task_id = d.task_id AND r.state IN ('proven', 'accepted')
+                  ORDER BY r.attempt DESC LIMIT 1) r ON true
+    JOIN work.artifacts a ON a.run_id = r.run_id
+    WHERE t.task_id = $1
+    ORDER BY d.n, a.name";
 
 const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
 
@@ -64,6 +78,18 @@ pub struct Artifact {
     pub goal: Uuid,
     /// The bytes are an object of the large-file store (crate::large_files), never staged on the core.
     pub large: bool,
+}
+
+/// A file of a task that another task comes after.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AfterRow {
+    /// The task's number in its goal.
+    pub task: i32,
+    pub title: String,
+    /// The run that uploaded it.
+    pub run: RunId,
+    pub name: String,
+    pub artifact: Artifact,
 }
 
 /// A commit of a repository of the forge.
@@ -179,14 +205,38 @@ pub async fn artifact(
     Ok(transaction
         .query_opt(ONE, &[&run.0, &name])
         .await?
-        .map(|row| Artifact {
-            sha256: row.get(0),
-            bytes: row.get(1),
-            commit: row
-                .get::<_, Option<String>>(4)
-                .zip(row.get(2))
-                .map(|(repo, id)| Commit { repo, id }),
-            goal: row.get(3),
-            large: row.get(5),
-        }))
+        .map(|row| artifact_at(&row, 0)))
+}
+
+/// The files of the tasks `task` comes after, each from the last proven or accepted run of its task.
+pub async fn artifacts_after(
+    transaction: &Transaction<'_>,
+    task: TaskId,
+) -> Result<Vec<AfterRow>, StoreError> {
+    Ok(transaction
+        .query(AFTER, &[&task.0])
+        .await?
+        .iter()
+        .map(|row| AfterRow {
+            task: row.get(0),
+            title: row.get(1),
+            run: RunId(row.get(2)),
+            name: row.get(3),
+            artifact: artifact_at(row, 4),
+        })
+        .collect())
+}
+
+/// The artifact in the columns of ONE, starting at `at`.
+fn artifact_at(row: &Row, at: usize) -> Artifact {
+    Artifact {
+        sha256: row.get(at),
+        bytes: row.get(at + 1),
+        commit: row
+            .get::<_, Option<String>>(at + 4)
+            .zip(row.get(at + 2))
+            .map(|(repo, id)| Commit { repo, id }),
+        goal: row.get(at + 3),
+        large: row.get(at + 5),
+    }
 }

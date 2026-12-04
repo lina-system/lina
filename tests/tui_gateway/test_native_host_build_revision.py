@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shlex
-import shutil
 from pathlib import Path
 
 import psutil
@@ -12,7 +11,7 @@ import pytest
 
 from hermes_state_store import StoreUnavailableError
 from tests._fixtures.memory_store import APP_PASSWORD, PROCESS_STORE
-from tests.tui_gateway._turn_host_parity_support import MODEL_KEY, ROOT, SID, Reply, gateway, loopback_model
+from tests.tui_gateway._turn_host_parity_support import MODEL_KEY, SID, Reply, gateway, loopback_model, turn_host_binary
 from tests.tui_gateway.test_turn_host_parity import _config, _event, _host_frame, _host_pid
 from tui_gateway.host_supervisor import is_compute_host_identity
 
@@ -29,8 +28,7 @@ def test_gateway_dispatch_requires_matching_native_build(tmp_path, real_build_re
     except StoreUnavailableError:
         PROCESS_STORE.refused_this_test = False
         pytest.fail("Revision fallback requires the disposable PostgreSQL test store with pgvector")
-    binary = Path(shutil.which("lina-turn-host") or ROOT / "target/debug/lina-turn-host").resolve()
-    assert binary.is_file(), f"Build lina-turn-host first or put it on PATH: {binary}"
+    binary = turn_host_binary()
     home = tmp_path / "home"
     home.mkdir()
     env = {}
