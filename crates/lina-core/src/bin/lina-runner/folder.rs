@@ -106,11 +106,18 @@ impl Drop for Group {
 /// covers a hook Git adds later, and replacement objects are not applied. After the tool has had the checkout,
 /// `dir` is a [`Seal`], so the checkout's config is not the config these commands read. Every object is read as it is
 /// stored and every commit with its own parents: a push sends the stored objects whatever a replace ref or a grafts
-/// file says, and the search for a run's secrets and the push must walk the same history.
+/// file says, and the search for a run's secrets and the push must walk the same history. The empty grafts file
+/// would have git print a hint into the run's log at a clone, a checkout, a fetch and a push, so that hint is off.
 fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
-        .args(["--no-replace-objects", "-c", "core.hooksPath=/dev/null"])
+        .args([
+            "--no-replace-objects",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "advice.graftFileDeprecated=false",
+        ])
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
