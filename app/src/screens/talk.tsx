@@ -350,6 +350,20 @@ function StopIcon() {
   );
 }
 
+/** A phone: its keyboard would rise over the chat, so opening a chat does not focus the field there (lina-app#465). */
+function coarsePointer(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+}
+
+/** Nothing the chat's field would take the focus from: a field, a dialog, or a detail beside the chat (lina-app#465). */
+function focusFree(field: Element): boolean {
+  const held = document.activeElement;
+  if (!held || held === document.body) return true;
+  if (held.closest("input, textarea, select, [contenteditable], [role=dialog], dialog")) return false;
+  const pane = held.closest(".card-pane, .detail-pane");
+  return !pane || pane.contains(field);
+}
+
 /**
  * The field, 보내기, and, while a turn is in flight, 중단. 이 다음에 shows only once a reply is streaming and the
  * field has text: the next send steers unless it is pressed.
@@ -383,8 +397,14 @@ function TalkField({
   children?: ComponentChildren;
 }) {
   const canSteer = streaming && !posting && text.trim().length > 0;
+  const form = useRef<HTMLDivElement>(null);
+  const focusField = () => form.current?.querySelector("textarea")?.focus();
+  // The chat opens with the focus in its field, so the person types at once (lina-app#465).
+  useEffect(() => {
+    if (form.current && !coarsePointer() && focusFree(form.current)) focusField();
+  }, []);
   return (
-    <div class={className ? `comment-form talk-form ${className}` : "comment-form talk-form"}>
+    <div ref={form} class={className ? `comment-form talk-form ${className}` : "comment-form talk-form"}>
       <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={onEnter} inline multiline />
       <SendWhy replying={streaming && !canSteer} sending={posting} />
       {canSteer ? (
@@ -397,7 +417,13 @@ function TalkField({
           <StopIcon />
         </button>
       ) : null}
-      <SendButton disabled={posting || !text.trim()} onSend={onSend} />
+      <SendButton
+        disabled={posting || !text.trim()}
+        onSend={() => {
+          onSend();
+          focusField();
+        }}
+      />
       {children}
     </div>
   );
