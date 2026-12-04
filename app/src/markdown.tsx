@@ -14,9 +14,9 @@ import { W } from "./words";
  * Not drawn, shown as written: raw HTML, images, bare addresses, links to any other scheme, strikethrough,
  * underline-style headings and footnotes. A nested list item is drawn as an item of the same list.
  *
- * A mark with no end yet is text, so a reply that streams in shows `**굵` and a code fence with no closing line as
- * written until the closing mark arrives. A closing fence with text on its line still closes the block, and that text
- * is drawn after the block.
+ * A mark with no end yet is text, so a reply that streams in shows `**굵` as written until the closing mark arrives. A
+ * code fence with no closing line is a code block from the opening fence to the end. A closing fence with text on its
+ * line still closes the block, and that text is drawn after the block.
  *
  * A report (lina-app#114) reads the same markdown with `doc` rules: headings at their levels, images, report blocks in
  * fences, and tables whose number columns align right and whose rows can fold into cards (src/report/body.tsx).
@@ -110,18 +110,14 @@ function blocks(input: readonly string[], doc?: DocRules): VNode[] {
     if (fence) {
       const mark = fence[1];
       const close = new RegExp(`^ {0,3}${mark[0] === "`" ? "`" : "~"}{${mark.length},}\\s*(.*)$`);
-      let end = -1;
+      // No closing line yet: the block runs to the end, so a reply that streams draws its code as code.
+      let end = lines.length;
       let after = "";
       for (let index = at + 1; index < lines.length; index++) {
         const match = close.exec(lines[index]);
         if (!match) continue;
         end = index;
         after = match[1].trim();
-        break;
-      }
-      if (end < 0) {
-        // No closing line yet: the rest is text as written until it comes.
-        out.push(<p key={key}>{breaks(lines.slice(at).map((each) => [each]))}</p>);
         break;
       }
       const body = lines.slice(at + 1, end);

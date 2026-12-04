@@ -156,10 +156,15 @@ test("while a reply streams, an unclosed mark is plain text until it closes", ()
   expect(draw("이건 **굵").textContent).toBe("이건 **굵");
   expect(draw("값은 `age").textContent).toBe("값은 `age");
   expect(draw("[문서](https://exa").querySelector("a")).toBeNull();
-  const open = draw("코드\n```ts\nconst a = 1;");
-  expect(open.querySelector("pre")).toBeNull();
-  expect(open.textContent).toBe("코드```tsconst a = 1;");
   expect(draw("이건 **굵게**").querySelector("strong")?.textContent).toBe("굵게");
+});
+
+test("while a reply streams, a code fence with no closing line yet is a code block from the opening fence", () => {
+  const root = draw("코드\n```ts\nconst a = 1;\n  **b**");
+  expect(tags(root)).toEqual(["p", "pre", "code"]);
+  expect(root.querySelector("p")?.textContent).toBe("코드");
+  expect(root.querySelector("pre code")?.textContent).toBe("const a = 1;\n  **b**");
+  expect(draw("```").querySelector("pre code")?.textContent).toBe("");
 });
 
 test("an agent row's one-line preview shows the reply's words without its marks", () => {
