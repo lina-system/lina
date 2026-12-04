@@ -168,7 +168,12 @@ for a to-do of a goal that the person ended, as the person's, `<what> -> <answer
 -> <note>`, or `<what> -> <note> (the person: <words>)` when the person's words are stored too. An agent's close is the
 person's decision, citing their message, only with source `this_turn`, and else the agent's; a to-do the core ends is no
 decision. The `plan` tool calls it for each `decided` entry and for the done condition of a handed part. No writer gives
-origin `default` yet.
+origin `default` yet. When `goal_set` ends a goal, each of its decisions with origin `agent`, tier 3 and a sentence
+becomes one judgement to-do that quotes that sentence (lina#1542). The to-do's `once_key` is `decision:<decision_id>`,
+so a later end opens no second to-do for it. It offers `keep` and `change`, with `keep` recommended. The person's
+answer is a decision of origin `person` that names the to-do. `keep` ends it. `change`, or the person's own words,
+also starts one turn in the agent's conversation. A decision below tier 3 opens none. Origin `default` is still not
+opened (lina#1543).
 
 Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
@@ -180,8 +185,8 @@ Migration `0094_todo_judgement.sql` adds `work.todos.judgement` (lina#1537), fal
 judgement is a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing
 is. The agent says so when it opens the to-do with `todo_open`, or when it asks a `clarify` question that becomes one
 ([questions.md](questions.md#when-nobody-answers)). An approval's to-do is always a judgement: it asks for what
-cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own and one the person adds are no
-judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
+cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own is no judgement, except the one a goal's end opens for an agent's tier-3
+decision. One the person adds is no judgement. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
 tier 3. The daily ceiling on to-dos, when it is built, does not hold an approval back.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
