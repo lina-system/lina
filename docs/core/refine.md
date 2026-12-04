@@ -19,15 +19,16 @@ message is `coalesce(ts, observed_at)` over every message. The conversation is d
 minutes before `now()`, and waiting when the instant is later, so the due check and the wait agree at that boundary.
 The store returns the delay with `extract(epoch FROM ...)`, and the sleep holds no transaction. When nothing is
 waiting, the loop waits only on `Services::refine`. A conversation already due at 1,500 characters is not on this
-timer, so a model call that failed still waits for the next turn. A store error in the wait query is written to the
-core's standard error, and the loop waits for the next turn.
+timer, so a model call that failed still waits for the next turn. The wait is measured from the database clock at the
+start of the pass, so a short conversation whose hour elapses during the pass is read on the next pass at once. A store
+error in the wait query is written to the core's standard error, and the loop waits for the next turn.
 
 The person refiner writes each line in the language of the person's own words. The extract instruction says so at
 its end, after the JSON shape, and names the text inside `<person>`: the instruction itself is English, and the
 agent's reply may be another language, and neither one chooses the line. The user message puts `<person>` before
 `<agent>`, and ends on that language line, because a long reply from the agent is otherwise the last text the route
-sends. The call uses the agent's model. A line whose letters are not of that script, read the same way as a reply's
-language check, is not stored, and the batch is drawn once more.
+sends. The call uses the agent's model. A line whose letters are not of the script of the messages it cites, read the
+same way as a reply's language check, is not stored, and the batch is drawn once more.
 A line of the second draw that still fails is not stored. Lines already written are left as they are.
 
 A pass reads the agents of `work.agents` in `Store::shared`, in id order. For each agent it asks the summary refiner,
