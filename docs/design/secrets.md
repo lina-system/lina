@@ -327,7 +327,9 @@ was taken can choose another and call again with the same file. The base text's 
 situation `vault-item` of the invented voice set makes an `add` when the check is given a vault
 ([voice.md](../core/voice.md)). A write `op` did not answer within 30 seconds, and an `add` whose answer holds no
 id, give the line for a write with no answer; the core sends nothing again, writes no record and no decision, and a
-`file` stays. The refusal of an item with a passkey is not built (lina#1666).
+`file` stays. The `op` backend sends one write of a core at a time, so two writes of one item, from one reply or from
+two conversations, do not lose each other's field ([secrets.md](../core/secrets.md#how-op-runs)). The refusal of an
+item with a passkey is not built (lina#1666).
 
 **How an archived item or an earlier version is brought back, and by whom.** By a person, in the backend's own app or
 site, and by nobody else. An archived item is restored from the archive there. An earlier version is restored from the

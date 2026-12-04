@@ -9,7 +9,8 @@ the titles of the vault's items, and with one the labels of that item's fields. 
 makes one item with them; a title an item of the vault already carries, an archived one included, is refused. `change`
 takes one `field` and sets it on the item, made when the item has none of that label. `archive` moves the item to the
 vault's archive, from where the person restores it in the vault's own app. No action takes a list of titles, a pattern
-or "all".
+or "all". Two writes of one reply run one after the other in the backend, so a `change` never loses the field another
+`change` of the same item set ([secrets.md](../secrets.md#how-op-runs)).
 
 A field has a `label` and a `source`, where its value comes from:
 
