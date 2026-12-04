@@ -155,14 +155,27 @@ fn exclude(work: &Path, folder: &str) -> io::Result<()> {
     file.write_all(format!("{line}\n").as_bytes())
 }
 
-/// Writes the files of the tasks this one comes after into work/after/, each read-only, in place of what an earlier
-/// run of the task left there. A name that would leave its folder is skipped and logged.
-fn write_after(work: &Path, files: &[AfterFile], log: &File) -> io::Result<()> {
+/// Writes the files of the tasks this one comes after into work/after/, each read-only. The folder is the runner's when
+/// it holds the marker and the checkout tracks nothing in it: only then is what an earlier run left there removed. Any
+/// other after/ is left as it is, and a run that has files for it is refused.
+fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> io::Result<()> {
     let folder = work.join(run_after::FOLDER);
-    match fs::remove_dir_all(&folder) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    let relative = Path::new(run_after::FOLDER);
+    if skills::marked(&folder) && !(checkout && skills::tracked(work, relative)?) {
+        fs::remove_dir_all(&folder)?;
     }
+    if files.is_empty() {
+        return Ok(());
+    }
+    if fs::symlink_metadata(&folder).is_ok() || checkout && skills::tracked(work, relative)? {
+        return Err(skills::refused(format!(
+            "the checkout already holds {}/",
+            run_after::FOLDER
+        )));
+    }
+    // The marker comes first, so a write cut off partway leaves a folder the next run removes.
+    fs::create_dir(&folder)?;
+    fs::write(folder.join(skills::MARKER), "")?;
     for file in files {
         if !artifacts::valid(&file.name) {
             note(
@@ -264,7 +277,7 @@ impl Folder {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        write_after(&self.work, &given.after, &self.log)?;
+        write_after(&self.work, &given.after, checkout.is_some(), &self.log)?;
         let mut brief = given.brief.clone();
         if let Some(skills) = &given.skills {
             brief.push_str(&skills::render(
@@ -385,6 +398,68 @@ mod tests {
         assert_eq!(git(&["status", "--porcelain"]), "");
         let exclude = fs::read_to_string(work.join(".git/info/exclude")).unwrap();
         assert_eq!(exclude.matches("/large/").count(), 1);
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn a_tracked_after_folder_is_left_alone() {
+        let work = std::env::temp_dir().join(format!("lina-runner-after-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(work.join("after")).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&work)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init", "-q"]);
+        fs::write(work.join("after/plan.md"), "the repository's own\n").unwrap();
+        // A marker in it, as a repository may hold one, does not make the folder the runner's.
+        fs::write(work.join("after/.lina-runner"), "").unwrap();
+        git(&["add", "after"]);
+        let log = File::create(work.join("log.txt")).unwrap();
+        let given = [AfterFile {
+            task: 1,
+            name: "notes.md".to_owned(),
+            content: b"notes\n".to_vec(),
+        }];
+
+        write_after(&work, &[], true, &log).unwrap();
+        assert!(write_after(&work, &given, true, &log).is_err());
+        assert_eq!(
+            fs::read_to_string(work.join("after/plan.md")).unwrap(),
+            "the repository's own\n"
+        );
+        assert!(!work.join("after/1").exists());
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn an_after_folder_the_runner_wrote_is_written_anew() {
+        let work =
+            std::env::temp_dir().join(format!("lina-runner-after-own-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        let log = File::create(work.join("log.txt")).unwrap();
+        let file = |task, name: &str| AfterFile {
+            task,
+            name: name.to_owned(),
+            content: b"notes\n".to_vec(),
+        };
+
+        write_after(&work, &[file(1, "old.md")], false, &log).unwrap();
+        let written = work.join("after/1/old.md");
+        assert_eq!(
+            fs::metadata(&written).unwrap().permissions().mode() & 0o222,
+            0
+        );
+        write_after(&work, &[file(2, "new.md")], false, &log).unwrap();
+        assert!(!written.exists());
+        assert!(work.join("after/2/new.md").is_file());
+        write_after(&work, &[], false, &log).unwrap();
+        assert!(!work.join("after").exists());
         fs::remove_dir_all(&work).unwrap();
     }
 }
