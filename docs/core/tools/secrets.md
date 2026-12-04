@@ -84,7 +84,8 @@ has it; a `generate` or `file` value is never in them.
 ## Where it is offered
 
 Every turn of a conversation and of a goal's session is offered `secrets` ([goal.md](../goal.md#the-tools)), also when
-secrets are off, so an agent asked to sign in can say why it cannot. Every action then answers the off sentence. An
+secrets are off, so an agent asked to sign in can say why it cannot. Every action then answers the off sentence. A
+voice check offers it only when it is given a vault and its token, or `--all-tools on` ([voice.md](../voice.md)). An
 install started with `--secrets <vault>` and `LINA_SECRETS_TOKEN` reaches its vault through `op`, run with the core's
 `PATH` and `HOME` ([secrets.md](../secrets.md)). A build with the `test-tools` feature reaches the stand-in that keeps
 its items in memory in place of `op`, so no test reaches a real vault.
