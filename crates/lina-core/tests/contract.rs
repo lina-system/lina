@@ -384,6 +384,7 @@ async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uuid) {
 fn task(title: &str, doer: Option<&str>) -> NewTask {
     NewTask {
         title: title.to_owned(),
+        purpose: title.to_owned(),
         done_when: format!("{title} is done"),
         kind: TaskKind::Other {
             doer: doer.map(AgentId::new),
