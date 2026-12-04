@@ -85,7 +85,7 @@ pub struct Core {
     /// The longest a question to the person holds a turn; then it becomes their to-do.
     pub question_limit: Duration,
     /// The install's vault; None answers every secrets operation `secrets_off`.
-    pub secrets: Option<Vault>,
+    pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
@@ -194,7 +194,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
             running: Running::default(),
-            secrets: core.secrets.map(Arc::new),
+            secrets: core.secrets,
             servers: core.servers,
             shells: Shells::default(),
             steers: Steers::default(),

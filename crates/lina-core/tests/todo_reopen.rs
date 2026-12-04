@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process;
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, EndedBy, NewTodo, OpenedBy, TodoId};
+use lina_core::work::{self, EndedBy, NewTodo, OpenedBy, Source, TodoId};
 use magpie::Magpie;
 use serde_json::{Value, json};
 use server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args};
@@ -48,13 +48,22 @@ async fn store(database: &Database) -> Store {
 }
 
 fn launch(database: &Database, name: &str) -> (Core, Magpie) {
+    launch_as(database, name, true)
+}
+
+/// `owner` starts the core with the owner-device flags. Without them, no device is an owner's.
+fn launch_as(database: &Database, name: &str, owner: bool) -> (Core, Magpie) {
     let folder =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("reopen-{name}-{}", process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     let magpie = Magpie::start(Vec::new());
-    let args = owner_args(&folder);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let owned = if owner {
+        owner_args(&folder)
+    } else {
+        Vec::new()
+    };
+    let args: Vec<&str> = owned.iter().map(String::as_str).collect();
     let core = Core::start_with_args(database, &magpie, &args);
     (core, magpie)
 }
@@ -64,6 +73,10 @@ fn url(core: &Core, path: &str) -> String {
 }
 
 async fn call(core: &Core, path: &str, from: Option<&str>) -> (u16, Value) {
+    post(core, path, from, None).await
+}
+
+async fn post(core: &Core, path: &str, from: Option<&str>, body: Option<&Value>) -> (u16, Value) {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut request = client
         .post(url(core, path))
@@ -71,10 +84,32 @@ async fn call(core: &Core, path: &str, from: Option<&str>) -> (u16, Value) {
     if let Some(from) = from {
         request = request.header("x-forwarded-for", from);
     }
+    if let Some(body) = body {
+        request = request.json(body);
+    }
     let response = request.send().await.unwrap();
     let status = response.status().as_u16();
     let body = response.text().await.unwrap();
     (status, serde_json::from_str(&body).unwrap())
+}
+
+/// Ending a to-do and opening it again, from one caller.
+async fn ends_and_opens_again(store: &Store, core: &Core, from: Option<&str>) {
+    let todo = ended(store, "Buy stamps", None).await;
+    let answer = json!({"text": "done"});
+    let (status, body) = post(
+        core,
+        &format!("/work/items/{}/answer", todo.0),
+        from,
+        Some(&answer),
+    )
+    .await;
+    assert_eq!(status, 200, "{from:?} answer {body}");
+    assert_eq!(rows(store, todo).await.0, "done");
+
+    let (status, body) = post(core, &format!("/work/items/{}/reopen", todo.0), from, None).await;
+    assert_eq!(status, 200, "{from:?} reopen {body}");
+    assert_eq!(rows(store, todo).await, ("open".to_owned(), None, None));
 }
 
 async fn rows(store: &Store, todo: TodoId) -> (String, Option<String>, Option<String>) {
@@ -173,7 +208,7 @@ async fn an_answer_the_core_and_an_open_to_do_are_refused_and_an_unknown_id_is_m
     let database = support::database("reopen_refused");
     prepare(&database);
     let store = store(&database).await;
-    let answer = ended(&store, "Which day", Some(EndedBy::Agent { word: None })).await;
+    let answer = ended(&store, "Which day", Some(EndedBy::Agent(Source::Evidence))).await;
     let core_ended = ended(&store, "The tool passed", Some(EndedBy::Core)).await;
     let open = ended(&store, "Still open", None).await;
     let (core, _magpie) = launch(&database, "refused");
@@ -206,23 +241,24 @@ async fn an_answer_the_core_and_an_open_to_do_are_refused_and_an_unknown_id_is_m
     assert!(events_after(&store, seq).await.is_empty());
 }
 
+/// With no owner devices, and with them set, ending a to-do and opening it again both succeed.
+/// With devices set, that holds for the owner's device, another device, and a caller whois cannot name.
 #[tokio::test]
-async fn a_caller_that_is_not_the_owner_s_device_writes_nothing() {
-    let database = support::database("reopen_gate");
+async fn ending_and_opening_again_follow_one_rule_whether_or_not_owner_devices_are_set() {
+    let database = support::database("reopen_one_rule");
     prepare(&database);
     let store = store(&database).await;
-    let todo = ended(&store, "Buy stamps", Some(EndedBy::Person)).await;
-    let (core, _magpie) = launch(&database, "gate");
-    let before = rows(&store, todo).await;
-    let seq = cursor(&store).await;
 
-    for from in [Some(OTHER_ADDRESS), None] {
-        let (status, body) = call(&core, &format!("/work/items/{}/reopen", todo.0), from).await;
-        assert_eq!(status, 403, "{from:?} {body}");
-        assert_eq!(body["error"]["code"], "not_owner_device");
+    // One core holds the store. The second starts after the first has exited.
+    {
+        let (plain, _magpie) = launch_as(&database, "plain", false);
+        ends_and_opens_again(&store, &plain, None).await;
     }
-    assert_eq!(rows(&store, todo).await, before);
-    assert!(events_after(&store, seq).await.is_empty());
+
+    let (with_devices, _magpie) = launch_as(&database, "devices", true);
+    for from in [Some(OWNER_ADDRESS), Some(OTHER_ADDRESS), None] {
+        ends_and_opens_again(&store, &with_devices, from).await;
+    }
 }
 
 async fn call_get(core: &Core, path: &str) -> Value {

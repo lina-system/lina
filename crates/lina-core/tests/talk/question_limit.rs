@@ -387,7 +387,7 @@ async fn the_answer_to_a_todo_the_agent_opened_reaches_the_agent() {
                 Reply::Calls(vec![(
                     "call_close".into(),
                     "todo_close".into(),
-                    json!({"todo": opened["todo"], "answer": "Hall"}),
+                    json!({"todo": opened["todo"], "answer": "Hall", "source": "this_turn"}),
                 )])
             }
             _ => Reply::Stream(vec!["Garden it is.".into()], None),

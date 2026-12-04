@@ -11,15 +11,15 @@ use std::process::{Command, Stdio};
 use lina_core::artifacts;
 use lina_core::run_skills::Skills;
 
-use crate::tools::{TOOLS, Tool};
+use lina_core::runner_tools::{TOOLS, Tool};
 
 /// The start of every folder and name the runner renders.
 const PREFIX: &str = "lina-";
 
 /// The empty file in every folder the runner renders, by which a later run knows the folder as the runner's.
-const MARKER: &str = ".lina-runner";
+pub(crate) const MARKER: &str = ".lina-runner";
 
-fn refused(why: String) -> io::Error {
+pub(crate) fn refused(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
@@ -42,7 +42,7 @@ fn unlinked(work: &Path, relative: &str) -> Option<PathBuf> {
 }
 
 /// Whether git tracks a file at or under `path`, relative to work/.
-fn tracked(work: &Path, path: &Path) -> io::Result<bool> {
+pub(crate) fn tracked(work: &Path, path: &Path) -> io::Result<bool> {
     let output = Command::new("git")
         .current_dir(work)
         .args(["--git-dir=.git", "--work-tree=.", "ls-files", "-z", "--"])
@@ -60,7 +60,7 @@ fn tracked(work: &Path, path: &Path) -> io::Result<bool> {
 }
 
 /// Whether `folder` is one the runner rendered: a folder, not a link, that holds the marker as a file.
-fn marked(folder: &Path) -> bool {
+pub(crate) fn marked(folder: &Path) -> bool {
     fs::symlink_metadata(folder).is_ok_and(|metadata| metadata.is_dir())
         && fs::symlink_metadata(folder.join(MARKER)).is_ok_and(|metadata| metadata.is_file())
 }
