@@ -618,6 +618,39 @@ async fn an_english_line_from_korean_messages_is_not_stored_and_the_batch_is_dra
 }
 
 #[tokio::test]
+async fn a_spanish_line_from_a_spanish_message_is_stored() {
+    const FACT: &str = "Trabajo desde casa viernes.";
+    const LINE: &str = "La persona trabaja desde casa.";
+    let database = support::database("talk_brain_script_spanish");
+    database.lina_core(&["agent", "set", "a", "--model", "test-model"]);
+    let drawn = json!({"conclusions": [
+        {"text": LINE, "messages": [1], "about": "person"}
+    ]});
+    let magpie = Magpie::start(vec![
+        said("De acuerdo."),
+        said(&drawn.to_string()),
+        said(r#"{"supported": [1]}"#),
+    ]);
+    let core = Core::start(&database, &magpie);
+    post(
+        &core,
+        "a",
+        &told_in(FACT, " Trabajo desde casa viernes.", 1_600),
+    )
+    .await;
+    refined(&database).await;
+    drop(core);
+
+    let extracts: Vec<_> = magpie.requests().into_iter().filter(is_extract).collect();
+    assert_eq!(extracts.len(), 1, "{extracts:?}");
+    let stored = lines(&database).await;
+    let [(_, _, _, text, _)] = &stored[..] else {
+        panic!("{stored:?}");
+    };
+    assert_eq!(text, LINE);
+}
+
+#[tokio::test]
 async fn an_english_line_cited_to_an_english_message_is_kept_beside_a_korean_one() {
     const ENGLISH: &str = "I swim in the river every Wednesday.";
     const KOREAN: &str = "저는 서울에 살아요.";

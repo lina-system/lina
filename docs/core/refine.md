@@ -27,8 +27,9 @@ The person refiner writes each line in the language of the person's own words. T
 its end, after the JSON shape, and names the text inside `<person>`: the instruction itself is English, and the
 agent's reply may be another language, and neither one chooses the line. The user message puts `<person>` before
 `<agent>`, and ends on that language line, because a long reply from the agent is otherwise the last text the route
-sends. The call uses the agent's model. A line whose letters are not of the script of the messages it cites, read the
-same way as a reply's language check, is not stored, and the batch is drawn once more.
+sends. The call uses the agent's model. A line whose letters are not of the script of the messages it cites (Hangul,
+Cyrillic, Kana or Latin) is not stored, and the batch is drawn once more. Latin is one script, so a Spanish line of a
+Spanish message is kept.
 A line of the second draw that still fails is not stored. Lines already written are left as they are.
 
 A pass reads the agents of `work.agents` in `Store::shared`, in id order. For each agent it asks the summary refiner,
