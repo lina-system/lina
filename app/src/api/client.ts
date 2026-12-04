@@ -269,3 +269,8 @@ export function routePath(name: RouteName, id?: string): string {
 export function deskFilePath(repo: string, path: string): string {
   return `${BOARD_BASE}/desk/file?${new URLSearchParams({ repo, path })}`;
 }
+
+/** One file a run uploaded, by the name it was uploaded under, which may hold `/`. */
+export function runFilePath(run: string, name: string): string {
+  return `${BOARD_BASE}/runs/${encodeURIComponent(run)}/artifacts/${name.split("/").map(encodeURIComponent).join("/")}`;
+}
