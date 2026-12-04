@@ -97,8 +97,8 @@ whatever the agent runs, a `claude/` id on the install where Korean messages bec
    leaves out are dropped; nothing is rewritten or reordered.
 
 A line is stored only when its letters are of the script of the messages it cites, or of the whole batch when it
-cites none, the same reading as a reply's language check. Hangul in the line counts as the person's Korean even when
-the line also names something in Latin.
+cites none. The scripts are Hangul, Cyrillic, Kana and Latin. Latin is one script, so a Spanish line of a Spanish
+message is kept. Hangul in the line counts as the person's Korean even when the line also names something in Latin.
 A batch that drew any other line is drawn once more. A line of that second draw that still fails is not stored.
 Lines already on an install are not rewritten.
 

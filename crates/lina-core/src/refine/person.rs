@@ -341,7 +341,7 @@ async fn seconds(
 }
 
 /// The line's letters are of the script of the messages it cites. A conclusion that cites none is held against the
-/// whole batch. One Korean message does not make an English message's line the wrong script.
+/// whole batch. One Korean message does not make an English message's line the wrong script. Latin is one script.
 fn in_script(batch: &Batch, line: &Conclusion) -> bool {
     let reference = batch
         .said
@@ -350,7 +350,7 @@ fn in_script(batch: &Batch, line: &Conclusion) -> bool {
         .map(|said| said.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    crate::voice::checks::keeps(&reference, &line.text)
+    crate::voice::checks::same_script(&reference, &line.text)
 }
 
 /// A delay that has already elapsed runs the next pass at once.
