@@ -24,7 +24,7 @@ use crate::artifacts::{self, KeepError};
 use crate::large_files::Pointer;
 use crate::run_after::{self, AfterFile};
 use crate::run_result::RunResult;
-use crate::run_skills::{self, Skills};
+use crate::run_skills::{self, Folder, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
@@ -136,11 +136,47 @@ async fn agent_role(transaction: &Transaction<'_>, run: Uuid) -> Result<String, 
     Ok(role)
 }
 
+/// Joins again, before the match reads them, the needs of each queued run's task that was joined at another version of
+/// the skills folder than the one read now (docs/design/work-machines.md#what-a-task-needs). A refused join, or skills
+/// the run could not be given, end the run `unverified` with cause `skills: ...`. Returns the folder it read, so the run
+/// the claim gives gets the files its needs were joined at; None when no queued run names a skill or the folder was not
+/// read, which the claim's own read then meets.
+async fn rejoin(
+    transaction: &Transaction<'_>,
+    home: &FsPath,
+) -> Result<Option<Folder>, StoreError> {
+    let waiting = work::runs_with_skills(transaction).await?;
+    if waiting.is_empty() {
+        return Ok(None);
+    }
+    let Ok(folder) = Folder::read(&home.join("skills")) else {
+        return Ok(None);
+    };
+    let stale = waiting
+        .into_iter()
+        .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()));
+    for run in stale {
+        let role = agent_role(transaction, run.run.0).await?;
+        let joined = folder
+            .gather(&run.skills, |_, text| skills::role_may_start(text, &role))
+            .map_err(|error| error.to_string())
+            .and_then(|given| run_skills::join(&run.needs.own, &given));
+        match joined {
+            Ok(needs) => work::task_needs_set(transaction, run.task, &needs).await?,
+            Err(refusal) => {
+                work::run_unjoined(transaction, run.run, &format!("skills: {refusal}")).await?;
+            }
+        }
+    }
+    Ok(Some(folder))
+}
+
 /// The claim's answer with no values yet, and the entries of the task's secrets, which [`handed`] reads after the
-/// claim's commit.
+/// claim's commit. Its skills come from `folder` when the poll read it.
 async fn give(
     transaction: &Transaction<'_>,
     home: &FsPath,
+    folder: Option<&Folder>,
     mut claimed: Claimed,
 ) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
     let entries = std::mem::take(&mut claimed.secrets);
@@ -148,9 +184,13 @@ async fn give(
         None
     } else {
         let role = agent_role(transaction, claimed.run.0).await?;
-        match run_skills::gather(&home.join("skills"), &claimed.skills, |_, text| {
-            skills::role_may_start(text, &role)
-        }) {
+        let may_start = |_: &str, text: &str| skills::role_may_start(text, &role);
+        let gathered = match folder {
+            Some(folder) => folder.gather(&claimed.skills, may_start),
+            None => Folder::read(&home.join("skills"))
+                .and_then(|folder| folder.gather(&claimed.skills, may_start)),
+        };
+        match gathered {
             Ok(skills) => Some(skills),
             Err(error) => {
                 let cause = format!("skills: {error}");
@@ -594,7 +634,9 @@ async fn poll(
                 }
             }
             let mut claimed = None;
+            let mut folder = None;
             if poll.room > 0 && !poll.tools.is_empty() {
+                folder = rejoin(transaction, &app.services.home).await?;
                 claimed = work::run_claim(transaction, machine, &poll.tools, app.lease).await?;
                 // The leases ran on while the core was down, so no run is taken before every runner had a whole lease
                 // to poll again.
@@ -605,7 +647,9 @@ async fn poll(
                 }
             }
             let run = match claimed {
-                Some(claimed) => give(transaction, &app.services.home, claimed).await?,
+                Some(claimed) => {
+                    give(transaction, &app.services.home, folder.as_ref(), claimed).await?
+                }
                 None => None,
             };
             Ok(Some((stop, run)))
