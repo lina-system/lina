@@ -33,6 +33,7 @@ const OFFERED: &[&str] = &[
     "terminal",
     "todo_close",
     "todo_open",
+    "work_list",
     "write_file",
 ];
 

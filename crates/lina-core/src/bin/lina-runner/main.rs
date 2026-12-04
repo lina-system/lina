@@ -14,7 +14,6 @@ mod limit;
 mod permissions;
 mod protocol;
 mod skills;
-mod tools;
 mod upkeep;
 
 use std::collections::HashMap;
@@ -27,6 +26,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use lina_core::runner_tools;
 use lina_core::work::Facts;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -542,7 +542,7 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let (reported, reports) = mpsc::unbounded_channel();
     let (notes, noted) = mpsc::unbounded_channel();
-    let tools: Vec<Kept> = tools::found()
+    let tools: Vec<Kept> = runner_tools::found()
         .into_iter()
         .map(|(tool, binary)| Kept::new(tool, binary))
         .collect();
