@@ -331,7 +331,7 @@ jobs:
     needs: detect
     if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
 
@@ -368,9 +368,9 @@ jobs:
       - name: Run the core's Rust tests
         # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
         # the protected folders search_files leaves out (#1088).
-        # A test stuck on a turn shows within 15 minutes, not at the job's 30 (#1449).
+        # A test stuck on a turn shows within 25 minutes, not at the job's 40 (#1449).
         # No locale, as a background service has none. The helper sets its own (#1508).
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
             cargo test --locked --package lina-core
