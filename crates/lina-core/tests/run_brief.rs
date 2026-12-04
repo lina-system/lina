@@ -727,8 +727,6 @@ async fn item(core: &Core, task: TaskId) -> Value {
     response.json().await.unwrap()
 }
 
-/// While a run goes, the sentence is the task's own line. The run ends, that line is replaced, and the item read
-/// still hands the run the sentence it said. A later run that said none has none. First attempt first. (lina#1700)
 #[tokio::test]
 async fn a_run_keeps_the_line_it_said_after_it_ends() {
     let (database, store) = store("brief_keeps_line").await;
