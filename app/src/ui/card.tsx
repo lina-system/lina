@@ -24,11 +24,6 @@ export function openDetail(id: string): void {
   navigate({ name: "item", id });
 }
 
-/** A tap on a done card's file strip. Today the card's detail; the file view is lina-app#40's. */
-export function openFile(item: Item, _name: string): void {
-  openDetail(item.id);
-}
-
 /**
  * A card's mark, for its card in the chat and its row in a list alike. Only the checkbox is a control: a tap shows the
  * tick, and a second tap before its answer goes takes it back (Actions.tick).
@@ -113,8 +108,8 @@ export function ItemCard({ id }: { id: string }) {
         </button>
       ) : null}
       {file ? (
-        <button type="button" class="item-card-file" onClick={() => openFile(item, file)}>
-          {file}
+        <button type="button" class="item-card-file" onClick={() => navigate({ name: "result", run: file.run, path: file.name })}>
+          {file.name}
         </button>
       ) : null}
       <ErrorLine line={actions.cardError(id)} />

@@ -89,6 +89,11 @@ export interface components {
             messages: {
                 /** @description The core only, on an owner's message the person did not type: the message of the turn the core queued when the person answered a to-do on its card (POST /work/items/{id}/answer, `docs/api/work-client.yaml`). It is that to-do's item id. The app draws the message as that item's folded card, `<what> · <answer>`, never as a message the person wrote; `content` stays the words the model was sent. Absent on every other message. */
                 answers?: string;
+                /**
+                 * @description The core only, on the owner's message of a failed turn: why it failed, as on the `error` frame. Absent on every other message, and on a turn that failed before causes were stored.
+                 * @enum {string}
+                 */
+                cause?: "refused" | "unreachable" | "limit" | "ended_early" | "store";
                 /** @description On an `approval` entry, the code of the terminal danger rule that asked. The codes are the `code` enum of `Approval` in `docs/api/approval-client.yaml`. Absent when no danger rule matched, on every other role, and on an approval kept before this field was stored. */
                 code?: string;
                 /** @description As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the question's words. On `approval`, its `action_summary`, masked as the app was shown it. */
@@ -117,6 +122,8 @@ export interface components {
                     state: "open" | "answered" | "unanswered";
                 };
                 ref?: components["schemas"]["MessageRef"];
+                /** @description The core only, beside a `cause` of `limit` when the reset is known: the Unix time in seconds at which the limit resets. */
+                resets_at?: number;
                 /**
                  * @description `clarify` and `approval` are from the core only: a question a call put to the person. It comes after the assistant message that carries the call.
                  * @enum {string}
@@ -200,7 +207,13 @@ export interface components {
         };
         ErrorEvent: {
             data: components["schemas"]["GatewayFrame"] & {
-                message: string;
+                /**
+                 * @description Why the turn failed; the frame never carries the failure's text. `refused`: the model refused the request (a 4xx other than 408 and 429, or too long for its window). `unreachable`: the model could not be reached (a transport error, 408 or 5xx, retries spent). `limit`: a usage limit (HTTP 429, or a stream error with status 429). `ended_early`: the reply ended early (a cut, unfinished or invalid stream, a stream error after the response began, or a reply with no text). `store`: the core could not store or read the turn. A client draws a cause it does not know as a general failure.
+                 * @enum {string}
+                 */
+                cause: "refused" | "unreachable" | "limit" | "ended_early" | "store";
+                /** @description The Unix time in seconds at which the limit resets. Only on `limit`, when the reset is known. */
+                resets_at?: number;
             };
             /** @enum {string} */
             event: "error";
@@ -230,7 +243,7 @@ export interface components {
             /** @enum {string} */
             event: "message.started";
         };
-        /** @description Commentary progress and approval prompts, as the gateway sends them. The core's tool frame is a `ToolEvent`. The relay's tool frame is a `RelayToolEvent`. When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`, `content_version`, `expires_at` and `state`. It comes before the `tool.started` of the call that asked; a rejected call sends no tool frame. */
+        /** @description Commentary progress and approval prompts, as the gateway sends them. The core's tool frame is a `ToolEvent`. The relay's tool frame is a `RelayToolEvent`. When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`, `code`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched. The frame comes before the `tool.started` of the call that asked. A rejected call sends no tool frame. */
         ProgressEvent: {
             data: components["schemas"]["GatewayFrame"];
             /** @enum {string} */
@@ -406,7 +419,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`, `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error` and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
+            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`, `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error`, which names its cause, and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
             200: {
                 headers: {
                     [name: string]: unknown;

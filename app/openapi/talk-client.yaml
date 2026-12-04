@@ -158,7 +158,7 @@ paths:
             then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`,
             `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one
             `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
-            `done`; a failed turn ends with `error` and `done`. A turn the owner stopped
+            `done`; a failed turn ends with `error`, which names its cause, and `done`. A turn the owner stopped
             (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it
             waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report
             is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it
@@ -467,6 +467,17 @@ components:
                   The core only, on the owner's messages: the state of the turn the message opened or steered.
                   `queued` and `running` mean the turn has not ended, so a reply may still come; `interrupted` is a
                   turn the owner stopped, whose assistant messages after this one are what it said before the stop.
+              cause:
+                type: string
+                enum: [refused, unreachable, limit, ended_early, store]
+                description: >
+                  The core only, on the owner's message of a failed turn: why it failed, as on the `error` frame.
+                  Absent on every other message, and on a turn that failed before causes were stored.
+              resets_at:
+                type: number
+                description: >
+                  The core only, beside a `cause` of `limit` when the reset is known: the Unix time in seconds at
+                  which the limit resets.
               question:
                 type: object
                 required: [options, recommend, state, answer, answered_by, answered_at]
@@ -754,8 +765,8 @@ components:
         The relay's tool frame is a `RelayToolEvent`.
         When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus
         the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`,
-        `content_version`, `expires_at` and `state`. It comes before the `tool.started` of the call that asked; a
-        rejected call sends no tool frame.
+        `code`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched.
+        The frame comes before the `tool.started` of the call that asked. A rejected call sends no tool frame.
       properties:
         event:
           type: string
@@ -805,10 +816,23 @@ components:
           allOf:
             - $ref: "#/components/schemas/GatewayFrame"
             - type: object
-              required: [message]
+              required: [cause]
               properties:
-                message:
+                cause:
                   type: string
+                  enum: [refused, unreachable, limit, ended_early, store]
+                  description: >
+                    Why the turn failed; the frame never carries the failure's text. `refused`: the model refused
+                    the request (a 4xx other than 408 and 429, or too long for its window). `unreachable`: the model
+                    could not be reached (a transport error, 408 or 5xx, retries spent). `limit`: a usage limit
+                    (HTTP 429, or a stream error with status 429). `ended_early`: the reply ended early (a cut,
+                    unfinished or invalid stream, a stream error after the response began, or a reply with no text).
+                    `store`: the core could not store or read the turn. A client draws a cause it does not know as a
+                    general failure.
+                resets_at:
+                  type: number
+                  description: >
+                    The Unix time in seconds at which the limit resets. Only on `limit`, when the reset is known.
     DoneEvent:
       type: object
       required: [event, data]

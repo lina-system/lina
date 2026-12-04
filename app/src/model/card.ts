@@ -26,12 +26,18 @@ export function optionOf(option: string): { label: string; picture: string | nul
   return { label: images[0].alt, picture: OWN_PICTURE.test(images[0].src) ? images[0].src : null };
 }
 
+/** A file a run uploaded: the run's id and the name it uploaded the file under. */
+export interface ResultFile {
+  readonly run: string;
+  readonly name: string;
+}
+
 /** A done card's result file: the first artifact of the newest run that has one, the task's own or its goal's tasks'. */
-export function resultFile(item: Item, rows: readonly Item[]): string | null {
+export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null {
   const tasks = item.kind === "task" ? [item] : item.kind === "goal" ? rows.filter((row) => row.kind === "task" && row.goal_id === item.id) : [];
   let newest: Run | null = null;
   for (const task of tasks) for (const run of task.kind === "task" ? task.task.runs : []) if (run.artifacts.length && (!newest || run.at > newest.at)) newest = run;
-  return newest?.artifacts[0] ?? null;
+  return newest ? { run: newest.run, name: newest.artifacts[0] } : null;
 }
 
 /** The mark on a card's left. Only the checkbox is a control. */
@@ -71,7 +77,7 @@ export interface Card {
   /** "All the rest as recommended" shows under the tiles. */
   readonly rest: boolean;
   /** A done card's result file. */
-  readonly file: string | null;
+  readonly file: ResultFile | null;
 }
 
 export interface CardContext {
@@ -105,10 +111,12 @@ export function cardOf(item: Item, context: CardContext): Card {
   }
   const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
   // An ended to-do folds to its title and the stored answer: the label of a choice, or the person's own words when the
-  // agent recorded their answer from the chat (lina-app#422). The agent's line and note are never the fold.
+  // agent recorded their answer from the chat (lina-app#422). The agent's line and note are never the fold. One ended
+  // with no answer, as the agent's close in a turn with no message of the person's leaves it (lina#1689), folds as its
+  // title alone, struck (lina-app#438).
   if (closed(item)) {
     const answer = item.todo.answer === null ? "" : optionOf(choiceLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
-    return { ...card, folded: true, title: todoTitle(item, goal?.title), status: answer };
+    return { ...card, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
   }
   const asked = goalAsk(item);
   const recommend = item.todo.recommend;

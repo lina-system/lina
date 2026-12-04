@@ -161,9 +161,18 @@ function LinkRow({ to, title, value, sub, error, locked = false, testid = "row" 
   );
 }
 
+/** On or off; `disabled` (a device that may only read) shows the state as text, with no switch. */
 function Switch({ label, on, disabled, onChange }: { label: string; on: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
+  if (disabled) {
+    const state = on ? W.switchOn : W.switchOff;
+    return (
+      <span class="settings-value" aria-label={[label, state].join(SEP)}>
+        {state}
+      </span>
+    );
+  }
   return (
-    <button type="button" role="switch" class="settings-switch" aria-label={label} aria-checked={on} disabled={disabled} onClick={() => onChange(!on)}>
+    <button type="button" role="switch" class="settings-switch" aria-label={label} aria-checked={on} onClick={() => onChange(!on)}>
       <span class="switch" aria-hidden="true" />
     </button>
   );
@@ -181,15 +190,15 @@ function SwitchRow({ title, label, on, disabled, onChange, error }: { title: str
   );
 }
 
-/** A runner or a device: the row opens its page, the switch beside it turns it on or off; a runner with no model has no switch. */
-function LinkSwitchRow({ to, title, sub, on, disabled, onChange, error }: { to: string; title: string; sub: string; on: boolean | null; disabled: boolean; onChange: (on: boolean) => void; error?: string }) {
+/** A runner or a device: the row opens its page, the switch beside it turns it on or off. */
+function LinkSwitchRow({ to, title, sub, on, disabled, onChange, error }: { to: string; title: string; sub: string; on: boolean; disabled: boolean; onChange: (on: boolean) => void; error?: string }) {
   const { selected } = useApp();
   return (
     <li class="row settings-row has-control" data-testid="row">
       <Link href={to} label={[title, sub].filter(Boolean).join(SEP)} current={selected === to}>
         <Lines title={title} sub={sub} />
       </Link>
-      {on === null ? null : <Switch label={`${title} ${W.turnOn}`} on={on} disabled={disabled} onChange={onChange} />}
+      <Switch label={`${title} ${W.turnOn}`} on={on} disabled={disabled} onChange={onChange} />
       <ErrorLine line={error} />
     </li>
   );
@@ -289,18 +298,22 @@ function RunnersGroup() {
   const { edits, settings, models, locked } = useSettings();
   return (
     <Group title={W.workModels} testid="settings-runners">
-      {runnerTable(settings).map(([name, runner]) => (
-        <LinkSwitchRow
-          key={name}
-          to={pageHref(`runner/${name}`)}
-          title={runnerName(name, settings)}
-          sub={runnerLine(runner, settings, models)}
-          on={runner.model ? runnerOn(runner) : null}
-          disabled={locked}
-          onChange={(on) => edits.change(`runner:${name}:on`, runnerPatch(settings, name, { on }))}
-          error={edits.error(`runner:${name}:on`)}
-        />
-      ))}
+      {runnerTable(settings).map(([name, runner]) =>
+        runner.model ? (
+          <LinkSwitchRow
+            key={name}
+            to={pageHref(`runner/${name}`)}
+            title={runnerName(name, settings)}
+            sub={runnerLine(runner, settings, models)}
+            on={runnerOn(runner)}
+            disabled={locked}
+            onChange={(on) => edits.change(`runner:${name}:on`, runnerPatch(settings, name, { on }))}
+            error={edits.error(`runner:${name}:on`)}
+          />
+        ) : (
+          <PlainRow key={name} title={W.empty} />
+        ),
+      )}
     </Group>
   );
 }

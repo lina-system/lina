@@ -47,6 +47,8 @@ export interface Agent {
   readonly avatar: boolean;
   readonly index: number;
   readonly href: string;
+  /** When its conversation last had a message, epoch seconds; null before the first. */
+  readonly lastMessageAt: number | null;
 }
 
 /**
@@ -405,10 +407,14 @@ export function chatHolding(model: Pick<Model, "agents" | "keepers">, id: string
   return model.agents.some((agent) => agent.id === keeper) ? (keeper ?? null) : null;
 }
 
-/** The agents as the sidebar lists them: who waits on the person first, the oldest wait first; the rest in core order. */
+/**
+ * The agents as the sidebar lists them (lina-app#468): the newest message first; the agents with none follow, who waits
+ * on the person first, the oldest wait first, the rest in core order.
+ */
 export function sidebarAgents(model: Pick<Model, "agents" | "todos">): readonly Agent[] {
   const since = (agent: Agent) => model.todos.waitingSince.get(agent.id) ?? Number.MAX_SAFE_INTEGER;
-  return [...model.agents].sort((a, b) => since(a) - since(b));
+  const latest = (agent: Agent) => agent.lastMessageAt ?? Number.NEGATIVE_INFINITY;
+  return [...model.agents].sort((a, b) => latest(b) - latest(a) || since(a) - since(b));
 }
 
 export function buildModel(input: ModelInput, now: number): Model {
@@ -422,6 +428,7 @@ export function buildModel(input: ModelInput, now: number): Model {
     avatar: person.avatar === true,
     index,
     href: href({ name: "talk", id: person.id }),
+    lastMessageAt: input.record?.lastMessageAt.get(person.id) ?? null,
   }));
   const names = new Map<string, string>(agents.map((agent) => [agent.id, agent.name]));
   const waitingSince = new Map<string, number>();

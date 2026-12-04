@@ -143,6 +143,7 @@ function cardMessages(agent: string, at: number): AgentTalkHistory["messages"] {
     { id: `report-${REPORT_IDS.long}`, role: "assistant" as const, content: "읽어만 보시면 돼요.", timestamp: at + 240, ref: { kind: "report" as const, id: REPORT_IDS.long } },
     said("cards-more", "user", "사진첩은 어떻게 돼요?", at + 300),
     said("cards-more-reply", "assistant", "정할 게 몇 가지 있어요.", at + 360),
+    card(CARD_IDS.ended, at + 400),
     ...CARD_IDS.questions.map((id, index) => card(id, at + 420 + index * 10)),
     { id: `point-goal-${agent}`, role: "user" as const, content: `${APP_FIRST_LINE}\n제목을 견적 양식으로 바꿔 주세요`, timestamp: at + 500, ref: { kind: "item" as const, id: CARD_IDS.goals[0] } },
   ];
@@ -561,6 +562,12 @@ export class SyntheticSource implements Source {
     return { ok: true, kind: "bytes", size: blob.size, blob };
   }
 
+  /** A run's uploaded file: a large file with no address, for any artifact a run of the scene names. */
+  async runFile(run: string, name: string): Promise<DeskFile> {
+    const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((each) => each.run === run && each.artifacts.includes(name)));
+    return known ? { ok: true, kind: "large", size: 245760, url: null } : { ok: false, status: 404 };
+  }
+
   async picture(path: string): Promise<ReportImage> {
     const drawn = { ok: true as const, url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", release: () => {} };
     if (path === `${BOARD_BASE}/person/avatar`) return this.scene.settings.personPicture ? drawn : { ok: false, status: 404 };
@@ -858,10 +865,12 @@ export class SyntheticSource implements Source {
 
   /**
    * A talk turn's stream is over, as the core's `_relay` ends it (lina#742): one `talk` event naming the agent, which
-   * reads it back from the agent's conversation. The scene does not change, so no snapshot route answers anew.
+   * reads it back from the agent's conversation. The agent's `last_message_at` moves with it (lina#1732).
    */
-  private talked(agent: string): void {
-    this.logged({ source: "talk", kind: "message", id: agent });
+  protected talked(agent: string): void {
+    const card = this.scene.agents.agents.find((each) => each.id === agent);
+    if (card) card.last_message_at = nowSeconds();
+    this.changed({ source: "talk", kind: "message", id: agent });
   }
 
   /** `&live=talk`: another device sends the first agent a message, and its reply is kept by the time the event goes out. */

@@ -5,7 +5,7 @@ import { forgetToken, readToken } from "./data/token";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nowSeconds } from "./data/source";
 import { useClock, useStore, type Store, type Want } from "./data/store";
-import { buildModel, chatHolding, firstChat, sidebarAgents, type Model } from "./model";
+import { buildModel, chatHolding, firstChat, sidebarAgents, type Agent, type Model } from "./model";
 import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, linkClick, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
@@ -69,6 +69,7 @@ export function titleOf(route: Route, model: Model, store: Store): string {
     case "report":
       return store.get("report", reportKey(route.id, route.version))?.title ?? store.get("report", route.id)?.title ?? REPORT_WORD.report;
     case "file":
+    case "result":
       return route.path.slice(route.path.lastIndexOf("/") + 1);
   }
 }
@@ -152,7 +153,9 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
     case "report":
       return <PanelReport id={route.id} version={route.version} />;
     case "file":
-      return <DeskFileScreen key={href(route)} repo={route.repo} path={route.path} />;
+      return <DeskFileScreen key={href(route)} path={route.path} read={(source) => source.deskFile(route.repo, route.path)} />;
+    case "result":
+      return <DeskFileScreen key={href(route)} path={route.path} read={(source) => source.runFile(route.run, route.path)} />;
   }
 }
 
@@ -203,9 +206,15 @@ function NavRow({ to, icon, label, name, count, current, testid, children }: { t
  * The app's frame (lina-app#294): one to-do entry, the agents, and a footer that stays while they scroll. Only agents
  * have faces, and an agent's row opens its chat.
  */
-function AppSidebar({ current }: { current?: Route }) {
+function AppSidebar({ current, held }: { current?: Route; held?: boolean }) {
   const { model, store } = useApp();
   const is = (name: Route["name"]) => current?.name === name;
+  // The phone's drawer keeps the order it opened with: a row does not move under the person's finger (lina-app#468).
+  const listed = sidebarAgents(model);
+  const opened = useRef<string[]>([]);
+  if (!opened.current.length) opened.current = listed.map((agent) => agent.id);
+  const rank = (agent: Agent) => (opened.current.indexOf(agent.id) + 1 || opened.current.length + 1);
+  const agents = held ? [...listed].sort((a, b) => rank(a) - rank(b)) : listed;
   return (
     <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
       <a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark">
@@ -217,7 +226,7 @@ function AppSidebar({ current }: { current?: Route }) {
         </ul>
         <h2 class="nav-head">{W.agents}</h2>
         <ul class="nav-group" aria-label={W.agents}>
-          {sidebarAgents(model).map((agent) => (
+          {agents.map((agent) => (
             <NavRow key={agent.id} to={{ name: "talk", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
               <span class="lines nav-lines">
                 <TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id) || store.approvals(agent.id).length > 0} />
@@ -250,8 +259,8 @@ function WorkSidebar({ current }: { current?: Route }) {
   );
 }
 
-export function Sidebar({ current }: { current?: Route }) {
-  return WORK_ONLY ? <WorkSidebar current={current} /> : <AppSidebar current={current} />;
+export function Sidebar({ current, held }: { current?: Route; held?: boolean }) {
+  return WORK_ONLY ? <WorkSidebar current={current} /> : <AppSidebar current={current} held={held} />;
 }
 
 /** How old the screens may be before the line says 갱신 지연. */
@@ -450,7 +459,7 @@ function MenuButton({ current }: { current?: Route }) {
             if ((event.target as Element).closest("a")) setOpen(false);
           }}
         >
-          <Sidebar current={current} />
+          <Sidebar current={current} held />
         </div>
       ) : null}
     </div>

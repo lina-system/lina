@@ -1262,7 +1262,7 @@ const drivers = {
       check(list[0] === "문서 → model-d", "the rules read " + JSON.stringify(list));
       return lines.map((line) => line.replace(/^.* · 앱 · /, "")).join(", ") + "; rules " + list.join(", ") + "; " + (await rev());
     });
-    await step("a device that may only read: every control disabled, one grey line, nothing sent", async () => {
+    await step("a device that may only read: every control disabled, states as text, nothing sent", async () => {
       await openApp(page, "#/settings", "&settings=readonly");
       await page.getByTestId("screen-settings").waitFor();
       check((await page.getByTestId("read-only").count()) === 0, "the read-only sentence shows");
@@ -1271,9 +1271,10 @@ const drivers = {
       check((await page.getByTestId("rollback").count()) === 0, "한 단계 되돌리기 shows on a device that may only read");
       const pickers = await page.getByTestId("settings-defaults").locator("[data-testid=row]").evaluateAll((items) => items.map((item) => item.querySelectorAll("a, .disclosure").length));
       check(pickers.every((count) => count === 0), "기본값 rows still open a picker: " + JSON.stringify(pickers));
-      const look = await toggle("모래톱 켜기").evaluate((button) => [getComputedStyle(button).opacity, getComputedStyle(button).cursor, getComputedStyle(button.querySelector(".switch")).filter]);
-      check(look[0] === "0.5" && look[1] === "not-allowed" && look[2].includes("grayscale"), "a disabled switch looks " + JSON.stringify(look));
-      await toggle("모래톱 켜기").click({ force: true });
+      // A state the person cannot change is data: no switch at all, the row reads 켜짐 or 꺼짐.
+      check((await page.getByTestId("screen-settings").getByRole("switch").count()) === 0, "a switch shows on a device that may only read");
+      const look = await page.getByTestId("devices-work").locator("li", { hasText: "모래톱" }).locator(".settings-value").innerText();
+      check(look.trim() === "켜짐", "모래톱 reads " + JSON.stringify(look));
       check((await writes()).length === 0, "a write was sent: " + JSON.stringify(await writes()));
       // Opened by its address, a sub-page has no enabled control either: each disabled on its own, drawn grey.
       await openApp(page, "#/settings/rule-new", "&settings=readonly");
@@ -1283,7 +1284,7 @@ const drivers = {
       check(open.length === 0, "새 규칙 has enabled controls: " + JSON.stringify(open));
       const label = await form.getByRole("textbox").evaluate((input) => [input.disabled, getComputedStyle(input).opacity]);
       check(label[0] === true && label[1] === "0.5", "라벨 is " + JSON.stringify(label));
-      return controls.length + " buttons disabled (" + look.join(", ") + "); no read-only sentence, no rollback, 기본값 rows open nothing; 새 규칙 by address all disabled";
+      return controls.length + " buttons disabled, no switch, 모래톱 " + look.trim() + "; no read-only sentence, no rollback, 기본값 rows open nothing; 새 규칙 by address all disabled";
     });
     await step("the scene as it starts is writable: no read-only line, every switch and 한 단계 되돌리기 enabled", async () => {
       await openApp(page, "#/settings");
@@ -2591,12 +2592,14 @@ const drivers = {
       await card("G9").waitFor();
       return "#/items/G7";
     });
-    await step("tap the done goal's file strip: its detail opens (the file view is lina-app#40's)", async () => {
+    await step("tap the done goal's file strip: the file opens, not the goal's detail", async () => {
       await card("G9").getByRole("button", { name: "이사 체크리스트.pdf" }).click();
-      await page.waitForFunction(() => location.hash === "#/items/G9");
+      await page.waitForFunction(() => /^#\/runs\/[^/]+\/%EC%9D%B4%EC%82%AC%20%EC%B2%B4%ED%81%AC%EB%A6%AC%EC%8A%A4%ED%8A%B8\.pdf$/.test(location.hash));
+      const opened = await page.evaluate(() => location.hash);
+      await page.getByTestId("screen-file").getByText("이사 체크리스트.pdf").first().waitFor();
       await page.goBack();
       await card("G9").waitFor();
-      return "#/items/G9";
+      return decodeURIComponent(opened);
     });
     await step("read and tap the report row: document mark, conclusion, the agent's action; it opens the report", async () => {
       const report = page.getByTestId("agent-talk").locator(".talk-card").getByTestId("report-card");

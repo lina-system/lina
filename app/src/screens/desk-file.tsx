@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import type { DeskFile } from "../data/source";
+import type { DeskFile, Source } from "../data/source";
 import { docBlocks, type DocRules } from "../markdown";
 import { kindLabel, previewOf, sizeLabel, type Preview } from "../model/desk";
 import { blockFence } from "../report/blocks";
@@ -10,17 +10,20 @@ import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
 import { Header } from "./details";
 
-/** One Desk file shown in place (lina-app#79, #392): its name, size and kind, then its preview when its kind has one. */
-export function DeskFileScreen({ repo, path }: { repo: string; path: string }) {
+/**
+ * One file shown in place, a Desk file (lina-app#79, #392) or a run's (lina-app#479): its name, size and kind, then its
+ * preview when its kind has one. `read` is asked once for each `path`; the caller keys the screen by its address.
+ */
+export function DeskFileScreen({ path, read }: { path: string; read: (source: Source) => Promise<DeskFile> }) {
   const { store } = useApp();
   const [file, setFile] = useState<DeskFile | null>(null);
   useEffect(() => {
     let live = true;
-    void store.source.deskFile(repo, path).then((answer) => live && setFile(answer));
+    void read(store.source).then((answer) => live && setFile(answer));
     return () => {
       live = false;
     };
-  }, [store, repo, path]);
+  }, [store, path]);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const preview = previewOf(name);
   const content = file?.ok ? (file.kind === "bytes" ? file.blob : file.url) : null;

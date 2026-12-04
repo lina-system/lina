@@ -39,7 +39,7 @@ function finished(id: string, title: string, endedAt: number, extra: Partial<Hub
 const items = { version: 1, at: NOW, errors: [], owner: { id: "owner", name: "가상주인" }, agents: [{ id: "ag-a", name: "가온" }], items: [] } as unknown as ItemList;
 
 const model = (rows: readonly HubRow[]) =>
-  buildModel({ record: { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] } } as unknown as RecordView, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
+  buildModel({ record: { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] }, lastMessageAt: new Map() } as unknown as RecordView, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
 
 /** The shape, the card's own title, the title drawn, and any other row fields. */
 const WHOLE: readonly [string, string, string, Partial<HubRow>?][] = [

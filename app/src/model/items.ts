@@ -1,4 +1,4 @@
-import type { GoalItem, GoalList, Item, ItemDetail, ItemList, ItemSummary, Person, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
+import type { AgentCard, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemSummary, Person, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
 import { choiceLabel, goalAsk, openTodos, todoTitle } from "./todos";
 
 /**
@@ -22,6 +22,8 @@ export interface RecordView {
   readonly agentGoals: AgentGoals;
   /** The done and dropped rows the final read holds, newest first. */
   readonly finished: readonly FinishedRow[];
+  /** When each agent's conversation last had a message (`last_message_at`, lina#1732); an agent with none is absent. */
+  readonly lastMessageAt: ReadonlyMap<string, number>;
 }
 
 /**
@@ -266,7 +268,7 @@ function goalRow(goal: GoalItem, tasks: readonly TaskItem[]): ItemSummary {
  * `elapsedSeconds` counts to. Dropped rows are not listed, except a dropped task that had a run: its goal's detail keeps
  * it as stopped (lina-app#440).
  */
-export function recordView(rows: readonly Item[], agents: readonly Person[], at: number): RecordView {
+export function recordView(rows: readonly Item[], agents: readonly (Person & Pick<AgentCard, "last_message_at">)[], at: number): RecordView {
   const every = [...new Map(rows.map((item) => [item.id, item])).values()];
   const items = every.filter((item) => item.state !== "dropped");
   const goals = items.filter((item): item is GoalItem => item.kind === "goal");
@@ -277,6 +279,7 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
   const carded = [...tasks, ...every.filter((item): item is TaskItem => item.kind === "task" && item.state === "dropped" && item.task.runs.length > 0)];
   const cards = carded.map(cardOf);
   return {
+    lastMessageAt: new Map(agents.flatMap((agent) => (agent.last_message_at === undefined ? [] : [[agent.id, agent.last_message_at] as const]))),
     todos: waits,
     // An open to-do's agent is its owner, as in the inbox below.
     keepers: new Map([...items.map((item) => [item.id, agentOf(item)] as const), ...waits.map((wait) => [wait.id, wait.agent] as const)]),
