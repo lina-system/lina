@@ -11,6 +11,7 @@ mod folder;
 mod gpus;
 mod large;
 mod limit;
+mod notes;
 mod permissions;
 mod protocol;
 mod seal;
@@ -133,6 +134,8 @@ struct Holding {
     stop: oneshot::Sender<()>,
     /// The tool the core named, which an update leaves alone while the run holds it.
     tool: Option<String>,
+    /// The notes for the run, on their way to its tool.
+    notes: mpsc::UnboundedSender<String>,
 }
 
 struct Runner {
@@ -284,6 +287,12 @@ impl Runner {
                 let _ = holding.stop.send(());
             }
         }
+        for noted in answer.notes {
+            // A note for a run no longer held is dropped, and so is one for a tool that takes none.
+            if let Some(holding) = self.held.get(&noted.run) {
+                let _ = holding.notes.send(noted.words);
+            }
+        }
         if let Some(given) = answer.run {
             self.start(given);
         }
@@ -302,12 +311,14 @@ impl Runner {
             claim: given.claim,
         };
         let (stop, mut stopped) = oneshot::channel();
+        let (notes, noted) = mpsc::unbounded_channel();
         self.held.insert(
             run,
             Holding {
                 claim: given.claim,
                 stop,
                 tool: given.tool.clone(),
+                notes,
             },
         );
         let (folder, limits) = (self.folder.clone(), self.limits);
@@ -319,7 +330,7 @@ impl Runner {
                 let _ = before.await;
             }
             if let Some(report) =
-                drive::drive(&core, &folder, given, tool, limits, &mut stopped).await
+                drive::drive(&core, &folder, given, tool, limits, noted, &mut stopped).await
             {
                 // A task of its own: the task's next run waits for this drive, not for the report.
                 tokio::spawn(deliver(core, held, report, stopped, reported));

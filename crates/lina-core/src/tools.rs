@@ -19,6 +19,7 @@ mod probe;
 mod read_file;
 mod report;
 mod routine_set;
+mod run_note;
 mod search;
 mod search_files;
 mod secrets;
@@ -212,6 +213,7 @@ impl Tools {
                 open::register(&mut tools, needs);
                 plan::register(&mut tools, needs);
                 report::register(&mut tools, needs);
+                run_note::register(&mut tools, needs);
                 search::register(&mut tools, needs);
                 secrets::register(&mut tools, needs);
                 skills_list::register(&mut tools, needs);
@@ -670,6 +672,7 @@ mod tests {
             ("read_file", "reading_a_file"),
             ("report", "report"),
             ("routine_set", "other"),
+            ("run_note", "goal"),
             ("search", "memory"),
             ("search_files", "reading_a_file"),
             ("secrets", "other"),
