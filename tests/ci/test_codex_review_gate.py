@@ -536,6 +536,23 @@ def test_a_502_followed_by_an_answer(monkeypatch):
     assert len(waits) == 1 and 0 < waits[0] <= 5
 
 
+def test_a_status_post_that_502s_is_not_tried_again(monkeypatch):
+    """A dev green write is one try. A retry would post the payload from before the failure."""
+    waits = _no_wait(monkeypatch)
+    calls = {"n": 0}
+
+    def fake_run(cmd, **_kwargs):
+        calls["n"] += 1
+        raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    with pytest.raises(subprocess.CalledProcessError):
+        gate.post_status(REPO, HEAD, gate.DEV_CONTEXT,
+                         gate.Status("success", "dev push CI is green at b507bc1"), "")
+    assert calls["n"] == 1
+    assert waits == []
+
+
 def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
     """One pull request's read fails three times. The other is posted. The run names the first."""
     waits = _no_wait(monkeypatch)
