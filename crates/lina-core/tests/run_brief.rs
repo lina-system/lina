@@ -401,6 +401,8 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         "stop for approval",
         "the person's own language",
         "Commit your work",
+        "read the public web without asking",
+        "`needs: web`",
     ] {
         assert!(given.contains(rule), "{rule}: {given}");
     }
@@ -416,6 +418,9 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         "stop for approval",
         "the person's own language",
         "`artifacts`",
+        "read the public web without asking",
+        "its source and the day you read it",
+        "`needs: web`",
     ] {
         assert!(given.contains(rule), "{rule}: {given}");
     }
@@ -473,6 +478,24 @@ async fn a_result_with_its_three_fields_is_kept_and_the_woken_session_reads_how_
     ] {
         assert!(digest.contains(line), "{line}: {digest}");
     }
+}
+
+/// A machine with no network stops a run that needs the web, and its cause says so.
+#[tokio::test]
+async fn a_run_that_cannot_reach_the_web_says_so_in_its_cause() {
+    let (database, store) = store("brief_needs_web").await;
+    let token = machine(&store).await;
+    let (_, _, task) = one_task(&store).await;
+    let magpie = Magpie::keyed(session, vec![("goal", text("The run waits for the web."))]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    let runner = Runner::new(&core, &token);
+    let result = "result: blocked\nneeds: web\nstands: No vendor is read.\nnext: Read the vendors from a machine \
+                  that reaches the web.\n\nThe vendors' site cannot be reached from here.";
+
+    let given = runner.take().await;
+    runner.exit(&given, result).await;
+    let cause = reaches(&store, task, given.run, "unverified").await;
+    assert_eq!(cause, "exit: the run says it is blocked, needs web");
 }
 
 /// A code task is checked by its forge, which a run that stopped for an approval gives nothing to check.

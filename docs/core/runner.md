@@ -105,6 +105,15 @@ proves such a tool again without its sandbox (cursor-agent `--force --sandbox di
 `{"toolPermission":"always-proceed"}` for that session alone), runs it so, and names it in `facts.unconfined`. The
 runner changes no settings file of a tool.
 
+A run reads the public web with its tool's own search and page fetch, and nothing asks the person for it (lina#1696,
+checked with the versions above): claude runs with `--allowedTools WebSearch,WebFetch`, codex with
+`-c web_search="live"`, whose commands stay offline in the sandbox, and agy's search runs unasked in every mode. cursor-agent's
+print mode allows its web search and fetch only with `--force`, which also lets commands leave the sandbox, so only an
+unconfined cursor-agent run reads the web. The proof run needs no web, so a machine with no network still proves its
+tools. Every run's rules say it may read the web, that each value it takes from there is given with its source and
+the day it was read, and that a run which needs the web on a machine that cannot reach it stops with `result:
+blocked` and `needs: web`. The run's cause then ends `the run says it is blocked, needs web`.
+
 Each run delivers its own end report
 beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
