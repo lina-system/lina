@@ -22,7 +22,8 @@ nothing else, so every line of it is a rule the model reads: the base texts come
 bytes for every agent, and the persona follows them and adds no rules. The prompt holds no slot to be filled later and
 no text in braces; the person's fixed rules and a live context are not in it, and an agent looks up what it needs
 about the person, their plans and earlier conversations with `search` and in the note on its goals and to-dos
-([goal.md](goal.md#the-one-appended-note)). Every request of a turn, a goal's too, starts its system message with the
+([goal.md](goal.md#the-one-appended-note)), by the person's name and the thing itself, with other words before it
+says nothing is there. Every request of a turn, a goal's too, starts its system message with the
 head and a blank line, which the stored prompt does not hold: today's date in the agent's time zone by the store's
 clock with its weekday, then the next 14 days with theirs, then the line
 `Model: <model>. Reasoning effort: <effort>. The person: <name>.`, the turn's model and effort and the person's
