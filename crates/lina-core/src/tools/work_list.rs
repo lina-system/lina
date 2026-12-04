@@ -202,10 +202,14 @@ fn todo_line(row: &Row) -> String {
     line.push_str(" Opened by ");
     line.push_str(&opened_by);
     line.push('.');
-    if !open {
-        line.push_str(" Closed.");
+    // The closed mark stays on the line when the rest is cut, so a closed to-do does not read as open.
+    let mark = if open { "" } else { " Closed." };
+    let room = LINE.saturating_sub(mark.chars().count());
+    if line.chars().count() > room {
+        line = line.chars().take(room).collect();
     }
-    cut(line)
+    line.push_str(mark);
+    line
 }
 
 async fn goals(

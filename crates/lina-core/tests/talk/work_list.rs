@@ -316,6 +316,23 @@ async fn a_long_line_is_cut_so_the_result_fits_the_budget() {
     alpha(&database);
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let long = "x".repeat(1_000);
+    let agent = AgentId::new("alpha");
+    let closed = todo(
+        &store,
+        &agent,
+        &"Pick a day ".repeat(20),
+        &["Tuesday".to_owned(), "Friday".to_owned()],
+        None,
+        0,
+    )
+    .await;
+    let answered = store
+        .shared(async |transaction| {
+            work::todo_answer(transaction, TodoId(closed), Answer::Text("sent")).await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(answered, Answered::Ended(_)), "{answered:?}");
     for n in 0..20 {
         let id = goal(&store, "alpha", &format!("g{n:02}")).await;
         assert!(
@@ -325,7 +342,10 @@ async fn a_long_line_is_cut_so_the_result_fits_the_budget() {
                 .unwrap()
         );
     }
-    let magpie = Magpie::start(vec![calls(vec![("call_cut", json!({}))]), finish()]);
+    let magpie = Magpie::start(vec![
+        calls(vec![("call_cut", json!({"closed_days": 1}))]),
+        finish(),
+    ]);
     let core = Core::start(&database, &magpie);
 
     post(&core, "alpha", "List them.").await;
@@ -342,6 +362,14 @@ async fn a_long_line_is_cut_so_the_result_fits_the_budget() {
     assert_eq!(goals.len(), 20);
     assert!(goals.iter().all(|line| line.chars().count() <= 180));
     assert!(goals.iter().any(|line| line.starts_with("g00 (goal ")));
+    let todos = lines(&listed, "todos");
+    assert_eq!(todos.len(), 1);
+    assert!(
+        todos[0].chars().count() <= 180,
+        "{}",
+        todos[0].chars().count()
+    );
+    assert!(todos[0].ends_with(" Closed."), "{todos:?}");
 }
 
 #[tokio::test]
