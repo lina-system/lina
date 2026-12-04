@@ -104,12 +104,13 @@ export function cardOf(item: Item, context: CardContext): Card {
     return { ...card, mark: done ? { kind: "done" } : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };
   }
   const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
-  // A goal's to-do the core raised folds to its title and the answer's label, with or without the agent's sentence.
-  const asked = goalAsk(item);
+  // An ended to-do folds to its title and the stored answer: the label of a choice, or the person's own words when the
+  // agent recorded their answer from the chat (lina-app#422). The agent's line and note are never the fold.
   if (closed(item)) {
     const answer = item.todo.answer === null ? "" : optionOf(choiceLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
-    return { ...card, folded: true, title: asked ? todoTitle(item, goal?.title) : item.line || item.title, status: item.line && !asked ? "" : answer };
+    return { ...card, folded: true, title: todoTitle(item, goal?.title), status: answer };
   }
+  const asked = goalAsk(item);
   const recommend = item.todo.recommend;
   const options = item.todo.options.map((value): CardOption => ({ value, ...optionOf(choiceLabel(item, value)), recommended: value === recommend }));
   const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
