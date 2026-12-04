@@ -7,7 +7,7 @@ import { Markdown, plainLine } from "../markdown";
 import { type Arrival, flush, type Paced, pace } from "../model/pace";
 import { approvalLabel } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
-import { ReportCard, reportLinkClick } from "../report/viewer";
+import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { href, linkClick } from "../router";
 import { clock, clockAt } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
@@ -25,6 +25,17 @@ export interface TalkBubble {
   readonly open: boolean;
   /** A card this turn opened (`message.started` with `ref`). The line draws that card. */
   readonly ref?: MessageRef;
+  /** A report being written (`report.card`, lina-app#415). The line draws its card. */
+  readonly draft?: DraftReport;
+  /** The `report` call whose draft card this stored card replaced, so the pacing takes the two for one card. */
+  readonly call?: string;
+}
+
+/** The title and line so far of one `report` call. */
+export interface DraftReport {
+  readonly call: string;
+  readonly title: string;
+  readonly line: string;
 }
 
 /** The empty bubble a turn shows as soon as it streams, before the first frame, as a one-message turn does today. */
@@ -125,18 +136,42 @@ function AskedCard({ asked, onChoose }: { asked: Asked; onChoose?: (choice: stri
 
 function bubbleAt(bubbles: readonly TalkBubble[], messageId: string): number {
   const keyed = bubbles.findIndex((bubble) => bubble.id !== null && bubble.id === messageId);
-  return keyed >= 0 ? keyed : bubbles.findIndex((bubble) => bubble.id === null);
+  return keyed >= 0 ? keyed : bubbles.findIndex((bubble) => bubble.id === null && !bubble.draft);
 }
 
-/** Opens one bubble per `message.started` and changes only the bubble that frame's message id names. */
+function withoutDrafts(bubbles: readonly TalkBubble[]): readonly TalkBubble[] {
+  return bubbles.filter((bubble) => !bubble.draft);
+}
+
+/** Puts `next` in the place of an empty bubble that waits for the turn's first words, else after the others. */
+function openedAfter(bubbles: readonly TalkBubble[], next: TalkBubble): readonly TalkBubble[] {
+  const last = bubbles.at(-1);
+  if (last && last.id === null && last.text === "" && !last.draft) return [...bubbles.slice(0, -1), next];
+  return [...bubbles, next];
+}
+
+/**
+ * Opens one bubble per `message.started` and changes only the bubble that frame's message id names. `report.card`
+ * keeps one draft bubble per call, which the call's `message.started` replaces and its `tool.failed` drops.
+ */
 export function applyAssistantFrame(bubbles: readonly TalkBubble[], event: TalkEvent | AgentTalkEvent): readonly TalkBubble[] {
+  if (event.event === "report.card") {
+    const { call_id: call, title, line } = event.data;
+    const next: TalkBubble = { id: null, text: "", open: true, draft: { call, title, line } };
+    if (bubbles.some((bubble) => bubble.draft?.call === call)) return bubbles.map((bubble) => (bubble.draft?.call === call ? next : bubble));
+    return openedAfter(bubbles, next);
+  }
   if (event.event === "message.started") {
     const id = event.data.message.id;
     const ref = event.data.message.ref;
+    const call = event.data.message.ref?.kind === "report" && "call_id" in event.data ? event.data.call_id : undefined;
     const opened: TalkBubble = { id, text: "", open: true, ...(ref ? { ref } : {}) };
-    const last = bubbles.at(-1);
-    if (last && last.id === null && last.text === "") return [...bubbles.slice(0, -1), opened];
-    return [...bubbles, opened];
+    if (call !== undefined && bubbles.some((bubble) => bubble.draft?.call === call)) return bubbles.map((bubble) => (bubble.draft?.call === call ? { ...opened, call } : bubble));
+    return openedAfter(bubbles, opened);
+  }
+  if (event.event === "tool.failed") {
+    const call = "call_id" in event.data ? event.data.call_id : undefined;
+    return call !== undefined && bubbles.some((bubble) => bubble.draft?.call === call) ? bubbles.filter((bubble) => bubble.draft?.call !== call) : bubbles;
   }
   if (event.event !== "assistant.delta" && event.event !== "assistant.completed") return bubbles;
   const index = bubbleAt(bubbles, event.data.message_id);
@@ -152,7 +187,7 @@ function bubblesDone(bubbles: readonly TalkBubble[]): boolean {
 
 /** The reply is finished when every bubble is closed and one of them is the text, not only a card the turn opened. */
 function replySettled(bubbles: readonly TalkBubble[]): boolean {
-  return bubblesDone(bubbles) && bubbles.some((bubble) => !bubble.ref);
+  return bubblesDone(bubbles) && bubbles.some((bubble) => !bubble.ref && !bubble.draft);
 }
 
 /** A bubble still taking deltas types. A closed one is done, unless the turn broke off or the owner stopped it. */
@@ -219,6 +254,8 @@ export interface ThreadLine {
   readonly id?: string;
   /** What a card message stands for (lina-app#293): an item, or a report with the agent's line in `text`. */
   readonly ref?: MessageRef;
+  /** A report being written (lina-app#415). */
+  readonly draft?: DraftReport;
   /** A question a call put to the person, open or answered (lina-app#335). */
   readonly asked?: Asked;
   /**
@@ -237,7 +274,8 @@ export type ThreadPart =
   | { readonly kind: "day"; readonly key: string; readonly label: string }
   | { readonly kind: "group"; readonly key: string; readonly mine: boolean; readonly agent: string | undefined; readonly lines: readonly ThreadLine[]; readonly at: number | null }
   | { readonly kind: "card"; readonly key: string; readonly line: ThreadLine & { readonly ref: MessageRef } }
-  | { readonly kind: "asked"; readonly key: string; readonly line: ThreadLine; readonly asked: Asked };
+  | { readonly kind: "asked"; readonly key: string; readonly line: ThreadLine; readonly asked: Asked }
+  | { readonly kind: "draft"; readonly key: string; readonly line: ThreadLine; readonly draft: DraftReport };
 
 /** A pause longer than this starts a new group, as a chat app does. */
 const GROUP_GAP_S = 5 * 60;
@@ -299,6 +337,11 @@ export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[
     }
     if (line.asked) {
       parts.push({ kind: "asked", key: `asked-${line.key}`, line, asked: line.asked });
+      group = null;
+      continue;
+    }
+    if (line.draft) {
+      parts.push({ kind: "draft", key: `draft-${line.key}`, line, draft: line.draft });
       group = null;
       continue;
     }
@@ -551,7 +594,7 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
       if (arrived) setUnseen((count) => count + arrived);
     }
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
-  }, [lines.length, last?.key, last?.text, last?.ref?.id, lastMine, questionKey, approvalKey]);
+  }, [lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, questionKey, approvalKey]);
 
   // After the move to the end above: the card the window opens at, once, when its message is drawn.
   const marked = useRef<string | null>(null);
@@ -585,6 +628,10 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
           ) : part.kind === "card" ? (
             <li key={part.key} class={`talk-card${part.line.arrived ? " is-arrived" : ""}`}>
               {part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />}
+            </li>
+          ) : part.kind === "draft" ? (
+            <li key={part.key} class={`talk-card${part.line.arrived ? " is-arrived" : ""}`}>
+              <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} />
             </li>
           ) : part.kind === "asked" ? (
             <li key={part.key} class="talk-card">
@@ -933,17 +980,44 @@ function withRunningReply(lines: ThreadLine[], history: AgentTalkHistory): Threa
   const pending = (history.reply ?? []).filter((item) => item.content !== "" && !seen.has(item.id));
   if (!pending.length) return lines;
   const extra = pending.map((item): ThreadLine => ({ key: `r-${item.id}`, mine: false, text: item.content, at: null, state: "streaming", id: item.id }));
-  let at = lines.length;
+  const at = runningEnd(lines, history);
+  return [...lines.slice(0, at), ...extra, ...lines.slice(at)];
+}
+
+/**
+ * The draft report card the tab kept, for a page that did not stream the turn (a reload, lina-app#415): the history
+ * has no `report.card`. It goes after the running turn's reply so far, until the history shows a report written since.
+ * A history with no turn running, or with that report, ends the kept card.
+ */
+function withKeptDraft(lines: ThreadLine[], history: AgentTalkHistory, agent: string): ThreadLine[] {
+  const kept = keptDraft(agent);
+  if (!kept) return lines;
+  if (!historyFlight(history).streaming || lines.some((line) => !line.mine && line.ref?.kind === "report" && line.at !== null && line.at >= kept.at)) {
+    keepDraft(agent, null);
+    return lines;
+  }
+  const { at: _since, ...draft } = kept;
+  const at = runningEnd(lines, history);
+  return [...lines.slice(0, at), { key: `d-${draft.call}`, mine: false, text: "", at: null, state: "streaming", draft }, ...lines.slice(at)];
+}
+
+/** A page that streams a turn draws that stream's draft card, not the one the tab kept. */
+function drawsOwnDraft(turns: readonly Sent[]): boolean {
+  return turns.some((turn) => turn.state === "streaming" || turn.bubbles.some((bubble) => bubble.draft));
+}
+
+/** Where the running turn's reply ends in the history's lines. */
+function runningEnd(lines: readonly ThreadLine[], history: AgentTalkHistory): number {
   for (let index = history.messages.length - 1; index >= 0; index -= 1) {
     const message = history.messages[index];
     if (message.role === "user" && message.state === "running") {
       // A card the turn already stored stays above the text still streaming (lina-app#352).
-      at = index + 1;
+      let at = index + 1;
       while (at < lines.length && !lines[at].mine) at += 1;
-      break;
+      return at;
     }
   }
-  return [...lines.slice(0, at), ...extra, ...lines.slice(at)];
+  return lines.length;
 }
 
 /** How often a window that is not streaming the turn reads its reply again (lina-app#368). */
@@ -1072,6 +1146,47 @@ function keepSteers(agent: string, steers: readonly KeptSteer[]) {
   }
 }
 
+/** The latest draft report card of an agent's running turn, kept by the tab for a reload (lina-app#415). `at`: its first frame's time. */
+type KeptDraft = DraftReport & { readonly at: number };
+
+const draftKey = (agent: string) => `lina-app:report-draft:${agent}`;
+
+function keptDraft(agent: string): KeptDraft | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(draftKey(agent)) ?? "null") as KeptDraft | null;
+  } catch {
+    return null;
+  }
+}
+
+function keepDraft(agent: string, draft: KeptDraft | null) {
+  try {
+    if (draft) sessionStorage.setItem(draftKey(agent), JSON.stringify(draft));
+    else sessionStorage.removeItem(draftKey(agent));
+  } catch {
+    // A tab that keeps nothing draws no draft card after a reload.
+  }
+}
+
+/** Keeps what a frame says of the draft card: a `report.card` writes it; the call's stored message or failure ends it. */
+function keepDraftFrame(agent: string, event: AgentTalkEvent) {
+  const kept = keptDraft(agent);
+  if (event.event === "report.card") {
+    const { call_id: call, title, line, ts } = event.data;
+    keepDraft(agent, { call, title, line, at: kept?.call === call ? kept.at : ts });
+  } else if (kept && (event.event === "message.started" || event.event === "tool.failed") && "call_id" in event.data && event.data.call_id === kept.call) keepDraft(agent, null);
+}
+
+/** A turn that ended in `error` or `run.cancelled` stored no report: its draft cards go. */
+function dropDrafts(agent: string, turns: readonly (Sent | undefined)[]) {
+  for (const turn of turns) {
+    if (!turn) continue;
+    const kept = keptDraft(agent);
+    if (kept && turn.bubbles.some((bubble) => bubble.draft?.call === kept.call)) keepDraft(agent, null);
+    turn.bubbles = withoutDrafts(turn.bubbles);
+  }
+}
+
 function outbox(source: Source, agent: string): Outbox {
   let agents = outboxes.get(source);
   if (!agents) outboxes.set(source, (agents = new Map()));
@@ -1091,8 +1206,9 @@ function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
     at: turn.replyAt,
     state: shownState(bubble.open, turn.state),
     ...(bubble.ref ? { ref: bubble.ref } : {}),
+    ...(bubble.draft ? { draft: bubble.draft } : {}),
     // A turn stopped or broken off shows what it has at once.
-    ...(turn.state === "stopped" || turn.state === "failed" ? {} : { pace: { key: `${turn.key}:${bubble.id ?? index}`, ready: !bubble.open || index < turn.bubbles.length - 1 } }),
+    ...(turn.state === "stopped" || turn.state === "failed" ? {} : { pace: { key: `${turn.key}:${bubble.draft?.call ?? bubble.call ?? bubble.id ?? index}`, ready: !bubble.open || bubble.draft !== undefined || index < turn.bubbles.length - 1 } }),
   };
 }
 
@@ -1388,7 +1504,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
       box.last = kept.at(-1)?.id ?? null;
       box.applied = number;
       setFlight(flight);
-      setLines(kept);
+      setLines(drawsOwnDraft(box.turns) ? kept : withKeptDraft(kept, result.data, agent));
       if (!box.turns.length) keepLastLine(store.source, agent, lastLineOf(result.data));
     });
   };
@@ -1583,9 +1699,11 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
             box.window?.redraw();
             break;
           }
+          case "report.card":
           case "message.started":
           case "assistant.delta":
           case "assistant.completed": {
+            keepDraftFrame(agent, event);
             const next = replyFor.get(turn);
             const live = liveOwner.get(turn);
             if ((live || next) && (event.event === "message.started" || handedOff.has(turn))) {
@@ -1632,6 +1750,11 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
             // The model's text before its tools is complete; each message's `assistant.completed` comes only at the turn's end (lina-app#478).
             // A relay's bubble has no id and takes the text after the tools too, so it stays open.
             const fed = liveOwner.get(turn) ?? turn;
+            if (event.event === "tool.failed") {
+              keepDraftFrame(agent, event);
+              for (const each of new Set([turn, fed])) each.bubbles = applyAssistantFrame(each.bubbles, event);
+              box.window?.redraw();
+            }
             if (event.event === "tool.started" && fed.state === "streaming") {
               const closed = fed.bubbles.map((bubble) => (bubble.text && bubble.id !== null ? { ...bubble, open: false } : bubble));
               fed.bubbles = closed.some((bubble) => bubble.open) ? closed : [...closed, OPEN_BUBBLE];
@@ -1650,12 +1773,15 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
           case "error":
             failed = true;
             turn.error = failedLine(event.data);
+            dropDrafts(agent, [turn, liveOwner.get(turn)]);
             break;
           case "run.failed":
             failed = true;
+            dropDrafts(agent, [turn, liveOwner.get(turn)]);
             break;
           case "run.cancelled":
             cancelled = true;
+            dropDrafts(agent, [turn, liveOwner.get(turn)]);
             break;
         }
       }
@@ -1665,6 +1791,8 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
     }
     turn.ended = true;
     turn.tools = [];
+    // No draft card outlives its stream. The tab's copy stays: a reload ends the stream while the turn still runs.
+    for (const fed of [turn, liveOwner.get(turn)]) if (fed) fed.bubbles = withoutDrafts(fed.bubbles);
     // A row that read the history mid-turn holds it going; the end of a stream that carried the reply is the history's
     // (lina-app#423). A steer or an answer with no reply of its own ends while the turn it joined still runs.
     if (turn.bubbles.length > 0 || handedOff.has(turn)) keepHistoryGoing(store.source, agent, false);
@@ -1765,13 +1893,14 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
   };
 
   // An answer sent to an open question of the history folds it until a read holds the answer.
-  const kept = (lines ?? []).map((line) => {
+  const ownDraft = drawsOwnDraft(box.turns);
+  const kept = (lines ?? []).filter((line) => !(ownDraft && line.draft)).map((line) => {
     const answer = line.asked?.state === "open" && line.id !== undefined ? box.picked.get(line.id) : undefined;
     return answer === undefined || !line.asked ? line : { ...line, asked: { ...line.asked, state: "answered" as const, answer } };
   });
   // A reply that broke off before its first word leaves no bubble; a card has no words and stays. An open approval is
   // the pending approval's card at the end.
-  const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((line) => (line.asked ? !(line.asked.approval && line.asked.state === "open") : line.mine || line.text || line.state === "streaming" || line.ref || line.pace?.ready === false));
+  const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((line) => (line.asked ? !(line.asked.approval && line.asked.state === "open") : line.mine || line.text || line.state === "streaming" || line.ref || line.draft || line.pace?.ready === false));
   const now = Date.now();
   const pending = store.approvals(agent).filter((approval) => !deciding.includes(approval.request_id));
   const queue = arrivalsOf(all, box.turns, pending);
