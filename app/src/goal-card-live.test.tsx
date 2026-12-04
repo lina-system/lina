@@ -33,3 +33,19 @@ test("a goal card in the chat shows the goal's new line once its event comes, wi
   source.writeLine(id, "견적서 세 장을 모았어요.");
   await waitFor(() => expect(card()).toBe("견적서 세 장을 모았어요."), { timeout: 3_000 });
 });
+
+// lina-app#479
+test("pressing a done card's file opens that file, not the card's item", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  const source = new SyntheticSource({ cards: true, now: Math.floor(Date.now() / 1000) });
+  const task = source.scene.rows.find((row) => row.id === "k-204")!;
+  const run = task.kind === "task" ? task.task.runs[0].run : "";
+  const view = render(<App store={new Store(source)} />);
+  const find = () => view.container.querySelector<HTMLButtonElement>("[data-testid=item-card][data-item=G9] .item-card-file");
+  await waitFor(() => expect(find()?.textContent).toBe("이사 체크리스트.pdf"));
+  const strip = find()!;
+  strip.click();
+  expect(decodeURIComponent(window.location.hash)).toBe(`#/runs/${run}/이사 체크리스트.pdf`);
+  await waitFor(() => expect(view.getByTestId("screen-file").textContent).toContain("240"));
+});

@@ -88,6 +88,8 @@ export interface Source {
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   /** One Desk file at the head of its repository (lina-app#79). */
   deskFile(repo: string, path: string): Promise<DeskFile>;
+  /** One file a run uploaded, answered as a Desk file is. */
+  runFile(run: string, name: string): Promise<DeskFile>;
 }
 
 /** A Desk file as the core answered it: its own bytes, a large file (the store's address when the core gives one), or the status it was refused with (0: no answer). */

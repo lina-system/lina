@@ -2289,6 +2289,11 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   margin-right: calc(12px - (var(--hit, 38px) - 38px) / 2);
 }
 
+/* A state that cannot change reads as text where the switch would be, its edge on the rows' 12 px padding. */
+.settings .row.has-control > .settings-value {
+  margin-right: 12px;
+}
+
 .settings-switch[aria-checked="true"] .switch {
   background: var(--accent);
 }
@@ -2297,21 +2302,11 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   transform: translateX(16px);
 }
 
-.settings-switch:disabled,
 .settings .stepper button:disabled,
 .settings-choice:disabled,
 .settings-danger:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-/* A switch that cannot change loses its colour too, so on reads as a grey state rather than a dim green one. */
-.settings-switch:disabled .switch {
-  filter: grayscale(1);
-}
-
-.settings-switch:disabled .switch::after {
-  box-shadow: none;
 }
 
 .settings .stepper:has(button:disabled + button:disabled) {
@@ -2507,7 +2502,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   animation: sheet-up var(--stack-motion);
 }
 
-.stack .settings-switch:active:not(:disabled),
+.stack .settings-switch:active,
 .stack .stepper button:active:not(:disabled),
 .stack .settings-remove:active,
 .stack .settings-move:active:not(:disabled),

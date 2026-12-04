@@ -349,8 +349,10 @@ describe("the settings screen", () => {
     expect(view.queryByTestId("read-only")).toBeNull();
     expect(view.getByTestId("screen-settings").textContent).not.toContain(W.settingsReadOnly);
     const controls = [...view.getByTestId("screen-settings").querySelectorAll("button")];
-    expect(controls.length).toBeGreaterThan(0);
     expect(controls.every((control) => control.disabled)).toBe(true);
+    expect(view.queryByRole("switch")).toBeNull();
+    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[0].querySelector(".settings-value")?.textContent).toBe("켜짐");
+    expect(within(view.getByTestId("settings-runners")).getAllByTestId("row")[0].querySelector(".settings-value")?.textContent).toBe("켜짐");
     expect(view.queryByTestId("rules-edit")).toBeNull();
     expect(view.queryByTestId("rollback")).toBeNull();
     const defaults = within(view.getByTestId("settings-defaults")).getAllByTestId("row");
@@ -358,8 +360,6 @@ describe("the settings screen", () => {
     expect(defaults.map((row) => row.textContent)).toEqual(["기본 모델model-a", "대체 모델model-b"]);
     expect(view.getByTestId("history-all").querySelector("a")).not.toBeNull();
     expect(within(view.getByTestId("settings-runners")).getAllByTestId("row")[0].querySelector("a")).not.toBeNull();
-    fireEvent.click(switchOf(view, "모래톱 켜기"));
-    expect(switchOf(view, "모래톱 켜기").getAttribute("aria-checked")).toBe("true");
     view.unmount();
     expect(synthetic.settingsWrites).toEqual([]);
     for (const page of ["#/settings/device/모래톱", "#/settings/runner/codex", "#/settings/runner/codex/model", "#/settings/rule-new"]) {
@@ -368,8 +368,9 @@ describe("the settings screen", () => {
       expect(pushed.view.getByTestId("setting-page").textContent).not.toContain(W.settingsReadOnly);
       expect(pushed.view.getByTestId("setting-page").querySelector(".rows a")).toBeNull();
       const controls = [...pushed.view.getByTestId("setting-page").querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")];
-      expect(controls.length).toBeGreaterThan(0);
       expect(controls.every((control) => control.matches(":disabled"))).toBe(true);
+      expect(pushed.view.queryByRole("switch")).toBeNull();
+      if (page === "#/settings/device/모래톱" || page === "#/settings/runner/codex") expect(pushed.view.getByTestId("setting-page").textContent).toContain("켜짐");
       pushed.view.unmount();
     }
     expect(synthetic.scene.settings.revisions).toHaveLength(4);
@@ -396,7 +397,7 @@ describe("the settings screen", () => {
     expect(view.getByTestId("screen-settings").dataset.revision).toBe("r0");
     expect(view.getByTestId("settings-defaults").textContent).toContain("기본 모델없음");
     expect(within(view.getByTestId("settings-runners")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["없음"]);
-    expect(view.getByTestId("settings-runners").querySelector("[role=switch]")).toBeNull();
+    expect(view.getByTestId("settings-runners").querySelector("a, [role=switch]")).toBeNull();
     expect(view.getByTestId("rule-other").textContent).toBe("그 외 → 없음");
     expect(view.queryAllByTestId("history-row")).toHaveLength(0);
     expect(view.getByTestId("rollback")).toHaveProperty("disabled", true);
