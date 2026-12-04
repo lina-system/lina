@@ -1,7 +1,8 @@
 //! todo_open: a to-do on the person, kept by this agent and recorded only with its reason, and with a recommendation
 //! when the agent has ground for one. In a goal's conversation it names the goal, and the task when one is given. Its
 //! card goes to the person's chat either way, in the same commit, and streams with the turn when the turn is in that
-//! chat. An agent that already keeps an open to-do with the same choices opens nothing until the call says which it is:
+//! chat. From the person's conversation the call names a goal this agent keeps that is not done, and the to-do is that
+//! goal's. An agent that already keeps an open to-do with the same choices opens nothing until the call says which it is:
 //! `same_as` that to-do, or `different`. The same decision is one card for a goal and its agent: a goal's call makes a
 //! to-do of no goal the goal's, on its task, and a judgement call makes it a judgement. Named from another goal or
 //! task, it is a row of its own whose answer ends both. A question the agent keeps open, or ended with no answer of the
@@ -17,7 +18,7 @@ use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Kind};
-use crate::work::{self, Held, NewTodo, OpenedBy, Same, TodoId};
+use crate::work::{self, GoalId, Held, NewTodo, OpenedBy, Same, TodoId};
 
 /// Every result is a to-do id, the to-dos held, or one short refusal.
 const BUDGET: usize = 1_000;
@@ -38,6 +39,8 @@ struct Arguments {
     same_as: Option<String>,
     #[serde(default)]
     different: bool,
+    #[serde(default)]
+    goal: Option<String>,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -64,17 +67,21 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     });
     if needs.kind == Kind::Goal {
         parameters["properties"]["task"] = json!({"type": "integer", "description": "The number of the task that waits on it; it does not start until the to-do is done"});
+    } else {
+        parameters["properties"]["goal"] = json!({"type": "string", "description": "The id of a goal you keep that is not done, when this to-do is that goal's"});
     }
     tools.register(
         "todo_open",
         Entry {
             description: "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
-                only way to ask the person something that outlives this turn. Always give the reason. Set \
-                `recommend` when you have real ground for it, and leave it out when you do not. A decision you \
+                only way to ask the person something that outlives this turn. Always give the reason. Give \
+                your recommendation when you have real ground for one, and leave `recommend` out when you do not. A decision you \
                 already keep open with the same choices is not opened again until you say which it is. The same what \
                 as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell \
                 the person the recommendation as your own, with its reason, or not at all, never \
-                as something this tool asked for."
+                as something this tool asked for. A decision a goal of yours needs is asked here, \
+                on that goal, as one card the goal session sees, never with clarify; from your \
+                conversation, name the goal with `goal`."
                 .to_owned(),
             parameters,
             step: Step::TodoList,
@@ -106,7 +113,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         Err(error) => return json!({"error": turn::stored(error)}),
                     };
                     if let Some((card, pointer)) = streamed {
-                        turn::pointed(&frames, card, pointer, "");
+                        turn::pointed(&frames, card, pointer, "", None);
                     }
                     result
                 })
@@ -150,8 +157,18 @@ async fn open(
     let Some(chat) = goal::chat(transaction, agent).await? else {
         return Ok((json!({"error": goal::UNSERVED}), None));
     };
-    let goal = goal::of_conversation(transaction, conversation).await?;
-    let task = match (&goal, arguments.task) {
+    let conversation_goal = goal::of_conversation(transaction, conversation).await?;
+    let goal = match &conversation_goal {
+        Some(goal) => Some(goal.id),
+        None => match arguments.goal.as_deref() {
+            Some(raw) => match named(transaction, agent, raw).await? {
+                Ok(goal) => Some(goal),
+                Err(refusal) => return Ok((json!({"error": refusal}), None)),
+            },
+            None => None,
+        },
+    };
+    let task = match (&conversation_goal, arguments.task) {
         (Some(goal), Some(n)) => match goal::task(transaction, goal.id, n).await? {
             Some(task) => Some(task),
             None => return Ok((json!({"error": format!("the goal has no task {n}")}), None)),
@@ -168,7 +185,7 @@ async fn open(
         Err(_) => return Ok((json!({"error": "same_as is not a to-do id"}), None)),
     };
     let new = NewTodo {
-        goal: goal.as_ref().map(|goal| goal.id),
+        goal,
         task,
         what: &arguments.what,
         why: &arguments.why,
@@ -216,6 +233,27 @@ async fn open(
         (card, pointer)
     });
     Ok((json!({"todo": todo.0}), streamed))
+}
+
+const KEPT: &str = "SELECT state FROM work.goals WHERE goal_id = $1 AND agent = $2";
+
+/// A goal this agent keeps that is not done, or why a call from the person's conversation is refused. A goal's own
+/// conversation never asks: there the goal is the conversation's.
+async fn named(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    raw: &str,
+) -> Result<Result<GoalId, &'static str>, StoreError> {
+    let Ok(id) = Uuid::parse_str(raw.trim()) else {
+        return Ok(Err("goal is not a goal id"));
+    };
+    let Some(row) = transaction.query_opt(KEPT, &[&id, &agent.as_str()]).await? else {
+        return Ok(Err("no goal of yours has that id"));
+    };
+    if row.get::<_, String>(0) == "done" {
+        return Ok(Err("that goal is done"));
+    }
+    Ok(Ok(GoalId(id)))
 }
 
 /// The to-dos the agent keeps with these choices, and what to say next.
