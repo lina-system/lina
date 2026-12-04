@@ -255,6 +255,8 @@ def _retryable(exc: subprocess.CalledProcessError | subprocess.TimeoutExpired) -
 
 def _gh(*args: str) -> str:
     attempt = 0
+    # A status write is one try. Retrying it would repeat the payload from before the failure.
+    write = "-X" in args and "POST" in args
     while True:
         attempt += 1
         try:
@@ -262,7 +264,7 @@ def _gh(*args: str) -> str:
                 ["gh", *args], check=True, capture_output=True, text=True, encoding="utf-8",
                 timeout=GH_TIMEOUT_S).stdout
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            if attempt >= _READ_ATTEMPTS or not _retryable(exc):
+            if write or attempt >= _READ_ATTEMPTS or not _retryable(exc):
                 raise
             time.sleep(_READ_WAIT_S)
 
