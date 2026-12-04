@@ -210,9 +210,21 @@ const NUDGES: u32 = 3;
 /// The waits before the second and the third attempt when magpie names none.
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 
+/// Which tools an app turn offers. A goal turn offers the goal tools either way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AppTools {
+    /// Every app tool, and the home's MCP servers.
+    All,
+    /// `goal_open`, `todo_open`, `search` and `open`, and `secrets` when [`Services::secrets`] is some, since
+    /// `--secrets <vault>` is the switch that names a vault for the check to write to.
+    Cards,
+}
+
 /// What turns are served with. The fields are in name order: a part that serves turns adds its field here and its value
 /// where serve builds it, so run and answer take no argument for it.
 pub struct Services {
+    /// Which tools an app turn offers.
+    pub app_tools: AppTools,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     /// The shell hooks of the home, run at points of each turn.
@@ -228,7 +240,7 @@ pub struct Services {
     pub running: Running,
     /// The install's vault; None answers every secrets operation `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
-    /// The MCP servers of the home; every turn offers their tools.
+    /// The MCP servers of the home. An app turn offers their tools when [`AppTools`] is [`AppTools::All`].
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.
     pub shells: Shells,

@@ -46,7 +46,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check [--transcripts] [--secrets <vault>] <set folder> <output folder>";
+       lina-core voice check [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -364,18 +364,37 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     }
 }
 
+fn voice_args<'a>(
+    args: &'a [&'a str],
+) -> Result<(&'a str, &'a str, bool, bool, Option<&'a str>), Error> {
+    let mut transcripts = false;
+    let mut all_tools = false;
+    let mut vault = None;
+    let mut folders = Vec::new();
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--transcripts" => transcripts = true,
+            "--all-tools" => all_tools = switch(args.next().ok_or(Error::Usage)?)?,
+            "--secrets" => vault = Some(args.next().ok_or(Error::Usage)?),
+            other => folders.push(other),
+        }
+    }
+    match folders.as_slice() {
+        [set, output] => Ok((set, output, transcripts, all_tools, vault)),
+        _ => Err(Error::Usage),
+    }
+}
+
 /// `lina-core voice check`: the environment and `--secrets` as `serve` reads them, and the owner's connection as
 /// `agent set` reads it.
-async fn voice_check(flags: &[&str], set: &str, output: &str) -> Result<(), Error> {
-    let (transcripts, vault) = match flags {
-        [] => (false, None),
-        ["--transcripts"] => (true, None),
-        ["--secrets", vault] => (false, Some(*vault)),
-        ["--transcripts", "--secrets", vault] | ["--secrets", vault, "--transcripts"] => {
-            (true, Some(*vault))
-        }
-        _ => return Err(Error::Usage),
-    };
+async fn voice_check(
+    set: &str,
+    output: &str,
+    transcripts: bool,
+    all_tools: bool,
+    vault: Option<&str>,
+) -> Result<(), Error> {
     // Without the flag a check is the plain one, so only a flag with no token has a line to say.
     let secrets = vault.and_then(|vault| {
         account(Some(vault), env::var("LINA_SECRETS_TOKEN").ok())
@@ -391,6 +410,7 @@ async fn voice_check(flags: &[&str], set: &str, output: &str) -> Result<(), Erro
         home: home()?,
         question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,
+        all_tools,
         secrets,
         transcripts,
     };
@@ -414,7 +434,10 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
-        ["voice", "check", flags @ .., set, output] => voice_check(flags, set, output).await,
+        ["voice", "check", args @ ..] => {
+            let (set, output, transcripts, all_tools, vault) = voice_args(args)?;
+            voice_check(set, output, transcripts, all_tools, vault).await
+        }
         _ => Err(Error::Usage),
     }
 }
