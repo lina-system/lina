@@ -11,7 +11,7 @@ use std::process::Stdio;
 use lina_core::artifacts;
 use lina_core::run_after::{self, AfterFile};
 use rustix::process::{self, Pid, Signal};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
 use uuid::Uuid;
 
@@ -154,15 +154,67 @@ async fn read(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// The first value of `secrets` in an object `commit` has and origin does not: a commit, a tree or a blob. rev-list
-/// names the objects into cat-file, which prints each.
-async fn scan(work: &Path, commit: &str, secrets: &[Handed]) -> io::Result<Option<Leak>> {
+/// The tips origin reports, as one `^<id>` line each for rev-list. Origin itself is asked: the seal's refs/remotes are
+/// copies of the checkout's, which the tool can write.
+async fn tips(dir: &Path, log: &File) -> io::Result<String> {
+    let child = command(dir)
+        .args(["ls-remote", "origin"])
+        .stdout(Stdio::piped())
+        .stderr(log.try_clone()?)
+        .spawn()?;
+    let mut group = Group::of(&child);
+    let output = child.wait_with_output().await?;
+    group.ended();
+    if !output.status.success() {
+        return Err(io::Error::other("git ls-remote failed"));
+    }
+    let mut lines = String::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let id = line
+            .split_once('\t')
+            .map(|(id, _)| id)
+            .filter(|id| seal::is_sha(id))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "git ls-remote printed a line that does not parse",
+                )
+            })?;
+        lines.push('^');
+        lines.push_str(id);
+        lines.push('\n');
+    }
+    Ok(lines)
+}
+
+/// The first value of `secrets` in an object `commit` has and origin does not: a commit, a tree or a blob. What is
+/// left out is what origin's own tips, given as `tips`, hold, of those tips the local store holds: `--ignore-missing`
+/// passes over a tip origin gained that this machine never fetched. rev-list names the objects into cat-file, which
+/// prints each.
+async fn scan(
+    work: &Path,
+    commit: &str,
+    tips: &str,
+    secrets: &[Handed],
+) -> io::Result<Option<Leak>> {
     let mut list = command(work)
-        .args(["rev-list", "--objects", commit, "--not", "--remotes=origin"])
+        .args([
+            "rev-list",
+            "--objects",
+            "--ignore-missing",
+            commit,
+            "--stdin",
+        ])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let mut listing = Group::of(&list);
+    // rev-list reads all of its input before it prints, so this write never waits on its output. The handle is
+    // dropped here, which is the end of the input.
+    let mut given = list.stdin.take().expect("rev-list's stdin is piped");
+    given.write_all(tips.as_bytes()).await?;
+    drop(given);
     let names: Stdio = list
         .stdout
         .take()
@@ -472,7 +524,8 @@ impl Checkout {
     /// The push runs in a seal, at the task's repository URL, so a hook or a program the checkout names does not.
     /// With secrets, the branch is first fixed to one commit, and only that commit is pushed, once no object it has
     /// and origin does not holds one of their values; a value found is the leak, and a check that cannot run pushes
-    /// nothing. The check reads the seal the push is made from, so it reads the objects that are sent. No tag goes
+    /// nothing. The check asks origin itself what it has, so a remote-tracking ref the tool wrote hides nothing from
+    /// it. The check reads the seal the push is made from, so it reads the objects that are sent. No tag goes
     /// with that push: git may be set to push the tags of a commit along, and the check reads no tag.
     pub async fn push(&self, log: &File, secrets: &[Handed]) -> Option<Leak> {
         let seal = match sealed(&self.work, &self.repo, log).await {
@@ -494,7 +547,7 @@ impl Checkout {
         let (pushed, tags) = if secrets.is_empty() {
             (self.branch.clone(), None)
         } else {
-            match checked(seal.dir(), &local, secrets).await {
+            match checked(seal.dir(), &local, secrets, log).await {
                 Ok((_, Some(leak))) => return Some(leak),
                 Ok((commit, None)) => (format!("{commit}:{local}"), Some("--no-follow-tags")),
                 Err(error) => {
@@ -536,6 +589,7 @@ async fn checked(
     dir: &Path,
     local: &str,
     secrets: &[Handed],
+    log: &File,
 ) -> io::Result<(String, Option<Leak>)> {
     let commit = read(
         dir,
@@ -548,7 +602,8 @@ async fn checked(
     )
     .await
     .ok_or_else(|| io::Error::other("git rev-parse failed"))?;
-    let leak = scan(dir, &commit, secrets).await?;
+    let tips = tips(dir, log).await?;
+    let leak = scan(dir, &commit, &tips, secrets).await?;
     Ok((commit, leak))
 }
 

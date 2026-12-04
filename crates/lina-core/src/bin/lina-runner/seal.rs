@@ -188,7 +188,7 @@ fn packed(git_dir: &Path, name: &str) -> Option<String> {
     None
 }
 
-fn is_sha(text: &str) -> bool {
+pub fn is_sha(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
