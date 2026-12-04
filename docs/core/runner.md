@@ -69,6 +69,15 @@ folder, only the `lina-` folders it rendered itself (each holds a `.lina-runner`
 track. It refuses a run whose skill collides with a folder that is left or that the checkout tracks. Nothing is written
 outside the task's folder.
 
+The claim's answer also carries `secrets`: for each entry of the task's `secrets` ([work.md](work.md#a-tasks-secrets)),
+in its order, its `item`, `env`, `file` and the value in base64, and an empty list for a task that names none. The core
+reads the values from the vault and writes one row of the record for each in the claim's commit
+([work.md](work.md#the-record-of-secret-uses)). When an entry cannot be read, the poll hands out no run. With secrets
+off or the backend away, the same run goes back to `queued`, not before 5 minutes later, with cause `secrets: ...`. It
+is no new attempt, and a later poll tries it again. A missing item, a missing field, or a value shorter than 8
+characters ends the run `unverified` with cause `secrets: ...`, and it waits for the goal's agent. The cause names the
+item, as `secrets: no item titled "<title>"`. The runner does not use `secrets` yet (lina#1672).
+
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
 A `running` run whose lease ran out is silent. Its row does not change, and its claim holds: the machine's next poll
 renews the lease, and its uploads and end report are accepted.
