@@ -300,6 +300,15 @@ impl Round {
             .filter(|(_, started)| started.load(Ordering::Relaxed))
             .map(|((index, result), _)| (&calls[*index].0, &calls[*index].1, result))
             .collect();
+        // A steer can keep a call from starting after its card was sent, and that path emits no tool frame.
+        let missed: Vec<Call> = runs
+            .iter()
+            .zip(&started)
+            .filter(|(_, started)| !started.load(Ordering::Relaxed))
+            .map(|(index, _)| calls[*index].0.clone())
+            .filter(|call| call.name == "report")
+            .collect();
+        retract(&self.tools, &missed, frames);
         self.ran(&services.hooks, at, &ran).await;
         // The guard hears every call, the ones the core answered too, so a call id the model repeats or arguments
         // that are never JSON still end the turn. A stored text that is not JSON is a shortened result.
