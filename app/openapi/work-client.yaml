@@ -1752,7 +1752,7 @@ components:
       type: object
       additionalProperties: false
       description: One run of a task.
-      required: [run, attempt, state, no_machine, silent_since, cause, machine, tool, at, pull_request, artifacts]
+      required: [run, attempt, state, no_machine, silent_since, line, machine, at, pull_request, artifacts]
       properties:
         run:
           type: string
@@ -1773,17 +1773,16 @@ components:
           description: >
             The last poll of its machine, when the run is running and that machine has been silent for longer than
             lina-core serve --hold; else null.
-        cause:
+        line:
           type: string
-          description: Why it reached that state; empty when nothing says.
+          nullable: true
+          description: >
+            What the run says stands, in the person's language: `stands` of its RESULT.md. Null when it left no result
+            the core reads; the run is then its state alone. Neither its cause nor its tool is handed.
         machine:
           type: string
           nullable: true
           description: The name of the machine it ran on, or null.
-        tool:
-          type: string
-          nullable: true
-          description: The tool it ran with, or null.
         at:
           type: integer
           description: The time of its last state change.

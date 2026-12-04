@@ -86,7 +86,7 @@ test("the to-do entry opens one list: a quick-add row, the person's to-dos under
   expect(agents).toEqual([
     ["ag-1", ["G1"]],
     ["ag-2", ["G2", "G5"]],
-    ["ag-3", ["G3", "G10", "G6"]],
+    ["ag-3", ["G3", "G10", "G11", "G6"]],
   ]);
 });
 

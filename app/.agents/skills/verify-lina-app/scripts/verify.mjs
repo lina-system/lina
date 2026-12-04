@@ -764,7 +764,6 @@ const drivers = {
       return (await rows.allInnerTexts()).map((line) => line.trim());
     };
     const clock = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · /;
-    const onMachine = / · 글결 · (?:솔방울|징검돌|모래톱|물레방아)$/;
     await step("a running task: why, then three runs", async () => {
       await openApp(page, "#/items/k-101");
       await page.getByTestId("screen-item").waitFor();
@@ -772,13 +771,13 @@ const drivers = {
       check(why.includes("병합된 변경이 빠짐없이 목록에 있음"), "왜 reads " + why);
       const lines = await history();
       check(lines.length === 3 && !lines.includes("등록"), "기록 reads " + JSON.stringify(lines));
-      check(lines.every((line) => clock.test(line) && onMachine.test(line)), "a run does not end with its worker and machine: " + JSON.stringify(lines));
+      check(lines.every((line) => clock.test(line) && !/글결|솔방울|징검돌|모래톱|물레방아/.test(line)), "a run is not its time, state word and line: " + JSON.stringify(lines));
       check(lines[0].includes("검증 통과") && !lines[0].includes("완료"), "the first run reads " + lines[0]);
-      check(lines[1].includes("검증 실패") && lines[1].includes("변경마다 한 줄 요약을 붙여 달라고 함"), "the second run reads " + lines[1]);
+      check(lines[1].includes("검증 실패") && lines[1].includes("변경마다 한 줄 요약이 빠짐"), "the second run reads " + lines[1]);
       check(lines[2].includes("진행 중"), "the last run reads " + lines[2]);
       return lines.join(" | ");
     });
-    await step("the status line is the core's reading: a queued task reads 대기열, its waiting goal 대기, a checking task 검증 중, a goal waiting on the person 결정 필요, never 진행 중 (lina-app#337)", async () => {
+    await step("the status line is the core's reading: a queued task reads 대기열, its waiting goal 대기열 (lina-app#411), a checking task 검증 중, a goal waiting on the person 결정 필요, never 진행 중 (lina-app#337)", async () => {
       const state = async (id) => {
         await openApp(page, "#/items/" + id);
         const shown = page.locator("[data-testid=screen-item], [data-testid=screen-goal]").getByTestId("state").first();
@@ -787,7 +786,7 @@ const drivers = {
       };
       const read = { "k-107": await state("k-107"), G10: await state("G10"), "k-108": await state("k-108"), G3: await state("G3") };
       check(read["k-107"] === "대기열", "the queued task reads " + read["k-107"]);
-      check(read.G10 === "대기", "its goal reads " + read.G10);
+      check(read.G10 === "대기열", "its goal reads " + read.G10);
       check(read["k-108"] === "검증 중", "the checking task reads " + read["k-108"]);
       check(read.G3 === "결정 필요", "the goal waiting on the person reads " + read.G3);
       return JSON.stringify(read);
@@ -813,17 +812,17 @@ const drivers = {
     });
     await step("an unverified run reads 검증 중, never 완료", async () => {
       await openApp(page, "#/items/k-104");
-      const lines = await history();
-      const run = lines.find((line) => line.includes("글결"));
+      await history();
+      const run = (await page.getByTestId("item-history").locator("[data-kind=run]").first().innerText()).trim();
       check(Boolean(run && run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
       return run ?? "";
     });
-    await step("a stopped task: head 중단됨 · 52분 전, and the last 기록 line holds why it stopped", async () => {
+    await step("a stopped task: head 중단됨 · 52분 전, and its last run with no line reads 중단됨 alone (lina-app#411)", async () => {
       await openApp(page, "#/items/k-103");
       const head = (await page.locator(".detail-head .sub").first().innerText()).trim();
       check(head === "중단됨 · 52분 전", "the head reads " + head);
       const lines = await history();
-      check(lines.at(-1).includes("중단됨 · 응답 없음"), "the last 기록 line reads " + lines.at(-1));
+      check(new RegExp(clock.source + "중단됨$").test(lines.at(-1)), "the last 기록 line reads " + lines.at(-1));
       return head + "; " + lines.at(-1);
     });
     await step("a closed task: the 할 일 it raised, a close, and nothing that reopens it", async () => {

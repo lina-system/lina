@@ -531,8 +531,8 @@ export interface components {
             /** @description The time of its last state change. */
             at: number;
             attempt: number;
-            /** @description Why it reached that state; empty when nothing says. */
-            cause: string;
+            /** @description What the run says stands, in the person's language: `stands` of its RESULT.md. Null when it left no result the core reads; the run is then its state alone. Neither its cause nor its tool is handed. */
+            line: string | null;
             /** @description The name of the machine it ran on, or null. */
             machine: string | null;
             /** @description True when the run is queued, a machine would take it, and none joined can. */
@@ -551,8 +551,6 @@ export interface components {
              * @enum {string}
              */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
-            /** @description The tool it ran with, or null. */
-            tool: string | null;
         };
         RunAwaitingVerdict: {
             id: string;

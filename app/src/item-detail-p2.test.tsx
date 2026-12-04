@@ -50,7 +50,7 @@ function checkedRuns(source: SyntheticSource): TaskItem {
   const task = source.scene.rows.find((row): row is TaskItem => row.kind === "task" && row.id === "k-104");
   if (!task) throw new Error("k-104");
   const base = task.task.runs[0];
-  const run = (attempt: number, state: Run["state"]): Run => ({ ...base, attempt, state, cause: "", artifacts: [], at: base.at + attempt });
+  const run = (attempt: number, state: Run["state"]): Run => ({ ...base, attempt, state, line: null, artifacts: [], at: base.at + attempt });
   task.task.runs = [run(1, "unverified"), run(2, "proven"), run(3, "accepted"), run(4, "rejected")];
   return task;
 }
@@ -64,13 +64,28 @@ test("a card's run reads the core's check in its story and its item history, and
 
   const item = await open("#/items/k-104", source);
   const itemRows = [...(await waitFor(() => item.getByTestId("item-history"))).querySelectorAll("[data-testid=history-row]")].map((row) => row.textContent ?? "");
-  expect(itemRows.filter((row) => row.includes("글결"))).toEqual([
+  expect(itemRows.filter((row) => row.includes("검증"))).toEqual([
     expect.stringContaining("검증 중"),
     expect.stringContaining("검증 통과"),
     expect.stringContaining("검증 통과"),
     expect.stringContaining("검증 실패"),
   ]);
   expect(itemRows.find((row) => row.includes("검증 중"))).not.toContain("완료");
+});
+
+// lina-app#411: a run's line is its state word and its line, with no tool, cause or machine.
+test("a task's record reads each run as its time, its state word and its line, and a run with no line as its state word alone", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const task = source.scene.rows.find((row): row is TaskItem => row.kind === "task" && row.id === "k-103")!;
+  const machines = task.task.runs.map((run) => run.machine ?? "");
+  task.task.runs = task.task.runs.map((run) => ({ ...run, tool: "codex", cause: "timeout" }) as Run);
+  const view = await open("#/items/k-103", source);
+  const rows = [...(await waitFor(() => view.getByTestId("item-history"))).querySelectorAll("[data-kind=run]")].map((row) => row.textContent ?? "");
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 검증 통과 · 오류 문구 초안을 남김$/);
+  expect(rows[1]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 검증 통과$/);
+  expect(rows[2]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 중단됨$/);
+  for (const row of rows) for (const word of ["codex", "timeout", ...machines]) expect(row).not.toContain(word);
 });
 
 test("a goal's why draws its bullet lines as a list and its other lines as text", async () => {
