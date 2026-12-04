@@ -68,7 +68,6 @@ class SearchCase:
 class ParityStore:
     dsn: str = field(repr=False)
     admin_dsn: str = field(repr=False)
-    cargo: str
     agents: Mapping[str, str]
     people: Mapping[str, str]
     aliases: Mapping[str, str]
@@ -251,9 +250,6 @@ def parity_store(
     """Use this fixture's Docker DSN even when the global test store is configured."""
     import hermes_state_store
 
-    cargo = memory_store._which("cargo")
-    if cargo is None:
-        pytest.skip("store reader parity requires Cargo on PATH")
     docker = memory_store._which("docker")
     if docker is None:
         pytest.skip("store reader parity requires Docker on PATH")
@@ -272,7 +268,7 @@ def parity_store(
         monkeypatch.setenv("LINA_STORE_DSN", dsn)
         monkeypatch.setattr(hermes_state_store, "resolve_dsn", lambda: dsn)
         monkeypatch.setattr(hermes_state_store, "resolve_owner_dsn", lambda: dsn)
-        yield ParityStore(dsn, admin_dsn, cargo, _AGENTS, _PEOPLE, _ALIASES, _DOCUMENTS, _PRIVATE_UIDS)
+        yield ParityStore(dsn, admin_dsn, _AGENTS, _PEOPLE, _ALIASES, _DOCUMENTS, _PRIVATE_UIDS)
     finally:
         cluster.stop()
         if named is not None:

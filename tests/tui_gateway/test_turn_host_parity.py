@@ -40,6 +40,7 @@ from tests.tui_gateway._turn_host_parity_support import (
     gateway,
     loopback_model,
     stored_rows,
+    turn_host_binary,
 )
 from tests.waiting import wait_until
 from tui_gateway.contracts import registry
@@ -522,9 +523,7 @@ def test_compute_hosts_have_identical_turn_observations(
 ) -> None:
     monkeypatch.setattr(registry, "STRICT", True)
     monkeypatch.setattr("hermes_time.now", session_noon)
-    binary = Path(shutil.which("lina-turn-host") or ROOT / "target/debug/lina-turn-host").resolve()
-    if not binary.is_file():
-        pytest.fail(f"Rust compute host binary does not exist: {binary}")
+    binary = turn_host_binary()
 
     root = parity_root / case
     workspace = root / "workspace"

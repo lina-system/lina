@@ -2,7 +2,6 @@
 
 from contextlib import closing
 from pathlib import Path
-from shutil import which
 
 import pytest
 
@@ -22,8 +21,7 @@ PROMPT = "Read the fixture if needed, then answer."
 def test_rust_host_marks_length_stops_incomplete(
     tmp_path: Path, after_read: bool,
 ) -> None:
-    binary = Path(which("lina-turn-host") or parity.ROOT / "target/debug/lina-turn-host")
-    assert binary.is_file(), binary
+    binary = parity.turn_host_binary()
     store_dsn = PROCESS_STORE.app_dsn()
     workspace = tmp_path / "workspace"
     workspace.mkdir()

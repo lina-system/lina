@@ -71,7 +71,10 @@ turn is stored as `complete` or `interrupted`. `reply` is absent when `messages`
 has said, and after the turn ends. A kill of the core stores none of the stream. The message of the turn an answer
 on a to-do's card queues ([work.md](work.md)) is stored with `native.answers`, the to-do's item id, and the history
 carries it as `answers`, so the app draws the answer as that to-do's folded card and not as a message the person
-wrote.
+wrote. A message the person writes in the chat is not stored with `native.answers` and ends no to-do because of
+where it comes (lina#1790): when it answers one, the agent closes that to-do with `todo_close` and source `this_turn`
+([work.md](work.md)). Only a question that nobody answered in time ends by the person's next message in its
+conversation ([questions.md](questions.md#when-nobody-answers)).
 
 A failed turn stores the text of its failure in `memory.turns.error`, with its `cause` and `resets_at` beside it.
 The core logs `lina-core: turn <id> failed (<cause>): <text>`, and `lina-core turn failure <turn-id>` prints it. The

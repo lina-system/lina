@@ -298,11 +298,7 @@ async fn answer(
     Ok(Json(json!({"items": answered?})).into_response())
 }
 
-async fn reopen(
-    State(app): State<Arc<App>>,
-    _device: Device,
-    Path(id): Path<String>,
-) -> Result<Response, Refusal> {
+async fn reopen(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, Refusal> {
     let id = Uuid::parse_str(&id).map_err(|_| unknown_todo())?;
     let item = app
         .services
