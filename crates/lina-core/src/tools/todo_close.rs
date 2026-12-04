@@ -1,10 +1,10 @@
-//! todo_close: ends an open to-do this agent keeps, with the answer, as the agent's: on the person's word in the
-//! conversation, or on clear evidence that it is settled.
+//! todo_close: ends an open to-do this agent keeps, as the agent's: on the person's word in the conversation, whose
+//! words are its answer, or on clear evidence that it is settled, with no answer and the agent's line as its note.
 
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, EndedBy, TodoId};
@@ -26,22 +26,27 @@ const WORD: &str = "SELECT message_id FROM memory.messages
 
 const SAID: &str = "SELECT content FROM memory.messages WHERE message_id = $1";
 
+/// The stored answer and the agent's note. With the person's message in the turn, their words are the answer and
+/// `answer` the note. With none, the agent's `answer` is no answer of theirs: it is the note, and the answer is empty.
 async fn persons_words(
     transaction: &Transaction<'_>,
     word: Option<i64>,
     answer: &str,
-) -> Result<(String, Option<String>), StoreError> {
+) -> Result<(Option<String>, Option<String>), StoreError> {
     let Some(word) = word else {
-        return Ok((answer.to_owned(), None));
+        return Ok((None, Some(answer.to_owned())));
     };
     let Some(content) = transaction
         .query_opt(SAID, &[&word])
         .await?
         .and_then(|row| row.get::<_, Option<String>>(0))
     else {
-        return Ok((answer.to_owned(), None));
+        return Ok((Some(answer.to_owned()), None));
     };
-    Ok((turn::words(&content).to_owned(), Some(answer.to_owned())))
+    Ok((
+        Some(turn::words(&content).to_owned()),
+        Some(answer.to_owned()),
+    ))
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -64,6 +69,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["todo", "answer"]
             }),
+            step: Step::TodoList,
             preview: Box::new(|args| args["todo"].as_str().unwrap_or_default().to_owned()),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),
@@ -100,7 +106,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 || !work::todo_close(
                                     transaction,
                                     TodoId(todo),
-                                    &stored,
+                                    stored.as_deref(),
                                     ended_by,
                                     note.as_deref(),
                                 )

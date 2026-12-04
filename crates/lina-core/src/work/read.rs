@@ -161,7 +161,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
             CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END))
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
-const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
+const AGENTS: &str = "SELECT id, name, specialty, last_message_at FROM work.agents ORDER BY id";
 
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM work.person";
 
@@ -217,6 +217,9 @@ pub struct Agent {
     pub id: String,
     pub name: String,
     pub specialty: String,
+    /// Unix epoch seconds. Absent when the person's conversation has no message yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_message_at: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -385,6 +388,7 @@ pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreEr
             id: row.get(0),
             name: row.get(1),
             specialty: row.get(2),
+            last_message_at: row.get(3),
         })
         .collect())
 }

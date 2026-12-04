@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::skills::{self, Found};
 use crate::store::AgentId;
 use crate::turn::Kind;
@@ -40,6 +40,7 @@ fn entry(home: PathBuf, agent: AgentId, role: String, goal: bool) -> Entry {
     Entry {
         description: description.into(),
         parameters: json!({"type": "object", "properties": {}}),
+        step: Step::Other,
         preview: Box::new(|_| String::new()),
         sharing: Box::new(move |_| Sharing {
             paths: folders.to_vec(),

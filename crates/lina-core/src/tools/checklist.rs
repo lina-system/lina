@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use super::{Entry, Sharing, Tools};
+use super::{Entry, Sharing, Step, Tools};
 
 /// The caps keep the list, which every call returns whole, small enough for the model to read.
 const MAX_ITEMS: usize = 100;
@@ -72,6 +72,7 @@ fn entry(list: Checklist) -> Entry {
             },
             "required": []
         }),
+        step: Step::TodoList,
         preview: Box::new(|args| match args["items"].as_array().map(Vec::len) {
             None => "read".to_owned(),
             Some(1) => "1 item".to_owned(),

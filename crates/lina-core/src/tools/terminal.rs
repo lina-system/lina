@@ -1,4 +1,5 @@
-//! terminal: a command run by bash on this machine, in the foreground, for short work. Each conversation keeps its
+//! terminal: a command run by bash on the machine the core runs on, which is none of the work machines, in the
+//! foreground, for short work. Each conversation keeps its
 //! shell's folder and exported variables from one command to the next. The call's end, however it comes, ends the
 //! command's whole group, a core that starts after a crash ends a group that crash left running, and the shell
 //! writes only to its conversation's scratch folder.
@@ -31,7 +32,7 @@ use tokio::process::{Child, Command};
 use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Sofar, Tools};
+use super::{Entry, Needs, Sharing, Sofar, Step, Tools};
 use crate::ask::Question;
 use crate::redact;
 use crate::store::{AgentId, Store};
@@ -170,7 +171,7 @@ fn entry(
 ) -> Entry {
     let asked = scratch.clone();
     Entry {
-        description: "Run a shell command with bash on this machine. The working directory and exported variables carry from one call to the next in this conversation, so cd or export once rather than before every command. Use read_file to read files. A command runs in the foreground, is ended at the time limit, and ends with everything it started, so do not start servers, watchers or other long work here. A command may write only in $TMPDIR, this conversation's scratch folder; work that changes anything else, builds or installs needs a run: hand it to a goal. Large output is cut to its head and its tail. A command that could do damage is shown to the person first and runs only once they approve it. Each entry of secrets sets a vault item's field as a variable for this one command: it does not carry to the next, and its value is masked in the output.".into(),
+        description: "Run a shell command with bash on the machine the core runs on, which is none of the work machines. The working directory and exported variables carry from one call to the next in this conversation, so cd or export once rather than before every command. Use read_file to read files. A command runs in the foreground, is ended at the time limit, and ends with everything it started, so do not start servers, watchers or other long work here. A command may write only in $TMPDIR, this conversation's scratch folder; work that changes anything else, builds or installs needs a run: hand it to a goal. Large output is cut to its head and its tail. A command that could do damage is shown to the person first and runs only once they approve it. Each entry of secrets sets a vault item's field as a variable for this one command: it does not carry to the next, and its value is masked in the output.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -192,6 +193,7 @@ fn entry(
             },
             "required": ["command"]
         }),
+        step: Step::RunningACommand,
         preview: Box::new(|args| args["command"].as_str().map(preview).unwrap_or_default()),
         sharing: Box::new(|_| Sharing {
             paths: vec![PathBuf::from("/")],

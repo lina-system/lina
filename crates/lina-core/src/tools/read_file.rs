@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde_json::{Value, json};
 
 use super::file_policy::{self, Grant, Identity};
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::redact::{self, KeyBlocks, KeyLine};
 #[cfg(target_os = "macos")]
 use macos::open_granted;
@@ -54,6 +54,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
             },
             "required": ["path"]
         }),
+        step: Step::ReadingAFile,
         preview: Box::new(|args| {
             args["path"]
                 .as_str()

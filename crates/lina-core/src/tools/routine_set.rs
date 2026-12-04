@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use serde_json::json;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::work::{self, RoutineChange};
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -33,6 +33,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["name"]
             }),
+            step: Step::Other,
             preview: Box::new(|args| args["name"].as_str().unwrap_or_default().to_owned()),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),
