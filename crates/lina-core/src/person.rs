@@ -5,6 +5,7 @@ use crate::Error;
 #[derive(Default)]
 pub struct Set<'a> {
     lina_agent: Option<&'a str>,
+    watch_agent: Option<&'a str>,
     name: Option<&'a str>,
 }
 
@@ -23,6 +24,7 @@ impl<'a> Set<'a> {
             }
             match flag {
                 "--lina-agent" => set.lina_agent = Some(value),
+                "--watch-agent" => set.watch_agent = Some(value),
                 "--name" => set.name = Some(value),
                 _ => return Err(Error::Usage),
             }
@@ -33,26 +35,28 @@ impl<'a> Set<'a> {
 
 pub async fn set(client: &mut Client, set: &Set<'_>) -> Result<(), Error> {
     let transaction = client.transaction().await?;
-    let written = transaction
-        .query_opt(
-            "INSERT INTO work.person AS p (lina_agent, name)
-             SELECT $1, $2
-             WHERE $1::text IS NULL OR EXISTS (SELECT FROM work.agents WHERE id = $1)
+    for id in [set.lina_agent, set.watch_agent].into_iter().flatten() {
+        let served: bool = transaction
+            .query_one(
+                "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1)",
+                &[&id],
+            )
+            .await?
+            .get(0);
+        if !served {
+            return Err(Error::NoAgent(id.to_owned()));
+        }
+    }
+    transaction
+        .execute(
+            "INSERT INTO work.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3)
              ON CONFLICT (singleton) DO UPDATE SET
                  lina_agent = coalesce(EXCLUDED.lina_agent, p.lina_agent),
-                 name = coalesce(EXCLUDED.name, p.name)
-             WHERE $1::text IS NULL OR EXISTS (SELECT FROM work.agents WHERE id = $1)
-             RETURNING singleton",
-            &[&set.lina_agent, &set.name],
+                 watch_agent = coalesce(EXCLUDED.watch_agent, p.watch_agent),
+                 name = coalesce(EXCLUDED.name, p.name)",
+            &[&set.lina_agent, &set.watch_agent, &set.name],
         )
         .await?;
-    let Some(_) = written else {
-        return Err(Error::NoAgent(
-            set.lina_agent
-                .expect("no row is missing unless lina_agent was named")
-                .to_owned(),
-        ));
-    };
     transaction.commit().await?;
     Ok(())
 }

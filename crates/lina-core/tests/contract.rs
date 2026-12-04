@@ -28,8 +28,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use futures_util::StreamExt as _;
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Check, End, EndedBy, GoalId, NewRun, NewTask, NewTodo, Reading, StartedBy, TaskId,
-    TaskKind, TodoId,
+    self, Check, End, EndedBy, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, StartedBy,
+    TaskId, TaskKind, TodoId,
 };
 use magpie::{Magpie, Reply};
 use reqwest::header::HeaderMap;
@@ -430,6 +430,7 @@ async fn ask(
         options: &options,
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Agent,
     };
     store
         .shared(async |transaction| work::todo_open(transaction, &AgentId::new(keeper), new).await)
@@ -1466,6 +1467,7 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
         options: &[],
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Agent,
     };
     let asked = store
         .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
@@ -1837,6 +1839,19 @@ async fn each_to_do_the_person_s_answer_ends_is_one_decision_of_the_person_on_it
 }
 
 #[tokio::test]
+async fn a_to_do_the_person_adds_reads_as_opened_by_the_person_with_no_recommendation() {
+    let database = support::database("contract_write_opened_by");
+    agents(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let added = add(&core, "Buy milk").await;
+
+    assert_eq!(added["todo"]["opened_by"], "person");
+    assert!(added["todo"].get("recommend").is_none(), "{added}");
+}
+
+#[tokio::test]
 async fn an_answered_to_do_reads_as_done_with_the_answer_and_the_person_as_who_answered() {
     let database = support::database("contract_write_answered");
     agents(&database);
@@ -2001,6 +2016,7 @@ async fn rest_never_ends_a_judgement_and_the_person_s_answer_to_one_is_a_tier_3_
         options: &[],
         due: None,
         judgement: true,
+        opened_by: OpenedBy::Agent,
     };
     let deposit = store
         .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)

@@ -72,6 +72,6 @@ are described together in [goal.md](goal.md#the-tools).
 - [`skills_list`](tools/skills_list.md)
 - [`terminal`](tools/terminal.md)
 - [`todo_close`](goal.md#the-tools)
-- [`todo_open`](goal.md#the-tools): with options, it opens nothing while the agent keeps an open to-do with the same set of choices, and answers with `held`, those to-dos with their ids, `what` and place, and an `error`; the agent calls again with `same_as` (a to-do id) or `different: true` ([work.md](work.md))
+- [`todo_open`](goal.md#the-tools): `recommend` is left out when the agent has no real ground for it; with options, it opens nothing while the agent keeps an open to-do with the same set of choices, and answers with `held`, those to-dos with their ids, `what` and place, and an `error`; the agent calls again with `same_as` (a to-do id) or `different: true` ([work.md](work.md))
 - [`verify`](goal.md#the-tools)
 - [`write_file`](tools/write_file.md)
