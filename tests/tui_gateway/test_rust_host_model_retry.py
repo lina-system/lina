@@ -1,7 +1,6 @@
 """Compare configured transient model retries through both real hosts."""
 
 import json
-import shutil
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -16,8 +15,7 @@ pytestmark = pytest.mark.platforms("linux")
 
 @contextmanager
 def _turn(home, implementation, configured, replies):
-    binary = Path(shutil.which("lina-turn-host") or parity.ROOT / "target/debug/lina-turn-host")
-    assert binary.is_file()
+    binary = parity.turn_host_binary()
     home.mkdir()
     workspace = home / "workspace"
     workspace.mkdir()

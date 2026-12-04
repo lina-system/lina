@@ -33,8 +33,7 @@ admitted_turn = plan_tests.turn
 
 
 def test_empty_recovery_spends_an_iteration_before_native_summary(tmp_path: Path) -> None:
-    binary = parity.ROOT / "target/debug/lina-turn-host"
-    assert binary.is_file(), binary
+    binary = parity.turn_host_binary()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "fixture.txt").write_text("A result worth summarizing.\n", encoding="utf-8")
@@ -75,8 +74,7 @@ def test_empty_recovery_spends_an_iteration_before_native_summary(tmp_path: Path
 
 
 def test_empty_final_attempt_settles_completed_tool_and_usage(tmp_path: Path) -> None:
-    binary = parity.ROOT / "target/debug/lina-turn-host"
-    assert binary.is_file(), binary
+    binary = parity.turn_host_binary()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     file_text = "A completed read survives the final empty response."

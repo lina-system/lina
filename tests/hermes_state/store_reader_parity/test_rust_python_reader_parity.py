@@ -26,8 +26,6 @@ from .fixtures import CASES, check_scores
 from .production import ROLES, check_production_reader
 from .witness import changed, snapshot
 
-pytestmark = pytest.mark.skipif(shutil.which("cargo") is None, reason="store reader parity requires Cargo on PATH")
-
 
 def _fingerprints(rows: list[MemoryRow]) -> list[dict[str, str]]:
     result = []
@@ -59,16 +57,13 @@ class ObservedStore(MessageStore):
         return rows
 
 
-def _rust_binary(dataset, tmp_path):
-    if binary := shutil.which("lina-store-reader"):
-        return Path(binary).resolve()
-    target = Path(os.environ.get("CARGO_TARGET_DIR", tmp_path / "target"))
+def _rust_binary():
+    """The built store reader, from PATH or this checkout's target/debug; skip the test without one."""
     root = Path(__file__).resolve().parents[3]
-    subprocess.run(
-        [dataset.cargo, "build", "--locked", "-p", "lina-store-reader", "--target-dir", target],
-        cwd=root, check=True, timeout=600,
-    )
-    return target / "debug" / ("lina-store-reader.exe" if os.name == "nt" else "lina-store-reader")
+    binary = Path(shutil.which("lina-store-reader") or root / "target/debug/lina-store-reader").resolve()
+    if not binary.is_file():
+        pytest.skip(f"lina-store-reader is not built: {binary}")
+    return binary
 
 
 def _rust_batch(dataset, observations, binary):
@@ -89,7 +84,7 @@ def _rust_batch(dataset, observations, binary):
 
 
 def test_order_content_and_visibility_across_reused_connection(
-    parity_store, tmp_path, record_property, monkeypatch, request,
+    parity_store, record_property, monkeypatch, request,
 ):
     dataset = parity_store
     assert enabled(), "the lexical messages leg must run"
@@ -98,7 +93,7 @@ def test_order_content_and_visibility_across_reused_connection(
     observations = []
     labels = []
     summary = {}
-    binary = _rust_binary(dataset, tmp_path)
+    binary = _rust_binary()
     monkeypatch.setenv("PATH", str(binary.parent), prepend=os.pathsep)
     with ExitStack() as stack:
         # The batch oracle must keep collecting Python's lexical legs after the

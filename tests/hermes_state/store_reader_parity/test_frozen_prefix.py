@@ -55,10 +55,10 @@ class SearchingModel(RecordingModel):
 
 
 def test_request_prefix_survives_rust_search_and_backend_switches(
-    parity_store, home, clock, tmp_path, monkeypatch, record_property,
+    parity_store, home, clock, monkeypatch, record_property,
 ):
     dataset = parity_store
-    monkeypatch.setenv("PATH", str(_rust_binary(dataset, tmp_path).parent), prepend=os.pathsep)
+    monkeypatch.setenv("PATH", str(_rust_binary().parent), prepend=os.pathsep)
     # A profile home named for a synthetic role makes the agent read that role's private rows.
     profile = write_home(home.parent / "profiles" / dataset.agents["bot_a"])
     monkeypatch.setenv("HERMES_HOME", str(profile))

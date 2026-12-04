@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
@@ -17,7 +16,15 @@ from hermes_state_store import TEXT_CACHE, StoreUnavailableError
 from tests._fixtures.memory_store import PROCESS_STORE
 from tests.tui_gateway._parity_network_guard import build_network_guard, guarded_arm
 from tests.tui_gateway._rust_tool_bridge_ws import ADMITTED, _record, dashboard_ws
-from tests.tui_gateway._turn_host_parity_support import ROOT, SESSION_KEY, SID, Json, Reply, loopback_model, stored_rows
+from tests.tui_gateway._turn_host_parity_support import (
+    SESSION_KEY,
+    SID,
+    Json,
+    Reply,
+    loopback_model,
+    stored_rows,
+    turn_host_binary,
+)
 from tests.tui_gateway.test_turn_host_parity import _config, _host_pid, _normalized, _validate_row_identity
 from tests.waiting import wait_until
 from tools.tool_result_storage import extract_persisted_path
@@ -76,7 +83,7 @@ def network_guard(tmp_path_factory):
 
 @pytest.fixture
 def binary():
-    return Path(shutil.which("lina-turn-host") or ROOT / "target/debug/lina-turn-host").resolve(strict=True)
+    return turn_host_binary()
 
 
 def script(case):
