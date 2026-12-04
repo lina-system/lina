@@ -129,8 +129,16 @@ async fn queued_task(store: &Store, kind: TaskKind, brief: &str) -> (GoalId, Tas
         .await
         .unwrap();
     shared(store, async |transaction| {
-        let goal: GoalId =
-            work::goal_open(transaction, &owner, conversation, "ship", "do it", None).await?;
+        let goal: GoalId = work::goal_open(
+            transaction,
+            &owner,
+            conversation,
+            "ship",
+            "do it",
+            None,
+            None,
+        )
+        .await?;
         let task = NewTask {
             title: "ship".to_owned(),
             purpose: "ship".to_owned(),

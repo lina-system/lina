@@ -86,7 +86,16 @@ impl Record {
             .await
             .unwrap();
         self.shared(async |transaction| {
-            work::goal_open(transaction, &self.agent, conversation, title, "do it", None).await
+            work::goal_open(
+                transaction,
+                &self.agent,
+                conversation,
+                title,
+                "do it",
+                None,
+                None,
+            )
+            .await
         })
         .await
     }

@@ -14,7 +14,7 @@ The agent opens a goal from its app conversation with `goal_open`. One transacti
 whose system prompt is the one an app conversation gets ([talk.md](talk.md#how-a-turn-is-stored)), then the fixed goal
 section (`crates/lina-core/src/goal.md`, the same for every agent), the goal row, and the goal's one card in the turn's
 conversation ([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the
-driver wakes its session.
+driver wakes its session. `purpose` is why the person wants it, stored on the goal, and the item read returns it.
 
 ## A turn stands alone
 
@@ -162,7 +162,7 @@ that is not code is a task with tool `subagent` ([verify.md](verify.md#the-plain
 - `plan` takes `agent` on a task it adds. It refuses the goal's own agent, an agent the core does not serve, a task of
   kind `code`, and a task with `tool` or `after`: a part is handed when it can start.
 - The same commit adds the task, opens the linked goal and writes its card in the first agent's app conversation. The
-  linked goal's title is the task's title, its direction the task's brief and its first decision, of origin `agent`
+  linked goal's title is the task's title, its direction the task's brief, its purpose null, and its first decision, of origin `agent`
   with no tier, the task's `done_when`. The call returns the task's number, title and linked goal.
 - The handed task never gets a run. While it is planned and the linked goal is open, the first goal reads `waiting`
   with the line `<doer>: <title>`, and the digest says `handed to <doer>`.
@@ -211,7 +211,7 @@ goal, never by id.
 
 | Tool | Takes | Does |
 | --- | --- | --- |
-| `goal_open` | `title`, `direction` | opens a goal with its conversation and its one card, as above |
+| `goal_open` | `title`, `purpose`, `direction` | opens a goal with its conversation and its one card, as above |
 | `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; writes no message |
 | `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows and the shared rows ([tools/search.md](tools/search.md)) |
 | `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |

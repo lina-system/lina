@@ -456,7 +456,7 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
             "goal_open",
             "goal",
             "Restock the lighthouse",
-            json!({"title": "Restock the lighthouse", "direction": "Oil and wicks for the winter"}),
+            json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter"}),
         ),
     ] {
         let db = support::database(&format!("voice_open_{kind}"));
