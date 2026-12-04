@@ -2,8 +2,9 @@
 
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
 answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Build 1 is built:
-the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Each section changes in
-the pull request that builds it.
+the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Build 2 is built: the
+`op` backend and `lina-core secrets check` ([what is built](../core/secrets.md)). Each section changes in the pull
+request that builds it.
 
 Where dev stands:
 
@@ -87,7 +88,7 @@ as a plain field, and with `concealed: true` as a concealed one.
 **Why a child process.** The backend has official libraries for Go, JavaScript and Python and none for Rust, and
 their own page says they are at version 0. Its self-hosted server needs two containers, and its API can neither
 archive nor share. `op` does all seven operations with a service-account token and nothing to host. It needs version
-2.18.0 or later.
+2.18.0 or later, and a `change` needs 2.23.0, the first that takes an item's JSON on standard input for an edit.
 
 **How the child is run.** Its environment is built from nothing: `PATH`, `HOME` and the token as
 `OP_SERVICE_ACCOUNT_TOKEN`. Every call names the vault. A value goes in on standard input as the item's JSON, never as
@@ -118,8 +119,8 @@ gave it.
    `write_items` when agents may add, change and archive. Give it `share_items` only when agents may ask to share.
 2. Put the token in the environment the core starts with, beside `LINA_STORE_DSN`. The backend shows it once.
 3. Start the core with `--secrets <vault>`.
-4. Run `lina-core secrets check`. It makes one `list` and prints the number of items, or the backend's own error
-   line. It also prints how many vaults the token reaches when that is more than one.
+4. Run `lina-core secrets check --secrets <vault>`. It makes one `list` and prints the number of items, or the
+   backend's own error line. It also prints how many vaults the token reaches when that is more than one.
 
 The backend fixes a service account's vaults and permissions when it is made. A change of either is a new service
 account and a new token.
@@ -269,7 +270,8 @@ service can be used, and a run on a work machine has the same gap whatever the c
 | `archive` | moves one item to the backend's archive | the item, with its history, until a person restores or deletes it |
 
 `change` reads the item, sets the one field and sends the whole item back, so no other field can change. The backend's
-documentation says a template overwrites a passkey, so `change` refuses an item that has one. `change` stores a value.
+documentation says a template overwrites a passkey, so `change` refuses an item that has one. The refusal is not
+built (lina#1666): the documentation does not say how an item's JSON shows a passkey. `change` stores a value.
 It does not change the credential at its service. A command does that and writes the new value to a file, and
 `change` takes the file.
 
