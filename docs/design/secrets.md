@@ -4,8 +4,8 @@ Design for lina#1637. The issue's Decided section is taken as settled and is not
 answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Builds 1, 2, 3 and 5
 are built: the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`; the `op`
 backend and `lina-core secrets check` ([what is built](../core/secrets.md)); the record of secret uses; and the
-`secrets` tool with `list`, `add`, `change` and `archive`, which does not reach the `op` backend yet. Each section
-changes in the pull request that builds it.
+`secrets` tool with `list`, `add`, `change` and `archive`, which reaches the vault through the `op` backend. Each
+section changes in the pull request that builds it.
 
 Where dev stands:
 
@@ -106,10 +106,10 @@ Built (lina#1669): the `secrets` tool with `list`, `add`, `change` and `archive`
 session, also when secrets are off. `delete` and `share` are not actions yet. The trait's `add`, `change` and
 `archive` return the item's id to the core, which the record needs and only the backend knows; the tool gives the
 caller the title in the write's data. A turn reaches the vault as `Vault`, its name and its `Backend`, which has one
-variant for each backend. The `op` backend of build 2 is not one of them yet: only a test build has a variant, the
-stand-in, so no install's turn reaches a vault and every operation answers `Secrets are off on this install. The
-operator starts the core with --secrets and LINA_SECRETS_TOKEN.` The stand-in keeps one item for each title, so the
-tool gives the answer for two items of one title once it reaches the `op` backend.
+variant for each backend: an install started with `--secrets` and `LINA_SECRETS_TOKEN` reaches its vault through
+`op`, and a test build reaches the stand-in in its place, so no test reaches a real vault. Through `op` a call on a
+title two items carry answers `2 items are titled "<title>"`; the stand-in keeps one item for each title. An `add`
+asks `op` for the new item's JSON and returns its id.
 
 ## The token
 
@@ -325,8 +325,9 @@ that transaction after the backend answered: one for each field of an `add`, one
 for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
 was taken can choose another and call again with the same file. The base text's line is `report-16`, and the
 situation `vault-item` of the invented voice set makes an `add` when the check is given a vault
-([voice.md](../core/voice.md)). The line for a write with no answer is the `op` backend's, which the tool does not
-reach yet. The refusal of an item with a passkey is not built.
+([voice.md](../core/voice.md)). A write `op` did not answer within 30 seconds, and an `add` whose answer holds no
+id, give the line for a write with no answer; the core sends nothing again, writes no record and no decision, and a
+`file` stays. The refusal of an item with a passkey is not built (lina#1666).
 
 **How an archived item or an earlier version is brought back, and by whom.** By a person, in the backend's own app or
 site, and by nobody else. An archived item is restored from the archive there. An earlier version is restored from the

@@ -193,7 +193,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
             running: Running::default(),
-            secrets: core.secrets.and_then(Vault::of).map(Arc::new),
+            secrets: core.secrets.map(Vault::of).map(Arc::new),
             servers: core.servers,
             shells: Shells::default(),
             steers: Steers::default(),

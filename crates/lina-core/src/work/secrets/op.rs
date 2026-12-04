@@ -63,6 +63,12 @@ struct Listed {
     title: String,
 }
 
+/// An item as `op item create` answers it.
+#[derive(Deserialize)]
+struct Made {
+    id: String,
+}
+
 /// An item as `op item get` gives it.
 #[derive(Deserialize)]
 struct Item {
@@ -288,9 +294,20 @@ impl Secrets for Op {
         }
         let fields: Vec<Value> = fields.iter().map(field_json).collect();
         let item = json!({"title": title, "category": "LOGIN", "fields": fields});
-        let args = ["item", "create", "--vault", &self.vault, "-"];
-        self.write(title, &args, Some(&item)).await?;
-        Ok(title.to_owned())
+        let args = [
+            "item",
+            "create",
+            "--vault",
+            &self.vault,
+            "--format",
+            "json",
+            "-",
+        ];
+        let answer = self.write(title, &args, Some(&item)).await?;
+        // The item may have been made, so an answer with no id is no answer, not a write that was refused.
+        serde_json::from_slice::<Made>(&answer)
+            .map(|made| made.id)
+            .map_err(|_| SecretsError::Unanswered(title.to_owned()))
     }
 
     async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
@@ -307,14 +324,14 @@ impl Secrets for Op {
         }
         let args = ["item", "edit", &id, "--vault", &self.vault];
         self.write(title, &args, Some(&item)).await?;
-        Ok(title.to_owned())
+        Ok(id)
     }
 
     async fn archive(&self, title: &str) -> Result<String, SecretsError> {
         let id = self.id(title).await?;
         let args = ["item", "delete", &id, "--vault", &self.vault, "--archive"];
         self.write(title, &args, None).await?;
-        Ok(title.to_owned())
+        Ok(id)
     }
 
     async fn delete(&self, title: &str) -> Result<String, SecretsError> {
@@ -563,11 +580,12 @@ mod tests {
             field("password", "first-password-value", true),
         ];
 
-        assert_eq!(op.add("site", fields).await.unwrap(), "site");
+        // The script names a new item after the number of calls it has had, the create's own included.
+        assert_eq!(op.add("site", fields).await.unwrap(), "created2");
         let changed = field("password", "second-password-value", true);
-        assert_eq!(op.change("site", changed).await.unwrap(), "site");
+        assert_eq!(op.change("site", changed).await.unwrap(), "created2");
         let added = field("api key", "an-api-key-value", true);
-        assert_eq!(op.change("site", added).await.unwrap(), "site");
+        assert_eq!(op.change("site", added).await.unwrap(), "created2");
 
         let calls = fake.calls().join("\n");
         for value in [
@@ -626,7 +644,7 @@ mod tests {
         let fake = Fake::new(&[login("mailid1", "mail"), login("bankid1", "bank")]);
         let op = fake.op(TOKEN);
 
-        assert_eq!(op.archive("bank").await.unwrap(), "bank");
+        assert_eq!(op.archive("bank").await.unwrap(), "bankid1");
         assert_eq!(op.list(None).await.unwrap(), ["mail"]);
         assert_eq!(
             error(
