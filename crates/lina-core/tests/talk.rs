@@ -48,12 +48,12 @@ mod mcp_oauth;
 mod mcp_refresh;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/pages.rs"]
+mod pages;
 #[path = "talk/parts.rs"]
 mod parts;
 #[path = "talk/patch.rs"]
 mod patch;
-#[path = "talk/pages.rs"]
-mod pages;
 #[path = "talk/point.rs"]
 mod point;
 #[path = "talk/question_limit.rs"]

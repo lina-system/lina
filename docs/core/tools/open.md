@@ -17,8 +17,11 @@ A `line:<id>` ref opens a line of a brain page ([brain.md](../brain.md)) and ret
 (`YYYY-MM-DD`), grade, its page's ref `page:<slug>` (null for a line no page claims yet), its text, and `sources`, the
 `msg:` refs of its sources that the agent may read and that are not forgotten. A `page:<slug>` ref opens a brain page
 and returns its kind `page` and title; its text is the page's compiled truth, then a blank line and its lines, oldest
-first, each as `[line:<id>] <date> <grade> <text>`. Both are paged as a message is. Another agent's private line or
-page answers that it is not readable.
+first, each as `[line:<id>] <date> <grade> <text>`. Opening a person's shared page adds `own`, the ref of the caller's
+own page about the same person, when that page exists. Opening the caller's own page adds `shared`, the ref of the
+shared page, when that page exists. The value is the ref to pass back to `open`. A page that is not a person's, and a
+person's page whose other page does not exist, carries neither. Both are paged as a message is. Another agent's
+private line or page answers that it is not readable.
 
 A `goal:<uuid>` ref opens a goal and returns its kind `goal`, the date it last changed in UTC (`YYYY-MM-DDTHH:MM:SSZ`),
 and grade `agent`. A `todo:<uuid>` ref opens a to-do and returns its kind `todo`, the date of its state, and its grade
