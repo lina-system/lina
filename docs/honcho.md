@@ -64,7 +64,9 @@ ours, and its ledger row, in the intake pull request.
 
 ## CI
 
-`.github/workflows/honcho.yml` runs by hand only (`workflow_dispatch`, #1715; [ci.md](ci.md)):
+`.github/workflows/honcho.yml` runs on a pull request that changes `services/honcho/`, the workflow or
+`scripts/ci/check_honcho_subtree.py`, and by hand (`workflow_dispatch`). A change to the Rust core, the store's
+migrations, the runner or the app contract does not start it, and a push to `dev` does not either (#1715; [ci.md](ci.md)):
 
 - **Honcho subtree check**: `scripts/ci/check_honcho_subtree.py --mirror origin/honcho-upstream`. The ledger's last
   upstream commit is the newest squash's `git-subtree-split`, is on `honcho-upstream` and has the squash's tree;

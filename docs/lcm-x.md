@@ -118,29 +118,15 @@ because Honcho is AGPL-3.0, [honcho.md](honcho.md)).
 
 ## CI
 
-`.github/workflows/lcm-x.yml` runs the subtree check and the test suite by hand only (`workflow_dispatch`, #1715).
-Before #1715 a pull request started it when a changed file matched one of these paths ([ci.md](ci.md)).
+`.github/workflows/lcm-x.yml` runs the subtree check and the test suite on a pull request that changes LCM-X's own
+files, and by hand (`workflow_dispatch`). A change to the Rust core, the store's migrations, the runner, the app
+contract or a shared helper does not start it, and a push to `dev` does not either (#1715). Its own files ([ci.md](ci.md)):
 
-- `plugins/context_engine/**`
-- `plugins/memory/**`
-- `services/store/**`
-- `hermes_state*.py`
-- `tests/_fixtures/memory_store.py`
-- `tests/waiting.py`
-- `pyproject.toml`
-- `uv.lock`
+- `plugins/context_engine/lcm-x/**`
+- `plugins/context_engine/lcm_x_store_pytest.py`
 - `.github/workflows/lcm-x.yml`
 - `.github/lcm-x-*.txt`
-- `.github/actions/setup-pm/**`
 - `scripts/ci/check_lcm_x_subtree.py`
-- `scripts/ci/subtree_check.py`
-- `scripts/ci/setup_toolchain.py`
-
-Four files outside that set stay on the pull request list because the suite imports them.
-The Postgres job imports `plugins.context_engine`, which imports `plugins/plugin_loader.py`.
-`engine.py` imports `ContextEngine` from `agent/context_engine.py` at load.
-`engine.py` imports `split_user_originated_turn` from `agent/context_compressor.py`.
-`survival_fit.py` imports `estimate_messages_tokens_rough` from `agent/model_metadata.py`.
 
 It is not a required check.
 
