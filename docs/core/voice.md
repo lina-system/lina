@@ -1,9 +1,10 @@
 # The voice check
 
-`lina-core voice check <set folder> <output folder>` scores one agent's answers against its persona (lina#1464). The
-score has two parts: fixed checks that the set names, and a blind comparison by a second model, the comparing model,
-that answers the set's rubric and chooses between the new answer and a stored accepted one. It writes scores only,
-never an answer or a text of the set, unless the run is given `--transcripts` ([Reading the answers](#reading-the-answers)).
+`lina-core voice check [--transcripts] <set folder> <output folder> [--all-tools on|off]` scores one agent's answers
+against its persona (lina#1464). The score has two parts: fixed checks that the set names, and a blind comparison by a
+second model, the comparing model, that answers the set's rubric and chooses between the new answer and a stored
+accepted one. It writes scores only, never an answer or a text of the set, unless the run is given `--transcripts`
+([Reading the answers](#reading-the-answers)).
 
 Run it on every change to the base text, the prompt's assembly, compression or the summary refiner, an agent's model,
 or a persona. The real sets live outside the repository. The repository holds one invented set,
@@ -14,8 +15,12 @@ happens in CI.
 
 The check reads `LINA_STORE_DSN` (the `lina_app` role), `MAGPIE_API_KEY`, `MAGPIE_BASE_URL` (default
 `http://127.0.0.1:3425/v1`) and `LINA_HOME` as `lina-core serve` does, and `LINA_STORE_OWNER_DSN` as
-`lina-core agent set` does: only the owner writes `memory.agents`. It offers the MCP servers of `LINA_HOME` as `serve`
-does, and it does not write the default web servers into a home. A tool call may run 60 seconds, `serve`'s default.
+`lina-core agent set` does: only the owner writes `memory.agents`. It offers `clarify`, which opens the question
+card, `goal_open` and `todo_open`, which open a goal or a to-do and its card, and `search` and `open`, which search
+the store and open a hit. It offers no terminal, no file write (`write_file`, `patch`) and no MCP server, and it does
+not write the default web servers into a home.
+`--all-tools on` offers every tool an app turn of `serve` offers, including the terminal, the file writes and the MCP
+servers of `LINA_HOME`. `--all-tools off` is the default. A tool call may run 60 seconds, `serve`'s default.
 It does not run the refine loop ([refine.md](refine.md)), so no refiner's model call falls between the turns; a
 compression runs the summary refiner itself.
 
