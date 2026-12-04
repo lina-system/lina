@@ -17,16 +17,20 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::large_files::{FileBody, pointer_as_file};
+use super::artifacts::Unread;
+use super::large_files::{FileBody, pointer_as_file, stored};
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
+use crate::large_files::Pointer;
+use crate::run_after::{self, AfterFile};
 use crate::run_skills::{self, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::work::{
-    self, Claim, Claimed, End, NewRun, RunId, SecretAction, SecretBy, SecretUse, StartedBy,
+    self, AfterRow, Claim, Claimed, End, NewRun, RunId, SecretAction, SecretBy, SecretUse,
+    StartedBy,
 };
 use crate::{guidance, subagent, verify};
 
@@ -83,6 +87,10 @@ struct Given {
     base: Option<String>,
     /// The files of the task's skills; None for a task that names none.
     skills: Option<Skills>,
+    /// The files of the tasks its task comes after, read once the claim has committed.
+    after: Vec<AfterFile>,
+    #[serde(skip)]
+    after_rows: Vec<AfterRow>,
     /// The vault items the task names, each with its value; empty for a task that names none.
     secrets: Vec<Handed>,
 }
@@ -155,16 +163,19 @@ async fn give(
     } else {
         guidance::Task::Other
     };
+    let after_rows = work::artifacts_after(transaction, claimed.task).await?;
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
         task: claimed.task.0,
         tool: claimed.tool,
-        brief: claimed.brief + &guidance::rules(task),
+        brief: claimed.brief + &guidance::rules(task) + &after_note(&after_rows),
         repo: claimed.repo,
         base: claimed.base,
         skills,
         secrets: Vec::new(),
+        after: Vec::new(),
+        after_rows,
     };
     Ok(Some((given, entries)))
 }
@@ -278,6 +289,133 @@ async fn unread(
         }
     }
     Ok(())
+}
+
+/// What the brief says of the files of the tasks the run's task comes after: which file came from which task.
+fn after_note(rows: &[AfterRow]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut note = format!(
+        "\n\nThe files of the tasks this task comes after are in work/{}/, read-only. Build on them; do not redo \
+         their work.\n",
+        run_after::FOLDER
+    );
+    for row in rows {
+        let large = if row.artifact.large {
+            ", a large file's pointer"
+        } else {
+            ""
+        };
+        note += &format!(
+            "- {}: from task {}, {}{large}\n",
+            run_after::path(row.task, &row.name),
+            row.task,
+            row.title
+        );
+    }
+    note
+}
+
+/// How long the core reads the files of the tasks a run comes after before it gives up on the run. lina-runner's poll
+/// waits 5 minutes for its answer, so what is left of that carries the files to it.
+const AFTER_READ_LIMIT: Duration = Duration::from_secs(120);
+
+/// Reads the bytes of the given run's files of the tasks it comes after, outside the claim's transaction: a forge read
+/// fetches from the network, and the work lock is not held across it. A file that cannot be read, or reads that pass
+/// [`AFTER_READ_LIMIT`], end the run unverified under its claim, as a missing skill does, and the poll hands out no run.
+/// A run whose claim no longer holds once the files are read, as one whose goal was stopped meanwhile, is not handed out.
+async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, StoreError> {
+    let rows = std::mem::take(&mut given.after_rows);
+    if rows.is_empty() {
+        return Ok(Some(given));
+    }
+    let read = tokio::time::timeout(AFTER_READ_LIMIT, read_after(app, rows)).await;
+    let (run, claim) = (RunId(given.run), Claim(given.claim));
+    let cause = match read {
+        Ok(Ok(files)) => {
+            given.after = files;
+            // The goal may have been stopped, or the run lost, while the files were read with no transaction open.
+            let holds = app
+                .services
+                .store
+                .shared(async |transaction| {
+                    work::run_renew(transaction, run, claim, app.lease).await
+                })
+                .await?;
+            return Ok(holds.then_some(given));
+        }
+        Ok(Err(Failed::Store(error))) => return Err(error),
+        Ok(Err(Failed::Unread(cause))) => cause,
+        Err(_) => format!(
+            "after: the files were not read within {} s",
+            AFTER_READ_LIMIT.as_secs()
+        ),
+    };
+    app.services
+        .store
+        .shared(async |transaction| work::run_unstarted(transaction, run, claim, &cause).await)
+        .await?;
+    Ok(None)
+}
+
+enum Failed {
+    Store(StoreError),
+    /// The run's cause.
+    Unread(String),
+}
+
+async fn read_after(app: &App, rows: Vec<AfterRow>) -> Result<Vec<AfterFile>, Failed> {
+    let mut files = Vec::with_capacity(rows.len());
+    for row in rows {
+        let content = if row.artifact.large {
+            Pointer {
+                sha256: stored(&row.artifact.sha256),
+                size: row.artifact.bytes.unsigned_abs(),
+            }
+            .bytes()
+        } else {
+            read_one(app, &row).await.map_err(|failed| match failed {
+                Failed::Unread(why) => Failed::Unread(format!(
+                    "after: the file {} of task {} was not read: {why}",
+                    row.name, row.task
+                )),
+                store => store,
+            })?
+        };
+        files.push(AfterFile {
+            task: row.task,
+            name: row.name,
+            content,
+        });
+    }
+    Ok(files)
+}
+
+/// The bytes of one file. The forge pass may commit it and drop its staged copy after the claim read its row, so a
+/// staged copy that is gone sends the read to the commit the row names now.
+async fn read_one(app: &App, row: &AfterRow) -> Result<Vec<u8>, Failed> {
+    let unread = match super::artifacts::read(app, row.run, &row.name, &row.artifact).await {
+        Ok(bytes) => return Ok(bytes),
+        Err(unread) => unread,
+    };
+    if !matches!(unread, Unread::Missing) || row.artifact.commit.is_some() {
+        return Err(Failed::Unread(unread.to_string()));
+    }
+    let now = app
+        .services
+        .store
+        .shared(async |transaction| work::artifact(transaction, row.run, &row.name).await)
+        .await
+        .map_err(Failed::Store)?;
+    match now {
+        Some(artifact) if artifact.commit.is_some() => {
+            super::artifacts::read(app, row.run, &row.name, &artifact)
+                .await
+                .map_err(|unread| Failed::Unread(unread.to_string()))
+        }
+        _ => Err(Failed::Unread(unread.to_string())),
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -441,9 +579,13 @@ async fn poll(
         .map_err(Refusal::store)?
         .ok_or_else(unauthorized)?;
     let run = match run {
-        Some((given, entries)) => handed(&app, given, &entries)
-            .await
-            .map_err(Refusal::store)?,
+        // The files first: a run they end gets no secrets, and no use of one is recorded for it.
+        Some((given, entries)) => match fill(&app, given).await.map_err(Refusal::store)? {
+            Some(given) => handed(&app, given, &entries)
+                .await
+                .map_err(Refusal::store)?,
+            None => None,
+        },
         None => None,
     };
     Ok(Json(Answer {

@@ -482,8 +482,9 @@ pub async fn run_waits(
     Ok(true)
 }
 
-/// A run the core could not give its skills or secrets, or whose runner found a value of its secrets in what it was about
-/// to send, only under `claim`; it waits for the goal's agent, as everything the core did not prove does.
+/// A run the core could not give its skills, the files of the tasks its task comes after or its secrets, or whose runner
+/// found a value of its secrets in what it was about to send, only under `claim`; it waits for the goal's agent, as
+/// everything the core did not prove does.
 pub async fn run_unstarted(
     transaction: &Transaction<'_>,
     run: RunId,
