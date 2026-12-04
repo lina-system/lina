@@ -318,9 +318,10 @@ async fn a_new_conversation_starts_with_the_base_texts() {
 /// Two requests of one conversation on the same day send the same system message, its calendar first, so the prompt
 /// cache holds until the day changes (lina#1653).
 #[tokio::test]
-async fn two_requests_on_one_day_send_the_same_system_message() {
+async fn two_requests_on_one_day_send_the_same_system_message_with_the_agents_setup() {
     let database = support::database("talk_same_day");
     alpha(&database);
+    database.lina_core(&["person", "set", "--name", "Mira"]);
     let magpie = Magpie::start(vec![
         Reply::Stream(vec!["Hi.".into()], None),
         Reply::Stream(vec!["Again.".into()], None),
@@ -337,6 +338,13 @@ async fn two_requests_on_one_day_send_the_same_system_message() {
     let (calendar, _) = first.split_once("\n\n").unwrap();
     assert!(calendar.starts_with("Today is "), "{calendar:?}");
     assert!(calendar.contains(".\nThe next 14 days: "), "{calendar:?}");
+    let effort = requests[0].body["reasoning_effort"].as_str().unwrap();
+    assert!(
+        calendar.ends_with(&format!(
+            "\nModel: test-model. Reasoning effort: {effort}. The person: Mira."
+        )),
+        "{calendar:?}"
+    );
 }
 
 /// Magpie got `count` requests, each with the key, the conversation and the agent's effort.

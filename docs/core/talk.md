@@ -17,16 +17,28 @@ agent's rows.
 The system prompt is assembled when the conversation is created and changes only at a compression
 ([compress.md](compress.md)): LINA's three base texts, compiled in from `library/base/` (`how-lina-works.md`,
 `talking-to-the-person.md`, `cards-and-questions.md`, in that order), then the agent's name, its field and its persona;
-a goal's conversation has the goal section after the persona. Every request of a turn, a goal's too, starts its
-system message with the calendar and a blank line, which the stored prompt does not hold: today's date in the agent's
-time zone by the store's clock with its weekday, then the next 14 days with theirs. It comes first so that nothing
-follows the agent's own text. It changes when that day does, so on a conversation's first request of the new day its
+a goal's conversation has the goal section after the persona. `how-lina-works.md` is the base text itself and
+nothing else, so every line of it is a rule the model reads: the base texts come first because they are the same
+bytes for every agent, and the persona follows them and adds no rules. The prompt holds no slot to be filled later and
+no text in braces; the person's fixed rules and a live context are not in it, and an agent looks up what it needs
+about the person, their plans and earlier conversations with `search` and in the note on its goals and to-dos
+([goal.md](goal.md#the-one-appended-note)), by the person's name and the thing itself, with other words before it
+says nothing is there. Every request of a turn, a goal's too, starts its system message with the
+head and a blank line, which the stored prompt does not hold: today's date in the agent's time zone by the store's
+clock with its weekday, then the next 14 days with theirs, then the line
+`Model: <model>. Reasoning effort: <effort>. The person: <name>.`, the turn's model and effort and the person's
+display name from `work.person` ([settings.md](settings.md#the-agent-that-is-lina-and-the-person)), without the last
+sentence when no name is set. The agent answers from that line what it runs on and who the person is, and the base text
+tells it that a route's own additions to a request (an account's address, a work folder, a date, a list of models,
+the name of what carries the request) are not about the person and are never shown to the person. The head comes first
+so that nothing follows the agent's own text. Its last line changes only when the setting does. The calendar changes
+when the day does, so on a conversation's first request of the new day its
 whole prompt is written to the cache again, once, and only when its last request was within the cache's life. That is
 the price of one place every kind of turn reads, with nothing added to stored rows, that a compression leaves as it
 was. A conversation keeps the prompt it was stored with until
 its next compression, which stores the prompt of the build that compresses it. A turn in a goal's conversation stands
 alone: its request is that prompt and the rows of the turn only, so a goal's conversation is never compressed
-([goal.md](goal.md)). Each request of any other turn is the calendar, that prompt, then the conversation's summary
+([goal.md](goal.md)). Each request of any other turn is the head, that prompt, then the conversation's summary
 block when it has one, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's
 message, every row of a complete or interrupted turn, and every row of the turn that is running. A call with no
 stored result is left
