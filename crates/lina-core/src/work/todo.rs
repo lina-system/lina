@@ -52,6 +52,9 @@ const ASKED: &str = "SELECT todo_id FROM work.todos
     ORDER BY state = 'open' DESC, state_at DESC, todo_id
     LIMIT 1";
 
+/// A to-do asked again takes the call's due date when it gives one, and keeps its own when it gives none.
+const DUE: &str = "UPDATE work.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
+
 const STATE: &str =
     "SELECT state, options, recommend, goal_id, judgement FROM work.todos WHERE todo_id = $1";
 
@@ -453,8 +456,8 @@ pub async fn todo_revise(
 }
 
 /// Asks again, in place, the question `new` puts when its keeper holds it open or ended it with no answer of the
-/// person's, on the goal and task of `new` or none: that to-do takes `new`'s words and choices, its goal and task when it
-/// had none, becomes a judgement when `new` is one, and is open, so the question keeps one card. None when there is no
+/// person's, on the goal and task of `new` or none: that to-do takes `new`'s words and choices, its due date when `new`
+/// gives one, its goal and task when it had none, becomes a judgement when `new` is one, and is open, so the question keeps one card. None when there is no
 /// such to-do.
 pub async fn todo_ask_again(
     transaction: &Transaction<'_>,
@@ -488,6 +491,9 @@ pub async fn todo_ask_again(
                 &new.judgement,
             ],
         )
+        .await?;
+    transaction
+        .execute(DUE, &[&todo.0, &new.due.map(|due| due.to_string())])
         .await?;
     let revision = Revision {
         what: new.what,

@@ -34,6 +34,7 @@ fn task(title: &str) -> NewTask {
         skills: Vec::new(),
         tool: Some("claude".to_owned()),
         after: Vec::new(),
+        purpose: title.to_owned(),
     }
 }
 
@@ -203,4 +204,52 @@ async fn the_same_words_on_another_task_hold_that_task() {
     }
     assert_eq!(runs(tasks[1]).await, 0);
     assert_eq!(runs(tasks[0]).await, 0);
+}
+
+#[tokio::test]
+async fn a_question_asked_again_takes_a_given_due_date_and_keeps_its_own_otherwise() {
+    let (_database, store) = store("goal_reask_due").await;
+    let (goal, _) = goal(&store, &["Mix the paint"]).await;
+    let first = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+    let later = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+    let due = async |todo: work::TodoId| -> Option<String> {
+        store
+            .shared(async |transaction| {
+                Ok(transaction
+                    .query_one(
+                        "SELECT due::text FROM work.todos WHERE todo_id = $1",
+                        &[&todo.0],
+                    )
+                    .await?
+                    .get(0))
+            })
+            .await
+            .unwrap()
+    };
+    let question = ask(&store, shade(goal, None, false)).await;
+    assert_eq!(due(question).await, None);
+
+    let given = ask(
+        &store,
+        NewTodo {
+            due: Some(first),
+            ..shade(goal, None, false)
+        },
+    )
+    .await;
+    assert_eq!(given, question);
+    assert_eq!(due(question).await.as_deref(), Some("2026-12-10"));
+
+    ask(&store, shade(goal, None, false)).await;
+    assert_eq!(due(question).await.as_deref(), Some("2026-12-10"));
+
+    ask(
+        &store,
+        NewTodo {
+            due: Some(later),
+            ..shade(goal, None, false)
+        },
+    )
+    .await;
+    assert_eq!(due(question).await.as_deref(), Some("2026-12-20"));
 }
