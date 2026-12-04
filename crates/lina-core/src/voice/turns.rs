@@ -136,6 +136,7 @@ pub async fn ask(
                                 kind: PointerKind::Item,
                                 id: item,
                             }),
+                        call_id: _,
                     } => match card(services, &item).await {
                         Ok(Some(shown)) => {
                             opened.get_or_insert(shown.opened);

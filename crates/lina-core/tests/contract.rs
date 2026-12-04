@@ -11,6 +11,8 @@ mod no_machine;
 use lina_mock_magpie as magpie;
 #[path = "contract/magpie.rs"]
 mod magpie_reads;
+#[path = "contract/secrets.rs"]
+mod secrets;
 mod server;
 // The crate root looks for a module beside it, so this one names its file.
 #[path = "contract/store.rs"]
@@ -1954,7 +1956,7 @@ async fn each_to_do_the_person_s_answer_ends_is_one_decision_of_the_person_on_it
     let sizes = ask(&store, "alpha", Some(goal), "Which size?", "", &[], "Large").await;
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&database, &magpie);
-    let decision = |sentence: &str| json!({"sentence": sentence, "origin": "person", "tier": null});
+    let decision = |sentence: &str| json!({"sentence": sentence, "data": null, "origin": "person", "tier": null});
 
     let first = answer(&core, day.0, json!({"text": "Tuesday"})).await;
     assert_eq!(first.status, 200, "{}", first.body);
@@ -2206,7 +2208,7 @@ async fn rest_never_ends_a_judgement_and_the_person_s_answer_to_one_is_a_tier_3_
     assert_eq!(own.status, 200, "{}", own.body);
     assert_eq!(
         item(&core, goal.0).await["goal"]["decisions"][2],
-        json!({"sentence": "Pay the deposit? -> Hold it.", "origin": "person", "tier": 3})
+        json!({"sentence": "Pay the deposit? -> Hold it.", "data": null, "origin": "person", "tier": 3})
     );
 }
 

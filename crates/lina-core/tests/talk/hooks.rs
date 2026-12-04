@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::magpie::{Magpie, Reply};
-use crate::server::Core;
+use crate::server::{Core, TOKEN};
 use crate::support;
 
 use super::mcp::{core, logged};
-use super::{alpha, events, frames, gone, pid, post, read, results, send, stored, turns};
+use super::{
+    alpha, client, data, events, frames, gone, pid, post, read, results, send, stored, turns,
+};
 
 /// A fresh LINA_HOME of this test under the target's temporary directory.
 pub(super) fn home(name: &str) -> PathBuf {
@@ -104,6 +106,52 @@ async fn an_allowlisted_hook_blocks_a_call_and_a_hook_not_on_the_allowlist_never
     assert_eq!(turns(&database).await, ["complete"]);
     assert!(!marker.exists());
     logged(&core, &stranger).await;
+}
+
+#[tokio::test]
+async fn a_blocked_report_call_drops_its_card() {
+    let name = "hooks_block_report";
+    let database = support::database(name);
+    alpha(&database);
+    let home = home(name);
+    let guard = script(
+        &home,
+        "guard",
+        r#"cat > /dev/null; printf '{"decision":"block","reason":"No report today."}'"#,
+    );
+    configure(
+        &home,
+        json!({"hooks": {"pre_tool_call": [{"command": guard, "matcher": "report"}]}}),
+        &[("pre_tool_call", &guard)],
+    );
+    let plan = json!({"title":"Plan","summary":"Short.","body":"Hi.","line":"Read it."});
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![("call_report".into(), "report".into(), plan)]),
+        answers(),
+    ]);
+    let core = core(&database, &magpie, &home);
+
+    let frames = post(&core, "alpha", "Plan the calendar move.").await;
+
+    assert!(!data(&frames, "report.card").is_empty());
+    let failed = data(&frames, "tool.failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["call_id"], "call_report");
+    assert!(events(&frames).iter().all(|event| *event != "tool.started"));
+    assert_eq!(
+        result(&magpie, "call_report"),
+        json!({"error": "No report today."})
+    );
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let response = client()
+        .get(format!("{base}/reports"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let listed: Value = response.json().await.unwrap();
+    assert_eq!(listed["reports"].as_array().unwrap().len(), 0);
 }
 
 /// Each line of a hook's log.

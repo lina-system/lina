@@ -1,5 +1,6 @@
 mod magpie;
 mod parts;
+mod report_card;
 mod stream;
 
 use std::time::Duration;
@@ -142,10 +143,21 @@ impl ModelError {
     }
 }
 
+/// What a completion sends as it arrives. Text is the visible reply. A report is the title and line of a `report`
+/// call so far, and it is not part of the reply's text.
+pub enum Out {
+    Text(String),
+    Report {
+        call_id: String,
+        title: String,
+        line: String,
+    },
+}
+
 pub trait Model: Send + Sync {
     fn complete(
         &self,
         request: Request<'_>,
-        text: tokio::sync::mpsc::Sender<String>,
+        text: tokio::sync::mpsc::Sender<Out>,
     ) -> impl Future<Output = Result<Completion, ModelError>> + Send;
 }

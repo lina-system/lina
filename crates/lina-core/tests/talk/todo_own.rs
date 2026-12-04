@@ -83,6 +83,8 @@ async fn a_decision_on_the_person_s_list_is_refused_and_writes_nothing() {
     same["same_as"] = json!("3f1c2a4b-5d6e-4789-a012-3456789abcde");
     let mut another = own.clone();
     another["different"] = json!(true);
+    let mut named = own.clone();
+    named["goal"] = json!("3f1c2a4b-5d6e-4789-a012-3456789abcde");
     let mut task = own;
     task["task"] = json!(1);
     let magpie = Magpie::start(vec![
@@ -92,6 +94,7 @@ async fn a_decision_on_the_person_s_list_is_refused_and_writes_nothing() {
             ("call_recommend".into(), "todo_open".into(), recommended),
             ("call_same".into(), "todo_open".into(), same),
             ("call_different".into(), "todo_open".into(), another),
+            ("call_goal".into(), "todo_open".into(), named),
             ("call_task".into(), "todo_open".into(), task),
         ]),
         Reply::Stream(vec!["Noted.".into()], None),
@@ -105,6 +108,7 @@ async fn a_decision_on_the_person_s_list_is_refused_and_writes_nothing() {
         "call_recommend",
         "call_same",
         "call_different",
+        "call_goal",
         "call_task",
     ] {
         let result = result_of(&magpie, id);

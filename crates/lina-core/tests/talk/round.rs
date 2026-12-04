@@ -28,6 +28,7 @@ const OFFERED: &[&str] = &[
     "routine_set",
     "search",
     "search_files",
+    "secrets",
     "skill_view",
     "skills_list",
     "terminal",

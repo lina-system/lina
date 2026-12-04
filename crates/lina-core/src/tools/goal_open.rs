@@ -75,7 +75,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             kind: PointerKind::Item,
                             id: id.0.to_string(),
                         };
-                        turn::pointed(&frames, card, pointer, "");
+                        turn::pointed(&frames, card, pointer, "", None);
                     }
                     json!({
                         "goal": id.0,

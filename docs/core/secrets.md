@@ -14,11 +14,12 @@ The trait has two backends:
 - `StandIn` keeps its items in memory. Only tests build it.
 
 `lina-core serve` reads `--secrets <vault>` and `LINA_SECRETS_TOKEN` at start ([README.md](README.md#lina-core-serve)).
-With both, `serve` holds the vault as `Vault` (`crates/lina-core/src/work/secrets.rs`): the `op` backend, or the
-stand-in in the integration tests. Its `use` refuses a value shorter than 8 characters, whatever the backend.
-`terminal` reads an item through it for one command ([terminal.md](tools/terminal.md)). The `plan` tool lists each
-title a task names, and the claim reads each entry with `use` ([work.md](work.md#a-tasks-secrets)). The `secrets` tool
-calls it as it is built.
+With both, `serve` holds the vault as `Vault` (`crates/lina-core/src/work/secrets.rs`): the `op` backend, run with the
+core's `PATH` and `HOME`, or the stand-in in the integration tests, which a build with the `test-tools` feature reaches
+only when `LINA_CORE_STAND_IN` names a file of items. Its `use` refuses a value shorter than 8 characters, whatever the
+backend. `terminal` reads an item through it for one command ([terminal.md](tools/terminal.md)). The `plan` tool lists
+each title a task names, and the claim reads each entry with `use` ([work.md](work.md#a-tasks-secrets)). The
+[`secrets`](tools/secrets.md) tool lists and writes through it.
 
 ## How `op` runs
 
@@ -31,11 +32,17 @@ core reads the child's output into memory and logs none of it. A call that has n
 
 No call is sent twice, and nothing is cached. Each operation lists the vault again.
 
+A core sends one write at a time. An `add`, a `change`, an `archive` and a `delete` each hold one lock of the backend
+from before their first call of `op` to their end; `list`, `use` and `share` do not take it. A `change` reads the item
+and sends it back whole, and an `add` checks the titles and then creates, so two writes at once could lose a field or
+make two items of one title. A second install that names the same vault is another process, and this lock does not
+hold it ([the design](../design/secrets.md#the-vaults-edge)).
+
 | Operation | Calls of `op` |
 | --- | --- |
 | `list` | `item list`, and with a title `item get <id>` |
 | `use` | `item list`, then one `item get <id>` for each item |
-| `add` | `item list --include-archive`, then `item create -` with the item on standard input |
+| `add` | `item list --include-archive`, then `item create --format json -` with the item on standard input |
 | `change` | `item list`, `item get <id>`, then `item edit <id>` with the whole item on standard input |
 | `archive` | `item list`, then `item delete <id> --archive` |
 | `delete` | `item list`, then `item delete <id>` |
@@ -43,6 +50,9 @@ No call is sent twice, and nothing is cached. Each operation lists the vault aga
 
 The reads ask for `--format json`. In that format `op` prints a field's value without `--reveal`, a flag that `op`
 has only from version 2.30.0.
+
+An `add`, a `change` and an `archive` return the item's id, which the record of secret uses needs. A `change` and an
+`archive` have it from the list. An `add` asks `item create` for JSON and reads the `id` of the item it answers with.
 
 An `add` makes an item of the category `LOGIN`. A field is concealed or plain as the caller says. A `change` sets
 the value of the first field with the label and keeps the field's type. When no field has the label, the `change`
@@ -67,7 +77,7 @@ archived items, so a title in the archive is refused.
 | An `add` meets a title that an item carries | `An item is already titled "<title>" in this install's vault.` |
 | `op` does not start, does not end in 30 seconds, or fails | `The secrets backend did not answer: <line>. Nothing was read.` |
 | An `add` or a `change` sent its item and `op` did not start or failed | `The write to "<title>" failed: <reason>.` |
-| A write was sent and `op` did not end in 30 seconds | `The secrets backend did not answer. "<title>" may or may not have been changed. List the vault to see.` |
+| A write was sent and `op` did not end in 30 seconds, or an `add`'s answer holds no id | `The secrets backend did not answer. "<title>" may or may not have been changed. List the vault to see.` |
 | A value `use` read is shorter than 8 characters | `The value of "<title>" is too short to be used` |
 
 `<line>` is the last line `op` wrote to standard error. The core does not sort failures by that text: a refused

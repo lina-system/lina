@@ -20,14 +20,15 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::ask::{Questions, todo};
+use crate::briefing;
 use crate::compress::compress;
 use crate::events;
 use crate::failure::{Cause, Failure};
-use crate::frames::Frame;
+use crate::frames::{Frame, ToolCall};
 use crate::goal;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
-use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
+use crate::model::{Call, Magpie, Message, Model, ModelError, Out, Part, Request, with_images};
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -224,7 +225,8 @@ const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 pub enum AppTools {
     /// Every app tool, and the home's MCP servers.
     All,
-    /// `goal_open`, `todo_open`, `search` and `open`.
+    /// `goal_open`, `todo_open`, `search` and `open`, and `secrets` when [`Services::secrets`] is some, since
+    /// `--secrets <vault>` is the switch that names a vault for the check to write to.
     Cards,
 }
 
@@ -246,8 +248,8 @@ pub struct Services {
     pub refine: Notify,
     /// The unstored reply of each conversation's running turn. This process's memory, as the steers are.
     pub running: Running,
-    /// The install's vault: `terminal` reads an item from it for one command, and a task reaches it through the plan
-    /// tool and the claim. None answers `secrets_off`.
+    /// The install's vault: `terminal` reads an item from it for one command, a task reaches it through the plan tool
+    /// and the claim, and the `secrets` tool lists and writes. None answers `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home. An app turn offers their tools when [`AppTools`] is [`AppTools::All`].
     pub servers: Servers,
@@ -327,7 +329,11 @@ impl Running {
                     uid: id.clone(),
                     content: String::new(),
                 });
-                Frame::MessageStarted { id, pointer: None }
+                Frame::MessageStarted {
+                    id,
+                    pointer: None,
+                    call_id: None,
+                }
             }
             Piece::Text(delta) => {
                 let message = said
@@ -472,12 +478,19 @@ pub fn send(frames: &UnboundedSender<Frame>, frame: Frame) {
 
 /// A pointing message a tool stored in the turn's conversation: it is whole once its commit is done, so it streams
 /// at once with no delta.
-pub fn pointed(frames: &UnboundedSender<Frame>, message: String, pointer: Pointer, content: &str) {
+pub fn pointed(
+    frames: &UnboundedSender<Frame>,
+    message: String,
+    pointer: Pointer,
+    content: &str,
+    call_id: Option<String>,
+) {
     send(
         frames,
         Frame::MessageStarted {
             id: message.clone(),
             pointer: Some(pointer),
+            call_id,
         },
     );
     send(
@@ -516,11 +529,18 @@ pub async fn app_conversation(
     agent: &AgentId,
     row: &Row,
 ) -> Result<Uuid, StoreError> {
+    if let Some(found) = transaction
+        .query_opt(CONVERSATION, &[&agent.as_str()])
+        .await?
+    {
+        return Ok(found.get(0));
+    }
     let system = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
+        &briefing::render(transaction, agent).await?,
     );
     transaction
         .execute(
@@ -906,8 +926,9 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
             let role: String = row.get(7);
             // A goal turn stands alone. It reads the index with skills_list and names skills on a task; a note would
             // tell it to load them with skill_view, which it is not offered.
-            if kind == Kind::App {
-                skills::note(transaction, &services.home, turn, &role).await?;
+            match kind {
+                Kind::App => skills::note(transaction, &services.home, turn, &role).await?,
+                Kind::Goal => goal::keep_rules(transaction, turn).await?,
             }
             Ok(Context {
                 model: row.get(0),
@@ -1019,7 +1040,11 @@ async fn answer(
                 .take(services, &at, turn, &mut reply, frames, open)
                 .await?
             {
-                Outcome::Dropped => continue,
+                Outcome::Dropped => {
+                    // The call never ran, so the card already sent has no later failure to clear it.
+                    retract(&round.tools, &reply.calls, frames);
+                    continue;
+                }
                 Outcome::Stored => None,
                 Outcome::Halted(text) => Some(text),
                 Outcome::Asked => {
@@ -1245,9 +1270,25 @@ async fn call(
         }
     };
     let (completion, ()) = tokio::join!(attempts, async {
-        while let Some(delta) = deltas.recv().await {
-            for piece in splitter.push(&delta) {
-                send(frames, running.apply(turn.conversation, piece, &turn.agent));
+        while let Some(item) = deltas.recv().await {
+            match item {
+                Out::Text(delta) => {
+                    for piece in splitter.push(&delta) {
+                        send(frames, running.apply(turn.conversation, piece, &turn.agent));
+                    }
+                }
+                Out::Report {
+                    call_id,
+                    title,
+                    line,
+                } => send(
+                    frames,
+                    Frame::ReportCard {
+                        call_id,
+                        title,
+                        line,
+                    },
+                ),
             }
         }
     });
@@ -1260,6 +1301,26 @@ async fn call(
         calls: completion.calls,
         usage: completion.usage,
     })
+}
+
+pub(crate) fn retract(tools: &Tools, calls: &[Call], frames: &UnboundedSender<Frame>) {
+    for call in calls
+        .iter()
+        .filter(|call| call.name == "report" && !call.id.is_empty())
+    {
+        send(
+            frames,
+            Frame::ToolEnded {
+                call: ToolCall {
+                    call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    preview: String::new(),
+                    step: tools.step(&call.name),
+                },
+                failed: true,
+            },
+        );
+    }
 }
 
 fn message(row: &Row) -> Message {

@@ -11,7 +11,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
 | `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation (empty when the agent gave none), who opened it (`opened_by`, `person` or `agent`), whether it is a judgement, state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
-| `work.decisions` | one decision of a goal: one sentence, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
+| `work.decisions` | one decision of a goal: one sentence, or the `data` of a write the core made, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.secret_uses` | one use or change of a secret by an agent: the action, the item's title and id, the field's label, the vault, and the run or the tool call it was for. Titles, labels and ids only; a row never changes ([below](#the-record-of-secret-uses)) |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
@@ -125,7 +125,7 @@ A keeper the core no longer serves hears nothing: the answer ends the to-do and 
 `todo_open` takes `recommend` only when the agent has real ground for it: it may be left out, and then the item read
 has no `recommend`, while `rest` leaves the to-do open as for any to-do with none. Who opened a to-do is its own mark,
 `opened_by`: `POST /work/items` writes `person`, and `todo_open` with `own` true writes `person`. A to-do opened with
-`own` true needs no reason, takes no choices, no recommendation and no judgement, is not a goal's task, and is not counted
+`own` true needs no reason, takes no choices, no recommendation and no judgement, is not a goal's task, a named goal is refused, and it is not counted
 against the ceiling on new judgement to-dos. The item read gives `opened_by` `person`, so the to-do view draws the
 person's tick and places the row by its due day. `todo_open` otherwise, a goal's ask and a question that lapsed into
 a to-do write `agent`. The item read carries `opened_by` beside `answered_by`, and no rule reads the recommendation
@@ -168,6 +168,12 @@ for a to-do of a goal that the person ended, as the person's, `<what> -> <answer
 person's decision, citing their message, only with source `this_turn`, and else the agent's; a to-do the core ends is no
 decision. The `plan` tool calls it for each `decided` entry and for the done condition of a handed part. No writer gives
 origin `default` yet.
+
+Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
+holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
+write in a goal's conversation holds its data, as the agent's with tier 2, so the core writes no sentence for the
+person ([secrets.md](../design/secrets.md#writes)). The item read gives `data` beside `sentence` on each decision, and
+`decided` lists the sentences only. The goal session's digest reads a row of data as its JSON.
 
 Migration `0094_todo_judgement.sql` adds `work.todos.judgement` (lina#1537), false for the rows that were there. A
 judgement is a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing
@@ -248,8 +254,10 @@ and insert; a row never changes.
 
 `secret_use` is the one writer. It takes the agent from the run's goal, or from the call's row, so a call's transaction
 is bound to the call's agent; an unknown run or call is an error, and a use that has no row hands no value. It writes no
-event and takes no lock, since no screen reads the table. It has two callers, and each writes its `use` rows before
-the values are handed over. `terminal` calls it for each entry of a call's `secrets` ([terminal.md](tools/terminal.md)).
-The claim calls it for each entry of the task's `secrets`, with the run. It reads the values with `use` after the
-claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused read writes none. The
-`secrets` tool calls it as it is built.
+event and takes no lock, since no screen reads the table. It has three callers. `terminal` and the claim each write
+their `use` rows before the values are handed over. `terminal` calls it for each entry of a call's `secrets`
+([terminal.md](tools/terminal.md)). The claim calls it for each entry of the task's `secrets`, with the run. It reads
+the values with `use` after the claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused
+read writes none. The `secrets` tool calls it for `add`, `change` and `archive`, after the backend answered: one row for
+each field of an `add`, one for the field of a `change` and one for an `archive`, with the item's id the backend
+returned and the call.
