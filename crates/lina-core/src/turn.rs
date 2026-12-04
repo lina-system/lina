@@ -1101,7 +1101,7 @@ async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<boo
 }
 
 /// The next model request of the turn, from the conversation's row and its messages after the cut, with today's
-/// calendar in the agent's time zone last; a goal's turn has no summary block.
+/// calendar in the agent's time zone first; a goal's turn has no summary block.
 async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt, StoreError> {
     let kind = context.kind;
     store
@@ -1126,7 +1126,7 @@ async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt
                 _ => system,
             };
             Ok(Prompt {
-                system: format!("{system}\n\n{}", prompt::calendar(today, &context.timezone)),
+                system: format!("{}\n\n{system}", prompt::calendar(today, &context.timezone)),
                 messages: answered(messages),
                 stale: row.get(2),
             })

@@ -17,16 +17,17 @@ agent's rows.
 The system prompt is assembled when the conversation is created and changes only at a compression
 ([compress.md](compress.md)): LINA's three base texts, compiled in from `library/base/` (`how-lina-works.md`,
 `talking-to-the-person.md`, `cards-and-questions.md`, in that order), then the agent's name, its field and its persona;
-a goal's conversation has the goal section after the persona. Every request of a turn, a goal's too, ends its system
-message with a blank line and the calendar, which the stored prompt does not hold: today's date in the agent's time
-zone by the store's clock with its weekday, then the next 14 days with theirs. It changes when that day does, so a
-conversation's prompt cache is written again once, on its first request of the new day, and only when its last request
-was within the cache's life: at most once a day per conversation. That is the price of one place every kind of turn
-reads, with nothing added to stored rows, that a compression leaves as it was. A conversation keeps the prompt it was stored with until
+a goal's conversation has the goal section after the persona. Every request of a turn, a goal's too, starts its
+system message with the calendar and a blank line, which the stored prompt does not hold: today's date in the agent's
+time zone by the store's clock with its weekday, then the next 14 days with theirs. It comes first so that nothing
+follows the agent's own text. It changes when that day does, so on a conversation's first request of the new day its
+whole prompt is written to the cache again, once, and only when its last request was within the cache's life. That is
+the price of one place every kind of turn reads, with nothing added to stored rows, that a compression leaves as it
+was. A conversation keeps the prompt it was stored with until
 its next compression, which stores the prompt of the build that compresses it. A turn in a goal's conversation stands
 alone: its request is that prompt and the rows of the turn only, so a goal's conversation is never compressed
-([goal.md](goal.md)). Each request of any other turn is that prompt, then the conversation's summary block when it has
-one, then the calendar, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's
+([goal.md](goal.md)). Each request of any other turn is the calendar, that prompt, then the conversation's summary
+block when it has one, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's
 message, every row of a complete or interrupted turn, and every row of the turn that is running. A call with no
 stored result is left
 out of the request, and so is a row that then holds neither text nor a call. The message of a turn that waits behind it is not in

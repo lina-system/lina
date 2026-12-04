@@ -6,8 +6,8 @@ It lives in `crates/lina-core/src/compress.rs`.
 
 ## The request
 
-Every request of a turn is read from the store: the conversation's `system_prompt`, then, when `summary` is set, a
-blank line and the summary block, then a blank line and the day's calendar, as one system message; then the messages of
+Every request of a turn is read from the store: the day's calendar and a blank line, the conversation's
+`system_prompt`, then, when `summary` is set, a blank line and the summary block, as one system message; then the messages of
 the turns whose `seq` is above `after_turn` ([talk.md](talk.md#how-a-turn-is-stored)). Only the calendar is computed
 when a request is sent, so a request starts with the one before it and its answer, across a restart too, until a
 compression changes the row or the day changes in the agent's time zone.
