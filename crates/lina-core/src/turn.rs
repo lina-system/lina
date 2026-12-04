@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -84,9 +85,11 @@ const REQUEST: &str =
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
 
-/// The stored system prompt, the summary block that follows it, and whether the block holds what the store lost.
+/// The stored system prompt, the summary block that follows it, whether the block holds what the store lost, and
+/// today's date in the agent's time zone `$2` by the store's clock.
 const PROMPT: &str =
-    "SELECT system_prompt, summary, stale FROM memory.conversations WHERE conversation_id = $1";
+    "SELECT system_prompt, summary, stale, to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD')
+    FROM memory.conversations WHERE conversation_id = $1";
 
 /// Every user row of the conversation, and every row of a complete or interrupted turn or of the running turn `$2`. A
 /// turn that failed mid-round left a call row whose results may be missing, and a request that carries it fails; an
@@ -929,7 +932,7 @@ async fn answer(
         // the step's one note.
         steer::take(services, turn, &context.timezone).await?;
         goal::note(services, turn, context.kind, &context.timezone).await?;
-        let mut prompt = request(&services.store, turn, context.kind)
+        let mut prompt = request(&services.store, turn, context)
             .await
             .map_err(stored)?;
         // The trigger: the block lost what it stands for, or the last answer's prompt reached 3/4 of the window.
@@ -938,7 +941,7 @@ async fn answer(
         {
             tokens = None;
             if compressed(services, turn, context.window).await? {
-                prompt = request(&services.store, turn, context.kind)
+                prompt = request(&services.store, turn, context)
                     .await
                     .map_err(stored)?;
             }
@@ -1097,13 +1100,18 @@ async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<boo
         .map_err(stored)
 }
 
-/// The next model request of the turn, from the conversation's row and its messages after the cut; a goal's turn has
-/// no summary block.
-async fn request(store: &Store, turn: &Turn, kind: Kind) -> Result<Prompt, StoreError> {
+/// The next model request of the turn, from the conversation's row and its messages after the cut, with today's
+/// calendar in the agent's time zone last; a goal's turn has no summary block.
+async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt, StoreError> {
+    let kind = context.kind;
     store
         .scoped(&turn.agent, async |transaction| {
-            let row = transaction.query_one(PROMPT, &[&turn.conversation]).await?;
+            let row = transaction
+                .query_one(PROMPT, &[&turn.conversation, &context.timezone])
+                .await?;
             let system: String = row.get(0);
+            let today = NaiveDate::parse_from_str(row.get(3), "%Y-%m-%d")
+                .expect("to_char writes YYYY-MM-DD");
             let messages = transaction
                 .query(
                     TRANSCRIPT,
@@ -1113,11 +1121,12 @@ async fn request(store: &Store, turn: &Turn, kind: Kind) -> Result<Prompt, Store
                 .iter()
                 .map(message)
                 .collect();
+            let system = match row.get::<_, Option<&str>>(1) {
+                Some(block) if kind == Kind::App => format!("{system}\n\n{block}"),
+                _ => system,
+            };
             Ok(Prompt {
-                system: match row.get::<_, Option<&str>>(1) {
-                    Some(block) if kind == Kind::App => format!("{system}\n\n{block}"),
-                    _ => system,
-                },
+                system: format!("{system}\n\n{}", prompt::calendar(today, &context.timezone)),
                 messages: answered(messages),
                 stale: row.get(2),
             })

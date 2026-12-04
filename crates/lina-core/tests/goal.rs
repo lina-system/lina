@@ -534,6 +534,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
     .join("\n\n");
     let requests = asked(&magpie, "goal");
     let system = requests[0].body["messages"][0]["content"].as_str().unwrap();
+    let system = system.rsplit_once("\n\nToday is ").unwrap().0;
     let rest = system.strip_prefix(&base).unwrap_or_else(|| {
         let opening: String = system.chars().take(300).collect();
         panic!("{opening:?} does not start with the base texts")
