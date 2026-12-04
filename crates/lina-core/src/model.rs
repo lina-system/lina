@@ -10,6 +10,8 @@ pub use parts::{Image, Part, summary, with_images};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::failure::{Cause, Failure};
+
 /// One tool call of an assistant message, as the model sent it.
 /// Serialized in the OpenAI shape, the one the request body and `memory.messages.tool_calls` share.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,9 +115,11 @@ pub enum ModelError {
     /// No text reached the caller. The loop may call again.
     Retry {
         after: Option<Duration>,
+        cause: Cause,
         message: String,
     },
     Final {
+        cause: Cause,
         message: String,
     },
     /// Magpie refused the request as longer than the model's context window; the same request will not fit either.
@@ -126,11 +130,15 @@ pub enum ModelError {
 
 impl ModelError {
     pub fn into_message(self) -> String {
-        match self {
-            Self::Retry { message, .. } | Self::Final { message } | Self::TooLong { message } => {
-                message
-            }
-        }
+        self.into_failure().text
+    }
+
+    pub fn into_failure(self) -> Failure {
+        let (cause, text) = match self {
+            Self::Retry { cause, message, .. } | Self::Final { cause, message } => (cause, message),
+            Self::TooLong { message } => (Cause::Refused, message),
+        };
+        Failure { cause, text }
     }
 }
 

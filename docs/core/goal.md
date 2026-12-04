@@ -28,6 +28,11 @@ eight messages the conversation's history shows; and what the person said about 
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
 
+When a planned task names a tool that fails its proof on a machine the goal's agent keeps, the digest lists it under
+`Failing tools this plan needs:`, one line
+`- <tool> on <machine>: <kind>, exit <code or none>, since <YYYY-MM-DDTHH:MMZ>`. A tool the plan does not name is left
+out, and so is a tool of a done or dropped task.
+
 A message the person writes in the goal's conversation (`POST /api/lina/work/items/{item_id}/talk` on the goal or one
 of its items) opens a turn there: the digest first, woken because the person wrote, then the person's message, which
 points at the item. The history of that conversation (`GET` on the same path) never shows a digest or a note row.
@@ -129,10 +134,15 @@ cancelled is followed by the next attempt there ([runner.md](runner.md)), not he
 
 An approval is for an act on the person's ground, and the session asks with `todo_open` only then. A tool the machine's
 settings refused is not one: `verify` with `retry` and a brief that does not need it. A retry keeps the task's tool.
-No call runs that same task on another tool. If the work cannot be done without it, `verify` with `reject`, then
-`goal_set` with `stopped` and `why` set to what stopped it, and the session says so in its reply. With no machine
-joined a queued run waits, and its line says so. The session does not ask the person about it and does not plan again
-because of it.
+To run the work with another tool, the session drops the task and adds it again with that tool. If the work cannot be
+done without it, `verify` with `reject`, then `goal_set` with `stopped` and `why` set to what stopped it, and the
+session says so in its reply. With no machine joined a queued run waits, and its line says so. The session does not ask
+the person about it and does not plan again because of it.
+
+Workers read the public web on their own, and the session never asks the person to allow it. A run whose cause ends
+`needs web` could not reach the web with its tool on its machine ([runner.md](runner.md)): the session drops that task
+and adds it again with a tool that reads the web. When no joined machine offers one, it stops the goal with that as
+`why`.
 
 ## A handed part
 
@@ -203,7 +213,7 @@ goal, never by id.
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
 | `todo_open` | `what`, `why`, `recommend` (optional: only with real ground for it), `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
-| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent. When the turn holds a message of the person, their words are the stored answer and `answer` is the note; otherwise the stored answer is `answer` and there is no note. On a goal the stored answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
+| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent. When the turn holds a message of the person, their words are the stored answer and `answer` is the note; otherwise there is no stored answer and `answer` is the note ([work.md](work.md)). On a goal the stored answer is a decision, the person's when the turn holds a message of theirs, and else the note is the agent's |
 | `work_list` | `closed_days`, `done_days`, `every` | lists this agent's open to-dos (id, what, choices, where, due, who opened it) and the goals that are not done (id, title, state, detail, line), one line each, as the work view has them. `closed_days` and `done_days` add closed to-dos and done goals of that many days; none of them otherwise. Past 20 lines of either, the rest is a count. A line is cut at 180 characters, keeping the goal id, the state, and a closed mark, so the result stays within what the turn reads. `every` lists every agent's goals, and only the agent that watches all goals may ask |
 
 A to-do needs `what` and `why`; `recommend` may be left out, and one given outside non-empty `options` is refused. `judgement`,

@@ -19,7 +19,9 @@ work).
 - `PUT /desk/file`: writes a file as one commit on the head of the default branch, `Save <path>`. A body that is
   exactly a pointer of a large file ([verify.md](verify.md#files)) is refused with `422 pointer_as_file`, since only
   the core writes one. A body may be up to 8 MiB on a core with a large-file store (`413 large_file` over it) and
-  64 MiB on one without.
+  64 MiB on one without. Over 8 MiB, the core reads and drops the rest of the body up to 64 MiB before it answers, so
+  the client reads the 413; past 64 MiB it answers and closes the connection. A run's file sent through the core
+  (`PUT /api/lina/runner/runs/{run}/artifacts/{name}`, [verify.md](verify.md#files)) has the same limit and bound.
 - `POST /desk/large-file`: saves a file over 8 MiB. The app is answered `202` with a signed PUT of the store until the
   store holds the named sha256 and size, then the core commits the pointer as `Save <path>`. An object of `brain` is in
   the store's second bucket, any other in the first.

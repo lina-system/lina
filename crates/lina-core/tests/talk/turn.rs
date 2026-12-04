@@ -6,7 +6,7 @@ use crate::support;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
-use super::{Frame, alpha, base, data, events, history, opening, post, said, turns};
+use super::{Frame, alpha, base, data, events, history, opening, post, said, stored_prompt, turns};
 
 #[tokio::test]
 async fn a_posted_message_runs_one_turn_and_is_kept() {
@@ -147,12 +147,9 @@ async fn each_request_is_the_one_before_it_and_its_answer() {
         events(&failed),
         ["talk.started", "run.started", "error", "done"]
     );
-    assert!(
-        data(&failed, "error")[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("upstream down")
-    );
+    let error = data(&failed, "error")[0];
+    assert_eq!(error["cause"], "refused", "{error}");
+    assert!(error.get("message").is_none(), "{error}");
     record(&failed);
     database.lina_core(&[
         "agent",
@@ -283,7 +280,7 @@ async fn a_second_agent_is_a_row() {
     assert_eq!(sent.as_array().unwrap().len(), 2);
     let system = sent[0]["content"].as_str().unwrap();
     assert!(system.contains("You are Beta, a LINA agent.\nYour domain: Reviews the plans."));
-    assert!(system.ends_with("\n\nBeta speaks plainly."));
+    assert!(stored_prompt(system).ends_with("\n\nBeta speaks plainly."));
     for part in ["Alpha", "Keeps the calendar.", "Alpha answers warmly."] {
         assert!(!system.contains(part), "{system:?} holds {part:?}");
     }
@@ -307,14 +304,39 @@ async fn a_new_conversation_starts_with_the_base_texts() {
 
     let requests = magpie.requests();
     let system = requests[0].body["messages"][0]["content"].as_str().unwrap();
-    let rest = system
+    let rest = stored_prompt(system)
         .strip_prefix(&base())
         .unwrap_or_else(|| panic!("{:?} does not start with the base texts", opening(system)));
     assert_eq!(
         rest,
         "\n\nYou are Alpha, a LINA agent.\nYour domain: Keeps the calendar.\n\nAlpha answers warmly."
     );
+    assert!(system.contains("\nThe next 14 days: "), "{system:?}");
     assert!(system.contains("[next]"), "{:?}", opening(system));
+}
+
+/// Two requests of one conversation on the same day send the same system message, its calendar first, so the prompt
+/// cache holds until the day changes (lina#1653).
+#[tokio::test]
+async fn two_requests_on_one_day_send_the_same_system_message() {
+    let database = support::database("talk_same_day");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["Hi.".into()], None),
+        Reply::Stream(vec!["Again.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Hello.").await;
+    post(&core, "alpha", "Hello again.").await;
+
+    let requests = magpie.requests();
+    let first = requests[0].body["messages"][0]["content"].as_str().unwrap();
+    let second = requests[1].body["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(first, second);
+    let (calendar, _) = first.split_once("\n\n").unwrap();
+    assert!(calendar.starts_with("Today is "), "{calendar:?}");
+    assert!(calendar.contains(".\nThe next 14 days: "), "{calendar:?}");
 }
 
 /// Magpie got `count` requests, each with the key, the conversation and the agent's effort.
