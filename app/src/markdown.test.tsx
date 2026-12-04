@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { render } from "@testing-library/preact";
 import { expect, test } from "vitest";
 import { Markdown, plainLine } from "./markdown";
@@ -182,4 +183,19 @@ test("lines of one paragraph keep their breaks; a blank line starts a new paragr
   const paragraphs = [...root.querySelectorAll(":scope > p")];
   expect(paragraphs.map((p) => p.textContent)).toEqual(["첫 줄둘째 줄", "새 문단"]);
   expect(paragraphs[0].querySelectorAll("br")).toHaveLength(1);
+});
+
+test("in a chat bubble a single line break draws two lines and a blank line a gap between paragraphs (lina-app#469)", () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/app.css", "utf8");
+  document.head.append(style);
+  const root = render(
+    <div class="talk-bubble">
+      <Markdown text={"첫 줄\n둘째 줄\n\n새 문단"} />
+    </div>,
+  ).container.querySelector(".md") as HTMLElement;
+  const [first, second] = root.querySelectorAll(":scope > p");
+  expect(first.querySelectorAll("br")).toHaveLength(1);
+  expect(Number.parseFloat(getComputedStyle(second).marginTop)).toBeGreaterThan(0);
+  style.remove();
 });
