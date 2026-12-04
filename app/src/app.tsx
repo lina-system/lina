@@ -378,10 +378,10 @@ const NOTICE_END_PX = 48;
 export function Bell() {
   const { store, now } = useApp();
   const [open, setOpen] = useState(false);
-  const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
+  const [unreadAtOpen, setUnreadAtOpen] = useState<ReadonlySet<string>>(new Set());
   const [cursors, setCursors] = useState<string[]>([]);
   const [more, setMore] = useState(true);
-  const kept = useRef<Notice[]>([]);
+  const shownSoFar = useRef<Notice[]>([]);
   const reading = useRef(false);
   const openRef = useRef(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -389,14 +389,14 @@ export function Bell() {
   const head = list?.notices ?? [];
   openRef.current = open;
   const paged = cursors.flatMap((id) => store.get("notices", noticesBefore(id))?.notices ?? []);
-  const shown = open ? mergeNotices(mergeNotices(kept.current, paged), head) : head;
-  if (open) kept.current = shown;
+  const shown = open ? mergeNotices(mergeNotices(shownSoFar.current, paged), head) : head;
+  if (open) shownSoFar.current = shown;
   const shut = () => {
-    kept.current = [];
+    shownSoFar.current = [];
     reading.current = false;
     setCursors([]);
     setMore(true);
-    setFresh(new Set());
+    setUnreadAtOpen(new Set());
     setOpen(false);
   };
   useLayoutEffect(() => {
@@ -417,7 +417,7 @@ export function Bell() {
       return;
     }
     const notices = list?.notices ?? [];
-    setFresh(new Set(notices.filter((notice) => !notice.read).map((notice) => notice.id)));
+    setUnreadAtOpen(new Set(notices.filter((notice) => !notice.read).map((notice) => notice.id)));
     setOpen(true);
     const newest = notices[0];
     if (newest) void store.source.markNoticesRead(newest.id);
@@ -459,7 +459,7 @@ export function Bell() {
               {shown.map((notice) => (
                 <li key={notice.id} class="row notice-row" data-testid="notice">
                   <div class="row-body">
-                    <span class={fresh.has(notice.id) || !notice.read ? "notice-dot is-unread" : "notice-dot"} aria-hidden="true" />
+                    <span class={unreadAtOpen.has(notice.id) || !notice.read ? "notice-dot is-unread" : "notice-dot"} aria-hidden="true" />
                     <span class="lines">
                       <span class="title" data-testid="notice-line">{noticeLine(notice)}</span>
                       <span class="time">{clockAt(notice.at, now)}</span>
