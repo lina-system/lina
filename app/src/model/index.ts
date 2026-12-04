@@ -749,7 +749,10 @@ function linkedCards(parts: FoldParts, ids: ReadonlySet<string>, cardIds: readon
  */
 function goalFold(parts: FoldParts, goal: GoalFacts, cardIds: readonly string[]): GoalFacts & { readonly running: readonly CardRow[]; readonly cards: readonly CardRow[] } {
   const cards = linkedCards(parts, goalIds(parts, goal.id), cardIds, goal.title);
-  return { ...foldState(goal, cards), cards };
+  const fold = foldState(goal, cards);
+  // A running goal dates from its own start, not from a retried run of one of its cards (lina-app#489).
+  const own = fold.state === "in_progress" && goal.state === "in_progress" && goal.stateSince !== null;
+  return { ...fold, ...(own ? { stateSince: goal.stateSince } : {}), cards };
 }
 
 /**

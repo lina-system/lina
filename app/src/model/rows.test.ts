@@ -152,6 +152,12 @@ test("every stopped card is a row named by its title as stored (lina-app#148, #3
   expect(model.cards.get("s5")?.name).toBe("(lina#9) a1b2c3d4e5");
 });
 
+test("a running goal whose card was retried dates from its own start, not the retry's (lina-app#489)", () => {
+  const model = realModel([row("r1", "가짜 배포 다시 하기", "in_progress", { elapsedSeconds: 3 * 60 })]);
+  const detail = { id: "G7", kind: "goal", state: "in_progress", reason: null, stateSince: NOW - 21 * 60, workCards: ["r1"] } as unknown as ItemDetail;
+  expect(goalState(model, detail, undefined)).toEqual({ state: "in_progress", reason: null, stateSince: NOW - 21 * 60 });
+});
+
 test("a goal with a stopped card reads 중단됨, the same fold the work tab shows (lina-app#148)", () => {
   const model = realModel();
   const goals: WorkGoal[] = [{ id: "kg-order", title: ORDER, agent: "ag-a", state: "in_progress", reason: null, elapsedSeconds: 60, evidence: [], artifacts: [], workCards: cards.filter((each) => each.goalTitle === ORDER) }];
