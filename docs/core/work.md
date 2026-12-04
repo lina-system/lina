@@ -210,11 +210,16 @@ and else `evidence`. Reopening or revising a to-do clears it. The item read carr
 any other to-do.
 
 Migration `0133_task_needs.sql` adds `work.tasks.needs` (lina#1602), `{}` for the rows that were there, which needs
-nothing. A task planned with it holds `own`, the planning agent's needs, and `joined`, the needs the match reads. No
-other source is joined yet, so `joined` is `own`. The migration also adds `work.machine_has(facts, needs)`, the one
-match: `os` equal, `memory` at least the need, every permission in `facts.permissions`, and `steady` and `fast_link`
-true where needed. A need left out asks nothing. `run_claim` and `run_take` ([runner.md](runner.md)) and the item
-read's `no_machine` ([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
+nothing. A task planned with it holds `own`, the planning agent's needs, and `joined`, the needs the match reads.
+`joined` is `own` joined with the `needs:` of the task's skills and of the skills those call: the largest `memory` and
+the largest `gpu_memory`, every permission, `steady` and `fast_link` when any names them, and one `os` (lina#1603). Such
+a task also holds `skills`, the version of the core's skills folder the join read, and a poll joins a queued run's task
+again when that version changed ([runner.md](runner.md)). A task that names no skills keeps no version. A row without
+`skills` whose task names skills is not joined yet, as is one whose skills the core could not give when it was planned.
+The migration also adds `work.machine_has(facts, needs)`, the one match: `os` equal, `memory` at least the need, every
+permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left out asks nothing.
+`run_claim` and `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
+([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,

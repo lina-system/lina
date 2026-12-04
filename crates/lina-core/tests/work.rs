@@ -1095,10 +1095,10 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
     let second = seen("spare-mac", work::Os::Macos).await;
     let goal = record.goal("needs").await;
     let mut on_mac = task("one", &[]);
-    on_mac.needs = work::Needs {
+    on_mac.needs = work::TaskNeeds::own(work::Needs {
         os: Some(work::Os::Macos),
         ..Default::default()
-    };
+    });
     let tasks = record.add(goal, &[on_mac]).await;
     let run = record.queue(tasks[0], None).await.unwrap();
     let claimed = record.claim(first, "codex", LEASE).await;

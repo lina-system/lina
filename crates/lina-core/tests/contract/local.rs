@@ -384,10 +384,10 @@ async fn the_devices_read_shows_each_gpu_busy_while_a_batch_run_holds_it() {
         .unwrap();
     let (goal, _) = open_goal(&store, "alpha", "Transcribe it").await;
     let batch = work::NewTask {
-        needs: work::Needs {
+        needs: work::TaskNeeds::own(work::Needs {
             gpu_memory: Some(16_000),
             ..Default::default()
-        },
+        }),
         ..task("Transcribe", None)
     };
     let [first] = plan(&store, goal, &[batch]).await.try_into().unwrap();

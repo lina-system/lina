@@ -2,8 +2,8 @@
 
 Design for lina#1579. An install of LINA has three roles: the core, storage (lina#1578) and work machines. Nothing in
 the product names a machine. A work machine says what it has, a task says what it needs, and the core hands a run only
-to a machine that has it. Builds 1, 2, 3, 5 and 7 are built, and the devices read shows the facts build 1 stores and
-each offered GPU. Each later section changes in the pull request that builds it.
+to a machine that has it. Builds 1, 2, 3, 5, 6 and 7 are built, and the devices read shows the facts build 1 stores
+and each offered GPU. Each later section changes in the pull request that builds it.
 
 Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.yaml)):
 
@@ -15,7 +15,8 @@ Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.
   a batch GPU run holds `gpu_slots`.
 - `plan` takes `needs` on a task. `os`, `memory`, `permissions`, `steady` and `fast_link` (build 5) and `gpu_memory`
   (build 7) are matched in `run_claim`, `run_take` and `no_machine`. The `plan` tool's schema does not offer
-  `gpu_memory`. `joined` is `own` until build 6.
+  `gpu_memory`; a skill's `needs:` may name it. `joined` is `own` joined with the `needs:` of the task's skills, and a
+  poll joins a queued run's task again when the skills folder changed (build 6). No tool row has needs yet (build 8).
 - The core stores, for a machine, its name, its keeper, its tools and its facts (`work.machines.facts`, with a
   `machine` event when they change). `GET /api/lina/devices` shows `os`, `arch`, `cpus`, `memory`, `steady` and
   `fast_link` from the last poll, null before that poll, the slots as `cap`, and `gpus`, each with `busy` (build 7),
@@ -172,7 +173,8 @@ itself. Before a queued run is matched, the core compares the version of its ski
 task. When they differ, it joins the task's needs again, from `own`, the tool's row and the skills as they are now:
 the same join, with the same refusals. It writes the new `joined` and the new version on the task, and matches on
 that. So the run waits for a machine that fits, or reads `no_machine`. No run ends and no agent is woken for it. A run
-is claimed only on needs joined at the version of the skills' files it is given.
+is claimed from the queue only on needs joined at the version of the skills' files it is given. A silent run that
+another machine takes is not joined again: `run_take` matches the needs its task holds.
 
 Only a join that is refused then ends the run: two sources that now name different `os` values, or a need or a value
 the core does not know. The queued run ends `unverified` with cause `skills: ...`, which names the skill and the need,

@@ -88,7 +88,7 @@ async fn a_run_waits_for_a_machine_that_has_what_its_task_needs() {
         ..Default::default()
     };
     let new = NewTask {
-        needs,
+        needs: work::TaskNeeds::own(needs),
         ..task("Build the app", None)
     };
     let [first] = plan(&store, goal, &[new]).await.try_into().unwrap();
@@ -166,10 +166,10 @@ async fn a_batch_run_waits_in_its_place_for_a_free_gpu_that_fits_and_takes_the_s
     let store = store(&database).await;
     let (goal, _) = goal(&store, "alpha", "Transcribe it").await;
     let gpu = |memory| NewTask {
-        needs: work::Needs {
+        needs: work::TaskNeeds::own(work::Needs {
             gpu_memory: Some(memory),
             ..Default::default()
-        },
+        }),
         ..task("Transcribe", None)
     };
     let [batch, plain, huge] = plan(
