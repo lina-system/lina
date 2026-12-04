@@ -80,7 +80,16 @@ impl Seal {
         replace_dir(&from.join("refs/heads"), &to.join("refs/heads"))?;
         copy_file(&from.join("HEAD"), &to.join("HEAD"))?;
         copy_file(&from.join("index"), &to.join("index"))?;
+        copy_shared_indexes(&from, &to)?;
         Ok(())
+    }
+}
+
+/// `sha1` or `sha256`, from the length of the commit HEAD names. The checkout's config is not read: it is the tool's.
+pub fn object_format(git_dir: &Path) -> &'static str {
+    match sha(git_dir, "HEAD") {
+        Some(hash) if hash.len() == 64 => "sha256",
+        _ => "sha1",
     }
 }
 
@@ -103,8 +112,10 @@ pub fn sha(git_dir: &Path, name: &str) -> Option<String> {
 /// names is not run.
 pub fn tracks(work: &Path, path: &Path) -> io::Result<bool> {
     let seal = Seal::create(work)?;
-    git(&seal, &["init", "-q"])?;
+    let format = object_format(&work.join(".git"));
+    git(&seal, &["init", "-q", &format!("--object-format={format}")])?;
     copy_file(&work.join(".git/index"), &seal.git_dir().join("index"))?;
+    copy_shared_indexes(&work.join(".git"), &seal.git_dir())?;
     let output = Command::new("git")
         .args([
             "--no-replace-objects",
@@ -242,6 +253,24 @@ fn copy_refs(from_git: &Path, to_git: &Path) -> io::Result<()> {
     }
     copy_file(&from_git.join("HEAD"), &to_git.join("HEAD"))?;
     copy_file(&from_git.join("index"), &to_git.join("index"))?;
+    copy_shared_indexes(from_git, to_git)?;
+    Ok(())
+}
+
+/// A split index names a `sharedindex.*` file beside it. The index alone does not open.
+fn copy_shared_indexes(from_git: &Path, to_git: &Path) -> io::Result<()> {
+    let Ok(entries) = fs::read_dir(from_git) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if name.starts_with("sharedindex.") {
+            copy_file(&entry.path(), &to_git.join(name))?;
+        }
+    }
     Ok(())
 }
 
