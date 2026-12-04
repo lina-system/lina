@@ -67,12 +67,13 @@ write is a flag of `lina-core serve`, never a setting, so a write cannot change 
 ## The agent that is Lina and the person
 
 `work.person` holds one row (migration `0075_person.sql`, with the rename in `0082_lina_agent.sql`). `lina_agent` is
-the id of an agent the core serves, a row of `work.agents`. `lina_agent` names that one agent, not the product.
+the id of an agent the core serves, a row of `work.agents` whose model is set. `lina_agent` names that one
+agent, not the product.
 `watch_agent` (migration `0123_watch_agent.sql`) is the agent that watches all goals ([goal.md](goal.md)); unset,
 no agent watches them, and every agent, `lina_agent` too, is told only its own goals. `name` is the person's display name.
 `lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]` writes the row on the owner
-connection. A flag that is not given keeps the stored value. An id `work.agents` does not list is refused, and that
-command writes nothing. The read returns `lina_agent`, `watch_agent` and `person_name` when they are set, and leaves
+connection. A flag that is not given keeps the stored value. An id with no model, or one `work.agents` does not
+list, is refused, and that command writes nothing. The read returns `lina_agent`, `watch_agent` and `person_name` when they are set, and leaves
 each out when it is not. They are not keys of `settings`, so a patch cannot set them.
 
 The person's picture is the file `<LINA_HOME>/person/avatar.png` or `.jpg`. It is a PNG or JPEG of at most 1 MB, and
