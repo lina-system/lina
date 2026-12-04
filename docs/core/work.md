@@ -167,5 +167,6 @@ and insert; a row never changes.
 
 `secret_use` is the one writer. It takes the agent from the run's goal, or from the call's row, so a call's transaction
 is bound to the call's agent; an unknown run or call is an error, and a use that has no row hands no value. It writes no
-event and takes no lock, since no screen reads the table. Nothing calls it yet: the claim, `terminal` and the `secrets`
-tool call it as they are built.
+event and takes no lock, since no screen reads the table. `terminal` calls it with action `use` for each entry of a
+call's `secrets`, before the value is handed over ([terminal.md](tools/terminal.md)); the claim and the `secrets` tool
+call it as they are built.
