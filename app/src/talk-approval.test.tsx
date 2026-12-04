@@ -123,7 +123,7 @@ test("the pending approval stands in the to-do list and opens the chat", async (
 
 // lina-app#409. A tap on 거절 or 승인 turns the card into its fold at once, before the turn ends.
 const DECISIONS = [
-  { tap: "거절", decision: "reject", mark: "is-question" },
+  { tap: "거절", decision: "reject", mark: "is-declined" },
   { tap: "승인", decision: "approve", mark: "is-done" },
 ] as const;
 

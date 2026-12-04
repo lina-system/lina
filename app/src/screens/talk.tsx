@@ -73,9 +73,9 @@ function answerWord(asked: Asked): string | null {
   return asked.answer;
 }
 
-/** A declined approval is not an answered to-do, so its fold keeps the question mark and no green tick. */
-function foldMark(asked: Asked): "done" | "question" {
-  if (asked.approval && asked.answer === "reject") return "question";
+/** A declined approval is closed but not done: its fold has a grey cross, neither the open question's ring nor the green tick (lina-app#443). */
+function foldMark(asked: Asked): "done" | "declined" | "question" {
+  if (asked.approval && asked.answer === "reject") return "declined";
   return asked.state === "answered" ? "done" : "question";
 }
 
