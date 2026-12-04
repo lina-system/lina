@@ -53,7 +53,7 @@ use crate::tools::Shells;
 
 /// Ends every running terminal command with its group; `main` calls it as the core shuts down.
 pub use crate::tools::end_terminals;
-use crate::turn::{self, Running, Services};
+use crate::turn::{self, AppTools, Running, Services};
 use crate::work::secrets::Vault;
 
 pub use cors::Origin;
@@ -186,6 +186,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         owner: core.owner,
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
         services: Services {
+            app_tools: AppTools::All,
             home: core.home,
             hooks: core.hooks,
             inbox,

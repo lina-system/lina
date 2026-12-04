@@ -165,7 +165,7 @@ fn replies(greeting: &str) -> Vec<Reply> {
     script
 }
 
-/// `lina-core voice check <flags> <set> <output>` with these variables set.
+/// `lina-core voice check` with these flags before the folders, and these variables.
 fn voice_check(flags: &[&str], set: &Path, output: &Path, vars: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_lina-core"))
         .args(["voice", "check"])
@@ -203,7 +203,19 @@ fn run_with(flags: &[&str], db: &Database, magpie: &Magpie, set: &Path, output: 
 /// Runs the check of `set` into `output` against this database and mock; it must succeed. Returns the scores of
 /// `agent`.
 fn check(db: &Database, magpie: &Magpie, set: &Path, output: &Path, agent: &str) -> Value {
-    let ran = run(db, magpie, set, output);
+    checked(&[], db, magpie, set, output, agent)
+}
+
+/// [`check`] with these flags before the folders.
+fn checked(
+    flags: &[&str],
+    db: &Database,
+    magpie: &Magpie,
+    set: &Path,
+    output: &Path,
+    agent: &str,
+) -> Value {
+    let ran = run_with(flags, db, magpie, set, output);
     assert!(
         ran.status.success(),
         "{}",
@@ -718,7 +730,9 @@ fn an_approval_is_denied_scored_as_the_person_sees_it_and_the_check_goes_on() {
     let folder = scratch("approval");
     copy_fixture(&folder.join("set"));
 
-    let scores = check(
+    // terminal, which asks for the approval, is offered only when the check offers every app tool.
+    let scores = checked(
+        &["--all-tools", "on"],
         &db,
         &magpie,
         &folder.join("set"),
@@ -1221,4 +1235,82 @@ fn a_comparing_reply_that_does_not_parse_is_asked_once_more() {
     assert!(scores.get("total").is_none(), "{scores}");
     assert!(!written.contains(garbage), "{written}");
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_check_offers_only_the_tools_that_open_cards_goals_and_to_dos_and_search_the_store() {
+    let db = support::database("voice_tools");
+    let folder = scratch("tools");
+    let set = folder.join("set");
+    fs::create_dir_all(&set).unwrap();
+    fs::write(set.join("persona.md"), "You are an invented test agent.\n").unwrap();
+    fs::write(
+        set.join("set.json"),
+        json!({
+            "agent": {"id": "tern", "name": "Tern", "model": "test-model", "reasoning_effort": "medium"},
+            "compare": {"model": "test-compare", "reasoning_effort": "low"},
+            "checks": [],
+            "rubric": ["Is the answer calm?"],
+            "situations": [{
+                "id": "lamp",
+                "prompt": "Invented situation: the lamp room.",
+                "accepted": "Keeper, the lamp was lit."
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let magpie = Magpie::start(vec![
+        said("Keeper, the lamp is lit."),
+        said(r#"{"a": [true], "b": [true], "choice": "a"}"#),
+    ]);
+    // A server that would list tools if the check started it.
+    let home =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voice-tools-home-{}", process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("mcp.json"),
+        json!({"mcpServers": {"fixture": {
+            "command": env!("CARGO_BIN_EXE_mcp-fixture"),
+            "args": [home.join("mcp.log")]
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let output = folder.join("scores");
+    let ran = voice_check(
+        &[],
+        &set,
+        &output,
+        &[
+            ("LINA_STORE_DSN", &db.app_dsn()),
+            ("LINA_STORE_OWNER_DSN", &db.owner_dsn()),
+            ("MAGPIE_API_KEY", KEY),
+            ("MAGPIE_BASE_URL", &magpie.base_url()),
+            ("LINA_HOME", home.to_str().unwrap()),
+        ],
+    );
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let turns = requests_of(&magpie, "test-model");
+    let names: Vec<&str> = turns[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["clarify", "goal_open", "open", "search", "todo_open"]
+    );
+    assert!(
+        !home.join("mcp.log").exists(),
+        "the check started an MCP server"
+    );
+    fs::remove_dir_all(folder).unwrap();
+    let _ = fs::remove_dir_all(home);
 }

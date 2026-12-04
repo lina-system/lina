@@ -3,6 +3,7 @@
 //! boundary: a request's repository, path and commits are checked here, once, before any of them reaches a git command
 //! line.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt::Display;
 use std::sync::Arc;
@@ -230,8 +231,9 @@ pub(super) fn media_type(path: &str) -> &'static str {
         .map_or("application/octet-stream", |(_, media)| media)
 }
 
-/// A repository in the contract's `DeskRepo` shape.
-fn listed(repo: &str, entries: &[Entry]) -> Value {
+/// A repository in the contract's `DeskRepo` shape. A folder whose path is a goal's id also carries that goal and the
+/// title it has now.
+fn listed(repo: &str, entries: &[Entry], titles: &HashMap<Uuid, String>) -> Value {
     let entries: Vec<Value> = entries
         .iter()
         .map(|entry| {
@@ -239,28 +241,53 @@ fn listed(repo: &str, entries: &[Entry]) -> Value {
                 EntryKind::Folder => "folder",
                 EntryKind::File => "file",
             };
-            json!({"path": entry.path, "kind": kind})
+            let mut value = json!({"path": entry.path, "kind": kind});
+            if let Some(goal) = folder_goal(entry, titles) {
+                value["goal"] = goal;
+            }
+            value
         })
         .collect();
     json!({"repo": repo, "entries": entries})
 }
 
+/// The goal a folder belongs to, when its path is that goal's id.
+fn folder_goal(entry: &Entry, titles: &HashMap<Uuid, String>) -> Option<Value> {
+    if !matches!(entry.kind, EntryKind::Folder) {
+        return None;
+    }
+    let id = Uuid::parse_str(&entry.path).ok()?;
+    let title = titles.get(&id)?;
+    Some(json!({"id": id, "title": title}))
+}
+
+async fn goal_titles(app: &App) -> Result<HashMap<Uuid, String>, Refusal> {
+    let rows = app
+        .services
+        .store
+        .shared(async |transaction| work::goal_titles_now(transaction).await)
+        .await
+        .map_err(Refusal::store)?;
+    Ok(rows.into_iter().collect())
+}
+
 async fn tree(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
     let forge = forge(&app)?;
+    let titles = goal_titles(&app).await?;
     let mut areas_listed = Vec::new();
     for area in areas(&app).await? {
         let repo = forge::repo(Some(&area));
         let entries = forge.tree(repo).await.map_err(refused)?;
-        areas_listed.push(json!({"area": area, "repos": [listed(repo, &entries)]}));
+        areas_listed.push(json!({"area": area, "repos": [listed(repo, &entries, &titles)]}));
     }
     let inbox = forge.tree(forge::INBOX).await.map_err(refused)?;
     let mut body = json!({
         "areas": areas_listed,
-        "inbox": listed(forge::INBOX, &inbox),
+        "inbox": listed(forge::INBOX, &inbox, &titles),
     });
     if brain_present(&app).await? {
         let entries = forge.tree(forge::BRAIN).await.map_err(refused)?;
-        body["brain"] = listed(forge::BRAIN, &entries);
+        body["brain"] = listed(forge::BRAIN, &entries, &titles);
     }
     Ok(Json(body))
 }

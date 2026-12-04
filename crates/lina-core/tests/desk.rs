@@ -331,6 +331,86 @@ async fn the_tree_holds_every_folder_and_file_of_each_areas_repository_and_of_th
     );
 }
 
+fn inbox_entry<'a>(tree: &'a Value, path: &str) -> &'a Value {
+    tree["inbox"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == path)
+        .unwrap_or_else(|| panic!("no inbox entry {path}"))
+}
+
+#[tokio::test]
+async fn the_tree_names_a_goals_inbox_folder_by_the_goals_current_title() {
+    let database = support::database("desk_tree_goal");
+    let root = folder("tree-goal");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["inbox"]);
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let owner = AgentId::new("alpha");
+    let conversation: Uuid = store
+        .scoped(&owner, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.')
+                     RETURNING conversation_id",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    let title = "Ship the record";
+    let goal = store
+        .shared(async |transaction| {
+            work::goal_open(transaction, &owner, conversation, title, "do it", None).await
+        })
+        .await
+        .unwrap();
+    let id = goal.0.to_string();
+    // A run's file lands at `{goal}/{name}` (forge::path). The folder is the goal's id.
+    let notes = format!("{id}/notes.md");
+    let data = format!("{id}/out/data.csv");
+    seed(
+        &forge,
+        "inbox",
+        &[
+            (notes.as_str(), b"the notes"),
+            (data.as_str(), b"a,b\n"),
+            ("hello.md", b"hello"),
+        ],
+        SOMEONE,
+        "Write the notes",
+    );
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    assert_eq!(
+        inbox_entry(&tree, &id),
+        &json!({"path": id, "kind": "folder", "goal": {"id": id, "title": title}})
+    );
+    for path in [notes, format!("{id}/out"), data, "hello.md".to_owned()] {
+        assert!(inbox_entry(&tree, &path).get("goal").is_none(), "{path}");
+    }
+
+    let renamed = "Ship the notes";
+    assert!(
+        store
+            .shared(async |transaction| work::goal_rename(transaction, goal, renamed).await)
+            .await
+            .unwrap()
+    );
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    assert_eq!(
+        &inbox_entry(&tree, &id)["goal"],
+        &json!({"id": id, "title": renamed})
+    );
+}
+
 #[tokio::test]
 async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_restored() {
     let database = support::database("desk_file");
