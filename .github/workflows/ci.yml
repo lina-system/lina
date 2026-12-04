@@ -6,8 +6,9 @@ name: CI
 # lane runs (the classifier fails open). A push to dev forces the Python test outputs
 # false, so no Python test job starts. Each Python suite runs by itself only when its own
 # files change, never for a change to the Rust core (#1717) or to the store (#1763); a manual run
-# starts them all. No slice builds a Rust binary: the tests that need one skip there, and one job,
-# Parity tests, builds the binaries once and runs them.
+# starts them all. No Linux slice builds a Rust binary: the tests that need one skip there, and one
+# job, Parity tests, builds the binaries once and runs them. The macOS-marked Python tests build the
+# lina entry for their own entry parity tests.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
@@ -463,6 +464,11 @@ jobs:
             ls -la "$SHAREDIR/extension" || true
             exit 1
           }
+
+      - name: Build the Rust lina entry for the entry parity tests
+        run: |
+          rustup toolchain install
+          cargo build --locked --package lina-cli
 
       - name: Run macOS tests
         shell: bash
