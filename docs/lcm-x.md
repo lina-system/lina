@@ -118,8 +118,8 @@ because Honcho is AGPL-3.0, [honcho.md](honcho.md)).
 
 ## CI
 
-`.github/workflows/lcm-x.yml` runs the subtree check and the test suite on every push to `dev`.
-On a pull request it runs when a changed file matches one of these paths ([ci.md](ci.md)).
+`.github/workflows/lcm-x.yml` runs the subtree check and the test suite by hand only (`workflow_dispatch`, #1715).
+Before #1715 a pull request started it when a changed file matched one of these paths ([ci.md](ci.md)).
 
 - `plugins/context_engine/**`
 - `plugins/memory/**`
