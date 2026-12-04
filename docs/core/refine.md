@@ -12,8 +12,9 @@ then waits on `Services::refine`. The conversation task wakes it each time a tur
 interrupted. A wake that comes during a pass is kept, so the pass after it sees that turn. No turn waits for the
 loop, and the loop runs no part of a turn.
 
-A pass reads the agents of `work.agents` in `Store::shared`, in id order. For each agent it asks the summary refiner,
-then the person refiner, for inputs until the refiner has none. One input takes three steps:
+A pass reads the served agents, the rows of `work.agents` whose model is set, in `Store::shared`, in id
+order. For each agent it asks the summary refiner, then the person refiner, for inputs until the refiner has
+none. One input takes three steps:
 
 1. `next` reads the input from the rows, in one `Store::scoped` transaction for the agent.
 2. `refine` does the model work while no transaction is open. The refiner decides what a failed call gives; when it

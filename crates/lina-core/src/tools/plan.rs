@@ -331,6 +331,7 @@ async fn takers(
             let served: Vec<String> = work::agents(transaction)
                 .await?
                 .into_iter()
+                .filter(|agent| agent.model.is_some())
                 .map(|agent| agent.id)
                 .collect();
             return Ok(Err(format!(

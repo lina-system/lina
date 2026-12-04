@@ -38,7 +38,7 @@ pub async fn set(client: &mut Client, set: &Set<'_>) -> Result<(), Error> {
     for id in [set.lina_agent, set.watch_agent].into_iter().flatten() {
         let served: bool = transaction
             .query_one(
-                "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1)",
+                "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1 AND model IS NOT NULL)",
                 &[&id],
             )
             .await?
