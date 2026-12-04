@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
-use super::{Account, Field, Secret, Secrets, SecretsError};
-use crate::mcp::SECRET;
+use super::{Account, Field, Secret, Secrets, SecretsError, Used};
+use crate::redact;
 
 /// How long one call of `op` may take, the write of its input included.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -126,6 +126,11 @@ impl Op {
         }
     }
 
+    /// The name of the vault every call names.
+    pub fn vault(&self) -> &str {
+        &self.vault
+    }
+
     /// How many vaults the token reaches.
     pub async fn vaults(&self) -> Result<usize, SecretsError> {
         let stdout = self.read(&["vault", "list", "--format", "json"]).await?;
@@ -138,8 +143,7 @@ impl Op {
         let token = &self.token.0;
         let line = |text: String| match item {
             Some(_) => Failed::Sent(text),
-            None if token.is_empty() => Failed::Line(text),
-            None => Failed::Line(text.replace(token.as_str(), SECRET)),
+            None => Failed::Line(redact::exact(std::slice::from_ref(token), &text)),
         };
         let mut child = Command::new("op")
             .args(args)
@@ -243,7 +247,7 @@ impl Secrets for Op {
         Ok(item.fields.into_iter().map(|field| field.label).collect())
     }
 
-    async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Secret>, SecretsError> {
+    async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
         let items = self.items(false).await?;
         // Every title first, so a missing or doubled one reads nothing.
         let ids = pairs
@@ -265,7 +269,10 @@ impl Secrets for Op {
                     .iter()
                     .filter(|field| field.label == label)
                     .find_map(|field| field.value.clone())
-                    .map(Secret)
+                    .map(|value| Used {
+                        item: (*id).to_owned(),
+                        value: Secret(value),
+                    })
                     .ok_or_else(|| SecretsError::NoField {
                         title: title.to_owned(),
                         label: label.to_owned(),
@@ -352,6 +359,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::work::secrets::Vault;
 
     const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/op");
     const TOKEN: &str = "ops_synthetic-service-token";
@@ -450,8 +458,8 @@ mod tests {
         }
     }
 
-    fn values(secrets: Vec<Secret>) -> Vec<String> {
-        secrets.into_iter().map(|secret| secret.0).collect()
+    fn values(used: Vec<Used>) -> Vec<String> {
+        used.into_iter().map(|used| used.value.0).collect()
     }
 
     fn error<T>(result: Result<T, SecretsError>) -> String {
@@ -508,6 +516,8 @@ mod tests {
         ];
         let used = op.r#use(&pairs).await.unwrap();
 
+        let items: Vec<&str> = used.iter().map(|used| used.item.as_str()).collect();
+        assert_eq!(items, ["bankid1", "mailid1", "bankid1"]);
         assert_eq!(
             values(used),
             [
@@ -548,6 +558,27 @@ mod tests {
         assert_eq!(
             fake.calls()[before..],
             ["item list --vault Shared --format json"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_over_op_hands_the_item_and_its_value_and_refuses_a_short_one() {
+        let mut pin = login("pinid1", "pin");
+        pin["fields"][1]["value"] = json!("1234567");
+        let fake = Fake::new(&[login("mailid1", "mail"), pin]);
+        let vault = Vault::Op(fake.op(TOKEN));
+        assert_eq!(vault.name(), VAULT);
+
+        let used = vault.r#use(&[("mail", "password")]).await.unwrap();
+        assert_eq!(used[0].item, "mailid1");
+        assert_eq!(values(used), ["mailid1-password"]);
+        assert_eq!(
+            error(
+                vault
+                    .r#use(&[("mail", "password"), ("pin", "password")])
+                    .await
+            ),
+            r#"The value of "pin" is too short to be used"#
         );
     }
 
@@ -604,7 +635,7 @@ mod tests {
             refused.starts_with("The secrets backend did not answer: [ERROR] "),
             "{refused}"
         );
-        assert!(refused.contains(SECRET), "{refused}");
+        assert!(refused.contains(redact::SECRET), "{refused}");
         assert!(!refused.contains(wrong), "{refused}");
     }
 

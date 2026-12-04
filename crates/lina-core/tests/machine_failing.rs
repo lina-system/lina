@@ -6,7 +6,9 @@ mod support;
 use std::time::Duration;
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, Ask, Asked, Facts, FailingTool, Failure, FailureKind, NewTodo, Os};
+use lina_core::work::{
+    self, Ask, Asked, Facts, FailingTool, Failure, FailureKind, NewTodo, OpenedBy, Os,
+};
 use serde_json::{Value, json};
 
 #[tokio::test]
@@ -102,6 +104,7 @@ async fn the_migration_ends_an_open_tool_todo_as_the_cores_with_no_answer() {
                 options: &[],
                 due: None,
                 judgement: false,
+                opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
         })
