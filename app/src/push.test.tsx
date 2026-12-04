@@ -207,6 +207,15 @@ describe("notifications on this device", () => {
 
 describe("the bell's notices", () => {
   const word = (id: string, sentence: string, at: number) => ({ id, agent: "a-1", kind: "word" as const, sentence, data: null, item_id: "G1", at });
+  const manyNotices = (count: number, now: number) => Array.from({ length: count }, (_, index) => ({ ...word(`6f1d2c3a-0000-4000-8000-${String(count - index).padStart(12, "0")}`, `기록 ${count - index}`, now - index), read: false }));
+  const atEnd = (element: HTMLElement) => {
+    let top = 0;
+    Object.defineProperty(element, "scrollHeight", { configurable: true, get: () => 2000 });
+    Object.defineProperty(element, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(element, "scrollTop", { configurable: true, get: () => top, set: (value: number) => (top = value) });
+    element.scrollTop = 1600;
+    fireEvent.scroll(element);
+  };
 
   test("the bell opens the notices newest first: each row its line and its time", async () => {
     const source = new SyntheticSource();
@@ -246,6 +255,78 @@ describe("the bell's notices", () => {
     fireEvent.click(view.getByTestId("read-again"));
     await waitFor(() => expect(view.getByTestId("bell-dot")).toBeTruthy());
     expect(view.queryByTestId("read-again")).toBeNull();
+  });
+
+  test("opening the list marks read through the newest one it shows, including notices older than that page, and a notice that arrives while it is open waits for the next opening", async () => {
+    const source = new SyntheticSource();
+    const now = source.scene.notices[0].at;
+    source.scene.notices.splice(0, source.scene.notices.length, ...manyNotices(120, now));
+    const newest = source.scene.notices[0].id;
+    const through = vi.spyOn(source, "markNoticesRead");
+    const one = vi.spyOn(source, "markNoticeRead");
+    const { view } = await openBell(source, browser().host);
+    const lines = () => within(view.getByTestId("notices")).queryAllByTestId("notice-line").map((line) => line.textContent);
+    await waitFor(() => expect(lines()).toHaveLength(100));
+    expect(lines()[0]).toBe("기록 120");
+    expect(lines()).not.toContain("기록 1");
+    await waitFor(() => expect(view.queryByTestId("bell-dot")).toBeNull());
+    expect(through.mock.calls.map((call) => call[0])).toEqual([newest]);
+    expect(one).not.toHaveBeenCalled();
+    expect(source.scene.notices.every((notice) => notice.read)).toBe(true);
+    expect(within(view.getByTestId("notices")).queryByRole("button", { name: "모두 읽음" })).toBeNull();
+    const arrived = "6f1d2c3a-0000-4000-8000-000000000121";
+    act(() => source.noticeArrives(word(arrived, "새 기록이 도착했어요.", now + 1)));
+    await waitFor(() => expect(lines()[0]).toBe("새 기록이 도착했어요."));
+    expect(view.getAllByTestId("notice")[0].querySelector(".notice-dot")?.classList.contains("is-unread")).toBe(true);
+    await waitFor(() => expect(view.getByTestId("bell-dot")).toBeTruthy());
+    expect(through).toHaveBeenCalledTimes(1);
+    fireEvent.click(view.getByTestId("bell"));
+    expect(view.queryByTestId("notices")).toBeNull();
+    fireEvent.click(view.getByTestId("bell"));
+    await waitFor(() => expect(view.queryByTestId("bell-dot")).toBeNull());
+    expect(through.mock.calls.map((call) => call[0])).toEqual([newest, arrived]);
+    expect(source.scene.notices.find((notice) => notice.id === arrived)?.read).toBe(true);
+  });
+
+  test("scrolling to the end of the list reads the next older 100", async () => {
+    const source = new SyntheticSource();
+    const now = source.scene.notices[0].at;
+    source.scene.notices.splice(0, source.scene.notices.length, ...manyNotices(150, now));
+    const through = vi.spyOn(source, "markNoticesRead");
+    const { view } = await openBell(source, browser().host);
+    const lines = () => within(view.getByTestId("notices")).queryAllByTestId("notice-line").map((line) => line.textContent);
+    await waitFor(() => expect(lines()).toHaveLength(100));
+    await waitFor(() => expect(view.queryByTestId("bell-dot")).toBeNull());
+    atEnd(view.getByTestId("notices"));
+    await waitFor(() => expect(lines()).toHaveLength(150));
+    expect(lines().at(-1)).toBe("기록 1");
+    fireEvent.click(view.getByTestId("bell"));
+    expect(view.queryByTestId("notices")).toBeNull();
+    fireEvent.click(view.getByTestId("bell"));
+    await waitFor(() => expect(lines()).toHaveLength(100));
+    atEnd(view.getByTestId("notices"));
+    await waitFor(() => expect(lines()).toHaveLength(150));
+    expect(lines().at(-1)).toBe("기록 1");
+    expect(through).toHaveBeenCalledTimes(2);
+  });
+
+  test("a sentence that arrives for a notice on an older page replaces that row's line", async () => {
+    const source = new SyntheticSource();
+    const now = source.scene.notices[0].at;
+    const notices = manyNotices(150, now);
+    source.scene.notices.splice(0, source.scene.notices.length, ...notices);
+    const oldest = source.scene.notices[source.scene.notices.length - 1];
+    oldest.sentence = "";
+    oldest.kind = "secret_write";
+    oldest.data = { action: "add", title: "결제 키", vault: "작업" };
+    const { view } = await openBell(source, browser().host);
+    const lines = () => within(view.getByTestId("notices")).queryAllByTestId("notice-line").map((line) => line.textContent);
+    await waitFor(() => expect(lines()).toHaveLength(100));
+    await waitFor(() => expect(view.queryByTestId("bell-dot")).toBeNull());
+    atEnd(view.getByTestId("notices"));
+    await waitFor(() => expect(lines().at(-1)).toBe("비밀 정보 추가 · 결제 키"));
+    act(() => source.noticeSentence(oldest.id, "결제 키를 보관함에 넣었어요."));
+    await waitFor(() => expect(lines().at(-1)).toBe("결제 키를 보관함에 넣었어요."));
   });
 
   test("with push on, a new notice is shown on the device with the same line as its row; one already there is not", async () => {

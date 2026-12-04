@@ -1,7 +1,7 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
 # task and a to-do on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
 # GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /work/items/{id}/reopen, POST /runs/{run}/cancel, GET /notices,
-# POST /notices/{id}/read, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
+# POST /notices/{id}/read, POST /notices/read, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -17,8 +17,9 @@ info:
     seconds. The person adds an item with POST /work/items, answers a to-do with POST /work/items/{id}/answer, and
     opens again a to-do they ended with POST /work/items/{id}/reopen. Every change they make is one event on the
     events socket. A notice is one line an agent tells the person, never a to-do and never a card: GET /notices reads
-    them and POST /notices/{id}/read marks one read. A new notice, its sentence when it comes, and a read mark are
-    each one event `{source: work, kind: notice, id: <the notice>}` on the events socket. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
+    them, POST /notices/{id}/read marks one read, and POST /notices/read marks every notice written at or before one
+    of them. A new notice, its sentence when it comes, and a read mark are
+    each one event `{source: work, kind: notice, id: <the notice>}` on the events socket. A mark through one notice is one event, whose id is that notice. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
 servers:
   - url: /api/lina
 paths:
@@ -426,11 +427,21 @@ paths:
   /notices:
     get:
       operationId: listNotices
-      summary: The newest 100 notices, newest first, read and unread together, and how many are unread.
+      summary: Up to 100 notices, newest first, and how many are unread.
       description: >
         A notice is one line an agent tells the person (lina#1655). The agent's own word holds its sentence from the
-        start; a core event's notice holds its data at once and the agent's sentence when it comes. It takes the
-        session token and does not pass the owner-device gate.
+        start; a core event's notice holds its data at once and the agent's sentence when it comes. Without `before`,
+        the newest 100. With `before`, the 100 older than that notice, in the same order (`at`, then the id), so two
+        notices written at the same time are neither skipped nor repeated. `unread` counts every unread notice, not
+        only those in the answer. It takes the session token and does not pass the owner-device gate.
+      parameters:
+        - name: before
+          in: query
+          required: false
+          description: The id of a notice. The read is the 100 notices older than it. Without it, the newest 100.
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
           description: The notices.
@@ -444,8 +455,64 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_notice`: `before` is not a uuid, or no notice has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           description: "`store_error`: the store cannot be read; never an empty list."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /notices/read:
+    post:
+      operationId: markNoticesRead
+      summary: The person marks read every unread notice written at or before one of them.
+      description: >
+        The body is `{"through": "<notice id>"}`. Every unread notice whose `at` is at or before that notice's is
+        marked, including one written at the same time, and the answer is the new `unread`. A notice written after it
+        stays unread. The mark is one `work` event of kind `notice`, whose id is the through notice, not one event per
+        notice. A mark that changes nothing writes nothing. It takes the session token and does not pass the
+        owner-device gate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [through]
+              properties:
+                through:
+                  type: string
+                  format: uuid
+                  description: The notice. Every unread notice written at or before it is marked.
+      responses:
+        "200":
+          description: How many notices are unread after the mark.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoticeUnread"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            `unknown_notice`: `through` is not a uuid, the body has no `through`, or no notice has the id. Nothing is
+            written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
           content:
             application/json:
               schema:
@@ -1410,6 +1477,14 @@ components:
         unread:
           type: integer
           description: How many notices are unread, of all of them, not only of the 100 read.
+    NoticeUnread:
+      type: object
+      additionalProperties: false
+      required: [unread]
+      properties:
+        unread:
+          type: integer
+          description: How many notices are unread after the mark, of all of them.
     ReportVersion:
       type: object
       additionalProperties: false

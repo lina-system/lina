@@ -12,8 +12,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The newest 100 notices, newest first, read and unread together, and how many are unread.
-         * @description A notice is one line an agent tells the person (lina#1655). The agent's own word holds its sentence from the start; a core event's notice holds its data at once and the agent's sentence when it comes. It takes the session token and does not pass the owner-device gate.
+         * Up to 100 notices, newest first, and how many are unread.
+         * @description A notice is one line an agent tells the person (lina#1655). The agent's own word holds its sentence from the start; a core event's notice holds its data at once and the agent's sentence when it comes. Without `before`, the newest 100. With `before`, the 100 older than that notice, in the same order (`at`, then the id), so two notices written at the same time are neither skipped nor repeated. `unread` counts every unread notice, not only those in the answer. It takes the session token and does not pass the owner-device gate.
          */
         get: operations["listNotices"];
         put?: never;
@@ -38,6 +38,26 @@ export interface paths {
          * @description The mark is one `work` event of kind `notice`. A notice read already is answered the same, and nothing is written. It takes the session token and does not pass the owner-device gate.
          */
         post: operations["markNoticeRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notices/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The person marks read every unread notice written at or before one of them.
+         * @description The body is `{"through": "<notice id>"}`. Every unread notice whose `at` is at or before that notice's is marked, including one written at the same time, and the answer is the new `unread`. A notice written after it stays unread. The mark is one `work` event of kind `notice`, whose id is the through notice, not one event per notice. A mark that changes nothing writes nothing. It takes the session token and does not pass the owner-device gate.
+         */
+        post: operations["markNoticesRead"];
         delete?: never;
         options?: never;
         head?: never;
@@ -572,6 +592,10 @@ export interface components {
             /** @description How many notices are unread, of all of them, not only of the 100 read. */
             unread: number;
         };
+        NoticeUnread: {
+            /** @description How many notices are unread after the mark, of all of them. */
+            unread: number;
+        };
         /** @description A card detail's checked lines: the `PlainLines` of its list row and its step record. */
         PlainDetailLines: {
             /** @description The card's earlier steps, newest first; empty or absent when none was recorded. */
@@ -972,7 +996,10 @@ export type $defs = Record<string, never>;
 export interface operations {
     listNotices: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The id of a notice. The read is the 100 notices older than it. Without it, the newest 100. */
+                before?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -990,6 +1017,15 @@ export interface operations {
             };
             /** @description `unauthorized`: no token, or a wrong one. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_notice`: `before` is not a uuid, or no notice has it. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1038,6 +1074,63 @@ export interface operations {
                 };
             };
             /** @description `unknown_notice`: the id is not a uuid, or no notice has it. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    markNoticesRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: uuid
+                     * @description The notice. Every unread notice written at or before it is marked.
+                     */
+                    through: string;
+                };
+            };
+        };
+        responses: {
+            /** @description How many notices are unread after the mark. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoticeUnread"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_notice`: `through` is not a uuid, the body has no `through`, or no notice has the id. Nothing is written. */
             404: {
                 headers: {
                     [name: string]: unknown;

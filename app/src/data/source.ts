@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, DeviceAsk, Item, Items, ItemTalkEvent, NewItem, NewTitle, Notice, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Answer, ApprovalDecision, ApprovalResolved, ChangeMessage, DeviceAsk, Item, Items, ItemTalkEvent, NewItem, NewTitle, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkEvent, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -45,6 +45,8 @@ export interface Source {
   rename(id: string, body: NewTitle): Promise<WriteResult<Item>>;
   /** Marks one notice read; the core answers it, and a read one again unchanged. */
   markNoticeRead(id: string): Promise<WriteResult<Notice>>;
+  /** Marks every unread notice written at or before `through`, and answers how many are still unread. */
+  markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   /** One turn with the agent that owns the item, in that agent's app conversation; `signal` stops reading the reply. */
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult<ItemTalkEvent>>;

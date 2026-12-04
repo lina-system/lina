@@ -269,6 +269,11 @@ describe("what a change touches", () => {
     expect(routesFor([{ source: "settings", kind: "revised", id: "r4", at: 1 }], store)).toEqual([["settings"], ["settingsHistory", "5"], ["settingsHistory", "500"], ["settingsModels"]]);
   });
 
+  test("a notice reads the list again and every older page already read", () => {
+    const store = { readIds: (name: string) => (name === "notices" ? ["before:n1"] : []) };
+    expect(routesFor([{ source: "work", kind: "notice", id: "n9", at: 1 }], store)).toEqual([["notices"], ["notices", "before:n1"]]);
+  });
+
   test("a notices event names no snapshot route; a talk event reads the agents again (lina-app#468)", () => {
     const store = { readIds: () => [] };
     expect(routesFor([{ source: "notices", kind: "read", id: "owner", at: 1 }], store)).toEqual([]);

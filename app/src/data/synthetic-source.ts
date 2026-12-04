@@ -1,6 +1,7 @@
-import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type Notice, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
+import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
@@ -46,8 +47,18 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "desk":
       return DESK;
     case "notices":
-      return { notices: scene.notices, unread: scene.notices.filter((notice) => !notice.read).length };
+      return noticePage(scene.notices, id);
   }
+}
+
+function noticePage(notices: readonly Notice[], id?: string): { notices: Notice[]; unread: number } | undefined {
+  const ordered = [...notices].sort(compareNotices);
+  const unread = ordered.filter((notice) => !notice.read).length;
+  if (id === undefined) return { notices: ordered.slice(0, NOTICE_PAGE), unread };
+  if (!id.startsWith("before:")) return undefined;
+  const cursor = ordered.find((notice) => notice.id === id.slice("before:".length));
+  if (!cursor) return undefined;
+  return { notices: ordered.filter((notice) => olderThan(notice, cursor)).slice(0, NOTICE_PAGE), unread };
 }
 
 /** The synthetic Desk (lina-app#78): an area with a folder in a folder and a large file, a second area, and the inbox with goal G1's folder (lina-app#439). */
@@ -792,6 +803,28 @@ export class SyntheticSource implements Source {
       this.changed(work("notice", id));
     }
     return { ok: true, data: structuredClone(notice) };
+  }
+
+  async markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>> {
+    const cursor = this.scene.notices.find((each) => each.id === through);
+    if (!cursor) return fail(404, "unknown_notice");
+    let marked = false;
+    for (const notice of this.scene.notices) {
+      if (!notice.read && notice.at <= cursor.at) {
+        notice.read = true;
+        marked = true;
+      }
+    }
+    if (marked) this.changed(work("notice", through));
+    return { ok: true, data: { unread: this.scene.notices.filter((notice) => !notice.read).length } };
+  }
+
+  /** The sentence a core event's notice was waiting for (lina#1655). */
+  noticeSentence(id: string, sentence: string): void {
+    const notice = this.scene.notices.find((each) => each.id === id);
+    if (!notice || notice.sentence === sentence) return;
+    notice.sentence = sentence;
+    this.changed(work("notice", id));
   }
 
   /** An agent tells the person one line (lina#1655): a new unread notice, newest first. */
