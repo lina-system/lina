@@ -43,8 +43,12 @@ async fn the_migration_marks_the_to_dos_an_agent_or_the_core_opened() {
         .unwrap();
     tokio::spawn(connection);
     // The database was made already migrated, so the column goes before the file runs again over the rows.
+    // memory.search reads opened_by, so the function goes first. 0122 does not put it back.
     owner
-        .batch_execute("ALTER TABLE work.todos DROP COLUMN opened_by")
+        .batch_execute(
+            "DROP FUNCTION memory.search(text[], integer);
+             ALTER TABLE work.todos DROP COLUMN opened_by",
+        )
         .await
         .unwrap();
     owner
