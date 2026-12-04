@@ -822,7 +822,7 @@ const drivers = {
       const head = (await page.locator(".detail-head .sub").first().innerText()).trim();
       check(head === "중단됨 · 52분 전", "the head reads " + head);
       const lines = await history();
-      check(/^\d\d:\d\d · 중단됨$/.test(lines.at(-1)), "the last 기록 line reads " + lines.at(-1));
+      check(new RegExp(clock.source + "중단됨$").test(lines.at(-1)), "the last 기록 line reads " + lines.at(-1));
       return head + "; " + lines.at(-1);
     });
     await step("a closed task: the 할 일 it raised, a close, and nothing that reopens it", async () => {

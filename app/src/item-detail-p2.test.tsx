@@ -82,9 +82,9 @@ test("a task's record reads each run as its time, its state word and its line, a
   const view = await open("#/items/k-103", source);
   const rows = [...(await waitFor(() => view.getByTestId("item-history"))).querySelectorAll("[data-kind=run]")].map((row) => row.textContent ?? "");
   expect(rows).toHaveLength(3);
-  expect(rows[0]).toMatch(/^\d\d:\d\d · 검증 통과 · 오류 문구 초안을 남김$/);
-  expect(rows[1]).toMatch(/^\d\d:\d\d · 검증 통과$/);
-  expect(rows[2]).toMatch(/^\d\d:\d\d · 중단됨$/);
+  expect(rows[0]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 검증 통과 · 오류 문구 초안을 남김$/);
+  expect(rows[1]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 검증 통과$/);
+  expect(rows[2]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 중단됨$/);
   for (const row of rows) for (const word of ["codex", "timeout", ...machines]) expect(row).not.toContain(word);
 });
 
