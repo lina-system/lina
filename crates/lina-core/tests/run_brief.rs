@@ -757,9 +757,9 @@ async fn a_run_that_fails_on_a_missing_permission_opens_no_todo_that_asks_for_a_
     let (_, conversation, task) = one_task(&store).await;
     let ask = json!({
         "task": 1,
-        "what": "Put this into the permissions entry of the tool's settings file on the work machine",
+        "what": "작업 기계의 설정 파일에서 permissions 항목에 아래 내용을 넣어 주세요",
         "why": "The worker was not given web search or web page reading",
-        "recommend": "Paste the JSON into that file and save it",
+        "recommend": "Grant those two tools",
         "material": "{\"permissions\":{\"WebSearch\":\"allow\",\"WebFetch\":\"allow\"}}"
     });
     let magpie = Magpie::keyed(
