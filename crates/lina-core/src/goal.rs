@@ -11,6 +11,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::briefing;
 use crate::drive::LIMITS;
 use crate::failure::Failure;
 use crate::prompt;
@@ -253,12 +254,7 @@ pub async fn open(
     direction: &str,
     task: Option<TaskId>,
 ) -> Result<GoalId, StoreError> {
-    let system = prompt::goal_system(
-        agent.as_str(),
-        row.get("display_name"),
-        row.get("specialty"),
-        row.get("persona"),
-    );
+    let system = system(transaction, agent, row).await?;
     let conversation = Uuid::new_v4();
     transaction
         .execute(CONVERSATION, &[&conversation, &agent.as_str(), &system])
@@ -268,6 +264,21 @@ pub async fn open(
         work::goal_link(transaction, goal, task).await?;
     }
     Ok(goal)
+}
+
+/// The prompt a goal's conversation of the agent stores, as it renders now.
+async fn system(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+) -> Result<String, StoreError> {
+    Ok(prompt::goal_system(
+        agent.as_str(),
+        row.get("display_name"),
+        row.get("specialty"),
+        row.get("persona"),
+        &briefing::render(transaction, agent).await?,
+    ))
 }
 
 pub async fn of_conversation(
