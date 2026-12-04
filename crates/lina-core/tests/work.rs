@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use lina_core::store::{AgentId, CoreLock, Store, StoreError, Transaction};
 use lina_core::work::{
     self, Answer, Answered, Check, End, EndedBy, GoalId, MachineId, NewRun, NewTask, NewTodo,
-    OpenedBy, Reading, RunId, StartedBy, TaskId, TaskKind, Verdict,
+    OpenedBy, Reading, RunId, Source, StartedBy, TaskId, TaskKind, Verdict,
 };
 use serde_json::{Value, json};
 use support::Database;
@@ -915,7 +915,7 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
                 transaction,
                 by_alpha,
                 Some("done"),
-                EndedBy::Agent { word: None },
+                EndedBy::Agent(Source::Evidence),
                 None,
             )
             .await
