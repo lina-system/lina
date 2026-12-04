@@ -159,6 +159,11 @@ least in MiB, `permissions` (`screen_recording`, `accessibility`), `steady` and 
 ([work.md](work.md)). Left out, any machine does. `plan` refuses a need or a value it does not know, naming the task.
 It also refuses needs on a subagent task, which the core runs, and on a handed part.
 
+A skill may say the same keys as `needs:` in its frontmatter. `plan` joins a task's own needs with those of its skills
+and of the skills they call. It refuses the plan on a need or a value it does not know in a skill, and on two different
+`os` values, as `the needs of '<title>': ...`, which names the skill. When the core cannot give the skills, the task is
+planned unjoined, and the poll joins it before the match ([runner.md](runner.md)).
+
 ## Held judgements
 
 At most a set number of new judgement to-dos reach the person in a day, at set times (lina#1540). `todo_open` holds a
@@ -179,8 +184,8 @@ shows nothing. It shows the open held to-dos opened by that time, oldest first, 
 shown this way today. A to-do shown at once does not count. The day and the set times are read in the person's zone:
 `memory.agents.timezone` of the person's `lina_agent`, or UTC when `lina_agent` is unset. The ceiling and the set times
 are work settings ([settings.md](settings.md#to-dos)). Each to-do's `shown_at`, its `todo` event and its card in the
-keeper's app conversation are one commit. A to-do whose keeper the core does not serve is shown with no card. The pass keeps no
-state of its own, so a second pass or a restart loses no to-do and shows none twice.
+keeper's app conversation are one commit. A to-do whose keeper the core does not serve is shown with no card. The pass
+keeps no state of its own, so a second pass or a restart loses no to-do and shows none twice.
 
 ## A handed part
 

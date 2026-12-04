@@ -79,6 +79,16 @@ folder, only the `lina-` folders it rendered itself (each holds a `.lina-runner`
 track. It refuses a run whose skill collides with a folder that is left or that the checkout tracks. Nothing is written
 outside the task's folder.
 
+A skill's frontmatter may carry `needs:`, with the same keys as a task's needs ([goal.md](goal.md)). `plan` joins them
+into the task's needs and keeps the folder's version as `skills` ([work.md](work.md)). A poll with a free slot and a
+tool compares that version, before the match, with the folder as it is now. For each queued run whose task names skills
+and holds another version, or none, it joins the task's needs again from `own` and the skills as they are now, and
+writes them on the task, with a `task` work event when `joined` changed, so a client reads `no_machine` again. The run
+it claims is given the skills of that same read of the folder. When the join is refused, or the skills cannot be given,
+the queued run ends `unverified` with cause `skills: ...` and waits for the goal's agent. A refused join's cause names
+the skill. A task that names no skills keeps no version and is never joined again. When the folder cannot be read, as
+while a file of it is replaced, the poll claims no run whose task names skills, and a later poll reads it again.
+
 The claim's answer also carries `secrets`: for each entry of the task's `secrets` ([work.md](work.md#a-tasks-secrets)),
 in its order, its `item`, `env`, `file` and the value in base64, and an empty list for a task that names none. The core
 reads the values from the vault after the claim's commit, so a slow backend holds no lock. The read has 20 seconds, well
@@ -155,8 +165,8 @@ renews the lease, and its uploads and end report are accepted.
 For the hold after the lease ran out, no other machine may take the run. The hold is the larger of
 `lina-core serve --hold <seconds>`, 1800 by default, and the time the run had been running when its lease ran out, and
 never more than 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it,
-when its facts meet the task's needs. In one commit the silent run is rejected with cause `lost` and the task's next
-attempt runs under the poll's new claim.
+when its facts meet the task's needs. The take does not join the needs again: it matches the needs the task holds. In
+one commit the silent run is rejected with cause `lost` and the task's next attempt runs under the poll's new claim.
 The first machine's poll then lists the claim under `stop`, and its upload or end report is answered
 `409 stale_claim`. No run is taken before one lease after the core started: the leases ran on while the core was down,
 so a runner gets a whole lease to poll again.

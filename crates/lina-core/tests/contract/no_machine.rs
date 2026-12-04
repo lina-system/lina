@@ -88,7 +88,7 @@ async fn a_run_waits_for_a_machine_that_has_what_its_task_needs() {
         ..Default::default()
     };
     let new = NewTask {
-        needs,
+        needs: work::TaskNeeds::own(needs),
         ..task("Build the app", None)
     };
     let [first] = plan(&store, goal, &[new]).await.try_into().unwrap();

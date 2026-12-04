@@ -36,7 +36,7 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
   [`docs/api/runner.yaml`](../api/runner.yaml), with a machine token ([runner.md](runner.md), [verify.md](verify.md))
 - `GET /api/lina/runs/{run}/artifacts/{name}` of [`docs/api/work-client.yaml`](../api/work-client.yaml)
   ([verify.md](verify.md))
-- `GET /api/lina/notices` and `POST /api/lina/notices/{id}/read` of
+- `GET /api/lina/notices`, `POST /api/lina/notices/{id}/read` and `POST /api/lina/notices/read` of
   [`docs/api/work-client.yaml`](../api/work-client.yaml) ([notices.md](notices.md))
 - `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `POST /api/lina/desk/large-file`,
   `GET /api/lina/desk/history`, `GET /api/lina/desk/diff`, `POST /api/lina/desk/restore`,

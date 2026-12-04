@@ -257,3 +257,111 @@ async fn the_read_is_newest_first_and_a_read_mark_is_one_event_once() {
         assert_eq!(refused.json()["error"]["code"], "unknown_notice");
     }
 }
+
+#[tokio::test]
+async fn reading_through_the_newest_clears_unread_and_before_pages_past_a_shared_time() {
+    let database = support::database("contract_notice_through");
+    agents(&database);
+    let store = store(&database).await;
+    let (expected, hi) = store
+        .shared(async |transaction| {
+            let alpha = AgentId::new("alpha");
+            let mut ids = Vec::with_capacity(120);
+            for _ in 0..120 {
+                ids.push(
+                    work::notice_add(transaction, &alpha, Notice::Word("Noted."), None)
+                        .await?
+                        .0,
+                );
+            }
+            let mut sorted = ids.clone();
+            sorted.sort();
+            let (lo, hi) = (sorted[0], sorted[1]);
+            let rest: Vec<_> = ids
+                .into_iter()
+                .filter(|id| *id != lo && *id != hi)
+                .collect();
+            let stamp = "UPDATE work.notices SET at = timestamptz '2020-01-01 00:00:00+00' \
+                + make_interval(secs => $2) WHERE notice_id = $1";
+            for (index, id) in rest.iter().enumerate().take(99) {
+                let secs = 199.0 - index as f64;
+                transaction.execute(stamp, &[id, &secs]).await?;
+            }
+            transaction.execute(stamp, &[&hi, &100_f64]).await?;
+            transaction.execute(stamp, &[&lo, &100_f64]).await?;
+            for (index, id) in rest.iter().skip(99).enumerate() {
+                let secs = 99.0 - index as f64;
+                transaction.execute(stamp, &[id, &secs]).await?;
+            }
+            let mut expected = rest[..99].to_vec();
+            expected.push(hi);
+            expected.push(lo);
+            expected.extend_from_slice(&rest[99..]);
+            Ok((expected, hi))
+        })
+        .await
+        .unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let id_text = |id: &uuid::Uuid| id.to_string();
+    let listed = |read: &Value| -> Vec<String> {
+        read["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|notice| notice["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let read = notices(&core).await;
+    let expected_text: Vec<String> = expected.iter().map(id_text).collect();
+    assert_eq!(read["unread"], 120);
+    assert_eq!(listed(&read), expected_text[..100]);
+
+    let marked = send(
+        client()
+            .post(url(&core, "/notices/read"))
+            .header("x-hermes-session-token", TOKEN)
+            .json(&json!({"through": expected_text[0]})),
+    )
+    .await;
+    marked.conforms("work", "POST /notices/read");
+    assert_eq!(marked.status, 200, "{}", marked.body);
+    assert_eq!(marked.json(), json!({"unread": 0}));
+    assert_eq!(events(&store, &expected_text[0]).await, 2);
+    assert_eq!(events(&store, &expected_text[1]).await, 1);
+
+    let older = get(
+        &core,
+        "work",
+        "GET /notices",
+        &format!("/notices?before={}", id_text(&hi)),
+    )
+    .await;
+    assert_eq!(older.status, 200, "{}", older.body);
+    assert_eq!(older.json()["unread"], 0);
+    let older_ids = listed(&older.json());
+    assert_eq!(older_ids, expected_text[100..]);
+    let mut walked = listed(&read);
+    walked.extend(older_ids);
+    assert_eq!(walked, expected_text);
+
+    let added = store
+        .shared(async |transaction| {
+            work::notice_add(
+                transaction,
+                &AgentId::new("alpha"),
+                Notice::Word("A later line."),
+                None,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let read = notices(&core).await;
+    assert_eq!(read["unread"], 1);
+    assert_eq!(read["notices"][0]["id"], added.0.to_string());
+    assert_eq!(read["notices"][0]["read"], false);
+    assert_eq!(read["notices"][1]["id"], expected_text[0]);
+    assert_eq!(read["notices"][1]["read"], true);
+}
