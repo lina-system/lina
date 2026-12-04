@@ -52,6 +52,7 @@ macro_rules! item_select {
             'conversation_id', i.conversation_id, 'due', i.due,
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
+                        'purpose', g.purpose,
                         'direction', g.direction,
                         'decided', ARRAY(SELECT d.sentence FROM work.decisions d
                             WHERE d.goal_id = g.goal_id AND d.sentence IS NOT NULL ORDER BY d.decision_id),
@@ -70,6 +71,7 @@ macro_rules! item_select {
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state,
+                                'line', r.line,
                                 'no_machine', ",
             no_machine!(),
             ",
@@ -185,20 +187,23 @@ const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
 pub struct Item(serde_json::Value);
 
 impl Item {
-    /// The row as the SELECT built it, with each run's result read down to its line: what the run says stands, which
-    /// the brief's rules have it write in the person's language; null when it left no result the core can read. The app
-    /// writes a run from its state and this line, so neither the cause nor the tool reaches it.
     fn read(mut row: serde_json::Value) -> Self {
         let runs = row
             .pointer_mut("/task/runs")
             .and_then(serde_json::Value::as_array_mut);
         for run in runs.into_iter().flatten() {
+            let kept = run
+                .get("line")
+                .and_then(serde_json::Value::as_str)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned);
             let result = run.as_object_mut().and_then(|run| run.remove("result"));
-            let line = result
+            let stands = result
                 .as_ref()
                 .and_then(serde_json::Value::as_str)
-                .and_then(RunResult::parse);
-            run["line"] = line.map(|result| result.stands).into();
+                .and_then(RunResult::parse)
+                .map(|result| result.stands);
+            run["line"] = kept.or(stands).into();
         }
         Self(row)
     }

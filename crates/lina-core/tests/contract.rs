@@ -376,7 +376,16 @@ async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uuid) {
         .unwrap();
     let goal = store
         .shared(async |transaction| {
-            work::goal_open(transaction, &agent, conversation, title, "do it", None).await
+            work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                title,
+                "do it",
+                None,
+                None,
+            )
+            .await
         })
         .await
         .unwrap();

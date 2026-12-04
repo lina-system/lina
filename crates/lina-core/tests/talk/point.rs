@@ -198,7 +198,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
                 )
                 .await?
                 .get(0);
-            work::goal_open(transaction, &owner, place, "Move the calendar", "do it", None).await
+            work::goal_open(transaction, &owner, place, "Move the calendar", "do it", None, None).await
         })
         .await
         .unwrap();

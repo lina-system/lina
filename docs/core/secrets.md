@@ -19,7 +19,8 @@ core's `PATH` and `HOME`, or the stand-in in the integration tests, which a buil
 only when `LINA_CORE_STAND_IN` names a file of items. Its `use` refuses a value shorter than 8 characters, whatever the
 backend. `terminal` reads an item through it for one command ([terminal.md](tools/terminal.md)). The `plan` tool lists
 each title a task names, and the claim reads each entry with `use` ([work.md](work.md#a-tasks-secrets)). The
-[`secrets`](tools/secrets.md) tool lists and writes through it.
+[`secrets`](tools/secrets.md) tool lists, writes, deletes and shares through it. Its `delete` and `share` ask the
+person first.
 
 ## How `op` runs
 
@@ -46,13 +47,14 @@ hold it ([the design](../design/secrets.md#the-vaults-edge)).
 | `change` | `item list`, `item get <id>`, then `item edit <id>` with the whole item on standard input |
 | `archive` | `item list`, then `item delete <id> --archive` |
 | `delete` | `item list`, then `item delete <id>` |
-| `share` | `item list`, then `item share <id> --emails <addresses> --expires-in <seconds>s` |
+| `share` | `item list`, then `item share <id> --emails <addresses> --expires-in <seconds>s`, with `--view-once` for a share that opens once |
 
 The reads ask for `--format json`. In that format `op` prints a field's value without `--reveal`, a flag that `op`
 has only from version 2.30.0.
 
-An `add`, a `change` and an `archive` return the item's id, which the record of secret uses needs. A `change` and an
-`archive` have it from the list. An `add` asks `item create` for JSON and reads the `id` of the item it answers with.
+An `add`, a `change`, an `archive` and a `delete` return the item's id, which the record of secret uses needs, and a
+`share` returns it beside the link. A `change`, an `archive`, a `delete` and a `share` have it from the list. An `add`
+asks `item create` for JSON and reads the `id` of the item it answers with.
 
 An `add` makes an item of the category `LOGIN`. A field is concealed or plain as the caller says. A `change` sets
 the value of the first field with the label and keeps the field's type. When no field has the label, the `change`

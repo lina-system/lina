@@ -54,6 +54,7 @@ fn ask(args: &Value) -> Option<Question> {
             target: "probe".to_owned(),
             summary: summary.to_owned(),
             code: None,
+            data: None,
         });
     }
     let question = args["ask"].as_str()?.to_owned();

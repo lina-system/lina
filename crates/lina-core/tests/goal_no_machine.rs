@@ -122,6 +122,7 @@ async fn goal(store: &Store, tasks: Vec<NewTask>) -> (GoalId, Uuid) {
                 "Find chair vendors",
                 "do it well",
                 None,
+                None,
             )
             .await?;
             work::plan_change(transaction, goal, &tasks, &[]).await?;
