@@ -72,6 +72,8 @@ mod stop;
 mod telegram;
 #[path = "talk/terminal.rs"]
 mod terminal;
+#[path = "talk/terminal_secrets.rs"]
+mod terminal_secrets;
 #[path = "talk/turn.rs"]
 mod turn;
 #[path = "talk/web.rs"]

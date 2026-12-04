@@ -45,7 +45,7 @@ pub(super) fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// The model's reply that calls terminal once with this command.
-fn calls(id: &str, command: &str) -> Reply {
+pub(super) fn calls(id: &str, command: &str) -> Reply {
     Reply::Calls(vec![(
         id.into(),
         "terminal".into(),
@@ -53,12 +53,12 @@ fn calls(id: &str, command: &str) -> Reply {
     )])
 }
 
-fn answers() -> Reply {
+pub(super) fn answers() -> Reply {
     Reply::Stream(vec!["Done.".into()], None)
 }
 
 /// The result of the call `id` in the last request to magpie, parsed.
-fn result(magpie: &Magpie, id: &str) -> Value {
+pub(super) fn result(magpie: &Magpie, id: &str) -> Value {
     let sent = magpie.requests();
     let (_, content) = results(&sent.last().unwrap().body)
         .into_iter()
