@@ -52,7 +52,10 @@ queued.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
-  before that time and with cause `usage limit`, and it is not verified ([goal.md](goal.md#a-usage-limit)).
+  before that time and with cause `usage limit`, and it is not verified ([goal.md](goal.md#a-usage-limit)). A report
+  with `leak` says the runner found a value of the run's secrets in what it was about to send: the run ends
+  `unverified` with cause `secrets: the value of "<title>" was in <file>`, nothing is verified, and it waits for the
+  goal's agent. It is answered `204`, and a stale claim still `409 stale_claim`.
 - `POST /runs/{run}/large-artifacts/{name}` records a file over 8 MiB of a `running` run under its claim, with the
   file's sha256 and size. It answers `202` with a signed PUT of the large-file store when the store does not hold the
   object, and `204` once it does and the row is written ([verify.md](verify.md#files)).
@@ -87,7 +90,46 @@ either. With secrets off or the backend away, the same run goes back to `queued`
 `secrets: ...`. It is no new attempt, and a later poll tries it again. A missing item, two items of one title, a missing
 field, or a value shorter than 8 characters ends the run `unverified` with cause `secrets: ...`, and it waits for the
 goal's agent. The cause names the item, as `secrets: no item titled "<title>"` or `secrets: 2 items are titled
-"<title>"`. The runner does not use `secrets` yet (lina#1672).
+"<title>"`. An older core sends no `secrets`, which the runner reads as an empty list.
+
+The runner hands a run its secrets (lina#1672, `crates/lina-core/src/bin/lina-runner/secrets.rs`). It sets each `env`
+on the tool's process, on top of its own environment. For a `file` entry it writes the value to
+`tasks/<task id>/secrets/<env>` with mode 0600, in a folder with mode 0700 beside `work/`, and sets the variable to
+that file's absolute path. The brief, in `brief.md` and as the tool gets it, gains one line for each entry after the
+skills' lines, names only: `<ENV> holds the item "<title>". Use it. Never print it and never write it to a file.`, and
+for a `file` entry `<ENV> holds the path of a file that holds the item "<title>". Use it. Never print the file and never
+copy it.` The tool's standard output and error go through one pipe to the runner, which writes them to `log.txt` with
+each exact value replaced by `[secret <ENV>]` before a byte is written. A value of several lines is also masked line by
+line, for each line of 8 characters or more. A run without secrets writes to `log.txt` directly. When the tool's
+process group is gone (its exit, the wall time, a stop or a leak), the runner removes `tasks/<task id>/secrets/`, says
+so in `log.txt` when it cannot, and then waits at most 5 seconds for the rest of the output to reach `log.txt`. A
+runner that starts removes every `tasks/*/secrets` before its first poll, and stops when it cannot.
+
+Nothing of a run with secrets leaves the machine before the runner searched it for each exact value. Before every
+push, the periodic ones and the last, the runner resolves the task's branch to one commit, searches every git object
+that commit has and origin's tips do not (commits, trees and blobs: `git rev-list --objects --ignore-missing <commit>
+--stdin`, with the tips on standard input, into `git cat-file --batch`), and pushes exactly that commit as
+`<commit>:refs/heads/<branch>`. The tips come from one `git ls-remote origin`, at the address the push goes to, in the
+same copy of the checkout's git the push uses. A tip the machine does not hold leaves nothing out. Nothing under
+`refs/remotes` is read for it, because the tool can write those refs in its checkout. When origin cannot be asked, the
+push is not tried, and `log.txt` gets what git printed, then `lina-runner: the push was not made: it could not be
+checked for the run's secrets: git ls-remote failed`. A run without secrets makes no `ls-remote`; a run with secrets
+makes one for each push that has a commit to send. A
+search that cannot run pushes nothing and says so in `log.txt`. Every git command of the runner runs with
+`core.hooksPath=/dev/null`, so no hook the tool left in the checkout runs at a push or a fetch. A checked push runs with
+`--no-follow-tags`, so no tag, which the search does not read, goes with it. The search and the push run in the
+runner's own copy of the checkout's git (below), and with `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, so
+the search reads the objects a push sends and not what a replace ref or a grafts file of the checkout shows in their
+place. Before the end report it searches the text of
+`RESULT.md` the report would carry, and before each upload the file, whichever path it would take. It copies the file
+to `tasks/<task id>/upload` with mode 0600, searches the bytes as it copies them, sends the copy on every try and
+removes it, so a process the tool left running cannot write to what is sent after the search. A
+value found is a leak: the runner pushes and uploads nothing more for the run, and a leak a push finds while the tool
+runs stops the tool at once. The end report then carries `leak`, the item's title and what held the value:
+`RESULT.md`; a file's name as `RESULT.md` gives it; for a push, a blob's path in the repository, `the message of commit
+<first 12 hex digits of its id>` for a commit, or `a file name in <folder>` (`a file name` for the top folder) for a
+tree. Its `result` and `limit_until` are null, and `log.txt` gets `the value of "<title>" was in <file>; nothing more of
+the run leaves the machine`.
 
 A run starts with the files of the tasks its task comes after (lina#1759). The claim's answer carries `after`: each file
 of the last proven or accepted run of each task in the task's `after`, with that task's number, its name and its bytes.
@@ -173,14 +215,17 @@ the day it was read, and that a run which needs the web on a machine that cannot
 blocked` and `needs: web`. The run's cause then ends `the run says it is blocked, needs web`.
 
 Each run delivers its own end report
-beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. The report's `line` is the tool's last
-non-empty line. When the core cannot read a result from a run of another kind than code, the cause carries what the
+beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`, which for a run with secrets the
+runner first searches for their values, as above. The report's `line` is the tool's last
+non-empty line, which for a run with secrets the runner masks as it masks the log, since the tool can write to
+`log.txt` itself. When the core cannot read a result from a run of another kind than code, the cause carries what the
 runner saw, as data: how the tool ended, its exit code when it had one, and that line, then why the result could not
 be read. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
 429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
 when one is given, else the time "reset", "try again" or "retry" in or after a number of seconds, minutes or hours,
-else one hour from now. With `limit_until` set, the runner uploads no file. The same run is verified
+else one hour from now. For a run with secrets that log is the masked one. With `limit_until` set, the runner uploads
+no file. The same run is verified
 later only on the files it uploads then. A later run of a task in a folder the machine already has
 first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
 
@@ -190,11 +235,13 @@ there, at the repository URL the task was given. The copy leaves out the checkou
 replacement refs, and the commands pass `--no-replace-objects` and `core.hooksPath=/dev/null`. A hook or a program
 the checkout's config names is never started, nor is one a later Git adds: Git reads that setting from the
 checkout's config, and this directory does not have it. The commands are `fetch` and `merge --ff-only` when a later
-run continues a checkout, `rev-list` and `push` while the tool runs and once at its end, and `ls-files` when the
+run continues a checkout, `rev-list` and `push` while the tool runs and once at its end, with `rev-parse`, `ls-remote`
+and `cat-file` before a push of a run with secrets, and `ls-files` when the
 runner asks whether a folder it rendered is tracked. The commit origin's branch of the task was last seen at is
 read from the ref file. A machine joined `--unconfined` does the same. The rule is the runner's, not the sandbox's.
 
-The runner chooses how to send each file of the result by its size. A file of 8 MiB or less goes by
+For a run with secrets the runner first searches each file of the result for their values, as above. It chooses how
+to send the file by its size. A file of 8 MiB or less goes by
 `PUT /runs/{run}/artifacts/{name}`, as before. For a larger one it hashes the file as it reads it and asks the large
 path. On `202` it sends `PUT <url>` with exactly the answer's headers and the file as a streamed body with its
 `Content-Length`, with no time limit on the whole request, then asks again, and a `202` then is a failed upload. On

@@ -447,9 +447,21 @@ struct Report {
     /// When the tool's usage limit resets, in epoch seconds: the run hit it, and waits for the reset to run again.
     #[serde(default)]
     limit_until: Option<i64>,
+    /// A value of the run's secrets the runner found in what it was about to send. It then sent nothing more.
+    #[serde(default)]
+    leak: Option<Leak>,
     /// The tool's last non-empty line. An older runner sends none.
     #[serde(default)]
     line: Option<String>,
+}
+
+/// Where a runner found a value of its run's secrets.
+#[derive(Deserialize)]
+struct Leak {
+    /// The item's title.
+    item: String,
+    /// What held the value: RESULT.md, a file of the run, or a part of a commit.
+    file: String,
 }
 
 const KIND: &str =
@@ -633,6 +645,15 @@ async fn end(
                 return Ok(None);
             }
             let (run, claim) = (RunId(run), Claim(report.claim));
+            if let Some(leak) = &report.leak {
+                let cause = format!(
+                    "secrets: the value of \"{}\" was in {}",
+                    leak.item, leak.file
+                );
+                return Ok(Some(
+                    work::run_unstarted(transaction, run, claim, &cause).await?,
+                ));
+            }
             if let Some(until) = report.limit_until {
                 // A reset in the past lets the run go again at once.
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
@@ -660,8 +681,8 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    // A run that waits for its tool's reset ended nothing to verify.
-    if report.limit_until.is_some() {
+    // A run that waits for its tool's reset, or whose runner found a value, ended nothing to verify.
+    if report.limit_until.is_some() || report.leak.is_some() {
         return Ok(StatusCode::NO_CONTENT);
     }
     // So the verification does not wait for the tick.

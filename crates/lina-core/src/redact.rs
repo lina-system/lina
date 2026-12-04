@@ -12,27 +12,39 @@ pub const SECRET: &str = "«redacted-secret»";
 
 /// `text` with every occurrence of each of `values`, in the order given, as [`SECRET`]; an empty value masks nothing.
 pub fn exact(values: &[String], text: &str) -> String {
-    let (masked, _) = masked(values, text.as_bytes(), true);
+    let values: Vec<(&str, &str)> = values
+        .iter()
+        .map(|value| (value.as_str(), SECRET))
+        .collect();
+    let (masked, _) = masked(&values, text.as_bytes(), true);
     String::from_utf8(masked).expect("whole UTF-8 values replaced in UTF-8 text leave UTF-8")
 }
 
 /// The exact mask for output that arrives in pieces, split at any byte.
 #[derive(Default)]
 pub struct Exact {
-    /// Longest first, so a value that holds another is masked whole.
-    values: Vec<Vec<u8>>,
+    /// Each value with what it becomes, longest value first, so a value that holds another is masked whole.
+    values: Vec<(Vec<u8>, Vec<u8>)>,
     held: Vec<u8>,
 }
 
 impl Exact {
-    /// A mask for each of these values; an empty one masks nothing.
+    /// A mask for each of these values, each of which becomes [`SECRET`]; an empty one masks nothing.
     pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut values: Vec<Vec<u8>> = values
+        Self::labelled(
+            values
+                .into_iter()
+                .map(|value| (value.as_bytes().to_vec(), SECRET.as_bytes().to_vec())),
+        )
+    }
+
+    /// A mask for each value that writes the value's own mask in its place; an empty value masks nothing.
+    pub fn labelled(values: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>) -> Self {
+        let mut values: Vec<(Vec<u8>, Vec<u8>)> = values
             .into_iter()
-            .filter(|value| !value.is_empty())
-            .map(|value| value.as_bytes().to_vec())
+            .filter(|(value, _)| !value.is_empty())
             .collect();
-        values.sort_by_key(|value| Reverse(value.len()));
+        values.sort_by_key(|(value, _)| Reverse(value.len()));
         Self {
             values,
             held: Vec::new(),
@@ -59,20 +71,25 @@ impl Exact {
     }
 }
 
-/// `text` with each place where a value starts, the first of `values` that does, as [`SECRET`], and how many bytes of
-/// it were read. Unless `end`, more text may follow, so the scan stops where a value may start but the text ends first.
-fn masked(values: &[impl AsRef<[u8]>], text: &[u8], end: bool) -> (Vec<u8>, usize) {
+/// `text` with each place where a value starts, the first of `values` that does, as that value's mask, and how many
+/// bytes of it were read. Unless `end`, more text may follow, so the scan stops where a value may start but the text
+/// ends first.
+fn masked(
+    values: &[(impl AsRef<[u8]>, impl AsRef<[u8]>)],
+    text: &[u8],
+    end: bool,
+) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(text.len());
     let mut at = 0;
     'scan: while at < text.len() {
         let rest = &text[at..];
-        for value in values
+        for (value, mask) in values
             .iter()
-            .map(AsRef::as_ref)
-            .filter(|value| !value.is_empty())
+            .map(|(value, mask)| (value.as_ref(), mask.as_ref()))
+            .filter(|(value, _)| !value.is_empty())
         {
             if rest.starts_with(value) {
-                out.extend_from_slice(SECRET.as_bytes());
+                out.extend_from_slice(mask);
                 at += value.len();
                 continue 'scan;
             }
@@ -406,6 +423,28 @@ mod tests {
             assert_eq!(
                 read,
                 format!("id: {SECRET} ok").as_bytes(),
+                "split at {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_value_is_masked_with_its_own_label_at_every_split() {
+        let output = b"a=mail-pass-7f3k b=mail-key-90xq";
+
+        for split in 0..=output.len() {
+            let mut mask = Exact::labelled([
+                (
+                    b"mail-pass-7f3k".to_vec(),
+                    b"[secret MAIL_PASSWORD]".to_vec(),
+                ),
+                (b"mail-key-90xq".to_vec(), b"[secret MAIL_KEY]".to_vec()),
+            ]);
+            let mut read = mask.push(&output[..split]);
+            read.extend(mask.push(&output[split..]));
+            read.extend(mask.end());
+            assert_eq!(
+                read, b"a=[secret MAIL_PASSWORD] b=[secret MAIL_KEY]",
                 "split at {split}"
             );
         }
