@@ -324,13 +324,26 @@ const AFTER_READ_LIMIT: Duration = Duration::from_secs(120);
 /// Reads the bytes of the given run's files of the tasks it comes after, outside the claim's transaction: a forge read
 /// fetches from the network, and the work lock is not held across it. A file that cannot be read, or reads that pass
 /// [`AFTER_READ_LIMIT`], end the run unverified under its claim, as a missing skill does, and the poll hands out no run.
+/// A run whose claim no longer holds once the files are read, as one whose goal was stopped meanwhile, is not handed out.
 async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, StoreError> {
     let rows = std::mem::take(&mut given.after_rows);
+    if rows.is_empty() {
+        return Ok(Some(given));
+    }
     let read = tokio::time::timeout(AFTER_READ_LIMIT, read_after(app, rows)).await;
+    let (run, claim) = (RunId(given.run), Claim(given.claim));
     let cause = match read {
         Ok(Ok(files)) => {
             given.after = files;
-            return Ok(Some(given));
+            // The goal may have been stopped, or the run lost, while the files were read with no transaction open.
+            let holds = app
+                .services
+                .store
+                .shared(async |transaction| {
+                    work::run_renew(transaction, run, claim, app.lease).await
+                })
+                .await?;
+            return Ok(holds.then_some(given));
         }
         Ok(Err(Failed::Store(error))) => return Err(error),
         Ok(Err(Failed::Unread(cause))) => cause,
@@ -339,7 +352,6 @@ async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, StoreError> 
             AFTER_READ_LIMIT.as_secs()
         ),
     };
-    let (run, claim) = (RunId(given.run), Claim(given.claim));
     app.services
         .store
         .shared(async |transaction| work::run_unstarted(transaction, run, claim, &cause).await)
