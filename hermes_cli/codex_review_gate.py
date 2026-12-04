@@ -44,6 +44,9 @@ left as it is, and this pass does not post the other two statuses on a queue com
 request that is no longer open at judging time (``state != "open"`` or ``merged``) is
 skipped: one line is printed and nothing is posted. A merge that lands mid-sweep has just
 closed its issue, and a red ``Linked issue #n is closed`` on that head would be stale.
+A GitHub read that fails with a server error or a timeout is tried three times. If a
+pull request's read still fails, nothing is posted for it, the run judges the rest, and
+it exits failed naming those pull requests.
 
     python3 scripts/ci/codex_review_gate.py --repo owner/name (--pr 123 | --all) [--dry-run]
     python3 scripts/ci/codex_review_gate.py --repo owner/name --merge-group <head_ref> --sha <sha>
@@ -60,6 +63,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -75,6 +79,8 @@ RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startu
 GATE_JOB = "Set merge gate statuses"
 DESCRIPTION_LIMIT = 140  # GitHub rejects longer commit status descriptions
 GH_TIMEOUT_S = 120  # one gh api call; the workflow job itself is capped at 10 minutes
+_READ_ATTEMPTS = 3
+_READ_WAIT_S = 2
 
 _BADGE = re.compile(r"!\[P([0-3]) Badge\]")
 _TITLE = re.compile(r"!\[P[0-3] Badge\][^\n]*?(?:</sub>)+\s*(.+?)\s*\*\*")
@@ -82,6 +88,7 @@ _STATE = re.compile(r"<!--\s*codex-review-state:v1\s*(\{.*?\})\s*-->", re.DOTALL
 _NO_MAJOR = re.compile(r"(?:\bno|n[’']t find any) major issues", re.IGNORECASE)
 _BRANCH_ISSUE = re.compile(r"^[a-z]+/(\d+)-")
 _QUEUE_REF = re.compile(r"^(?:refs/heads/)?gh-readonly-queue/[^/]+/pr-(\d+)-[0-9a-f]+$")
+_HTTP_STATUS = re.compile(r"HTTP (\d{3})")
 
 
 @dataclass(frozen=True)
@@ -239,9 +246,25 @@ def queue_pull_request(head_ref: str) -> int:
     return int(match.group(1))
 
 
+def _retryable(exc: subprocess.CalledProcessError | subprocess.TimeoutExpired) -> bool:
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return True
+    match = _HTTP_STATUS.search(exc.stderr or "")
+    return match is not None and 500 <= int(match.group(1)) <= 599
+
+
 def _gh(*args: str) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, encoding="utf-8",
-                          timeout=GH_TIMEOUT_S).stdout
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return subprocess.run(
+                ["gh", *args], check=True, capture_output=True, text=True, encoding="utf-8",
+                timeout=GH_TIMEOUT_S).stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if attempt >= _READ_ATTEMPTS or not _retryable(exc):
+                raise
+            time.sleep(_READ_WAIT_S)
 
 
 def gh_json(path: str) -> Any:
@@ -332,6 +355,9 @@ def latest_dev_run(repo: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
                                "?branch=dev&event=push&per_page=20")["workflow_runs"])
     if run is None:
         return None, frozenset()
+    if run.get("conclusion") == "success":
+        # Job names are unused when the run succeeded.
+        return run, frozenset()
     attempt = int(run.get("run_attempt") or 1)
     if run.get("status") != "completed" and attempt > 1:
         jobs = f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt - 1}/jobs"
@@ -378,14 +404,21 @@ def fresh_dev_green(repo: str, labels: frozenset[str], checks: list[dict[str, An
     return dev_green_status(*latest_dev_run(repo), labels, checks, approved)
 
 
-def refresh_pending_queue_dev_green(repo: str, dry_run: bool, target_url: str) -> None:
+def refresh_pending_queue_dev_green(repo: str, dry_run: bool, target_url: str) -> list[int]:
+    """Pending queue entries whose read failed. Their statuses are left as they were."""
+    missed: list[int] = []
     for number, sha in queue_entries(repo):
-        if newest_status_state(repo, sha, DEV_CONTEXT) != "pending":
+        try:
+            if newest_status_state(repo, sha, DEV_CONTEXT) != "pending":
+                continue
+            status = fresh_dev_green(repo, frozenset(), [], False)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            missed.append(number)
             continue
-        status = fresh_dev_green(repo, frozenset(), [], False)
         print(f"#{number} {DEV_CONTEXT} @ {sha[:7]}: {status.state} - {status.description}")
         if not dry_run:
             post_status(repo, sha, DEV_CONTEXT, status, target_url)
+    return missed
 
 
 def judge(
@@ -443,22 +476,32 @@ def main(argv: list[str] | None = None) -> int:
     else:
         numbers = [p["number"] for p in gh_list(f"repos/{args.repo}/pulls?state=open&base=dev&per_page=100")]
     dev = latest_dev_run(args.repo)
+    missed: list[int] = []
     for number in numbers:
-        pull, statuses, facts = judge(args.repo, number, dev)
+        try:
+            pull, statuses, facts = judge(args.repo, number, dev)
+            if statuses is not None:
+                labels, checks, approved = facts
+                statuses[DEV_CONTEXT] = fresh_dev_green(args.repo, labels, checks, approved)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            missed.append(number)
+            continue
         if statuses is None:
             print(f"#{number} skipped: pull request is no longer open")
             continue
         target_sha = args.sha if args.merge_group else pull["head"]["sha"]
-        labels, checks, approved = facts
         for context, status in statuses.items():
-            if context == DEV_CONTEXT:
-                status = fresh_dev_green(args.repo, labels, checks, approved)
             print(f"#{number} {context} @ {target_sha[:7]}: {status.state} - {status.description}")
             if not args.dry_run:
-                post_status(args.repo, target_sha, context, status, args.target_url or pull["html_url"])
+                post_status(args.repo, target_sha, context, status,
+                            args.target_url or pull["html_url"])
     run, _red = dev
     if args.all and run is not None and run.get("conclusion") == "success":
-        refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url)
+        missed.extend(refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url))
+    if missed:
+        names = ", ".join(f"#{number}" for number in dict.fromkeys(missed))
+        print(f"Could not judge {names}")
+        return 1
     return 0
 
 
