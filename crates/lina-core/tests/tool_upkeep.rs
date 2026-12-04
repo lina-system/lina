@@ -1,8 +1,9 @@
 //! The upkeep of a work machine's coding tools (lina#1150, check W12 of the build 3 design on lina#1306) through the
 //! real `lina-core serve` and the real `lina-runner`: the vendor's updater changes a stand-in tool's version and its
 //! proof run then fails. The machine reports the tool as failing and takes no run for it, though it still takes a run
-//! for another tool. The core holds exactly one to-do on the person, however many polls report the failure. Once the
-//! stand-in is repaired its next proof passes, the core ends the to-do itself, and the machine takes the run.
+//! for another tool. The core opens no to-do for the person: the devices read shows the tool as failing, with the kind of
+//! failure and since when. Once the stand-in is repaired its next proof passes, the read shows it passing, and the
+//! machine takes the run.
 
 #[expect(
     dead_code,
@@ -21,7 +22,7 @@ use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{self, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_runner::Scratch;
 use magpie::Magpie;
-use serde_json::Value;
+use serde_json::{Value, json};
 use server::Core;
 use uuid::Uuid;
 
@@ -122,17 +123,20 @@ async fn tools(store: &Store, machine: MachineId) -> Value {
     .await
 }
 
-/// The to-dos that carry the key, as (state, ended_by, keeper), oldest first.
-async fn todos(store: &Store, key: &str) -> Vec<(String, Option<String>, String)> {
+async fn tool_todos(store: &Store) -> i64 {
     shared(store, async |transaction| {
-        let sql = "SELECT state, ended_by, keeper FROM work.todos WHERE once_key = $1 ORDER BY created_at";
-        let rows = transaction.query(sql, &[&key]).await?;
-        Ok(rows
-            .iter()
-            .map(|row| (row.get(0), row.get(1), row.get(2)))
-            .collect())
+        let sql = "SELECT count(*) FROM work.todos WHERE starts_with(once_key, 'tool:')";
+        Ok(transaction.query_one(sql, &[]).await?.get(0))
     })
     .await
+}
+
+/// The runner of this name in the devices read's one machine.
+async fn runner(store: &Store, name: &str) -> Option<Value> {
+    let machines = shared(store, async |transaction| work::machines(transaction).await).await;
+    let runners = serde_json::to_value(&machines[0]).unwrap()["runners"].clone();
+    let listed = runners.as_array().unwrap();
+    listed.iter().find(|runner| runner["name"] == name).cloned()
 }
 
 /// Returns once the machine has polled `n` more times.
@@ -158,7 +162,7 @@ async fn polls(store: &Store, machine: MachineId, n: usize) {
 }
 
 #[tokio::test]
-async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_one_wait_until_it_passes()
+async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_todo_until_it_passes()
  {
     let database = support::database("tool_upkeep");
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
@@ -172,7 +176,6 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
     })
     .await
     .unwrap();
-    let key = format!("tool:{}:claude", machine.0);
 
     let scratch = Scratch::new("upkeep");
     let bin = scratch.0.join("bin");
@@ -190,45 +193,112 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_raises_on
     // A tool that passed its proof takes runs as before.
     let first = queued(&store, "claude").await;
     reaches_checking(&store, first).await;
-    assert!(todos(&store, &key).await.is_empty());
+    assert_eq!(tool_todos(&store).await, 0);
 
-    // The updater moves the tool to a version that fails its proof: one to-do on the keeper, and no claude among the
-    // tools the machine offers.
+    // The updater moves the tool to a version that fails its proof: the read shows it failing, and no claude is among
+    // the tools the machine offers.
     fs::write(bin.join("release"), "").unwrap();
-    let raised = eventually(async || {
-        let kept = todos(&store, &key).await;
+    let failing = eventually(async || {
+        let read = runner(&store, "claude").await?;
         let offered = tools(&store, machine).await;
-        (kept.len() == 1 && offered.get("claude").is_none()).then_some(kept)
+        (read["state"] == "failing" && offered.get("claude").is_none()).then_some(read)
     })
     .await;
-    assert_eq!(raised, [("open".to_owned(), None, "alpha".to_owned())]);
+    assert_eq!(failing["failure"]["kind"], "no_token");
+    assert_eq!(failing["failure"]["exitCode"], 1);
+    assert_eq!(failing["failure"]["tail"], "not signed in");
+    let since = failing["failure"]["since"].as_i64().unwrap();
     // An update round takes every idle tool off the list until its own check ends, so codex comes back on its own time.
     eventually(async || tools(&store, machine).await.get("codex").map(|_| ())).await;
 
-    // A run for the failing tool stays queued, a run for the other tool is taken, and more polls open no second to-do.
+    // A run for the failing tool stays queued, a run for the other tool is taken, and more polls keep the same since.
     let held = queued(&store, "claude").await;
     let other = queued(&store, "codex").await;
     reaches_checking(&store, other).await;
     polls(&store, machine, 2).await;
     assert_eq!(state(&store, held).await, "queued");
-    assert_eq!(todos(&store, &key).await, raised);
+    let still = runner(&store, "claude").await.unwrap();
+    assert_eq!(still["failure"]["since"], since);
+    assert_eq!(tool_todos(&store).await, 0);
 
-    // The tool is repaired: its next proof passes, the core ends the to-do itself, and the run is taken.
+    // The tool is repaired: its next proof passes, the read shows it passing, and the run is taken.
     fs::remove_file(bin.join("broken")).unwrap();
     reaches_checking(&store, held).await;
-    let ended = eventually(async || {
-        let kept = todos(&store, &key).await;
-        let offered = tools(&store, machine).await;
-        (kept.iter().all(|todo| todo.0 != "open") && offered.get("claude").is_some())
-            .then_some(kept)
+    let passing = eventually(async || {
+        let read = runner(&store, "claude").await?;
+        (read["state"] == "passing").then_some(read)
     })
     .await;
-    assert_eq!(
-        ended,
-        [(
-            "done".to_owned(),
-            Some("core".to_owned()),
-            "alpha".to_owned()
-        )]
+    assert_eq!(passing["failure"], Value::Null);
+    assert_eq!(tool_todos(&store).await, 0);
+}
+
+/// A shim LINA left on the PATH after the tool it starts was removed: the shell cannot find the command and ends with
+/// 127.
+const SHIM_OF_A_GONE_TOOL: &str = "#!/bin/sh\nexec \"$(dirname \"$0\")/gone/claude\" \"$@\"\n";
+
+/// The same shim as the bash of macOS runs it: its `exec` of the missing file ends with 126.
+const MACOS_SHIM_OF_A_GONE_TOOL: &str = "#!/bin/sh\necho \"$0: line 2: exec: $(dirname \"$0\")/gone/cursor-agent: cannot execute: No such file or directory\" >&2\nexit 126\n";
+
+#[tokio::test]
+async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_and_opens_nothing() {
+    let database = support::database("tool_upkeep_gone");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let token = "synthetic-token-gone";
+    let machine = shared(&store, async |transaction| {
+        let keeper = AgentId::new("alpha");
+        let valid = Duration::from_secs(600);
+        work::machine_invite(transaction, "gone", &keeper, "gone", valid).await?;
+        work::machine_join(transaction, "gone", token).await
+    })
+    .await
+    .unwrap();
+
+    let scratch = Scratch::new("gone");
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_runner::install(&bin, "claude", SHIM_OF_A_GONE_TOOL);
+    lina_runner::install(&bin, "cursor-agent", MACOS_SHIM_OF_A_GONE_TOOL);
+    lina_runner::install(&bin, "codex", lina_runner::STAND_IN);
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &[]);
+    let _runner =
+        lina_runner::Runner::start(&scratch.0.join("machine"), &core, token, 1, &bin, &[]);
+
+    eventually(async || tools(&store, machine).await.get("codex").map(|_| ())).await;
+    polls(&store, machine, 2).await;
+    let offered = tools(&store, machine).await;
+    assert!(offered.get("claude").is_none() && offered.get("cursor").is_none());
+    let (failing, raised) = shared(&store, async |transaction| {
+        let failing: String = transaction
+            .query_one(
+                "SELECT failing::text FROM work.machines WHERE machine_id = $1",
+                &[&machine.0],
+            )
+            .await?
+            .get(0);
+        let raised: i64 = transaction
+            .query_one("SELECT count(*) FROM work.todos", &[])
+            .await?
+            .get(0);
+        Ok((failing, raised))
+    })
+    .await;
+    assert_eq!(serde_json::from_str::<Value>(&failing).unwrap(), json!({}));
+    assert_eq!(raised, 0);
+    let runners = shared(&store, async |transaction| {
+        let machines = work::machines(transaction).await?;
+        Ok(serde_json::to_value(&machines[0]).unwrap()["runners"].clone())
+    })
+    .await;
+    assert!(
+        runners
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|runner| runner["name"] != "claude" && runner["name"] != "cursor"),
+        "{runners}"
     );
 }

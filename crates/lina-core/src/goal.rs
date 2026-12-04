@@ -99,11 +99,20 @@ const UNTOLD: &str = concat!(
                    WHERE last.state IN ('failed', 'interrupted')) < $4))"
 );
 
-/// The agent's goals as the work view shows them. Detail is the stand's lines, which the agent is told.
-const GOALS: &str = "SELECT i.item_id, i.title, i.state, s.detail, i.line FROM work.items i
+/// The agent's goals as the work view shows them, or every agent's when it is the person's `lina_agent`, which watches
+/// all goals (lina#1416). The work tables carry no agent scope (0039), so the agent's own transaction reads every
+/// goal, and the views read no conversation. Detail is the stand's lines, which the agent is told.
+const GOALS: &str =
+    "SELECT i.item_id, i.title, i.state, s.detail, i.line, coalesce(a.name, i.agent), w.watches
+    FROM work.items i
     JOIN work.goal_stand s ON s.goal_id = i.item_id
-    WHERE i.kind = 'goal' AND i.agent = $1
+    LEFT JOIN work.agents a ON a.id = i.agent
+    CROSS JOIN (SELECT EXISTS (SELECT FROM work.person WHERE lina_agent = $1) AS watches) w
+    WHERE i.kind = 'goal' AND (w.watches OR i.agent = $1)
     ORDER BY i.born, i.item_id";
+
+/// The readings of the watcher's account, in its order; a done goal is left out.
+const READINGS: [&str; 4] = ["running", "waiting", "stuck", "stopped"];
 
 /// The goal lines the conversation's last note carried.
 const SEEN: &str = "SELECT native #> '{note,goals}' FROM memory.messages
@@ -367,27 +376,27 @@ async fn heard(
 }
 
 /// A conversation turn's note: the line of each goal of the agent that changed since the conversation's last note. A
-/// done goal is told once, then left out. An agent with no goal never gets one.
+/// done goal is told once, then left out. An agent with no goal never gets one. The watcher's note covers every
+/// agent's goals, names each one's keeper, and ends with an account of the goals open now and the ones stuck.
 async fn changed(
     transaction: &Transaction<'_>,
     turn: &Turn,
 ) -> Result<Option<(String, Value)>, StoreError> {
-    let goals: Vec<(String, String, bool)> = transaction
-        .query(GOALS, &[&turn.agent.as_str()])
-        .await?
+    let rows = transaction.query(GOALS, &[&turn.agent.as_str()]).await?;
+    let Some(watches) = rows.first().map(|row| row.get::<_, bool>(6)) else {
+        return Ok(None);
+    };
+    let goals: Vec<(String, String, bool)> = rows
         .iter()
         .map(|row| {
             let id: Uuid = row.get(0);
             (
                 id.to_string(),
-                live_line(row, id),
+                live_line(row, id, watches),
                 row.get::<_, &str>(2) == "done",
             )
         })
         .collect();
-    if goals.is_empty() {
-        return Ok(None);
-    }
     let seen: HashMap<String, String> = transaction
         .query_opt(SEEN, &[&turn.conversation.to_string()])
         .await?
@@ -406,18 +415,68 @@ async fn changed(
         .filter(|(_, _, done)| !done)
         .map(|(id, line, _)| (id, Value::String(line)))
         .collect();
-    let words = format!(
-        "Your goals changed since your last step:\n{}",
-        bullets(&changed).join("\n")
-    );
+    let words = if watches {
+        format!(
+            "Goals of every agent changed since your last step:\n{}\n{}",
+            bullets(&changed).join("\n"),
+            account(&rows)
+        )
+    } else {
+        format!(
+            "Your goals changed since your last step:\n{}",
+            bullets(&changed).join("\n")
+        )
+    };
     Ok(Some((words, json!({"note": {"goals": live}}))))
 }
 
-/// A goal's live line from its row of the work view: title, id, reading and detail, then the agent's line.
-fn live_line(row: &Row, id: Uuid) -> String {
+/// The watcher's account from every goal's row: how many open goals stand at each reading, then the stuck ones.
+fn account(rows: &[Row]) -> String {
+    let count = |reading: &str| {
+        rows.iter()
+            .filter(|row| row.get::<_, &str>(2) == reading)
+            .count()
+    };
+    let counts: Vec<String> = READINGS
+        .iter()
+        .map(|reading| (count(reading), reading))
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, reading)| format!("{n} {reading}"))
+        .collect();
+    let stuck: Vec<String> = rows
+        .iter()
+        .filter(|row| row.get::<_, &str>(2) == "stuck")
+        .map(|row| {
+            let (id, title, keeper): (Uuid, &str, &str) = (row.get(0), row.get(1), row.get(5));
+            format!("{title} (goal {id}, kept by {keeper})")
+        })
+        .collect();
+    let counts = if counts.is_empty() {
+        "no goal open".to_owned()
+    } else {
+        counts.join(", ")
+    };
+    let stuck = if stuck.is_empty() {
+        "none".to_owned()
+    } else {
+        stuck.join("; ")
+    };
+    format!("Now: {counts}. Stuck now: {stuck}.")
+}
+
+/// A goal's live line from its row of the work view: title, id, the keeper for the watcher, reading and detail, then the
+/// agent's line.
+fn live_line(row: &Row, id: Uuid, watches: bool) -> String {
     let (title, state, detail, line): (&str, &str, Vec<String>, &str) =
         (row.get(1), row.get(2), row.get(3), row.get(4));
-    let mut live = format!("{title} (goal {id}): {state}");
+    let mut live = if watches {
+        format!(
+            "{title} (goal {id}, kept by {}): {state}",
+            row.get::<_, &str>(5)
+        )
+    } else {
+        format!("{title} (goal {id}): {state}")
+    };
     if !detail.is_empty() {
         live += &format!(" - {}", detail.join("; "));
     }

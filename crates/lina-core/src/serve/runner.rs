@@ -22,7 +22,7 @@ use crate::run_skills::{self, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
-use crate::work::{self, Claim, Claimed, End, FailingTool, NewRun, RunId, StartedBy};
+use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
 use crate::{guidance, subagent, verify};
 
 #[derive(Deserialize)]
@@ -47,14 +47,7 @@ struct Poll {
     facts: work::Facts,
     /// The tools that failed it. They take no runs, and an older runner sends none.
     #[serde(default)]
-    failing: Vec<Failing>,
-}
-
-#[derive(Deserialize)]
-struct Failing {
-    tool: String,
-    why: String,
-    recommend: String,
+    failing: Vec<work::FailingTool>,
 }
 
 #[derive(Deserialize)]
@@ -265,16 +258,7 @@ async fn poll(
                 return Ok(None);
             };
             work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
-            let failing: Vec<_> = poll
-                .failing
-                .iter()
-                .map(|failed| FailingTool {
-                    tool: &failed.tool,
-                    why: &failed.why,
-                    recommend: &failed.recommend,
-                })
-                .collect();
-            work::machine_tools(transaction, machine, &poll.tools, &failing).await?;
+            work::machine_tools(transaction, machine, &poll.failing).await?;
             let mut stop = Vec::new();
             for held in &poll.claims {
                 let renewed =

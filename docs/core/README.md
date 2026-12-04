@@ -66,6 +66,15 @@ started without one of the two flags says so in one line on standard error:
 `lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error`, and
 `lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`.
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
+`--secrets <vault>` names the install's one vault and `LINA_SECRETS_TOKEN` the token that reaches it, read once when
+the core starts ([the secrets design](../design/secrets.md)). Secrets are on only with both, and the core does not call
+the backend at start. Without one the core starts and says which in one line on standard error:
+`lina-core: no --secrets: every secrets operation answers secrets_off`, or
+`lina-core: no LINA_SECRETS_TOKEN: every secrets operation answers secrets_off`. The answer then is
+`Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.` The interface
+is the `Secrets` trait in `crates/lina-core/src/work/secrets.rs`, with the `Secret` type, which cannot be printed,
+compared, serialised or logged. Its one backend so far is the stand-in that keeps its items in memory for tests; no
+backend reaches a real vault yet.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
 `--cors-origin <origin>` answers CORS for that one origin on the talk route, `POST /api/lina/events/ticket` and the

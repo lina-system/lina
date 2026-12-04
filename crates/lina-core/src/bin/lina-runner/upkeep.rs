@@ -6,9 +6,10 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use lina_core::work::{Failure, FailureKind};
 use rustix::process::{self, Pid, Signal};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
@@ -43,8 +44,11 @@ pub struct Every {
 pub struct Proof {
     version: String,
     at: Instant,
-    /// What failed, as the person reads it. None when the tool passed.
-    failed: Option<String>,
+    /// None when the tool passed or is gone.
+    failed: Option<Failure>,
+    /// The tool is not on the machine: its binary went, or what it starts is not found. It takes no run and the poll
+    /// names it in neither list, as a tool that was never found.
+    gone: bool,
 }
 
 /// What a check tells the main loop.
@@ -85,18 +89,14 @@ impl Kept {
             && self
                 .proof
                 .as_ref()
-                .is_some_and(|proof| proof.failed.is_none())
+                .is_some_and(|proof| proof.failed.is_none() && !proof.gone)
     }
 
     pub fn failing(&self) -> Option<Failing> {
-        let why = self.proof.as_ref()?.failed.as_ref()?;
+        let failure = self.proof.as_ref()?.failed.clone()?;
         Some(Failing {
             tool: self.tool.name,
-            why: why.clone(),
-            recommend: format!(
-                "Run `{}` on this machine and sign in, or reinstall it; the runner proves it again by itself.",
-                self.binary.display()
-            ),
+            failure,
         })
     }
 
@@ -152,7 +152,7 @@ struct Job {
     update: bool,
     every: Every,
     /// The empty folder of the proof run. A passed proof removes it; a failed one leaves it, so its output.log is there
-    /// for the person the to-do asks.
+    /// for whoever looks into it on the machine.
     folder: PathBuf,
 }
 
@@ -161,9 +161,10 @@ impl Job {
     /// hour when it failed.
     fn due(&self, version: &str) -> bool {
         self.proof.as_ref().is_none_or(|proof| {
-            let age = match proof.failed {
-                None => self.every.update,
-                Some(_) => self.every.retry,
+            let age = if proof.failed.is_none() && !proof.gone {
+                self.every.update
+            } else {
+                self.every.retry
             };
             proof.version != version || proof.at.elapsed() >= age
         })
@@ -177,20 +178,23 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
     }
     let proof = match version(&job.binary).await {
         // The same failure as the last check is nothing new.
-        Err(why)
-            if job
-                .proof
-                .as_ref()
-                .is_some_and(|proof| proof.failed.as_ref() == Some(&why)) =>
+        Err(failure)
+            if job.proof.as_ref().is_some_and(|proof| {
+                proof.failed == failure && proof.gone == failure.is_none()
+            }) =>
         {
             None
         }
-        Err(why) => {
-            eprintln!("lina-runner: {name} failed: {why}");
+        Err(failure) => {
+            match &failure {
+                None => eprintln!("lina-runner: {name} is not on this machine"),
+                Some(failure) => eprintln!("lina-runner: {name} failed: {failure:?}"),
+            }
             Some(Proof {
                 version: String::new(),
                 at: Instant::now(),
-                failed: Some(why),
+                gone: failure.is_none(),
+                failed: failure,
             })
         }
         Ok(version) if !job.due(&version) => None,
@@ -199,12 +203,15 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             let failed = prove(&job).await.err();
             match &failed {
                 None => eprintln!("lina-runner: {name} {version} proven"),
-                Some(why) => eprintln!("lina-runner: {name} {version} failed: {why}"),
+                Some(failure) => {
+                    eprintln!("lina-runner: {name} {version} failed: {failure:?}");
+                }
             }
             Some(Proof {
                 version,
                 at: Instant::now(),
                 failed,
+                gone: false,
             })
         }
     };
@@ -212,7 +219,7 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
 }
 
 /// Runs the binary with one argument and no stdin, for at most `limit`. A tool that outlives it is killed.
-async fn run(binary: &Path, arg: &str, limit: Duration) -> Result<Output, String> {
+async fn run(binary: &Path, arg: &str, limit: Duration) -> Result<Output, Failure> {
     let output = Command::new(binary)
         .arg(arg)
         .stdin(Stdio::null())
@@ -220,11 +227,20 @@ async fn run(binary: &Path, arg: &str, limit: Duration) -> Result<Output, String
         .output();
     match time::timeout(limit, output).await {
         Ok(Ok(output)) => Ok(output),
-        Ok(Err(error)) => Err(format!("`{arg}` could not start: {error}")),
-        Err(_) => Err(format!(
-            "`{arg}` did not end within {} seconds",
-            limit.as_secs()
-        )),
+        Ok(Err(error)) => Err(no_start(&error)),
+        Err(_) => Err(Failure {
+            kind: FailureKind::Timeout,
+            exit_code: None,
+            tail: String::new(),
+        }),
+    }
+}
+
+fn no_start(error: &io::Error) -> Failure {
+    Failure {
+        kind: FailureKind::NoStart,
+        exit_code: None,
+        tail: error.to_string(),
     }
 }
 
@@ -255,44 +271,57 @@ async fn update(name: &str, binary: &Path) {
             output.status,
             tail(combined(&output).trim())
         ),
-        Err(why) => eprintln!("lina-runner: {name} update: {why}"),
+        Err(failure) => eprintln!("lina-runner: {name} update: {failure:?}"),
     }
 }
 
-async fn version(binary: &Path) -> Result<String, String> {
-    let output = run(binary, VERSION, VERSION_LIMIT).await?;
+/// The tool's version. Err(None) when the tool is not on the machine: its binary is gone, or `--version` ends with one
+/// of the shell's codes for a command it cannot run, which a shim left on the PATH gives once what it starts is
+/// removed: 127 on Linux, and 126 from the bash of macOS, whose `exec` of a missing file says it cannot execute it.
+async fn version(binary: &Path) -> Result<String, Option<Failure>> {
+    if !binary.exists() {
+        return Err(None);
+    }
+    let output = run(binary, VERSION, VERSION_LIMIT).await.map_err(Some)?;
+    if matches!(output.status.code(), Some(126 | 127)) {
+        return Err(None);
+    }
     if !output.status.success() {
-        return Err(format!(
-            "`{VERSION}` ended with {}: {}",
-            output.status,
-            tail(combined(&output).trim())
-        ));
+        return Err(Some(Failure {
+            kind: FailureKind::Version,
+            exit_code: output.status.code(),
+            tail: tail(combined(&output).trim()).to_owned(),
+        }));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 /// One short real run: the tool is asked to write a fresh token to a file, so a pass shows that it starts, is signed
 /// in, takes its brief and runs a command. The brief is valid shell on purpose, for a stand-in that runs it as one.
-/// Err is what failed, in plain text.
-async fn prove(job: &Job) -> Result<(), String> {
+async fn prove(job: &Job) -> Result<(), Failure> {
     let token = Uuid::new_v4().to_string();
-    let ending = proof_run(job, &token)
+    let ended = proof_run(job, &token)
         .await
-        .map_err(|error| format!("the proof run could not be set up: {error}"))?;
+        .map_err(|error| no_start(&error))?;
     let written = fs::read_to_string(job.folder.join("proof.txt"));
     if written.is_ok_and(|text| text.trim() == token) {
         let _ = fs::remove_dir_all(&job.folder);
         return Ok(());
     }
     let output = fs::read(job.folder.join("output.log")).unwrap_or_default();
-    Err(format!(
-        "the proof run {ending} and wrote no token to proof.txt. The end of its output: {}",
-        tail(String::from_utf8_lossy(&output).trim())
-    ))
+    Err(Failure {
+        kind: match ended {
+            Some(_) => FailureKind::NoToken,
+            None => FailureKind::Timeout,
+        },
+        exit_code: ended.and_then(|status| status.code()),
+        tail: tail(String::from_utf8_lossy(&output).trim()).to_owned(),
+    })
 }
 
-/// Starts the tool in the proof folder, in its own process group like a real run, and says how it ended.
-async fn proof_run(job: &Job, token: &str) -> io::Result<String> {
+/// Starts the tool in the proof folder, in its own process group like a real run, and says how it ended: None when it
+/// passed its time limit.
+async fn proof_run(job: &Job, token: &str) -> io::Result<Option<ExitStatus>> {
     let folder = &job.folder;
     if folder.exists() {
         fs::remove_dir_all(folder)?;
@@ -328,16 +357,10 @@ async fn proof_run(job: &Job, token: &str) -> io::Result<String> {
         let _ = process::kill_process_group(group, Signal::KILL);
     }
     match ended {
-        Ok(status) => Ok(match status?.code() {
-            Some(code) => format!("exited with code {code}"),
-            None => "was ended by a signal".to_owned(),
-        }),
+        Ok(status) => Ok(Some(status?)),
         Err(_) => {
             let _ = child.wait().await;
-            Ok(format!(
-                "did not end within {} seconds",
-                PROOF_LIMIT.as_secs()
-            ))
+            Ok(None)
         }
     }
 }
