@@ -10,6 +10,7 @@ mod goal_open;
 mod goal_set;
 mod goal_tell;
 pub mod guard;
+mod notice;
 mod open;
 mod patch;
 mod plan;
@@ -154,7 +155,8 @@ impl Tools {
     /// its file and one line here, in name order. A goal session never does the work itself, so it gets no file,
     /// terminal, routine or server tool, and no `skill_view`. It does get `search` and `open`, over the same rows a
     /// conversation turn of its agent may read, `skills_list`, the library skills a worker of its role is given, by
-    /// folder name, and `secrets`, whose writes become the goal's decisions.
+    /// folder name, `secrets`, whose writes become the goal's decisions, and `notice`, a line to the person that is no
+    /// to-do; an app conversation has none, since its reply is the agent's word to the person.
     pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match needs.kind {
@@ -206,6 +208,7 @@ impl Tools {
             },
             Kind::Goal => {
                 goal_set::register(&mut tools, needs);
+                notice::register(&mut tools, needs);
                 open::register(&mut tools, needs);
                 plan::register(&mut tools, needs);
                 report::register(&mut tools, needs);
@@ -660,6 +663,7 @@ mod tests {
             ("goal_open", "goal"),
             ("goal_set", "goal"),
             ("goal_tell", "goal"),
+            ("notice", "other"),
             ("open", "memory"),
             ("patch", "writing_a_file"),
             ("plan", "goal"),
