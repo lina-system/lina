@@ -110,9 +110,8 @@ fn field_json(field: &Field) -> Value {
 }
 
 /// `line` with each value replaced by the mark, longest first, so no part of a longer value is left.
-fn mask(line: &str, values: &[&str]) -> String {
-    let mut values = values.to_vec();
-    values.retain(|value| !value.is_empty());
+fn mask(line: &str, values: &[String]) -> String {
+    let mut values: Vec<&String> = values.iter().filter(|value| !value.is_empty()).collect();
     values.sort_by_key(|value| Reverse(value.len()));
     values
         .into_iter()
@@ -137,12 +136,16 @@ impl Op {
     }
 
     /// Runs `op` once with `args`, and `item` on its standard input. Its line is masked for the token and every field
-    /// value `item` holds.
+    /// value `item` holds, as it is and as the JSON writes it.
     async fn call(&self, args: &[&str], item: Option<&Value>) -> Result<Vec<u8>, Failed> {
-        let mut held = vec![self.token.0.as_str()];
-        if let Some(item) = item {
-            let fields = item["fields"].as_array().into_iter().flatten();
-            held.extend(fields.filter_map(|field| field["value"].as_str()));
+        let mut held = vec![self.token.0.clone()];
+        let fields = item.and_then(|item| item["fields"].as_array());
+        for value in fields.into_iter().flatten().map(|field| &field["value"]) {
+            if let Some(raw) = value.as_str() {
+                // op may repeat the item as it was sent, where a quote or a line end of the value is escaped.
+                let sent = value.to_string();
+                held.extend([raw.to_owned(), sent[1..sent.len() - 1].to_owned()]);
+            }
         }
         let line = |text: String| Failed::Line(mask(&text, &held));
         let mut child = Command::new("op")
@@ -416,9 +419,10 @@ mod tests {
         }
     }
 
-    /// An item as `op item get --format json` prints it, with a username and a password.
-    fn login(id: &str, title: &str, username: &str, password: &str) -> Value {
-        let field = |purpose: &str, kind: &str, label: &str, value: &str| {
+    /// An item as `op item get --format json` prints it: its username is `<id>@example.com` and its password
+    /// `<id>-password`.
+    fn login(id: &str, title: &str) -> Value {
+        let field = |purpose: &str, kind: &str, label: &str, value: String| {
             json!({
                 "id": label,
                 "type": kind,
@@ -435,8 +439,8 @@ mod tests {
             "vault": {"id": "vaultid1", "name": VAULT},
             "category": "LOGIN",
             "fields": [
-                field("USERNAME", "STRING", "username", username),
-                field("PASSWORD", "CONCEALED", "password", password),
+                field("USERNAME", "STRING", "username", format!("{id}@example.com")),
+                field("PASSWORD", "CONCEALED", "password", format!("{id}-password")),
             ],
         })
     }
@@ -462,12 +466,7 @@ mod tests {
 
     #[tokio::test]
     async fn op_runs_with_its_own_environment_and_every_item_call_names_the_vault() {
-        let fake = Fake::new(&[login(
-            "mailid1",
-            "mail",
-            "person@example.com",
-            "mail-password-1",
-        )]);
+        let fake = Fake::new(&[login("mailid1", "mail")]);
         let op = fake.op(TOKEN);
 
         op.list(None).await.unwrap();
@@ -502,10 +501,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_title_resolves_to_one_id_and_two_of_one_title_read_nothing() {
-        let fake = Fake::new(&[
-            login("mailid1", "mail", "person@example.com", "mail-password-1"),
-            login("bankid1", "bank", "account-0042", "bank-password-1"),
-        ]);
+        let fake = Fake::new(&[login("mailid1", "mail"), login("bankid1", "bank")]);
         let op = fake.op(TOKEN);
 
         let pairs = [
@@ -517,7 +513,11 @@ mod tests {
 
         assert_eq!(
             values(used),
-            ["bank-password-1", "person@example.com", "account-0042"]
+            [
+                "bankid1-password",
+                "mailid1@example.com",
+                "bankid1@example.com"
+            ]
         );
         assert_eq!(
             fake.calls(),
@@ -539,12 +539,7 @@ mod tests {
             r#"No item is titled "shop" in this install's vault."#
         );
 
-        fake.seed(&login(
-            "mailid2",
-            "mail",
-            "other@example.com",
-            "mail-password-2",
-        ));
+        fake.seed(&login("mailid2", "mail"));
         let before = fake.calls().len();
         assert_eq!(
             error(
@@ -604,12 +599,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_backends_line_is_masked_for_the_values_the_call_holds() {
-        let fake = Fake::new(&[login(
-            "mailid1",
-            "mail",
-            "person@example.com",
-            "mail-password-1",
-        )]);
+        let fake = Fake::new(&[login("mailid1", "mail")]);
 
         let wrong = "ops_wrong-service-token";
         let refused = error(fake.op(wrong).list(None).await);
@@ -621,21 +611,19 @@ mod tests {
         assert!(!refused.contains(wrong), "{refused}");
 
         fake.mark("refuse");
-        let changed = field("password", "new-mail-password", true);
+        // The script repeats the item as it was sent, where the quotes of this value are escaped.
+        let changed = field("password", r#"new-"mail"-password"#, true);
         let failed = error(fake.op(TOKEN).change("mail", changed).await);
         assert!(failed.contains(SECRET), "{failed}");
         assert!(failed.contains("\"title\":\"mail\""), "{failed}");
-        for value in ["new-mail-password", "person@example.com", TOKEN] {
+        for value in [r#"mail\"-password"#, "mailid1@example.com", TOKEN] {
             assert!(!failed.contains(value), "{failed}");
         }
     }
 
     #[tokio::test]
     async fn an_archived_title_is_taken_a_deleted_item_is_gone_and_a_share_names_its_addresses() {
-        let fake = Fake::new(&[
-            login("mailid1", "mail", "person@example.com", "mail-password-1"),
-            login("bankid1", "bank", "account-0042", "bank-password-1"),
-        ]);
+        let fake = Fake::new(&[login("mailid1", "mail"), login("bankid1", "bank")]);
         let op = fake.op(TOKEN);
 
         assert_eq!(op.archive("bank").await.unwrap(), "bank");
@@ -668,12 +656,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_with_no_answer_is_sent_once_and_may_have_changed_the_item() {
-        let fake = Fake::new(&[login(
-            "mailid1",
-            "mail",
-            "person@example.com",
-            "mail-password-1",
-        )]);
+        let fake = Fake::new(&[login("mailid1", "mail")]);
         fake.mark("hang");
         let op = fake.op(TOKEN);
         let changed = field("password", "new-mail-password", true);
