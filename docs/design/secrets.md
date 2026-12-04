@@ -93,8 +93,9 @@ archive nor share. `op` does all seven operations with a service-account token a
 **How the child is run.** Its environment is built from nothing: `PATH`, `HOME` and the token as
 `OP_SERVICE_ACCOUNT_TOKEN`. Every call names the vault. A value goes in on standard input as the item's JSON, never as
 an argument, because the backend's documentation says arguments are visible to other processes. The core reads the
-child's output into memory and logs none of it. An error line of the child is masked for the values the call holds
-before it goes anywhere.
+child's output into memory and logs none of it. An error line of the child is masked for the token before it goes
+anywhere. A call that sends an item reads no error output: a mask knows only the spellings it was given, and the
+child may repeat a value in another.
 
 **No cache.** Each `use` is one list and one read for each item. A read by id costs one request against the token's
 limit, where a read by name costs three. A cache of values would be a second place a value lives. A cache of titles
