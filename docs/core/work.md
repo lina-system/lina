@@ -184,6 +184,13 @@ stores the person's words as `answer` and the agent's line as `note` when the tu
 with none, no `answer` and the agent's line as `note` (lina#1689). The item read shows them apart, as `todo.answer`
 and `todo.note`.
 
+Migration `0133_task_needs.sql` adds `work.tasks.needs` (lina#1602), `{}` for the rows that were there, which needs
+nothing. A task planned with it holds `own`, the planning agent's needs, and `joined`, the needs the match reads. No
+other source is joined yet, so `joined` is `own`. The migration also adds `work.machine_has(facts, needs)`, the one
+match: `os` equal, `memory` at least the need, every permission in `facts.permissions`, and `steady` and `fast_link`
+true where needed. A need left out asks nothing. `run_claim` and `run_take` ([runner.md](runner.md)) and the item
+read's `no_machine` ([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
+
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
 with no claim or lease, `not_before` the time its tool's usage limit resets and cause `usage limit`: the same row waits

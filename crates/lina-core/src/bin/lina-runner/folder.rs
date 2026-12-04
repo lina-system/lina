@@ -15,7 +15,7 @@ use crate::disk;
 use crate::fetch;
 use crate::protocol::Given;
 use crate::skills;
-use crate::tools::Tool;
+use lina_core::runner_tools::Tool;
 
 pub const LOG: &str = "log.txt";
 

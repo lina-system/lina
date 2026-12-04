@@ -120,9 +120,10 @@ pub struct Gpu {
     pub memory: u64,
 }
 
+/// A grant the operating system gives the program that uses it; a task's needs name the same ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Grant {
+pub enum Grant {
     ScreenRecording,
     Accessibility,
 }

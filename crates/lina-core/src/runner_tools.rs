@@ -24,6 +24,8 @@ pub struct Unconfined {
     args: &'static [&'static str],
     /// What the tool writes when this machine cannot start its sandbox.
     pub refused: &'static str,
+    /// Whether this run reads the public web.
+    web: bool,
 }
 
 pub struct Tool {
@@ -31,6 +33,8 @@ pub struct Tool {
     binary: &'static str,
     /// The arguments of an unattended run, held by the tool's own sandbox when it has one.
     args: &'static [&'static str],
+    /// Whether a confined run reads the public web with the tool's own search and page fetch.
+    web: bool,
     /// None for a tool whose run is the same on every machine.
     pub unconfined: Option<Unconfined>,
     /// The row has no switch that leaves out the machine user's own instruction files, memory and settings and still
@@ -72,6 +76,7 @@ pub const TOOLS: [Tool; 5] = [
             "WebSearch,WebFetch",
             "--safe-mode",
         ],
+        web: true,
         unconfined: None,
         reads_user: false,
         brief: Brief::Stdin,
@@ -99,6 +104,7 @@ pub const TOOLS: [Tool; 5] = [
             "--ignore-rules",
             "-",
         ],
+        web: true,
         unconfined: None,
         reads_user: true,
         brief: Brief::Stdin,
@@ -121,6 +127,7 @@ pub const TOOLS: [Tool; 5] = [
             "--output-format",
             "text",
         ],
+        web: false,
         unconfined: Some(Unconfined {
             // --force runs every command the person's rules do not deny, anywhere on the machine, and the tool's
             // web search and fetch.
@@ -134,6 +141,7 @@ pub const TOOLS: [Tool; 5] = [
                 "text",
             ],
             refused: "Sandbox mode is enabled but not available on this system",
+            web: true,
         }),
         reads_user: true,
         brief: Brief::After("-p"),
@@ -156,6 +164,7 @@ pub const TOOLS: [Tool; 5] = [
             "--mode",
             "auto",
         ],
+        web: true,
         unconfined: Some(Unconfined {
             // always-proceed for this session only, never saved: commands run unasked anywhere on the machine, while
             // file writes outside the folder are still refused, and page reads run unasked.
@@ -167,6 +176,7 @@ pub const TOOLS: [Tool; 5] = [
                 r#"{"toolPermission":"always-proceed"}"#,
             ],
             refused: "--mode auto is not available",
+            web: true,
         }),
         reads_user: true,
         brief: Brief::After("-p"),
@@ -179,6 +189,7 @@ pub const TOOLS: [Tool; 5] = [
         // No version of aside was present to read its help, so no switch is known. The proof marks the tool until a
         // checked version shows one.
         args: &["exec"],
+        web: false,
         unconfined: None,
         reads_user: true,
         brief: Brief::After("exec"),
@@ -206,6 +217,28 @@ impl Tool {
         }
         args
     }
+
+    /// Whether a run reads the public web when the machine runs this tool unconfined. A tool with no unconfined row
+    /// keeps its confined run, which is the one that machine still gets.
+    pub fn reads_web(&self, unconfined: bool) -> bool {
+        if unconfined {
+            self.unconfined
+                .as_ref()
+                .map(|row| row.web)
+                .unwrap_or(self.web)
+        } else {
+            self.web
+        }
+    }
+}
+
+/// Whether the tool `name` reads the public web on a machine that runs it unconfined. A name that is not a row does
+/// not, so a digest says nothing for it.
+pub fn reads_web(name: &str, unconfined: bool) -> bool {
+    TOOLS
+        .iter()
+        .find(|tool| tool.name == name)
+        .is_some_and(|tool| tool.reads_web(unconfined))
 }
 
 fn executable(path: &Path) -> bool {
