@@ -1,4 +1,4 @@
-//! The system prompt, stable parts first so a later build can append the person's rules and the live context.
+//! The system prompt, stable parts first, and the head every request puts before it.
 
 use chrono::{Days, NaiveDate};
 
@@ -53,11 +53,46 @@ pub fn calendar(today: NaiveDate, timezone: &str) -> String {
     )
 }
 
+/// The agent's model and reasoning effort, and the person's display name when the install has one, as data the agent
+/// answers from. It changes only when the setting does.
+pub fn setup(model: &str, effort: &str, person: Option<&str>) -> String {
+    let line = format!("Model: {model}. Reasoning effort: {effort}.");
+    match person {
+        Some(name) => format!("{line} The person: {name}."),
+        None => line,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;
 
-    use super::calendar;
+    use super::{calendar, goal_system, setup, system};
+
+    #[test]
+    fn no_prompt_holds_a_placeholder_or_a_slot() {
+        for prompt in [
+            system("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly."),
+            goal_system("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly."),
+        ] {
+            assert!(!prompt.contains(['{', '}']), "a placeholder in braces");
+            for slot in ["# Persona", "# Fixed rules", "# Live context"] {
+                assert!(!prompt.contains(slot), "{slot}");
+            }
+        }
+    }
+
+    #[test]
+    fn names_the_model_the_effort_and_the_person() {
+        assert_eq!(
+            setup("claude/opus-5-5", "high", Some("Jun")),
+            "Model: claude/opus-5-5. Reasoning effort: high. The person: Jun."
+        );
+        assert_eq!(
+            setup("claude/opus-5-5", "high", None),
+            "Model: claude/opus-5-5. Reasoning effort: high."
+        );
+    }
 
     #[test]
     fn names_today_and_the_next_14_days_with_their_weekdays() {
