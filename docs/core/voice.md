@@ -1,9 +1,10 @@
 # The voice check
 
-`lina-core voice check <set folder> <output folder> [--all-tools on|off]` scores one agent's answers against its
-persona (lina#1464). The score has two parts: fixed checks that the set names, and a blind comparison by a second
-model, the comparing model, that answers the set's rubric and chooses between the new answer and a stored accepted
-one. It writes scores only, never an answer or a text of the set.
+`lina-core voice check [--transcripts] <set folder> <output folder> [--all-tools on|off]` scores one agent's answers
+against its persona (lina#1464). The score has two parts: fixed checks that the set names, and a blind comparison by a
+second model, the comparing model, that answers the set's rubric and chooses between the new answer and a stored
+accepted one. It writes scores only, never an answer or a text of the set, unless the run is given `--transcripts`
+([Reading the answers](#reading-the-answers)).
 
 Run it on every change to the base text, the prompt's assembly, compression or the summary refiner, an agent's model,
 or a persona. The real sets live outside the repository. The repository holds one invented set,
@@ -14,9 +15,10 @@ happens in CI.
 
 The check reads `LINA_STORE_DSN` (the `lina_app` role), `MAGPIE_API_KEY`, `MAGPIE_BASE_URL` (default
 `http://127.0.0.1:3425/v1`) and `LINA_HOME` as `lina-core serve` does, and `LINA_STORE_OWNER_DSN` as
-`lina-core agent set` does: only the owner writes `memory.agents`. It offers `goal_open` and `todo_open`, which open a
-goal or a to-do and its card, and `search` and `open`, which search the store and open a hit. It offers no terminal,
-no file write (`write_file`, `patch`) and no MCP server, and it does not write the default web servers into a home.
+`lina-core agent set` does: only the owner writes `memory.agents`. It offers `clarify`, which opens the question
+card, `goal_open` and `todo_open`, which open a goal or a to-do and its card, and `search` and `open`, which search
+the store and open a hit. It offers no terminal, no file write (`write_file`, `patch`) and no MCP server, and it does
+not write the default web servers into a home.
 `--all-tools on` offers every tool an app turn of `serve` offers, including the terminal, the file writes and the MCP
 servers of `LINA_HOME`. `--all-tools off` is the default. A tool call may run 60 seconds, `serve`'s default.
 It does not run the refine loop ([refine.md](refine.md)), so no refiner's model call falls between the turns; a
@@ -34,6 +36,37 @@ Both folders stay outside every repository. A folder is refused when it, or one 
 `.git`, a folder or a file as in a worktree. The folder is checked where the system would make it: a link is followed,
 and a `..` after a part that does not exist yet steps back out of that part. The error names the folder and the
 repository's root, and comes before anything is read, connected or written. The output folder is made when it is missing.
+
+## Reading the answers
+
+`lina-core voice check --transcripts <set folder> <output folder>` also writes `<output folder>/<agent id>.turns.json`,
+so the owner can read what an agent said where no card opened. The switch is off by default: without it the output
+folder holds the scores file and nothing else. It goes before the two folders, and nothing else about the run changes.
+
+The file is a JSON array with one entry for each turn, in the order the turns ran:
+
+```json
+[
+  {"situation": "greeting", "kind": "fresh", "messages": ["…"], "asked": false},
+  {"situation": "decision", "kind": "fresh", "messages": ["…\n…\n…"], "asked": true},
+  {"situation": "tidy-notes", "kind": "taste", "messages": ["…"], "asked": false, "opened": "todo"},
+  {"situation": null, "kind": "long", "turn": 1, "messages": ["…"], "asked": false},
+  {"situation": "greeting", "kind": "after", "failed": true}
+]
+```
+
+- `kind` is `fresh` for a situation's turn of a new agent, `taste` for its turn with the taste, `long` for a scripted
+  turn of the long conversation, and `after` for a situation asked after it. `situation` is the situation's id, and
+  `null` for a `long` turn, which has `turn` as well, counted from 1.
+- `messages` is each message as the person sees it, as [The run](#the-run) reads them: the agent's messages, a
+  question or an approval as one element, and a card the turn opened as its title and line. `asked` and `opened` are
+  as in [The output](#the-output); `opened` is absent when no card opened.
+- A turn that ended in an error has `failed` set to true and no `messages`. A turn of the long conversation that ends
+  in an error ends the check, and its file is still written.
+- The file is written when no situation could be scored too.
+
+The file holds the agent's answers, which are persona-coloured text. It stays with whoever ran the check: never commit
+it, attach it or share it. The output folder is outside every repository ([Running it](#running-it)).
 
 ## The set
 
@@ -197,5 +230,6 @@ situation's score or its failed mark. The error names no text of a situation.
   long conversation's cut over one turn. `first` is the turn of the first one, counted from 1 over the scripted turns
   and then the situations asked after them. It is absent when there is none.
 
-The output holds numbers, booleans, ids, `new` or `accepted`, and check kinds. No answer, prompt, persona, rubric line,
-accepted answer, form, pattern, line of `answer_to_questions` or reply of the comparing model reaches it.
+`<agent id>.json` holds numbers, booleans, ids, `new` or `accepted`, and check kinds. No answer, prompt, persona,
+rubric line, accepted answer, form, pattern, line of `answer_to_questions` or reply of the comparing model reaches it.
+Only the turns file written with `--transcripts` holds answers.
