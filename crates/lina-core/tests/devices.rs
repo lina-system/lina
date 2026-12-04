@@ -169,6 +169,7 @@ async fn running(store: &Store, machine: MachineId) -> Claimed {
         .unwrap();
     let task = NewTask {
         title: "Write it".to_owned(),
+        purpose: "Write it".to_owned(),
         done_when: "it is written".to_owned(),
         kind: TaskKind::Other { doer: None },
         brief: "write it".to_owned(),
