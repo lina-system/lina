@@ -862,6 +862,18 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         },
         Row {
             file: "work",
+            operation: "POST /work/items/{id}/title",
+            succeeds: Call::with(
+                format!("/work/items/{}/title", packed.0),
+                json!({"title": "Bags are packed"}),
+            ),
+            fails: Some(Call::with(
+                format!("/work/items/{NO_ITEM}/title"),
+                json!({"title": "A title"}),
+            )),
+        },
+        Row {
+            file: "work",
             operation: "POST /work/items/{id}/reopen",
             succeeds: Call::to(format!("/work/items/{}/reopen", reopen.0)),
             fails: Some(Call::to(format!("/work/items/{NO_ITEM}/reopen"))),

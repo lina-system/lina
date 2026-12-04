@@ -282,6 +282,59 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /work/items/{id}/title:
+    post:
+      operationId: renameGoal
+      summary: The person renames a goal.
+      description: >
+        Gives the goal this title and keeps the earlier one, as the agent's `goal_set` does. The title is trimmed.
+        The same title again writes nothing. An empty title is refused. Nothing is written on a refusal. It passes
+        the owner-device gate, answers the goal's item, and a change is one `work` event.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewTitle"
+      responses:
+        "200":
+          description: The goal's item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "400":
+          description: "`empty_title`: the title is empty."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_item`: the id is not a uuid, or no goal has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /work/items/{id}/reopen:
     post:
       operationId: reopenItem
@@ -1441,6 +1494,14 @@ components:
           format: date
           nullable: true
           description: YYYY-MM-DD.
+    NewTitle:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          type: string
+          description: The goal's new title. Trimmed, and not empty. The earlier title stays.
     Answer:
       description: Exactly one of an option, the person's words, or the rest as recommended.
       oneOf:
