@@ -5,7 +5,7 @@ import type { ItemDetail } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { chatHolding, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, todoState, type ItemLine, type Model } from "../model";
 import { nowMayShow } from "../model/fold";
-import { ownTodo, stopResult } from "../model/items";
+import { endable, ownTodo, stopResult } from "../model/items";
 import { answerOf } from "../model/timeline";
 import { plainText } from "../model/plain";
 import { choiceLabel } from "../model/todos";
@@ -13,6 +13,7 @@ import { WORK_ONLY } from "../mode";
 import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf } from "../router";
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
+import { CardMark, useCards } from "../ui/card";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp } from "../ui/parts";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
@@ -275,6 +276,8 @@ function ItemState({ line, time }: { line: ItemLine; time: string }) {
 function DoneHead({ detail }: { detail: ItemDetail }) {
   const answering = useAnswering();
   const { model, now, store } = useApp();
+  const cardFor = useCards();
+  const actions = useActions();
   const line = useItemLine(detail);
   // A stopped task's result from its runs, under its state; nothing when it has none (lina-app#406).
   const item = store.get("item", detail.id);
@@ -289,10 +292,14 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   // A goal whose record disagrees with itself says how in one line under its state, as its rows do (lina-app#237, #242).
   const why = detail.kind === "goal" ? (model.goals.find((each) => each.id === detail.id)?.why ?? null) : null;
   // The person's own to-do is no decision: it reads its due day and its keeper, and ends by its checkbox (lina-app#386).
-  const decision = !(item?.kind === "todo" && ownTodo(item) && line.reason === "decision");
+  // Nor is an agent's with nothing to decide, which ends here by its dashed circle (lina-app#492).
+  const plain = item?.kind === "todo" && (ownTodo(item) || endable(item));
+  const decision = !(plain && line.reason === "decision");
+  const card = item && plain ? cardFor(item) : null;
   return (
     <>
       <div class="head-check">
+        {card?.mark.kind === "dashed" ? <CardMark card={card} /> : null}
         {answered ? (
           <span class="sub">
             <span class="state" data-testid="state">
@@ -304,6 +311,7 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
           <ItemState line={line} time={itemTime(line, now)} />
         ) : null}
       </div>
+      {card?.mark.kind === "dashed" ? <ErrorLine line={actions.cardError(detail.id)} /> : null}
       {result ? <WholeReason text={result} /> : null}
       {current ? (
         <span class="sub" data-testid="task-line">

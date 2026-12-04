@@ -160,6 +160,11 @@ export function ownTodo(item: TodoItem): boolean {
   return item.todo.opened_by === "person";
 }
 
+/** A to-do an agent opened with no choices and no goal (lina-app#492): nothing is decided, so the person ends it as their own. */
+export function endable(item: TodoItem): boolean {
+  return !ownTodo(item) && item.goal_id === null && item.todo.options.length === 0;
+}
+
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
 export function workCard(item: Item, goalTitle: string | null, at: number): WorkCardSummary {
   const { state, reason } = readingOf(item);

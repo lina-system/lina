@@ -2,7 +2,7 @@ import type { GoalItem, Item, Run } from "../api/client";
 import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { SEP, W } from "../words";
-import { ownTodo } from "./items";
+import { endable, ownTodo } from "./items";
 import { choiceLabel, goalAsk, todoTitle } from "./todos";
 
 /** A goal's tasks that passed verification and its planned tasks; null before a plan exists (lina-system/lina#1400). */
@@ -40,10 +40,12 @@ export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null
   return newest ? { run: newest.run, name: newest.artifacts[0] } : null;
 }
 
-/** The mark on a card's left. Only the checkbox is a control. */
+/** The mark on a card's left. Only the checkbox and the dashed circle are controls. */
 export type Mark =
   | { readonly kind: "checkbox"; readonly ticked: boolean }
   | { readonly kind: "question" }
+  /** A to-do with nothing to decide that an agent opened: the question's dashed circle, ticked as a checkbox is. */
+  | { readonly kind: "dashed"; readonly ticked: boolean }
   /** `part`: tasks_verified out of tasks_planned, 0 while either is null. */
   | { readonly kind: "ring"; readonly part: number }
   | { readonly kind: "done" }
@@ -129,7 +131,8 @@ export function cardOf(item: Item, context: CardContext): Card {
   const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
   return {
     ...card,
-    mark: { kind: "question" },
+    mark: endable(item) ? { kind: "dashed", ticked: context.ticked } : { kind: "question" },
+    struck: endable(item) && context.ticked,
     title: todoTitle(item, goal?.title),
     status: (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
