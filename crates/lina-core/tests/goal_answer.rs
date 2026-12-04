@@ -147,6 +147,7 @@ async fn the_persons_answer_wakes_a_goal_that_reads_waiting() {
             .await?;
             let task = NewTask {
                 title: "Collect vendors".to_owned(),
+                purpose: "Collect vendors".to_owned(),
                 done_when: "Collect vendors: RESULT.md names notes.md".to_owned(),
                 kind: TaskKind::Other { doer: None },
                 brief: "Collect vendors, and upload notes.md.".to_owned(),

@@ -86,6 +86,7 @@ fn done(line: &str) -> Value {
 fn handing(agent: &str) -> Value {
     json!({"add": [{
         "title": PART,
+        "purpose": "Find five chair vendors",
         "done_when": "vendors.md lists five vendors",
         "kind": "other",
         "brief": "Find five chair vendors.",
@@ -213,6 +214,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     // beta's own part is not code, so the core runs it with its plain subagent and verifies it like any run.
     let own = json!({"add": [{
         "title": "Read the vendor sites",
+        "purpose": "Read what the vendors publish",
         "done_when": "RESULT.md names vendors.md",
         "kind": "other",
         "brief": "Write vendors.md.",
@@ -482,6 +484,7 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
     // beta's own task takes no machine here, so its run stays queued; beta hands a part on, to alpha.
     let own = json!({
         "title": "Call the vendors",
+        "purpose": "Ask the vendors for prices",
         "done_when": "RESULT.md has their prices",
         "kind": "other",
         "brief": "Ask each vendor for a price.",

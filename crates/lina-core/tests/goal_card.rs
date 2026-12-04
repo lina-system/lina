@@ -97,6 +97,7 @@ async fn open_goal(store: &Store, agent: &AgentId, title: &str) -> GoalId {
 async fn plan(store: &Store, goal: GoalId, title: &str) -> [TaskId; 1] {
     let task = NewTask {
         title: title.to_owned(),
+        purpose: title.to_owned(),
         done_when: format!("{title} is done"),
         kind: TaskKind::Other { doer: None },
         brief: format!("do {title}"),
