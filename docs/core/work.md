@@ -185,8 +185,9 @@ tier 3. The daily ceiling on to-dos, when it is built, does not hold an approval
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one
-writer. When the new title differs, it inserts the old title as the next `n`, sets the goal's title, and appends one
-`goal` event. The same title again writes nothing.
+writer. The person renames through `POST /work/items/{id}/title`
+([`work-client.yaml`](../api/work-client.yaml)). When the new title differs, it inserts the old title as the next
+`n`, sets the goal's title, and appends one `goal` event. The same title again writes nothing.
 
 Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
 `work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one
