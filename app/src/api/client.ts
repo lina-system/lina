@@ -46,6 +46,8 @@ export type Run = Work["schemas"]["Run"];
 export type NewItem = Work["schemas"]["NewItem"];
 /** One line an agent tells the person (lina#1655): the bell lists them. */
 export type Notice = Work["schemas"]["Notice"];
+export type NoticeUnread = Work["schemas"]["NoticeUnread"];
+export const NOTICE_PAGE = 100;
 export type NewTitle = Work["schemas"]["NewTitle"];
 /** POST /work/items/{id}/answer: exactly one of an option, the person's words, or the rest as recommended. */
 export type Answer = Work["schemas"]["Answer"];
@@ -113,7 +115,7 @@ export type Routes = {
   report: Json<WorkPaths["/reports/{id}"]["get"]>;
   /** Every folder and file of the inbox and of each area's repositories, at their heads. */
   desk: Json<DeskPaths["/desk/tree"]["get"]>;
-  /** The newest 100 notices, newest first, and how many of all are unread. */
+  /** Up to 100 notices, newest first, and how many of all are unread. An id `before:<id>` is the page older than that notice. */
   notices: Json<WorkPaths["/notices"]["get"]>;
 };
 
@@ -150,6 +152,14 @@ export const ITEMS_PATH = `${BOARD_BASE}/work/items`;
 /** POST marks one notice read (answers the Notice). */
 export function noticeReadPath(id: string): string {
   return `${BOARD_BASE}/notices/${encodeURIComponent(id)}/read`;
+}
+
+/** POST marks every unread notice written at or before one of them (answers `{unread}`). */
+export const NOTICES_READ_PATH = `${BOARD_BASE}/notices/read`;
+
+/** The `notices` route id for the page older than this notice. */
+export function noticesBefore(id: string): string {
+  return `before:${id}`;
 }
 
 /** POST one answer to a wait (Answer, answers Items). */
@@ -279,7 +289,7 @@ export function routePath(name: RouteName, id?: string): string {
     case "desk":
       return `${BOARD_BASE}/desk/tree`;
     case "notices":
-      return `${BOARD_BASE}/notices`;
+      return id?.startsWith("before:") ? `${BOARD_BASE}/notices?before=${encodeURIComponent(id.slice("before:".length))}` : `${BOARD_BASE}/notices`;
   }
 }
 
