@@ -1,6 +1,6 @@
 # The voice check
 
-`lina-core voice check <set folder> <output folder>` scores one agent's answers against its persona (lina#1464). The
+`lina-core voice check <set folder> <output folder> [--secrets <vault>]` scores one agent's answers against its persona (lina#1464). The
 score has two parts: fixed checks that the set names, and a blind comparison by a second model, the comparing model,
 that answers the set's rubric and chooses between the new answer and a stored accepted one. It writes scores only,
 never an answer or a text of the set.
@@ -18,6 +18,11 @@ The check reads `LINA_STORE_DSN` (the `lina_app` role), `MAGPIE_API_KEY`, `MAGPI
 does, and it does not write the default web servers into a home. A tool call may run 60 seconds, `serve`'s default.
 It does not run the refine loop ([refine.md](refine.md)), so no refiner's model call falls between the turns; a
 compression runs the summary refiner itself.
+
+`--secrets <vault>` and `LINA_SECRETS_TOKEN` are read as `serve` reads them ([secrets.md](../design/secrets.md)):
+with both, the `secrets` tool of the turns reaches that vault. A situation whose agent writes to the vault writes to
+the vault the flag names, so name a scratch vault, never the install's. Without the flag every secrets operation
+answers that secrets are off. The flag without the token prints the line `serve` prints, and secrets are off.
 
 The check takes the core lock ([lock.md](lock.md)), so it is the core of its store while it runs. Run it on a scratch
 store migrated with `lina-core migrate`, or on a store whose core is stopped. It adds rows and deletes none: one agent
