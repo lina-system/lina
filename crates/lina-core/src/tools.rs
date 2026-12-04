@@ -158,8 +158,8 @@ impl Tools {
             Kind::App => match needs.services.app_tools {
                 // A voice check scores a persona on this machine. It offers the question card, the tools that open a
                 // goal or a to-do and its card, and the tools that search the store and open a hit. No terminal,
-                // file write, or MCP server. It offers secrets only when the check was given a vault, since
-                // `--secrets <vault>` is the switch that names one for it to write to.
+                // file write, or MCP server. It offers secrets only when the check was given a vault and its token,
+                // since `--secrets <vault>` is the switch that names one for it to write to.
                 AppTools::Cards => {
                     clarify::register(&mut tools);
                     goal_open::register(&mut tools, needs);

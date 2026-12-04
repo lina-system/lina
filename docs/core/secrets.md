@@ -29,6 +29,12 @@ core reads the child's output into memory and logs none of it. A call that has n
 
 No call is sent twice, and nothing is cached. Each operation lists the vault again.
 
+A core sends one write at a time. An `add`, a `change`, an `archive` and a `delete` each hold one lock of the backend
+from before their first call of `op` to their end; `list`, `use` and `share` do not take it. A `change` reads the item
+and sends it back whole, and an `add` checks the titles and then creates, so two writes at once could lose a field or
+make two items of one title. A second install that names the same vault is another process, and this lock does not
+hold it ([the design](../design/secrets.md#the-vaults-edge)).
+
 | Operation | Calls of `op` |
 | --- | --- |
 | `list` | `item list`, and with a title `item get <id>` |

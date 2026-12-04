@@ -26,6 +26,9 @@ pub struct Op {
     token: Secret,
     path: OsString,
     home: OsString,
+    /// Held for the whole of a write: a `change` reads the item and sends it back whole, and an `add` checks the
+    /// titles and then creates, so two at once could lose a field or make two items of one title.
+    writing: tokio::sync::Mutex<()>,
 }
 
 /// Why a call of `op` gave no answer.
@@ -132,6 +135,7 @@ impl Op {
             token: account.token,
             path,
             home,
+            writing: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -284,6 +288,7 @@ impl Secrets for Op {
     }
 
     async fn add(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
+        let _writing = self.writing.lock().await;
         if self
             .items(true)
             .await?
@@ -311,6 +316,7 @@ impl Secrets for Op {
     }
 
     async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
+        let _writing = self.writing.lock().await;
         let id = self.id(title).await?;
         let mut item: Value = self.get(&id).await?;
         let fields = item
@@ -328,6 +334,7 @@ impl Secrets for Op {
     }
 
     async fn archive(&self, title: &str) -> Result<String, SecretsError> {
+        let _writing = self.writing.lock().await;
         let id = self.id(title).await?;
         let args = ["item", "delete", &id, "--vault", &self.vault, "--archive"];
         self.write(title, &args, None).await?;
@@ -335,6 +342,7 @@ impl Secrets for Op {
     }
 
     async fn delete(&self, title: &str) -> Result<String, SecretsError> {
+        let _writing = self.writing.lock().await;
         let id = self.id(title).await?;
         let args = ["item", "delete", &id, "--vault", &self.vault];
         self.write(title, &args, None).await?;
@@ -612,6 +620,25 @@ mod tests {
                 "an-api-key-value",
                 "person@example.com"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn two_changes_of_one_item_at_once_keep_both_fields() {
+        let fake = Fake::new(&[login("mailid1", "mail")]);
+        let op = fake.op(TOKEN);
+
+        let (username, password) = tokio::join!(
+            op.change("mail", field("username", "new@example.com", false)),
+            op.change("mail", field("password", "new-mail-password", true)),
+        );
+        username.unwrap();
+        password.unwrap();
+
+        let used = op.r#use(&[("mail", "username"), ("mail", "password")]);
+        assert_eq!(
+            values(used.await.unwrap()),
+            ["new@example.com", "new-mail-password"]
         );
     }
 

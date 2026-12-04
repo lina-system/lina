@@ -18,7 +18,7 @@ The check reads `LINA_STORE_DSN` (the `lina_app` role), `MAGPIE_API_KEY`, `MAGPI
 `lina-core agent set` does: only the owner writes `memory.agents`. It offers `clarify`, which opens the question
 card, `goal_open` and `todo_open`, which open a goal or a to-do and its card, and `search` and `open`, which search
 the store and open a hit. It offers no terminal, no file write (`write_file`, `patch`) and no MCP server, and it does
-not write the default web servers into a home. With `--secrets` it also offers `secrets` (below).
+not write the default web servers into a home. With `--secrets` and its token it also offers `secrets` (below).
 `--all-tools on` offers every tool an app turn of `serve` offers, including the terminal, the file writes and the MCP
 servers of `LINA_HOME`. `--all-tools off` is the default. A tool call may run 60 seconds, `serve`'s default.
 It does not run the refine loop ([refine.md](refine.md)), so no refiner's model call falls between the turns; a
