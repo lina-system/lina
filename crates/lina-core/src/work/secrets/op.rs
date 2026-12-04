@@ -374,7 +374,9 @@ mod tests {
                 .join(format!("lina-core-op-{}", uuid::Uuid::new_v4().simple()));
             fs::create_dir_all(folder.join("items")).unwrap();
             fs::create_dir_all(folder.join("archive")).unwrap();
-            fs::copy(SCRIPT, folder.join("op")).unwrap();
+            // A link, not a copy: a fresh copy is open for writing in a child another test thread forks, and the
+            // kernel will not run a file open for writing.
+            std::os::unix::fs::symlink(SCRIPT, folder.join("op")).unwrap();
             fs::write(folder.join("token"), TOKEN).unwrap();
             let fake = Self(folder);
             for item in items {
