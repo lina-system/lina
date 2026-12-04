@@ -65,7 +65,16 @@ export interface components {
         Approval: {
             action_summary: string;
             agent: string;
+            /**
+             * @description The code of the terminal danger rule that matched, or `secret_delete` or `secret_share`, the two approvals of the `secrets` tool. Absent on every other approval.
+             * @enum {string}
+             */
+            code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "secret_delete" | "secret_share";
             content_version: components["schemas"]["ContentVersion"];
+            /** @description Named values the app lays out beside the agent that asks. Present for `secret_delete` and `secret_share` only. `secret_delete` carries `title` and `vault`. `secret_share` carries `title`, `vault`, `addresses`, `expires_in` in seconds and `once`. It never carries a field's label or a value. For these two codes `target` is the item's title and `action_summary` is the code. */
+            data?: {
+                [key: string]: unknown;
+            };
             /** @description Absolute deadline in Unix epoch seconds. A request from the core carries the time it was asked plus the question limit (600 seconds unless `lina-core serve --question-limit` sets another); then it is withdrawn and becomes the person's to-do on the work view. */
             expires_at: number;
             request_id: string;

@@ -325,17 +325,33 @@ export interface components {
              */
             due: string | null;
             goal: {
-                /** @description The sentences of `decisions`, kept until the app reads `decisions`. */
+                /** @description The sentences of `decisions`, kept until the app reads `decisions`. A row that holds data has none. */
                 decided: string[];
                 /** @description What is already decided for it, in the order it was decided. */
                 decisions: {
+                    /** @description The data of a write the core made; null when the row holds a sentence. */
+                    data: {
+                        /**
+                         * @description What the write did to the item.
+                         * @enum {string}
+                         */
+                        action: "add" | "change" | "archive";
+                        /** @description The labels of the fields an add made, or of the one field a change set. */
+                        fields?: string[];
+                        /** @description True on an archive, which the person can bring back in the vault's own app. */
+                        restorable?: boolean;
+                        /** @description The item's title. */
+                        title: string;
+                        /** @description The install's vault. */
+                        vault: string;
+                    } | null;
                     /**
                      * @description Who made it.
                      * @enum {string}
                      */
                     origin: "person" | "agent" | "default";
-                    /** @description What was decided, in one sentence. */
-                    sentence: string;
+                    /** @description What was decided, in one sentence; null when the row holds data. */
+                    sentence: string | null;
                     /**
                      * @description 1 an agent's own to make, 2 worth noting and easy to undo, 3 the person's ground; null when it has none.
                      * @enum {integer|null}

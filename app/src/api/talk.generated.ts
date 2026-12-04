@@ -94,10 +94,14 @@ export interface components {
                  * @enum {string}
                  */
                 cause?: "refused" | "unreachable" | "limit" | "ended_early" | "store";
-                /** @description On an `approval` entry, the code of the terminal danger rule that asked. The codes are the `code` enum of `Approval` in `docs/api/approval-client.yaml`. Absent when no danger rule matched, on every other role, and on an approval kept before this field was stored. */
+                /** @description On an `approval` entry, the code of the terminal danger rule that asked, or `secret_delete` or `secret_share`. The codes are the `code` enum of `Approval` in `docs/api/approval-client.yaml`. Absent on an approval with no code, on every other role, and on an approval kept before this field was stored. */
                 code?: string;
                 /** @description As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the question's words. On `approval`, its `action_summary`, masked as the app was shown it. */
                 content: string;
+                /** @description On an `approval` entry whose `code` is `secret_delete` or `secret_share`, the named values the open approval carried (`data` of `Approval` in `docs/api/approval-client.yaml`). Absent on every other entry. */
+                data?: {
+                    [key: string]: unknown;
+                };
                 /** @description The message's id, the same on every read; the app compares ids only for equality. The core answers the stored row's `uid`. The relay works it out from the role, the content and how many earlier messages of the conversation have the same role and content. The `talk` change event (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`. On a `clarify` or `approval` entry it is the id of the call that asked. */
                 id: string;
                 /** @description On `clarify` and `approval` entries only. */
@@ -245,7 +249,7 @@ export interface components {
             /** @enum {string} */
             event: "message.started";
         };
-        /** @description Commentary progress and approval prompts, as the gateway sends them. The core's tool frame is a `ToolEvent`. The relay's tool frame is a `RelayToolEvent`. When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`, `code`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched. The frame comes before the `tool.started` of the call that asked. A rejected call sends no tool frame. */
+        /** @description Commentary progress and approval prompts, as the gateway sends them. The core's tool frame is a `ToolEvent`. The relay's tool frame is a `RelayToolEvent`. When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`, `code`, `data`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched and on the two approvals of the `secrets` tool, and `data` on those two only. The frame comes before the `tool.started` of the call that asked. A rejected call sends no tool frame. */
         ProgressEvent: {
             data: components["schemas"]["GatewayFrame"];
             /** @enum {string} */

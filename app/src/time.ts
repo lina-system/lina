@@ -17,6 +17,13 @@ export function ago(seconds: number): string {
   return `${Math.floor(seconds / DAY)}일 전`;
 }
 
+/** A length of time: whole days, else hours, else minutes. */
+export function span(seconds: number): string {
+  if (seconds >= DAY && seconds % DAY === 0) return `${seconds / DAY}일`;
+  if (seconds >= HOUR) return `${Math.round(seconds / HOUR)}시간`;
+  return `${Math.max(1, Math.round(seconds / MIN))}분`;
+}
+
 /** A reset time: hours (rounded up) under a day, whole days at or over a day. */
 export function until(seconds: number): string {
   if (seconds < DAY) return `${Math.max(1, Math.ceil(seconds / HOUR))}시간 후`;

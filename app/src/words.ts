@@ -60,7 +60,12 @@ export const APPROVAL_RULE: Readonly<Record<string, string>> = {
   chmod_execute: "실행 권한 주고 실행",
   sudo_privilege: "관리자 권한",
   package_uninstall: "패키지 제거",
+  secret_delete: "비밀 정보 삭제",
+  secret_share: "비밀 정보 공유",
 };
+
+/** A secret write's label by its `action` (lina#1669), where it stands as a goal's decision. */
+export const SECRET_WRITE: Readonly<Record<string, string>> = { add: "비밀 정보 추가", change: "비밀 정보 변경", archive: "비밀 정보 보관" };
 
 /** API reason codes that read as one word after the state. Other codes (gate, budget, cancelled, unknown) show none. */
 export const REASON_WORD: Readonly<Record<string, string>> = {
@@ -135,6 +140,7 @@ export const W = {
   agentGoals: "목표",
   why: "왜",
   follows: "이어서",
+  decided: "결정",
   ownerWords: "내 말",
   todos: "할 일",
   cards: "작업",
@@ -199,6 +205,11 @@ export const W = {
   approvalApprove: "승인",
   /** A decided approval's fold when the app was not shown its rule or command (lina-app#372). */
   approvalAsked: "승인",
+  /** A secret share's link: how long it opens, and that it opens once. */
+  linkFor: (span: string) => `${span} 유효`,
+  opensOnce: "한 번만 열림",
+  /** An archived secret the person can bring back. */
+  restorable: "복원 가능",
 
   talk: "대화",
   talkField: "메시지",
