@@ -286,6 +286,25 @@ async fn goal_state(store: &Store, goal: GoalId) -> String {
     .await
 }
 
+/// The states of the turns of alpha's conversations other than a goal's.
+async fn app_turns(store: &Store) -> Vec<String> {
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query(
+                    "SELECT t.state FROM memory.turns t JOIN memory.conversations c USING (conversation_id)
+                     WHERE c.kind <> 'goal' ORDER BY t.seq",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
 /// Whether no turn of the conversation is queued or running.
 async fn settled(store: &Store, conversation: Uuid) -> bool {
     one(
@@ -1579,6 +1598,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     let magpie = Magpie::keyed(
         session,
         vec![
+            ("app", text("The goal is stopped.")),
             ("app", close(a.0, "500 euros", "this_turn")),
             ("app", text("I noted the budget.")),
             ("goal", close(b.0, "Berlin", "evidence")),
@@ -1587,6 +1607,11 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Stopped, &[why]).await;
+    // A stopped goal is told in the keeper's chat (lina#1758). The message waits until that turn has ended.
+    until("the end was not told", async || {
+        app_turns(&store).await == ["complete"]
+    })
+    .await;
     talk(&core, "The budget is 500 euros.").await;
 
     // The conversation session ended A as the agent's, and that answer wakes the stopped goal's session.
