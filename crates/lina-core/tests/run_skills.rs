@@ -429,11 +429,31 @@ async fn a_skill_that_gains_a_need_while_a_run_waits_is_joined_again_before_the_
         })
         .await
     };
+    // The task's work events, which tell connected clients to read its runs' `no_machine` again.
+    let events = async || -> i64 {
+        shared(&store, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM memory.events
+                     WHERE source = 'work' AND kind = 'task' AND id = $1",
+                    &[&task.0.to_string()],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+    };
+    let planned = events().await;
 
     assert_eq!(poll("linux", false).await, Value::Null);
     let before = needs().await;
     assert!(before["skills"].is_string(), "{before}");
     assert_eq!(before["joined"], json!({"steady": true}));
+    assert_eq!(
+        events().await,
+        planned,
+        "a new version alone changes no reading"
+    );
 
     screen("needs:\n  os: macos\n");
     // A machine that met every need the run had before the skill gained one.
@@ -443,6 +463,7 @@ async fn a_skill_that_gains_a_need_while_a_run_waits_is_joined_again_before_the_
     assert_eq!(after["joined"], json!({"os": "macos", "steady": true}));
     assert_eq!(after["own"], json!({"steady": true}));
     assert_ne!(after["skills"], before["skills"]);
+    assert_eq!(events().await, planned + 1);
 
     let given = poll("macos", true).await;
     assert_eq!(given["skills"]["version"], after["skills"], "{given}");

@@ -83,10 +83,10 @@ A skill's frontmatter may carry `needs:`, with the same keys as a task's needs (
 into the task's needs and keeps the folder's version as `skills` ([work.md](work.md)). A poll with a free slot and a
 tool compares that version, before the match, with the folder as it is now. For each queued run whose task names skills
 and holds another version, or none, it joins the task's needs again from `own` and the skills as they are now, and
-writes them on the task. The run it claims is given the skills of that same read of the folder. When the join is
-refused, or the skills cannot be given, the queued run ends `unverified` with cause `skills: ...` and waits for the
-goal's agent. A refused join's cause names the skill. A task that names no skills keeps no version and is never joined
-again.
+writes them on the task, with a `task` work event when `joined` changed, so a client reads `no_machine` again. The run
+it claims is given the skills of that same read of the folder. When the join is refused, or the skills cannot be given,
+the queued run ends `unverified` with cause `skills: ...` and waits for the goal's agent. A refused join's cause names
+the skill. A task that names no skills keeps no version and is never joined again.
 
 The claim's answer also carries `secrets`: for each entry of the task's `secrets` ([work.md](work.md#a-tasks-secrets)),
 in its order, its `item`, `env`, `file` and the value in base64, and an empty list for a task that names none. The core
