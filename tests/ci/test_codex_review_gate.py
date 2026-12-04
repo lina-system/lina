@@ -141,7 +141,7 @@ def test_a_clean_comment_newer_than_the_head_does_not_pass_an_unreviewed_head(mo
             return json.dumps(clean) + "\n"
         return ""
 
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     _, statuses, _facts = gate.judge(REPO, 101, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
     assert statuses[gate.REVIEW_CONTEXT].state == "pending"
 
@@ -281,7 +281,7 @@ def test_a_failed_dev_push_being_rerun_stays_red_and_a_first_attempt_does_not(mo
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "gh_json", fake_json)
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
 
     rows[:] = [rerun, green]
     run, red = gate.latest_dev_run(REPO)
@@ -321,7 +321,7 @@ def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "gh_json", fake_json)
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     run, red = gate.latest_dev_run(REPO)
     assert run["id"] == rerun["id"]
     assert red == frozenset()
@@ -357,7 +357,7 @@ def test_sweep_posts_nothing_when_the_fetched_pull_request_is_not_open(
             return json.dumps({"workflow_runs": []})
         raise AssertionError(args)
 
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     assert gate.main(["--repo", REPO, "--all"]) == 0
     assert posted == []
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
@@ -400,7 +400,7 @@ def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys)
             return json.dumps({"context": "dev green", "state": "success"})
         raise AssertionError(args)
 
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     assert gate.main(["--repo", REPO, "--all"]) == 0
     assert posted == [(
         "api", "-X", "POST", f"repos/{REPO}/statuses/{pending}",
@@ -446,7 +446,7 @@ def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "latest_dev_run", latest)
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     ref = f"gh-readonly-queue/dev/pr-1677-{queue[:8]}"
     assert gate.main(["--repo", REPO, "--merge-group", ref, "--sha", queue]) == 0
     dev_posts = [args for args in posted if "context=dev green" in args]
@@ -488,7 +488,7 @@ def test_dev_turning_red_during_the_other_posts_is_not_posted_green(monkeypatch)
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "latest_dev_run", latest)
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     assert gate.main(["--repo", REPO, "--pr", "1677"]) == 0
     dev_posts = [args for args in posted if "context=dev green" in args]
     assert dev_posts == [(

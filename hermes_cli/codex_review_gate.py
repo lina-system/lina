@@ -253,18 +253,19 @@ def _retryable(exc: subprocess.CalledProcessError | subprocess.TimeoutExpired) -
     return match is not None and 500 <= int(match.group(1)) <= 599
 
 
+def _call_gh(*args: str) -> str:
+    return subprocess.run(
+        ["gh", *args], check=True, capture_output=True, text=True, encoding="utf-8",
+        timeout=GH_TIMEOUT_S).stdout
+
+
 def _gh(*args: str) -> str:
-    attempt = 0
-    # A status write is one try. Retrying it would repeat the payload from before the failure.
-    write = "-X" in args and "POST" in args
-    while True:
-        attempt += 1
+    """A read. A 5xx or a timeout is tried three times. Writes do not come here."""
+    for attempt in range(1, _READ_ATTEMPTS + 1):
         try:
-            return subprocess.run(
-                ["gh", *args], check=True, capture_output=True, text=True, encoding="utf-8",
-                timeout=GH_TIMEOUT_S).stdout
+            return _call_gh(*args)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            if write or attempt >= _READ_ATTEMPTS or not _retryable(exc):
+            if attempt == _READ_ATTEMPTS or not _retryable(exc):
                 raise
             time.sleep(_READ_WAIT_S)
 
@@ -336,9 +337,10 @@ def closing_references(repo: str, pr: int) -> list[dict[str, Any]]:
 
 
 def post_status(repo: str, sha: str, context: str, status: Status, target_url: str) -> None:
-    _gh("api", "-X", "POST", f"repos/{repo}/statuses/{sha}",
-        "-f", f"state={status.state}", "-f", f"context={context}",
-        "-f", f"description={status.description}", "-f", f"target_url={target_url}")
+    # One try. A retry would send this payload again after dev may have changed.
+    _call_gh("api", "-X", "POST", f"repos/{repo}/statuses/{sha}",
+             "-f", f"state={status.state}", "-f", f"context={context}",
+             "-f", f"description={status.description}", "-f", f"target_url={target_url}")
 
 
 def pick_dev_run(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
