@@ -1,8 +1,9 @@
 # Secrets: an agent uses, adds and removes secrets without seeing a value
 
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
-answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Nothing of it is
-built. Each section changes in the pull request that builds it.
+answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Build 1 is built:
+the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Each section changes in
+the pull request that builds it.
 
 Where dev stands:
 

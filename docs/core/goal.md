@@ -58,6 +58,11 @@ one `user` row in the running turn, labelled `[LINA note]` with speaker `gateway
 - In an app turn, the line of each goal of the agent whose line changed since the conversation's last note:
   `<title> (goal <id>): <state> - <detail>`, then the goal's own line. The note keeps the lines it showed in
   `native.note.goals`, and the next step compares with them. A goal that is done drops out after one last line.
+- In an app turn of the person's `lina_agent`, which watches all goals (lina#1416), the same for every agent's goals:
+  each line names its keeper, `<title> (goal <id>, kept by <agent>): <state> - <detail>`, and the note ends with
+  `Now: <count> <reading>, ... Stuck now: <title> (goal <id>, kept by <agent>); ...` (or `none`) over the goals open
+  now. The work tables carry no agent scope, so the watcher's own transaction reads every goal's row and stand; the
+  views read only `work.*`, and the agent policy still hides every other agent's conversations and messages.
 
 No change, no row. An agent with no goal never gets a note, so its requests stay as they were. A note is a stored row
 of the turn, so a later request carries it unchanged and the cached prefix stays. The history does not show it.

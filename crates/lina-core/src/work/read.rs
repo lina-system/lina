@@ -6,6 +6,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{GoalId, TodoId};
+use crate::run_result::RunResult;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM work.goal_stand WHERE goal_id = $1";
@@ -71,13 +72,13 @@ macro_rules! item_select {
                                 'no_machine', ",
             no_machine!(),
             ",
-                                'cause', r.cause, 'machine', m.name,
+                                'result', r.result, 'machine', m.name,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.machine_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,
             ")
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
-                                'tool', r.tool, 'at', floor(extract(epoch FROM r.state_at))::bigint,
+                                'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'pull_request', r.pull_request,
                                 'artifacts', ARRAY(SELECT a.name FROM work.artifacts a
                                                    WHERE a.run_id = r.run_id ORDER BY a.name))
@@ -123,9 +124,10 @@ const ITEM: &str = concat!(item_select!("$2"), " WHERE i.item_id = $1");
 
 const AGENT_SERVED: &str = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1)";
 
-/// A machine not removed, with its runs now and the runners its own runner reports, which `tools` names, each in the
-/// contract's `{name, signIn, signingIn}`: whether a sign-in ask for it is open, and the state the newest ended one
-/// ended with. A `tools` that is not an object is no list of runners.
+/// A machine not removed, with its runs now and the runners its own runner reports, passing ones named by `tools` and
+/// failing ones by `failing`, each in the contract's `{name, state, failure, signIn, signingIn}`: why it fails,
+/// whether a sign-in ask for it is open, and the state the newest ended one ended with. A `tools` that is not an object
+/// is no list of runners.
 const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         floor(extract(epoch FROM m.seen_at))::bigint,
         coalesce((m.facts->>'slots')::int, 0),
@@ -133,6 +135,10 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
             SELECT coalesce(json_agg(json_build_object(
                 'name', k,
+                'state', CASE WHEN m.failing ? k THEN 'failing' ELSE 'passing' END,
+                'failure', CASE WHEN m.failing ? k THEN json_build_object(
+                    'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
+                    'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
                 'signIn', (SELECT a.state FROM work.machine_asks a
                            WHERE a.machine_id = m.machine_id AND a.action = 'sign-in' AND a.target = k
                              AND a.ended_at IS NOT NULL
@@ -141,7 +147,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                                      WHERE a.machine_id = m.machine_id AND a.action = 'sign-in' AND a.target = k
                                        AND a.ended_at IS NULL))
                 ORDER BY k), '[]')
-            FROM jsonb_object_keys(m.tools) AS k)
+            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)) AS named(k))
         ELSE '[]' END,
         m.facts->>'os',
         m.facts->>'arch',
@@ -168,6 +174,26 @@ const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub struct Item(serde_json::Value);
+
+impl Item {
+    /// The row as the SELECT built it, with each run's result read down to its line: what the run says stands, which
+    /// the brief's rules have it write in the person's language; null when it left no result the core can read. The app
+    /// writes a run from its state and this line, so neither the cause nor the tool reaches it.
+    fn read(mut row: serde_json::Value) -> Self {
+        let runs = row
+            .pointer_mut("/task/runs")
+            .and_then(serde_json::Value::as_array_mut);
+        for run in runs.into_iter().flatten() {
+            let result = run.as_object_mut().and_then(|run| run.remove("result"));
+            let line = result
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .and_then(RunResult::parse);
+            run["line"] = line.map(|result| result.stands).into();
+        }
+        Self(row)
+    }
+}
 
 /// What a list of items holds; the filters are joined with AND.
 #[derive(Clone, Copy, Debug, Default)]
@@ -208,7 +234,7 @@ pub struct Machine {
     pub cap: i32,
     /// Its runs in state running.
     pub running: i64,
-    /// Its runners by name, each `{name, signIn, signingIn}`, built by the SELECT.
+    /// Its runners by name, each `{name, state, failure, signIn, signingIn}`, built by the SELECT.
     pub runners: serde_json::Value,
     /// From the last poll. Null when that key is absent, which is before the first poll.
     pub os: Option<String>,
@@ -308,7 +334,7 @@ pub async fn items(
                 .await?
         }
     };
-    Ok(rows.iter().map(|row| Item(row.get(0))).collect())
+    Ok(rows.iter().map(|row| Item::read(row.get(0))).collect())
 }
 
 /// The item, or None when no goal, task or to-do has that id.
@@ -320,7 +346,7 @@ pub async fn item(
     let row = transaction
         .query_opt(ITEM, &[&id, &hold.as_secs_f64()])
         .await?;
-    Ok(row.map(|row| Item(row.get(0))))
+    Ok(row.map(|row| Item::read(row.get(0))))
 }
 
 /// Whether the core serves this agent.

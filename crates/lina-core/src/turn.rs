@@ -110,8 +110,8 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// turn, which is a message that points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply
 /// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
 /// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
-/// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
-/// the model only and stay out.
+/// count. A turn's notes, its skills note (crate::skills::note), its machines note (crate::work) and what its hooks told
+/// the model (hook_note), are for the model only and stay out.
 /// The messages the history shows, and each question a call put to the person (crate::round), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
@@ -129,7 +129,7 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                          0) AS place
             FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
             WHERE messages.agent_id = $1 AND messages.session_id = $2
-                AND (messages.native ?| array['skills', 'hook']) IS NOT TRUE) AS said
+                AND (messages.native ?| array['skills', 'machines', 'hook']) IS NOT TRUE) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
         UNION ALL
@@ -195,7 +195,7 @@ const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at
 /// The turn's last message as the history shows it, so never a note or a goal turn's digest; a goal session's wake may
 /// have none.
 const LAST: &str = "SELECT uid FROM memory.messages
-    WHERE turn_id = $1 AND (native ?| array['skills', 'hook', 'note']) IS NOT TRUE
+    WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note']) IS NOT TRUE
         AND (role = 'user' OR (role = 'assistant' AND content <> ''))
     ORDER BY message_id DESC LIMIT 1";
 
@@ -974,6 +974,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
             // tell it to load them with skill_view, which it is not offered.
             if kind == Kind::App {
                 skills::note(transaction, &services.home, turn, &role).await?;
+                work::machines_note(transaction, turn).await?;
             }
             Ok(Context {
                 model: row.get(0),
