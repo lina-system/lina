@@ -562,6 +562,12 @@ export class SyntheticSource implements Source {
     return { ok: true, kind: "bytes", size: blob.size, blob };
   }
 
+  /** A run's uploaded file: a large file with no address, for any artifact a run of the scene names. */
+  async runFile(run: string, name: string): Promise<DeskFile> {
+    const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((each) => each.run === run && each.artifacts.includes(name)));
+    return known ? { ok: true, kind: "large", size: 245760, url: null } : { ok: false, status: 404 };
+  }
+
   async picture(path: string): Promise<ReportImage> {
     const drawn = { ok: true as const, url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", release: () => {} };
     if (path === `${BOARD_BASE}/person/avatar`) return this.scene.settings.personPicture ? drawn : { ok: false, status: 404 };

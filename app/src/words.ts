@@ -310,6 +310,8 @@ export const W = {
   signIn: "로그인",
   workModels: "작업 모델",
   turnOn: "켜기",
+  switchOn: "켜짐",
+  switchOff: "꺼짐",
   turnedOn: "켬",
   turnedOff: "끔",
   model: "모델",

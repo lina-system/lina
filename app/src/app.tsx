@@ -69,6 +69,7 @@ export function titleOf(route: Route, model: Model, store: Store): string {
     case "report":
       return store.get("report", reportKey(route.id, route.version))?.title ?? store.get("report", route.id)?.title ?? REPORT_WORD.report;
     case "file":
+    case "result":
       return route.path.slice(route.path.lastIndexOf("/") + 1);
   }
 }
@@ -152,7 +153,9 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
     case "report":
       return <PanelReport id={route.id} version={route.version} />;
     case "file":
-      return <DeskFileScreen key={href(route)} repo={route.repo} path={route.path} />;
+      return <DeskFileScreen key={href(route)} path={route.path} read={(source) => source.deskFile(route.repo, route.path)} />;
+    case "result":
+      return <DeskFileScreen key={href(route)} path={route.path} read={(source) => source.runFile(route.run, route.path)} />;
   }
 }
 

@@ -24,7 +24,9 @@ export type Route =
   /** A report in the viewer (`#/reports/<id>`), or one earlier version of it (`?v=<n>`, lina-app#50). */
   | { readonly name: "report"; readonly id: string; readonly version?: number }
   /** One Desk file, shown in place (`#/desk/<repo>/<path>`, lina-app#79). */
-  | { readonly name: "file"; readonly repo: string; readonly path: string };
+  | { readonly name: "file"; readonly repo: string; readonly path: string }
+  /** One file a run uploaded, shown in place (`#/runs/<run>/<name>`, lina-app#479). */
+  | { readonly name: "result"; readonly run: string; readonly path: string };
 
 const LISTS: readonly ListName[] = ["settings", "talks", "todos", "desk"];
 /**
@@ -82,6 +84,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   } else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
+  else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };
   else if (parts.length === 2 && parts[0] === "reports") {
     const version = new URLSearchParams(query).get("v");
     route = version && /^[1-9]\d*$/.test(version) ? { name: "report", id: parts[1], version: Number(version) } : { name: "report", id: parts[1] };
@@ -98,6 +101,7 @@ export function href(route: Route): string {
   if (route.name === "talk" && route.goal) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ goal: route.goal })}`;
   if (route.name === "talk" && route.card) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ card: route.card })}`;
   if (route.name === "file") return `#/desk/${[route.repo, ...route.path.split("/")].map(encodeURIComponent).join("/")}`;
+  if (route.name === "result") return `#/runs/${[route.run, ...route.path.split("/")].map(encodeURIComponent).join("/")}`;
   if (route.name === "report") return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
   if ("id" in route) return `#/${SEGMENT[route.name]}/${encodeURIComponent(route.id)}`;
   if (route.name === "todos" && route.panel) {
@@ -115,10 +119,10 @@ export function isList(route: Route): boolean {
 
 /**
  * A goal or a to-do: each opens in the one detail frame, never as a screen of its own (lina-app#142).
- * So does a goal chosen in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143), and a Desk file (lina-app#79).
+ * So does a goal chosen in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143), a Desk file (lina-app#79) and a run's file.
  */
 export function isFrame(route: Route): boolean {
-  return route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || (route.name === "talk" && Boolean(route.goal));
+  return route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || (route.name === "talk" && Boolean(route.goal));
 }
 
 /**

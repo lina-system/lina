@@ -19,7 +19,7 @@ Every item of the work record (a goal, the person's to-do, a question) shows as 
 - While two or more questions wait for one goal and the question recommends something, `나머지는 추천대로` sits under the tiles and sends `{rest: "as_recommended"}`: each such question of the goal is answered with its recommendation.
 - The card has no answer field. A line typed in the chat is posted on the talk path as always; the core takes it as the open question's answer, and the turn ends with no reply bubble and no error: the question's card folds.
 - An answered question folds in place to one line at 15 px with the green check: the agent's answered line, else `<question> · <answer>` (a picture answer by its label).
-- A done card with a result file shows the file's name in a strip under a 1 px divider; a tap on the strip opens the file (today the card's detail; the file view is lina-app#40's).
+- A done card with a result file shows the file's name in a strip under a 1 px divider; a tap on the strip opens the file (`#/runs/<run>/<name>`), never the card's detail.
 - The person's to-do's status line reads its due day (`오늘`, `12월 5일`) and the keeper agent. No card shows an elapsed time, a worker or a count on its face; the reason behind a question is not on its face.
 
 ## Sub-features
@@ -51,7 +51,7 @@ Preconditions:
 - **Tile.** Tap `친구까지`: the record's answer is `친구까지` and the card folds in place to `가족 앨범을 누구까지 볼 수 있게 할까요? · 친구까지` at 15 px with the check; `c-ask-2` loses `나머지는 추천대로`.
 - **Typed answer.** Type `화요일 오전이 좋아요` in `메시지` and press Enter: `c-ask-3` is answered with that text and folds; no `write-error`, no `답을 받지 못함`.
 - **Picture tile.** Tap `산`: the answer is the `![산](…)` option and the card folds to `… · 산`.
-- **Taps.** A tap on `G7`'s title opens `#/items/G7`; the strip `이사 체크리스트.pdf` opens `#/items/G9`; the report row (an `a`, a 26 px document mark, the title `차트, 흐름도, 확인 기록까지`, the face and `읽어만 보시면 돼요.`) opens `#/reports/rep_5e1f0a7c2b90`.
+- **Taps.** A tap on `G7`'s title opens `#/items/G7`; the strip `이사 체크리스트.pdf` opens the file `#/runs/<run>/이사 체크리스트.pdf`; the report row (an `a`, a 26 px document mark, the title `차트, 흐름도, 확인 기록까지`, the face and `읽어만 보시면 돼요.`) opens `#/reports/rep_5e1f0a7c2b90`.
 - **Rest.** On a fresh load tap `나머지는 추천대로` under `c-ask-1`: `c-ask-1` is answered `가족만`, `c-ask-2` the `![바다](…)` option, both fold; `c-ask-3` (no goal) stays open.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/item-card/item-card-1280.{png,aria.yml,json}` and `item-card-390.{png,aria.yml,json}`.
 
@@ -64,7 +64,6 @@ Preconditions:
 
 ## Not goals
 
-- The file view (lina-app#40). A tap on the file strip opens the item's detail.
 - An item shown as a row in a list with the same mark; the mark is ready for it, the lists are other issues'.
 - A task as a card in the chat: a task is a step inside its goal.
 - Showing the person's typed answer as a kept message after a reload.

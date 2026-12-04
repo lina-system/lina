@@ -26,12 +26,18 @@ export function optionOf(option: string): { label: string; picture: string | nul
   return { label: images[0].alt, picture: OWN_PICTURE.test(images[0].src) ? images[0].src : null };
 }
 
+/** A file a run uploaded: the run's id and the name it uploaded the file under. */
+export interface ResultFile {
+  readonly run: string;
+  readonly name: string;
+}
+
 /** A done card's result file: the first artifact of the newest run that has one, the task's own or its goal's tasks'. */
-export function resultFile(item: Item, rows: readonly Item[]): string | null {
+export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null {
   const tasks = item.kind === "task" ? [item] : item.kind === "goal" ? rows.filter((row) => row.kind === "task" && row.goal_id === item.id) : [];
   let newest: Run | null = null;
   for (const task of tasks) for (const run of task.kind === "task" ? task.task.runs : []) if (run.artifacts.length && (!newest || run.at > newest.at)) newest = run;
-  return newest?.artifacts[0] ?? null;
+  return newest ? { run: newest.run, name: newest.artifacts[0] } : null;
 }
 
 /** The mark on a card's left. Only the checkbox is a control. */
@@ -71,7 +77,7 @@ export interface Card {
   /** "All the rest as recommended" shows under the tiles. */
   readonly rest: boolean;
   /** A done card's result file. */
-  readonly file: string | null;
+  readonly file: ResultFile | null;
 }
 
 export interface CardContext {
