@@ -310,6 +310,25 @@ describe("the bell's notices", () => {
     expect(through).toHaveBeenCalledTimes(2);
   });
 
+  test("a sentence that arrives for a notice on an older page replaces that row's line", async () => {
+    const source = new SyntheticSource();
+    const now = source.scene.notices[0].at;
+    const notices = manyNotices(150, now);
+    source.scene.notices.splice(0, source.scene.notices.length, ...notices);
+    const oldest = source.scene.notices[source.scene.notices.length - 1];
+    oldest.sentence = "";
+    oldest.kind = "secret_write";
+    oldest.data = { action: "add", title: "결제 키", vault: "작업" };
+    const { view } = await openBell(source, browser().host);
+    const lines = () => within(view.getByTestId("notices")).queryAllByTestId("notice-line").map((line) => line.textContent);
+    await waitFor(() => expect(lines()).toHaveLength(100));
+    await waitFor(() => expect(view.queryByTestId("bell-dot")).toBeNull());
+    atEnd(view.getByTestId("notices"));
+    await waitFor(() => expect(lines().at(-1)).toBe("비밀 정보 추가 · 결제 키"));
+    act(() => source.noticeSentence(oldest.id, "결제 키를 보관함에 넣었어요."));
+    await waitFor(() => expect(lines().at(-1)).toBe("결제 키를 보관함에 넣었어요."));
+  });
+
   test("with push on, a new notice is shown on the device with the same line as its row; one already there is not", async () => {
     const source = new SyntheticSource();
     const device = browser();

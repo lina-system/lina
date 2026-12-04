@@ -819,6 +819,14 @@ export class SyntheticSource implements Source {
     return { ok: true, data: { unread: this.scene.notices.filter((notice) => !notice.read).length } };
   }
 
+  /** The sentence a core event's notice was waiting for (lina#1655). */
+  noticeSentence(id: string, sentence: string): void {
+    const notice = this.scene.notices.find((each) => each.id === id);
+    if (!notice || notice.sentence === sentence) return;
+    notice.sentence = sentence;
+    this.changed(work("notice", id));
+  }
+
   /** An agent tells the person one line (lina#1655): a new unread notice, newest first. */
   noticeArrives(notice: Omit<Notice, "read">): void {
     this.scene.notices.unshift({ ...notice, read: false });
