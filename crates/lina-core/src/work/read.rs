@@ -67,7 +67,7 @@ macro_rules! item_select {
                             count(*) FILTER (WHERE state <> 'dropped') AS planned
                         FROM work.tasks WHERE goal_id = g.goal_id) n
                     WHERE g.goal_id = i.item_id)
-                WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'done_when', t.done_when, 'after', t.after,
+                WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state,
                                 'no_machine', ",

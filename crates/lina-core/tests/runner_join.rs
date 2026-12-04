@@ -62,6 +62,7 @@ async fn queued_runs(store: &Store, n: usize) -> Vec<RunId> {
         let tasks: Vec<NewTask> = (1..=n)
             .map(|i| NewTask {
                 title: format!("part {i}"),
+                purpose: format!("part {i}"),
                 done_when: "it is done".to_owned(),
                 kind: TaskKind::Other { doer: None },
                 brief: BRIEF.to_owned(),

@@ -156,6 +156,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     let plan_known = json!({
         "add": [{
             "title": "Collect vendors",
+            "purpose": "Find the vendors",
             "done_when": "RESULT.md names vendors.md",
             "kind": "other",
             "brief": "Collect five vendors.",
@@ -165,6 +166,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     let plan_unknown = json!({
         "add": [{
             "title": "Invent a method",
+            "purpose": "Find a method",
             "done_when": "RESULT.md names method.md",
             "kind": "other",
             "brief": "Invent one.",
@@ -174,6 +176,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     let plan_subagent = json!({
         "add": [{
             "title": "Look up one",
+            "purpose": "Look up one vendor",
             "done_when": "RESULT.md names one.md",
             "kind": "other",
             "brief": "Look up one vendor.",
@@ -354,6 +357,7 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
         json!({
             "add": [{
                 "title": "Render the clip",
+                "purpose": "A clip to show",
                 "done_when": "RESULT.md names clip.md",
                 "kind": "other",
                 "brief": "Render one.",

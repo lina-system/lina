@@ -84,6 +84,7 @@ async fn store(name: &str) -> (Database, Store) {
 fn task(title: &str) -> NewTask {
     NewTask {
         title: title.to_owned(),
+        purpose: title.to_owned(),
         done_when: format!("{title}: RESULT.md names notes.md"),
         kind: TaskKind::Other { doer: None },
         brief: format!("{title}, and upload notes.md."),

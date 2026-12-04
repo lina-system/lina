@@ -158,6 +158,7 @@ async fn prove(
     let run = shared(store, async |transaction| {
         let new = NewTask {
             title: "Write it".to_owned(),
+            purpose: "Write it".to_owned(),
             done_when: "it is written".to_owned(),
             kind: TaskKind::Other { doer: None },
             brief: "write".to_owned(),
