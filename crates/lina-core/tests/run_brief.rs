@@ -107,6 +107,7 @@ async fn machine(store: &Store) -> String {
 fn task(title: &str, kind: TaskKind, brief: &str, skills: &[&str]) -> NewTask {
     NewTask {
         title: title.to_owned(),
+        purpose: title.to_owned(),
         done_when: format!("{title}: RESULT.md says it is done"),
         kind,
         brief: brief.to_owned(),

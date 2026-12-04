@@ -126,6 +126,7 @@ async fn machine(store: &Store) -> String {
 fn task(title: &str, kind: TaskKind) -> NewTask {
     NewTask {
         title: title.to_owned(),
+        purpose: title.to_owned(),
         done_when: format!("{title}: RESULT.md names notes.md"),
         kind,
         brief: format!("{title}, and upload notes.md."),
@@ -553,7 +554,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
 async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     let (database, store) = store("goal_w1").await;
     let (gate, held) = mpsc::channel();
-    let add = |title: &str, done_when: &str| json!({"title": title, "done_when": done_when, "kind": "other", "brief": format!("{title}.")});
+    let add = |title: &str, done_when: &str| json!({"title": title, "purpose": format!("{title}, as asked"), "done_when": done_when, "kind": "other", "brief": format!("{title}.")});
     let plan = json!({"add": [
         add("Collect vendors", "RESULT.md names vendors.md, which lists five vendors"),
         add("Collect prices", "RESULT.md names prices.md, which gives each vendor's price"),
@@ -1979,7 +1980,7 @@ async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
     let (goal, conversation, _) = goal(&store, "Find chair vendors", Vec::new()).await;
     let words = "Only vendors that deliver to Berlin.";
     let (gate, held) = mpsc::channel();
-    let plan = json!({"add": [{"title": "Collect vendors", "done_when": "RESULT.md names notes.md",
+    let plan = json!({"add": [{"title": "Collect vendors", "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md",
                                "kind": "other", "brief": "Collect vendors."}]});
     let magpie = Magpie::keyed(
         session,

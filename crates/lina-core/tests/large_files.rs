@@ -249,6 +249,7 @@ async fn queued_task(store: &Store, brief: &str) -> (GoalId, TaskId, RunId) {
             work::goal_open(transaction, &owner, conversation, "film", "do it", None).await?;
         let task = NewTask {
             title: "film".to_owned(),
+            purpose: "film".to_owned(),
             done_when: "it is filmed".to_owned(),
             kind: TaskKind::Other { doer: None },
             brief: brief.to_owned(),
