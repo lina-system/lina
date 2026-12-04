@@ -294,3 +294,23 @@ test("a relay's reply with a tool in it ends as one settled bubble", async () =>
   expect(seen.at(-1)?.shown).toEqual([`${ONE} ${TWO}`]);
   expect(document.body.textContent).not.toContain("답을 받지 못함");
 });
+
+// lina-app#485: the open chat's row reads the last message the window has shown, never a bubble still to come.
+test("the open chat's row moves with the bubbles the window shows, not ahead of them", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({ ok: true as const, events: threeAtOnce() }));
+  const view = await open(source);
+  const row = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+  view.send("세 줄로 답해 주세요");
+  const rows: string[] = [];
+  for (let at = 0; at <= 6_000; at += TICK_MS) {
+    const shown = after(view.getByTestId("agent-talk"), "세 줄로 답해 주세요").filter((words) => words !== "…");
+    expect(row()).toBe(shown.at(-1) ?? "세 줄로 답해 주세요");
+    if (rows.at(-1) !== row()) rows.push(row() ?? "");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+    });
+  }
+  expect(rows).toEqual(["세 줄로 답해 주세요", ONE, TWO, THREE]);
+});

@@ -810,7 +810,7 @@ test("a steer after a reload keeps 답하는 중 while the history's turn still 
   expect(box.getByTestId("talk-stop")).toBeTruthy();
 });
 
-// lina-app#423. The end of a steer's own stream is not the end of the turn it steered: the agent's row keeps 답하는 중.
+// lina-app#423. The end of a steer's own stream is not the end of the turn it steered: once the chat is left, its row reads 답하는 중.
 test("a steer after a reload keeps 답하는 중 on the agent's row while the history's turn still runs", async () => {
   vi.useFakeTimers(TIMERS);
   class Reloaded extends SyntheticSource {
@@ -834,7 +834,6 @@ test("a steer after a reload keeps 답하는 중 on the agent's row while the hi
   const view = await open("#/talk/ag-1", new Reloaded());
   const box = within(view.getByTestId("agent-talk"));
   const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
-  await waitFor(() => expect(preview()).toBe("답하는 중"));
   const { field, send } = fieldOf(box);
   type(field, "방향을 바꿔");
   fireEvent.click(send);
@@ -842,6 +841,9 @@ test("a steer after a reload keeps 답하는 중 on the agent's row while the hi
     await vi.advanceTimersByTimeAsync(0);
   });
   await waitFor(() => expect(box.getAllByTestId("talk-mine").some((row) => row.textContent?.includes("방향을 바꿔"))).toBe(true));
+  await flushed();
+  expect(preview()).toBe("방향을 바꿔");
+  act(() => navigate({ name: "talk", id: "ag-2" }));
   await flushed();
   expect(preview()).toBe("답하는 중");
 });

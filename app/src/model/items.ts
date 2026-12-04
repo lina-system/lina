@@ -57,7 +57,7 @@ export interface GoalLine {
   readonly item: GoalItem;
 }
 
-/** The goal a chat's line shows between turns (lina-app#467): one that waits on the person's decision, else the one changed last. */
+/** The goal a chat's line shows between turns (lina-app#467): a goal with an open decision of the person's, else the one changed last. */
 export function shownGoal(goals: readonly GoalLine[], todos: readonly TodoItem[]): GoalLine | undefined {
   const deciding = goals.find(({ id, item }) => item.on_person || (item.goal.waits ?? []).some((wait) => wait.kind === "todo") || todos.some((todo) => todo.goal_id === id));
   return deciding ?? goals.reduce<GoalLine | undefined>((last, goal) => (!last || goal.item.since > last.item.since ? goal : last), undefined);

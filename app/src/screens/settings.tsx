@@ -725,7 +725,7 @@ function DevicePage({ name }: { name: string }) {
         <SwitchRow title={W.fastMachine} on={device.fast === true} disabled={locked} onChange={(on) => save("fast", { fast: on ? true : null })} error={edits.error(key("fast"))} />
       </Group>
       {row.runners.length ? (
-        <Group title={W.runners}>
+        <Group>
           {row.runners.map((runner) => (
             <MachineRunnerRow key={`${name}/${runner.name}`} machine={name} runner={runner} />
           ))}
