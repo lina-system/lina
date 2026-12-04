@@ -46,6 +46,7 @@ pub use machine::{
 };
 pub use notice::{
     Notice, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say, notices_owed,
+    notices_read_through,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use push::{
