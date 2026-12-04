@@ -194,8 +194,8 @@ Which tools a turn is offered depends on its conversation's kind, decided when t
 
 | Kind | Tools |
 | --- | --- |
-| `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close` and `todo_open` |
-| `goal` | `goal_set`, `open`, `plan`, `report`, `search`, `skills_list`, `todo_close`, `todo_open` and `verify`: no file, terminal, MCP, routine or `skill_view` |
+| `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close`, `todo_open` and `work_list` |
+| `goal` | `goal_set`, `open`, `plan`, `report`, `search`, `skills_list`, `todo_close`, `todo_open`, `verify` and `work_list`: no file, terminal, MCP, routine or `skill_view` |
 
 Each runs in one transaction of its agent, so the record's change and the one card or report it writes commit
 together. A refusal is an `{"error": ...}` result the model can act on. Tasks are named by their number `n` in the
@@ -214,6 +214,7 @@ goal, never by id.
 | `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
 | `todo_open` | `what`, `why`, `recommend` (optional: only with real ground for it), `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
 | `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent. When the turn holds a message of the person, their words are the stored answer and `answer` is the note; otherwise there is no stored answer and `answer` is the note ([work.md](work.md)). On a goal the stored answer is a decision, the person's when the turn holds a message of theirs, and else the note is the agent's |
+| `work_list` | `closed_days`, `done_days`, `every` | lists this agent's open to-dos (id, what, choices, where, due, who opened it) and the goals that are not done (id, title, state, detail, line), one line each, as the work view has them. `closed_days` and `done_days` add closed to-dos and done goals of that many days; none of them otherwise. Past 20 lines of either, the rest is a count. A line is cut at 180 characters, keeping the goal id, the state, and a closed mark, so the result stays within what the turn reads. `every` lists every agent's goals, and only the agent that watches all goals may ask |
 
 A to-do needs `what` and `why`; `recommend` may be left out, and one given outside non-empty `options` is refused. `judgement`,
 false unless set, marks a decision on the person's ground ([work.md](work.md)). With options, a call opens nothing while the
