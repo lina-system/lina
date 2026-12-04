@@ -430,3 +430,50 @@ async fn a_machine_joined_unconfined_runs_such_a_tool_without_its_sandbox_and_sa
     assert_eq!(shown_unconfined(&store, "unconfined").await, ["cursor"]);
     assert_eq!(runner(&store, "cursor").await.unwrap()["state"], "passing");
 }
+
+/// A tool that, like claude and codex, refuses its own web search and fetch in an unattended run unless its arguments
+/// allow them, and then runs its brief, which comes on standard input, as a shell script. It has no web: its proof
+/// needs none.
+const WEB_GATED: &str = "#!/bin/sh
+[ \"$1\" = --version ] && { echo 1; exit 0; }
+case \" $* \" in
+  *' --allowedTools WebSearch,WebFetch '*|*' web_search=\"live\" '*) echo 'web: allowed';;
+  *) echo 'web: refused';;
+esac
+brief=$(cat)
+exec /bin/sh -ec \"${brief%%Rules of this run:*}\"
+";
+
+#[tokio::test]
+async fn a_run_reads_the_web_with_its_tools_own_search_and_fetch_unasked() {
+    let database = support::database("tool_web");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let token = "synthetic-token-web";
+    joined(&store, "web", token).await;
+
+    let scratch = Scratch::new("web");
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_runner::install(&bin, "claude", WEB_GATED);
+    lina_runner::install(&bin, "codex", WEB_GATED);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &["--lease", "2"]);
+    let folder = scratch.0.join("machine");
+    let _runner = lina_runner::Runner::start(&folder, &core, token, 2, &bin, &[]);
+
+    // Both tools prove without the web, and each run of theirs may use it, with no to-do opened.
+    for tool in ["claude", "codex"] {
+        let run = queued(&store, tool).await;
+        reaches_checking(&store, run).await;
+    }
+    let logs: Vec<String> = fs::read_dir(folder.join("tasks"))
+        .unwrap()
+        .map(|task| fs::read_to_string(task.unwrap().path().join("log.txt")).unwrap())
+        .collect();
+    assert_eq!(logs.len(), 2);
+    for log in logs {
+        assert!(log.contains("web: allowed"), "{log}");
+    }
+    assert_eq!(tool_todos(&store).await, 0);
+}
