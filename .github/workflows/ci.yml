@@ -273,11 +273,63 @@ jobs:
           if [ "$PYTHON" = true ]; then test "$RESULT" = success; else test "$RESULT" = skipped; fi
           if [ "$PYTHON" = true ]; then test "$NEEDS_RESULT" = success; else test "$NEEDS_RESULT" = skipped; fi
 
+  rust-macos:
+    # The Rust tests on macOS: the core and the lina entry, with no Python test environment.
+    # Runs where the macOS job ran them before #1715: every push to dev and manual run, and a pull
+    # request or merge-queue entry when the macos lane is on.
+    name: Rust tests (macOS)
+    needs: detect
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true') }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Put the pinned ripgrep on PATH
+        # The core's search_files runs the rg on its PATH, and its tests search with the real one (#1088).
+        # setup-pm installs only the PM's own tools here: no extras, no test environment.
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: ripgrep
+
+      - name: Install Postgres with pgvector
+        # The core's store tests start this Postgres: the macOS runners have no Docker.
+        # Homebrew's pgvector bottle is built for postgresql@18 and @19 only
+        # (0.8.7_1, 2026-11-19; @17 was dropped). No brew service is started.
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install postgresql@18 pgvector
+          PG_BIN="$(brew --prefix postgresql@18)/bin"
+          echo "$PG_BIN" >> "$GITHUB_PATH"
+          SHAREDIR="$("$PG_BIN/pg_config" --sharedir)"
+          test -f "$SHAREDIR/extension/vector.control" || {
+            echo "::error::pgvector is not visible to $PG_BIN/pg_config (sharedir=$SHAREDIR)"
+            ls -la "$SHAREDIR/extension" || true
+            exit 1
+          }
+
+      - name: Run the lina entry's Rust tests
+        run: cargo test --locked --package lina-cli
+
+      - name: Run the core's Rust tests
+        # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
+        # the protected folders search_files leaves out (#1088).
+        # A test stuck on a turn shows within 15 minutes, not at the job's 30 (#1449).
+        # No locale, as a background service has none. The helper sets its own (#1508).
+        timeout-minutes: 15
+        run: |
+          env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
+            cargo test --locked --package lina-core
+
   macos:
-    # Required check. macOS-marked tests (upstream tests-os.yml) on pushes to dev and manual runs.
-    # A pull request or merge-queue entry runs it when the macos lane is on. Other pull requests
-    # and queue entries skip it, which passes the check.
-    name: Python tests (macOS)
+    # macOS-marked Python tests (upstream tests-os.yml) on pushes to dev and manual runs. A pull request
+    # or merge-queue entry runs it when the macos lane is on. Its result and Rust tests (macOS)'s are held
+    # by the required check Python tests (macOS) below, so the two jobs run side by side.
+    name: macOS-marked Python tests
     needs: detect
     if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
@@ -314,19 +366,6 @@ jobs:
           rustup toolchain install
           cargo build --locked --package lina-cli
 
-      - name: Run the lina entry's Rust tests
-        run: cargo test --locked --package lina-cli
-
-      - name: Run the core's Rust tests
-        # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
-        # the protected folders search_files leaves out (#1088); its rg is the one setup-pm put on PATH above.
-        # A test stuck on a turn shows within 15 minutes, not at the job's 60 (#1449).
-        # No locale, as a background service has none. The helper sets its own (#1508).
-        timeout-minutes: 15
-        run: |
-          env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
-            cargo test --locked --package lina-core
-
       - name: Run macOS tests
         shell: bash
         run: |
@@ -343,6 +382,30 @@ jobs:
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
+
+  macos-result:
+    # Required check, until the ruleset requires Rust tests (macOS) by its own name (#1715; #1717 removes
+    # this job with the old name). Green when both macOS jobs passed, or both were skipped because the
+    # run is a pull request or queue entry off the macos lane. Red when either failed, was cancelled or
+    # timed out, or when detect failed.
+    name: Python tests (macOS)
+    needs: [detect, rust-macos, macos]
+    if: always()
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'macos-result') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Both macOS jobs passed or were not needed
+        env:
+          DETECT: ${{ needs.detect.result }}
+          LANE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true' }}
+          RUST: ${{ needs.rust-macos.result }}
+          PYTHON: ${{ needs.macos.result }}
+        run: |
+          echo "detect: $DETECT, macos lane: $LANE, Rust tests (macOS): $RUST, macOS-marked Python tests: $PYTHON"
+          test "$DETECT" = success
+          if [ "$LANE" = true ]; then want=success; else want=skipped; fi
+          test "$RUST" = "$want"
+          test "$PYTHON" = "$want"
 
   helper-macos:
     # Required check. LINA Helper (helper/macos): Swift tests, the unlock package's native checks
