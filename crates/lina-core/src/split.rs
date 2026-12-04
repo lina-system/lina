@@ -146,6 +146,7 @@ impl Splitter {
             let mut mark = std::mem::take(&mut self.mark);
             mark.push(ch);
             if mark == MARKER {
+                self.line.clear();
                 return self.end();
             }
             if MARKER.starts_with(&mark) {
@@ -180,15 +181,16 @@ impl Splitter {
         if let Some((fence, length)) = self.fence {
             if text.len() >= length && text.chars().all(|ch| ch == fence) {
                 self.fence = None;
-                self.block = Block::Text;
             }
             return;
         }
         if let Some(fence) = text.chars().next().filter(|ch| matches!(ch, '`' | '~')) {
             let length = text.chars().take_while(|&ch| ch == fence).count();
-            if length >= 3 {
+            if length >= 3 && !(fence == '`' && text[length..].contains('`')) {
                 self.fence = Some((fence, length));
-                self.block = Block::Text;
+                if !line.starts_with([' ', '\t']) {
+                    self.block = Block::Text;
+                }
                 return;
             }
         }
@@ -221,6 +223,7 @@ impl Splitter {
     fn end(&mut self) {
         self.open = false;
         self.gap.clear();
+        self.block = Block::Text;
     }
 
     /// Passes text on, so that no message starts or ends with whitespace.
@@ -372,6 +375,15 @@ mod tests {
     }
 
     #[test]
+    fn a_list_with_a_code_block_stays_whole_and_ends_at_the_next_paragraph() {
+        let list = "1. a\n\n   ```\n   x\n   ```\n\n2. b";
+        assert_eq!(
+            split(true, &format!("{list}\n\nThen:\n\n- c")),
+            [list, "Then:", "- c"]
+        );
+    }
+
+    #[test]
     fn a_blank_line_inside_a_code_block_does_not_end_the_message() {
         let code = "```python\nx = 1\n\n\ny = 2\n```";
         assert_eq!(split(true, &format!("{code}\n\nDone.")), [code, "Done."]);
@@ -424,6 +436,14 @@ mod tests {
         );
         let code = "```\n[next]\n```";
         assert_eq!(split(false, code), [code]);
+        assert_eq!(
+            split(false, "a[next]```\nb\n\n[next]\n```"),
+            ["a", "```\nb\n\n[next]\n```"]
+        );
+        assert_eq!(
+            split(true, "```a``` b\n\nc [next] d"),
+            ["```a``` b", "c", "d"]
+        );
     }
 
     #[test]
