@@ -1,15 +1,17 @@
 //! A task names the vault items its run needs (lina#1671): the plan refuses what it may not name, and the claim hands
-//! each value with its row of the record, or the run waits or ends with a cause. The core runs in this process, so it
-//! reads the test's own stand-in vault; no test touches a real vault or token.
+//! each value with its row of the record, or the run waits or ends with a cause. The core runs in this process with
+//! the test's own stand-in vault, or as the real binary with the script that answers as `op` does; no test touches a
+//! real vault or token.
 
 use lina_mock_magpie as magpie;
+mod server;
 mod support;
 
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use std::{env, fs, iter, process};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -486,4 +488,51 @@ async fn a_claim_the_backend_does_not_answer_waits_and_goes_out_later_as_the_sam
     );
     assert_eq!(run(&store, run_id).await.2, 1);
     assert_eq!(uses(&store).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_core_started_with_its_vault_and_token_reads_the_claim_from_op() {
+    let (database, store) = store("task_secrets_op").await;
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("task-secrets-op-{}", process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("items")).unwrap();
+    fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/op"),
+        folder.join("op"),
+    )
+    .unwrap();
+    let op_token = "ops_synthetic-service-token";
+    fs::write(folder.join("token"), op_token).unwrap();
+    let item = json!({"id": "mailid1", "title": "mail", "category": "LOGIN",
+                      "fields": [{"label": "password", "type": "CONCEALED", "value": "a-mail-password"}]});
+    fs::write(folder.join("items/mailid1"), item.to_string()).unwrap();
+    let run = queued(
+        &store,
+        vec![entry("mail", "password", "MAIL_PASSWORD", false)],
+    )
+    .await;
+    let token = machine(&store).await;
+    let magpie = Magpie::start(Vec::new());
+    let real = env::var_os("PATH").unwrap_or_default();
+    let path = env::join_paths(iter::once(folder.clone()).chain(env::split_paths(&real))).unwrap();
+    let vars = [
+        ("PATH", path.to_str().unwrap()),
+        ("LINA_SECRETS_TOKEN", op_token),
+    ];
+    let core = server::Core::launch(&database, &magpie, &vars, &["--secrets", "Shared"]);
+    let base = core.agents.strip_suffix("/api/lina/agents").unwrap();
+
+    let given = poll(base, &token).await;
+    assert_eq!(given["run"], json!(run.0));
+    assert_eq!(
+        given["secrets"],
+        json!([{"item": "mail", "env": "MAIL_PASSWORD", "file": false, "value": STANDARD.encode("a-mail-password")}])
+    );
+    let row = ["use", "mail", "mailid1", "password", "Shared"].map(str::to_owned);
+    let [action, title, item, field, vault] = row;
+    assert_eq!(
+        uses(&store).await,
+        [(action, title, item, field, vault, run.0)]
+    );
 }
