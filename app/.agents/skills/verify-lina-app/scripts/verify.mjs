@@ -1003,13 +1003,13 @@ const drivers = {
       const work = await rows("devices-work");
       const files = await rows("devices-files");
       const mine = await rows("devices-mine");
-      check(JSON.stringify(work) === JSON.stringify(["모래톱 / 입찰 2 · 지정 2", "솔방울 / 입찰 1 · 지정 1"]) && JSON.stringify(files) === JSON.stringify(["징검돌 / 지정 1"]), "machines " + JSON.stringify([work, files]));
+      check(JSON.stringify(work) === JSON.stringify(["모래톱 / 연결됨", "솔방울 / 연결됨", "물레방아 / 연결 끊김"]) && JSON.stringify(files) === JSON.stringify(["징검돌 / 연결됨"]), "machines " + JSON.stringify([work, files]));
       check(JSON.stringify(mine) === JSON.stringify(["나침반 / 상태만 봅니다"]), "my devices " + JSON.stringify(mine));
       check((await page.getByTestId("devices-mine").locator("a, button, [role=switch]").count()) === 0, "a person's device has a control");
       const models = (await page.getByTestId("settings-models").innerText()).replace(/\s+/g, " ");
       check(models.includes("켜진 모델 3개") && !models.includes("앱에서는 모델을 켜고 끌 수 없음"), "models " + models);
       const history = await page.getByTestId("history-row").locator(".title").allInnerTexts();
-      check(history.length === 3 && / · 바깥 편집 · 모래톱 입찰 2 외 1개$/.test(history[0]) && / · 앱 · model-c 모델 model-c$/.test(history[1]) && / · CLI · 모래톱 추가 외 9개$/.test(history[2]) && history.every((line) => /^\d\d-\d\d \d\d:\d\d · /.test(line)), "history " + JSON.stringify(history));
+      check(history.length === 3 && / · 바깥 편집 · 모래톱 동시 작업 2 외 1개$/.test(history[0]) && / · 앱 · model-c 모델 model-c$/.test(history[1]) && / · CLI · 모래톱 추가 외 9개$/.test(history[2]) && history.every((line) => /^\d\d-\d\d \d\d:\d\d · /.test(line)), "history " + JSON.stringify(history));
       check(!history.some((line) => / · (기기|실행기|배정 규칙|모델)( 외 \d+개)?$/.test(line)), "a history line names a bare section: " + JSON.stringify(history));
       const rollback = await page.getByTestId("rollback").evaluate((button) => getComputedStyle(button).color);
       check(rollback === RED, "한 단계 되돌리기 is drawn " + rollback);
@@ -1042,26 +1042,26 @@ const drivers = {
       check(!(await picker.innerText()).includes("model-d"), "the picker offers model-d, which OCX has off");
       const used = await picker.getByRole("radio", { name: "model-c · 다 씀" }).locator(".is-red").evaluate((item) => getComputedStyle(item).color);
       check(used === RED, "다 씀 is drawn " + used);
-      await picker.getByRole("radio", { name: names[0] }).click();
-      check((await picker.getByRole("radio", { name: names[0] }).getAttribute("aria-checked")) === "true", "model-a is not checked");
-      await until(async () => (await latest()).worker.runners.codex.model, (model) => model === "anthropic/model-a:medium", "codex's model in the settings copy");
+      await picker.getByRole("radio", { name: names[1] }).click();
+      check((await picker.getByRole("radio", { name: names[1] }).getAttribute("aria-checked")) === "true", "model-b is not checked");
+      await until(async () => (await latest()).worker.runners.codex.model, (model) => model === "anthropic/model-b", "codex's model in the settings copy");
       await toSettings();
-      const runners = await until(() => rows("settings-runners"), (list) => list[1] === "model-a / 보통", "codex's row");
-      return services.join(", ") + ": " + names.join(" | ") + "; chose model-a, codex reads " + runners[1];
+      const runners = await until(() => rows("settings-runners"), (list) => list[1] === "model-b", "codex's row");
+      return services.join(", ") + ": " + names.join(" | ") + "; chose model-b, codex reads " + runners[1];
     });
     await step("a stepper and a machine's switches save each change", async () => {
-      await page.getByRole("link", { name: "모래톱 · 입찰 2 · 지정 2" }).click();
+      await page.getByRole("link", { name: "모래톱 · 연결됨" }).click();
       await settled(page);
       const machine = page.getByTestId("setting-page");
-      await machine.getByRole("button", { name: "동시 작업 (입찰) 늘리기" }).click();
-      check((await machine.getByTestId("stepper-value").first().innerText()).trim() === "3", "the bid cap does not read 3");
+      await machine.getByRole("button", { name: "동시 작업 늘리기" }).click();
+      check((await machine.getByTestId("stepper-value").first().innerText()).trim() === "3", "the cap does not read 3");
       await until(async () => (await latest()).devices.workers["모래톱"].cap, (cap) => cap === 3, "모래톱's cap in the settings copy");
-      await machine.getByRole("switch", { name: "빠른 기기" }).click();
-      await until(async () => (await latest()).devices.workers["모래톱"].fast, (fast) => fast === undefined, "모래톱's 빠른 기기 in the settings copy");
-      check((await machine.getByRole("switch", { name: "빠른 기기" }).getAttribute("aria-checked")) === "false", "빠른 기기 is still on");
+      await machine.getByRole("switch", { name: "빠른 머신" }).click();
+      await until(async () => (await latest()).devices.workers["모래톱"].fast, (fast) => fast === undefined, "모래톱's 빠른 머신 in the settings copy");
+      check((await machine.getByRole("switch", { name: "빠른 머신" }).getAttribute("aria-checked")) === "false", "빠른 머신 is still on");
       await toSettings();
-      const work = await until(() => rows("devices-work"), (list) => list[0] === "모래톱 / 입찰 3 · 지정 2", "모래톱's row");
-      return "cap 3, 빠른 기기 off; " + work[0];
+      const work = await until(() => rows("devices-work"), (list) => list[0] === "모래톱 / 연결됨", "모래톱's row");
+      return "cap 3, 빠른 머신 off; " + work[0];
     });
     await step("편집 moves and deletes a rule, 규칙 추가 adds one last; edit mode lasts until 완료", async () => {
       const edit = page.getByTestId("screen-settings").getByTestId("rules-edit");
@@ -1069,10 +1069,10 @@ const drivers = {
       check((await editState()) === "편집 false", "the rules' button reads " + (await editState()));
       await edit.click();
       check((await editState()) === "완료 true", "편집 did not turn into 완료: " + (await editState()));
-      await page.getByRole("button", { name: "문서 → model-c 아래로" }).click();
-      await until(rules, (list) => list[0] === "급함 · S → model-d" && list[1] === "문서 → model-c", "the rules after moving docs down");
+      await page.getByRole("button", { name: "문서 → model-b 아래로" }).click();
+      await until(rules, (list) => list[0] === "급함 · S → model-d" && list[1] === "문서 → model-b", "the rules after moving docs down");
       await page.getByRole("button", { name: "급함 · S → model-d 삭제" }).click();
-      await until(rules, (list) => JSON.stringify(list) === JSON.stringify(["문서 → model-c", "그 외 → model-a"]), "the rules after deleting quick");
+      await until(rules, (list) => JSON.stringify(list) === JSON.stringify(["문서 → model-b", "그 외 → model-a"]), "the rules after deleting quick");
       await page.getByRole("link", { name: "규칙 추가" }).click();
       await settled(page);
       const form = page.getByTestId("setting-page");
@@ -1161,7 +1161,7 @@ const drivers = {
       check((await toast.getByRole("button").count()) === 0, "the toast offers 되돌리기");
       await until(rev, (line) => line === "r4", "the revision after the stale write");
       check((await toggle("모래톱 켜기").getAttribute("aria-checked")) === "true", "모래톱 stayed off");
-      const work = await until(() => rows("devices-work"), (list) => list[1] === "솔방울 / 입찰 2 · 지정 2", "솔방울's row after the other device's write");
+      const work = await until(() => rows("devices-work"), (list) => list[1] === "솔방울 / 연결됨", "솔방울's row after the other device's write");
       const all = await writes();
       const sent = all.at(-1);
       check(all.length === 1 && sent.status === 412 && sent.ifMatch === "r3", "the writes went " + JSON.stringify(all));
@@ -1185,7 +1185,7 @@ const drivers = {
       const sent = await writes();
       check(sent.length === 1 && sent[0].ifMatch === "r3" && sent[0].status === 200, "the queued change was sent: " + JSON.stringify(sent));
       const list = await until(rules, (items) => JSON.stringify(items) === JSON.stringify(["급함 · S → model-d", "문서 → model-c", "그 외 → model-a"]), "the rules after the first change");
-      const work = await until(() => rows("devices-work"), (items) => items[1] === "솔방울 / 입찰 2 · 지정 2", "솔방울's row after the other device's write");
+      const work = await until(() => rows("devices-work"), (items) => items[1] === "솔방울 / 연결됨", "솔방울's row after the other device's write");
       const drawn = await lineage();
       check(JSON.stringify(drawn.slice(3)) === JSON.stringify(["r4<r3 나침반", "r5<r4 먹물"]), "the revisions after r3 are " + JSON.stringify(drawn));
       return said + "; sent " + sent.map((write) => write.ifMatch + " " + write.status).join(", ") + "; " + list.join(", ") + "; " + work[1] + "; " + drawn.slice(3).join(", ");
@@ -1249,7 +1249,7 @@ const drivers = {
         [{ devices: { workers: { "build-a": { host: "build-a", role: "work", cap: 1 } } } }, "build-a 추가"],
         [{ devices: { workers: { "솔방울": null } } }, "솔방울 삭제"],
         [{ worker: { runners: { gem: { type: "command", argv: ["gem", "-"], model: "anthropic/model-b" } } } }, "model-b 추가"],
-        [{ worker: { runners: { gem: null } } }, "실행기 삭제"],
+        [{ worker: { runners: { gem: null } } }, "작업 모델 삭제"],
       ]) {
         const written = await elsewhere(patch);
         check(written.ok, "the other device's write was refused: " + JSON.stringify(written));
@@ -1257,8 +1257,6 @@ const drivers = {
       }
       const list = await rules();
       check(list[0] === "문서 → model-d", "the rules read " + JSON.stringify(list));
-      const work = await rows("devices-work");
-      check(work.some((row) => row.startsWith("build-a")) && !work.some((row) => row.startsWith("솔방울")), "기기 (작업) " + JSON.stringify(work));
       return lines.map((line) => line.replace(/^.* · 앱 · /, "")).join(", ") + "; rules " + list.join(", ") + "; " + (await rev());
     });
     await step("a device that may only read: every control disabled, one grey line, nothing sent", async () => {

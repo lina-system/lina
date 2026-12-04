@@ -4,8 +4,9 @@ import { SETTINGS_HISTORY, type Settings, type SettingsAuditLine, type SettingsM
 import { KoreanInput } from "../korean-input";
 import {
   ACCESS,
-  bidCap,
   BUILTIN_RUNNER,
+  capField,
+  capOf,
   CAP_MAX,
   CAP_MIN,
   defaultRunner,
@@ -19,7 +20,6 @@ import {
   modelLabel,
   modelName,
   modelValue,
-  namedCap,
   newRule,
   parseModel,
   pickModel,
@@ -179,15 +179,15 @@ function SwitchRow({ title, label, on, disabled, onChange, error }: { title: str
   );
 }
 
-/** A runner or a device: the row opens its page, the switch beside it turns it on or off. */
-function LinkSwitchRow({ to, title, sub, on, disabled, onChange, error }: { to: string; title: string; sub: string; on: boolean; disabled: boolean; onChange: (on: boolean) => void; error?: string }) {
+/** A runner or a device: the row opens its page, the switch beside it turns it on or off; a runner with no model has no switch. */
+function LinkSwitchRow({ to, title, sub, on, disabled, onChange, error }: { to: string; title: string; sub: string; on: boolean | null; disabled: boolean; onChange: (on: boolean) => void; error?: string }) {
   const { selected } = useApp();
   return (
     <li class="row settings-row has-control" data-testid="row">
       <Link href={to} label={[title, sub].filter(Boolean).join(SEP)} current={selected === to}>
         <Lines title={title} sub={sub} />
       </Link>
-      <Switch label={`${title} ${W.turnOn}`} on={on} disabled={disabled} onChange={onChange} />
+      {on === null ? null : <Switch label={`${title} ${W.turnOn}`} on={on} disabled={disabled} onChange={onChange} />}
       <ErrorLine line={error} />
     </li>
   );
@@ -293,7 +293,7 @@ function RunnersGroup() {
           to={pageHref(`runner/${name}`)}
           title={runnerName(name, settings)}
           sub={runnerLine(runner, settings, models)}
-          on={runnerOn(runner)}
+          on={runner.model ? runnerOn(runner) : null}
           disabled={locked}
           onChange={(on) => edits.change(`runner:${name}:on`, runnerPatch(settings, name, { on }))}
           error={edits.error(`runner:${name}:on`)}
@@ -358,7 +358,7 @@ function RulesGroup() {
 function DeviceRowView({ row }: { row: DeviceRow }) {
   const { edits, locked } = useSettings();
   if (row.role === "person") return <PlainRow title={row.name} sub={W.statusOnly} />;
-  const sub = row.role === "work" ? W.caps(bidCap(row.device), namedCap(row.device)) : W.namedCaps(namedCap(row.device));
+  const sub = row.connected === null ? "" : row.connected ? W.connected : W.offline;
   return (
     <LinkSwitchRow
       to={pageHref(`device/${row.name}`)}
@@ -571,9 +571,11 @@ function RunnerPage({ name }: { name: string }) {
   const effort = effortOf(runner.model, settings);
   return (
     <>
-      <Group label={runnerName(name, settings)}>
-        <SwitchRow title={W.turnOn} label={`${runnerName(name, settings)} ${W.turnOn}`} on={runnerOn(runner)} disabled={locked} onChange={(on) => edits.change(key("on"), runnerPatch(settings, name, { on }))} error={edits.error(key("on"))} />
-      </Group>
+      {runner.model ? (
+        <Group label={runnerName(name, settings)}>
+          <SwitchRow title={W.turnOn} label={`${runnerName(name, settings)} ${W.turnOn}`} on={runnerOn(runner)} disabled={locked} onChange={(on) => edits.change(key("on"), runnerPatch(settings, name, { on }))} error={edits.error(key("on"))} />
+        </Group>
+      ) : null}
       <Group label={W.model}>
         <LinkRow to={pageHref(`runner/${name}/model`)} title={W.model} value={modelLabel(runner.model, settings, models)} error={edits.error(key("model"))} locked={locked} />
         <LinkRow to={pageHref(`runner/${name}/effort`)} title={W.effort} value={effort ? effortWord(effort) : W.defaultValue} error={edits.error(key("effort"))} locked={locked} />
@@ -673,8 +675,7 @@ function DevicePage({ name }: { name: string }) {
         <SwitchRow title={W.turnOn} label={`${name} ${W.turnOn}`} on={device.off !== true} disabled={locked} onChange={(on) => save("off", { off: on ? null : true })} error={edits.error(key("off"))} />
       </Group>
       <Group label={W.machine}>
-        {row.role === "work" ? <StepperRow title={W.bidCap} value={bidCap(device)} disabled={locked} onChange={(cap) => save("cap", { cap })} error={edits.error(key("cap"))} /> : null}
-        <StepperRow title={W.namedCap} value={namedCap(device)} disabled={locked} onChange={(cap) => save("named_cap", { named_cap: cap })} error={edits.error(key("named_cap"))} />
+        <StepperRow title={W.concurrency} value={capOf(row)} disabled={locked} onChange={(cap) => save(capField(row.role), { [capField(row.role)]: cap })} error={edits.error(key(capField(row.role)))} />
       </Group>
       <Group label={W.repoWork}>
         <SwitchRow title={W.repoWork} on={device.no_repo !== true} disabled={locked} onChange={(on) => save("no_repo", { no_repo: on ? null : true })} error={edits.error(key("no_repo"))} />

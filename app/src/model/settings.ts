@@ -44,13 +44,13 @@ export function runnerTable(settings: Settings): [string, SettingsRunner][] {
 }
 
 /**
- * A runner as the screens name it: the model it runs (`modelLabel`), or `모델 미지정` when that model is empty. Its key
+ * A runner as the screens name it: the model it runs (`modelLabel`), or `없음` when that model is empty. Its key
  * in the settings (`omo`, `codex`) never shows. A runner the table no longer holds is just `작업 모델`.
  */
 export function runnerName(name: string, settings: Settings): string {
   const row = runnerTable(settings).find(([key]) => key === name);
   if (!row) return W.workModels;
-  return row[1].model ? modelLabel(row[1].model, settings, []) : W.modelUnset;
+  return row[1].model ? modelLabel(row[1].model, settings, []) : W.empty;
 }
 
 export function defaultRunner(settings: Settings): string {
@@ -63,10 +63,15 @@ export function runnerOn(runner: SettingsRunner | undefined): boolean {
 
 export type DeviceRole = "work" | "files" | "person";
 
+/** A machine that reported within this many seconds of the devices read is connected. */
+const CONNECTED_WITHIN = 10 * 60;
+
 export interface DeviceRow {
   readonly name: string;
   readonly device: SettingsDevice;
   readonly role: DeviceRole;
+  /** From the devices read; null when the read does not hold the machine. */
+  readonly connected: boolean | null;
 }
 
 /**
@@ -75,20 +80,27 @@ export interface DeviceRow {
  */
 export function devicesOf(settings: Settings, machines: MachinesView | undefined): DeviceRow[] {
   const listed = settings.devices?.workers ?? {};
-  const joined = (machines?.machines ?? []).filter((machine) => machine.joined).map((machine) => machine.name);
-  const work = joined.filter((name) => (listed[name]?.role ?? "work") === "work").map((name): DeviceRow => ({ name, device: listed[name] ?? {}, role: "work" }));
+  const read = machines?.machines ?? [];
+  const at = machines?.at ?? 0;
+  const connected = (name: string): boolean | null => {
+    const machine = read.find((each) => each.name === name);
+    if (!machine) return null;
+    return machine.seenAt !== null && at - machine.seenAt <= CONNECTED_WITHIN;
+  };
+  const joined = read.filter((machine) => machine.joined).map((machine) => machine.name);
+  const work = joined.filter((name) => (listed[name]?.role ?? "work") === "work").map((name): DeviceRow => ({ name, device: listed[name] ?? {}, role: "work", connected: connected(name) }));
   const rest = Object.entries(listed).filter(([, device]) => device.role === "files" || device.role === "person");
-  return [...work, ...rest.map(([name, device]): DeviceRow => ({ name, device, role: device.role === "person" ? "person" : "files" }))];
+  return [...work, ...rest.map(([name, device]): DeviceRow => ({ name, device, role: device.role === "person" ? "person" : "files", connected: connected(name) }))];
 }
 
-/** Runs a device takes from the bids; `cap` is 1 when the settings leave it out. */
-export function bidCap(device: SettingsDevice): number {
-  return device.cap ?? CAP_MIN;
+/** The settings field a machine's 동시 작업 writes: `cap` for a work machine, `named_cap` for a file machine, which takes named work only. */
+export function capField(role: DeviceRole): "cap" | "named_cap" {
+  return role === "work" ? "cap" : "named_cap";
 }
 
-/** Runs a device takes when a run names it (`--host`): its own cap, else the bid cap. */
-export function namedCap(device: SettingsDevice): number {
-  return device.named_cap ?? bidCap(device);
+/** How many runs a machine takes at once; 1 when the settings leave it out, and a file machine's named cap falls back to its cap. */
+export function capOf(row: DeviceRow): number {
+  return (row.role === "work" ? row.device.cap : (row.device.named_cap ?? row.device.cap)) ?? CAP_MIN;
 }
 
 export interface ModelRef {
@@ -312,9 +324,8 @@ function changeWords(change: SettingsChange, settings: Settings, models: readonl
       case "off":
         return [`${name} ${onOff(to !== true)}`];
       case "cap":
-        return [`${name} ${W.bid} ${number(to)}`];
       case "named_cap":
-        return [`${name} ${W.named} ${number(to)}`];
+        return [`${name} ${W.concurrency} ${number(to)}`];
       case "no_repo":
         return [`${name} ${W.repoWork} ${onOff(to !== true)}`];
       case "fast":
