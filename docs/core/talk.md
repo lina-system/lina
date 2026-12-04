@@ -15,16 +15,17 @@ agent's rows.
 ## How a turn is stored
 
 The system prompt is assembled when the conversation is created and changes only at a compression
-([compress.md](compress.md)): LINA's three base texts, compiled in from `library/base/` (`how-lina-works.md`,
-`talking-to-the-person.md`, `cards-and-questions.md`, in that order), then the agent's name, its field and its persona;
-a goal's conversation has the goal section after the persona. `how-lina-works.md` is the base text itself and
-nothing else, so every line of it is a rule the model reads: the base texts come first because they are the same
-bytes for every agent, and the persona follows them and adds no rules. The prompt holds no slot to be filled later and
-no text in braces; the person's fixed rules and a live context are not in it, and an agent looks up what it needs
-about the person, their plans and earlier conversations with `search` and in the note on its goals and to-dos
-([goal.md](goal.md#the-one-appended-note)), by the person's name and the thing itself, with other words before it
-says nothing is there. Every request of a turn, a goal's too, starts its system message with the
-head and a blank line, which the stored prompt does not hold: today's date in the agent's time zone by the store's
+([compress.md](compress.md)), or in a goal's conversation when the fixed rules change
+([goal.md](goal.md#a-turn-stands-alone)): LINA's three base texts, compiled in from `library/base/`
+(`how-lina-works.md`, `talking-to-the-person.md`, `cards-and-questions.md`, in that order), then the briefing
+([below](#the-briefing)), then the agent's name, its field and its persona; a goal's conversation has the goal section
+after the persona. `how-lina-works.md` is the base text itself and nothing else, so every line of it is a rule the
+model reads: the base texts come first because they are the same bytes for every agent, and the persona comes last and
+adds no rules. The prompt holds no slot to be filled later and no text in braces; a live context is not in it, and
+an agent looks up what the briefing does not hold about the person, their plans and earlier conversations with `search`
+and in the note on its goals and to-dos ([goal.md](goal.md#the-one-appended-note)), by the person's name and the thing
+itself, with other words before it says nothing is there. Every request of a turn, a goal's too, starts its system
+message with the head and a blank line, which the stored prompt does not hold: today's date in the agent's time zone by the store's
 clock with its weekday, then the next 14 days with theirs, then the line
 `Model: <model>. Reasoning effort: <effort>. The person: <name>.`, the turn's model and effort and the person's
 display name from `work.person` ([settings.md](settings.md#the-agent-that-is-lina-and-the-person)), without the last
@@ -89,6 +90,24 @@ The shell hooks ([hooks.md](hooks.md)) fire at three points of a turn: `pre_llm_
 which may veto the turn or add context; `pre_verify` before a reply ends a turn that edited files, which may keep it
 going; and `post_llm_call` after a completed turn's stream ends. A hook's words to the model are stored as a
 `[LINA hook]` user row of the turn, which every later request carries and the history does not show.
+
+## The briefing
+
+What the stored prompt holds about the person ([design](../design/memory-briefing.md)), rendered by
+`crates/lina-core/src/briefing.rs` in a transaction scoped to the agent, so row security limits it to what the agent
+may read. It is up to three sections in this order, each left out when it has nothing to show. Caps count characters.
+
+| Section | What it holds | Cap |
+| --- | --- | --- |
+| `## The person's fixed rules` | the active rules of kind `conduct` in `memory.standing_rules`, scope `all` and then `agent`, each on one line with the date it was said. Rules of a place and filter rules are not rendered: the core has neither yet. Over the cap, the first rules that fit whole are kept and a last line says how many are not shown | 4,000 |
+| `## The person card` | the page file of type `person` that carries the mark `owner` ([brain.md](brain.md#the-index)): its compiled text, at most 4,500 characters, behind its `page:` ref and date; then the newest lines of the page `person:owner` and of that file that fit, oldest first. With no marked file there are lines alone; with several, one line names them all and none gives its text | 6,000 |
+| `## Your card about the person` | the agent's private page about the person: its compiled text, at most 1,200 characters, then its newest lines that fit | 2,000 |
+
+A compiled text over its limit keeps its whole lines that fit and ends with the page's `page:` ref. A line is written as
+`open` writes it, `[line:<id>] <date> <grade> <text>`. A card shows lines of grade `owner` and `agent`, and `external`
+lines only once confirmed. It leaves out a line that its shown compiled text already says, compared after
+`memory.fold`. Dates of rules and files are in the agent's time zone. Room one card leaves free does not go to
+another.
 
 ## A message while a turn runs
 
