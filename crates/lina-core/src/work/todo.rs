@@ -1,7 +1,8 @@
 //! A to-do is what the person does (something they wrote, or a decision, an answer or an approval an agent needs from
 //! them), with a keeper agent that reminds them: open until someone ends it.
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
+use std::time::SystemTime;
 use uuid::Uuid;
 
 use super::{
@@ -12,11 +13,52 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
 /// second open to-do with its key.
 const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
-                                           once_key, options, due, judgement, same_as, opened_by)
+                                           once_key, options, due, judgement, same_as, opened_by, shown_at)
     VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
-            $10, $11::text::date, $12, $13, $14)
+            $10, $11::text::date, $12, $13, $14, CASE WHEN $15 THEN NULL ELSE now() END)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
+
+/// `due`: the held to-dos to show at the instant $1 in the person's zone $2, oldest first. They are the open ones made by
+/// the latest set time of that day that has come, as many as the ceiling leaves after the ones shown at a set time that
+/// day (shown_at later than created_at). The ceiling and the set times are the newest work settings', else five a day at
+/// 09:00 and 18:00.
+macro_rules! due {
+    () => {
+        "WITH newest AS (SELECT settings FROM work.settings ORDER BY rev DESC LIMIT 1),
+        rule AS (
+            SELECT coalesce((SELECT (settings #>> '{todos,ceiling}')::bigint FROM newest), 5) AS ceiling,
+                   coalesce((SELECT settings #> '{todos,times}' FROM newest), '[\"09:00\", \"18:00\"]') AS times,
+                   $1::timestamptz AT TIME ZONE $2 AS local),
+        slot AS (
+            SELECT (rule.local::date + max(t.clock::time)) AT TIME ZONE $2 AS at
+            FROM rule, jsonb_array_elements_text(rule.times) AS t(clock)
+            WHERE t.clock::time <= rule.local::time
+            GROUP BY rule.local),
+        room AS (
+            SELECT greatest(rule.ceiling - count(w.todo_id), 0) AS n
+            FROM rule LEFT JOIN work.todos w
+                ON w.shown_at > w.created_at AND (w.shown_at AT TIME ZONE $2)::date = rule.local::date
+            GROUP BY rule.ceiling),
+        due AS (
+            SELECT w.todo_id, w.keeper, w.created_at FROM work.todos w JOIN slot ON w.created_at <= slot.at
+            WHERE w.state = 'open' AND w.shown_at IS NULL
+            ORDER BY w.created_at, w.todo_id
+            LIMIT (SELECT n FROM room)) "
+    };
+}
+
+const DUE_HELD: &str = concat!(
+    due!(),
+    "SELECT todo_id, keeper FROM due ORDER BY created_at, todo_id"
+);
+
+const SHOW: &str = concat!(
+    due!(),
+    "UPDATE work.todos SET shown_at = $1
+    WHERE todo_id = $3 AND todo_id IN (SELECT todo_id FROM due)
+    RETURNING todo_id"
+);
 
 /// A to-do the core raised is no change of the goal's session, so it ends no run of wakes that changed nothing.
 const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $1";
@@ -115,6 +157,8 @@ pub struct NewTodo<'a> {
     pub due: Option<NaiveDate>,
     /// A decision on the person's ground, which only their own answer to it ends: `Answer::Rest` does not.
     pub judgement: bool,
+    /// The to-do waits for a set time ([`todo_show`]): it is not on the person until then.
+    pub held: bool,
     pub opened_by: OpenedBy,
 }
 
@@ -280,6 +324,7 @@ async fn insert(
                 &new.judgement,
                 &same_as.map(|root| root.0),
                 &new.opened_by.as_str(),
+                &new.held,
             ],
         )
         .await?
@@ -295,6 +340,41 @@ async fn insert(
         (None, _) => {}
     }
     Ok(Some(todo))
+}
+
+/// The held to-dos to show at `at` in the person's `zone`, each with its keeper, in the order to show them.
+pub async fn todos_due(
+    transaction: &Transaction<'_>,
+    at: DateTime<Utc>,
+    zone: &str,
+) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
+    let rows = transaction
+        .query(DUE_HELD, &[&SystemTime::from(at), &zone])
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| (TodoId(row.get(0)), AgentId::new(row.get::<_, String>(1))))
+        .collect())
+}
+
+/// Shows the person a held to-do that is still one of [`todos_due`]. False when it is not, so running it again changes
+/// nothing.
+pub async fn todo_show(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+    at: DateTime<Utc>,
+    zone: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction
+        .query_opt(SHOW, &[&SystemTime::from(at), &zone, &todo.0])
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    event(transaction, Kind::Todo, todo.0).await?;
+    Ok(true)
 }
 
 /// The open to-dos `keeper` keeps that offer the same set of choices as `options`, in no order, oldest first. A to-do

@@ -89,6 +89,7 @@ fn shade(goal: GoalId, task: Option<TaskId>, judgement: bool) -> NewTodo<'static
         options: &[],
         due: None,
         judgement,
+        held: false,
         opened_by: OpenedBy::Agent,
     }
 }

@@ -105,6 +105,7 @@ async fn open_todo(
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Person,
     };
     store

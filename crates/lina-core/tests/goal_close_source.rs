@@ -109,6 +109,7 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
                 options: &[],
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             Ok(work::todo_open(transaction, &agent, new).await?.unwrap())

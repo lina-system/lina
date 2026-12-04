@@ -105,6 +105,7 @@ async fn the_migration_ends_an_open_tool_todo_as_the_cores_with_no_answer() {
                 options: &[],
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await

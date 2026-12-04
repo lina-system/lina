@@ -30,6 +30,7 @@ async fn the_migration_marks_the_to_dos_an_agent_or_the_core_opened() {
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Person,
                 };
                 work::todo_open(transaction, &keeper, new).await?;

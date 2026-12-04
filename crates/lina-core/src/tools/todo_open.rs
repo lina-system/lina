@@ -6,7 +6,8 @@
 //! `same_as` that to-do, or `different`. The same decision is one card for a goal and its agent: a goal's call makes a
 //! to-do of no goal the goal's, on its task, and a judgement call makes it a judgement. Named from another goal or
 //! task, it is a row of its own whose answer ends both. A question the agent keeps open, or ended with no answer of the
-//! person's, is asked again in place, on its own card.
+//! person's, is asked again in place, on its own card. A new judgement of a goal turn that holds no message of the
+//! person and is not due today is held: it writes no card, and the driver shows it at a set time (crate::drive).
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -14,14 +15,20 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
+use crate::drive;
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Kind};
 use crate::work::{self, GoalId, Held, NewTodo, OpenedBy, Same, TodoId};
 
 /// Every result is a to-do id, the to-dos held, or one short refusal.
 const BUDGET: usize = 1_000;
+
+/// Whether a judgement of turn $1, due on $2, may wait: the turn holds no message of the person, and the due date is
+/// not today or past in the person's zone $3.
+const MAY_WAIT: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now() AT TIME ZONE $3)::date)
+    AND NOT EXISTS (SELECT FROM memory.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -68,6 +75,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "required": ["what"]
     });
     let with_person = needs.kind != Kind::Goal;
+    let goal_turn = (!with_person).then_some(needs.turn.id);
     if needs.kind == Kind::Goal {
         parameters["properties"]["task"] = json!({"type": "integer", "description": "The number of the task that waits on it; it does not start until the to-do is done"});
     } else {
@@ -109,13 +117,21 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         Ok(due) => due,
                         Err(refusal) => return json!({"error": refusal}),
                     };
+                    let held = match goal_turn {
+                        Some(id) if arguments.judgement => may_wait(&store, &agent, id, due).await,
+                        _ => Ok(false),
+                    };
+                    let held = match held {
+                        Ok(held) => held,
+                        Err(error) => return json!({"error": turn::stored(error)}),
+                    };
                     let opened = store
                         .scoped(&agent, async |transaction| {
                             if arguments.own {
                                 return open_own(transaction, &agent, conversation, &arguments, due)
                                     .await;
                             }
-                            open(transaction, &agent, conversation, &arguments, due).await
+                            open(transaction, &agent, conversation, &arguments, due, held).await
                         })
                         .await;
                     let (result, streamed) = match opened {
@@ -163,13 +179,32 @@ fn checked(arguments: &Arguments, with_person: bool) -> Result<Option<NaiveDate>
         .transpose()
 }
 
-/// The result, and the card with its pointer when the turn streams it.
+async fn may_wait(
+    store: &Store,
+    agent: &AgentId,
+    turn: Uuid,
+    due: Option<NaiveDate>,
+) -> Result<bool, StoreError> {
+    let zone = drive::person_zone(store).await?;
+    store
+        .scoped(agent, async |transaction| {
+            let due = due.map(|due| due.to_string());
+            Ok(transaction
+                .query_one(MAY_WAIT, &[&turn, &due, &zone])
+                .await?
+                .get(0))
+        })
+        .await
+}
+
+/// The result, and the card with its pointer when the turn streams it. A held to-do has no card.
 async fn open(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
     arguments: &Arguments,
     due: Option<NaiveDate>,
+    held: bool,
 ) -> Result<(Value, Option<(String, Pointer)>), StoreError> {
     let Some(chat) = goal::chat(transaction, agent).await? else {
         return Ok((json!({"error": goal::UNSERVED}), None));
@@ -212,6 +247,7 @@ async fn open(
         options: &arguments.options,
         due,
         judgement: arguments.judgement,
+        held,
         opened_by: OpenedBy::Agent,
     };
     let todo = match same_as {
@@ -240,6 +276,10 @@ async fn open(
                 .expect("a to-do with no once key always opens")
         }
     };
+    if held {
+        let result = json!({"todo": todo.0, "shown": "at the next set time"});
+        return Ok((result, None));
+    }
     result_with_card(transaction, chat, conversation, todo).await
 }
 
@@ -281,6 +321,7 @@ async fn open_own(
             options,
             due,
             judgement: false,
+            held: false,
             opened_by: OpenedBy::Person,
         },
     )

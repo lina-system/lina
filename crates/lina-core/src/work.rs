@@ -69,7 +69,7 @@ pub use settings::{
 pub use todo::{
     Answer, Answered, EndedBy, Held, NewTodo, OpenedBy, Reopened, Revision, Same, Source,
     todo_answer, todo_ask_again, todo_close, todo_held, todo_line, todo_open, todo_reopen,
-    todo_revise, todo_same,
+    todo_revise, todo_same, todo_show, todos_due,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
