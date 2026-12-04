@@ -14,7 +14,7 @@ use super::checkpoint::Checkpoint;
 use super::file_policy::Identity;
 use super::v4a::{self, Operation};
 use super::write_policy::{self, Target};
-use super::{Entry, Needs, Sharing, Tools, file_policy, fuzzy};
+use super::{Entry, Needs, Sharing, Step, Tools, file_policy, fuzzy};
 use crate::ask::Question;
 use crate::redact;
 
@@ -46,6 +46,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
             },
             "required": []
         }),
+        step: Step::WritingAFile,
         preview: Box::new(|args| paths(args).iter().map(|path| redact::file_content(path, false)).collect::<Vec<_>>().join(", ")),
         sharing: Box::new(move |args| Sharing {
             paths: paths(args)
