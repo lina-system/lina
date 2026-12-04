@@ -22,7 +22,7 @@ const FROM_FILE: &str = "file-value-from-a-service";
 const TYPED: &str = "typed-by-the-person";
 
 /// A core with its LINA_HOME at `home`, with secrets on against the stand-in.
-fn core_with_secrets(database: &support::Database, magpie: &Magpie, home: &Path) -> Core {
+fn core_with_vault(database: &support::Database, magpie: &Magpie, home: &Path) -> Core {
     Core::launch(
         database,
         magpie,
@@ -119,7 +119,7 @@ async fn an_item_is_added_listed_changed_and_archived_and_no_value_reaches_a_res
         secrets("call_after", json!({"action": "list"})),
         answers(),
     ]);
-    let core = core_with_secrets(&database, &magpie, &home);
+    let core = core_with_vault(&database, &magpie, &home);
 
     post(&core, "alpha", "Store the mail login, then archive it.").await;
 
@@ -235,7 +235,7 @@ async fn a_write_of_a_list_of_titles_or_of_a_file_outside_the_scratch_folder_is_
         secrets("call_list", json!({"action": "list"})),
         answers(),
     ]);
-    let core = core_with_secrets(&database, &magpie, &home);
+    let core = core_with_vault(&database, &magpie, &home);
 
     post(&core, "alpha", "Archive everything.").await;
 
