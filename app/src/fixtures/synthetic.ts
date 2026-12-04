@@ -173,11 +173,11 @@ const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts; wait
 
 const taskRow = (fields: Fields & { n: number; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });
 
-/** An open wait on the person: a question with its options, or a to-do of their own (no options). */
+/** An open wait on the person: a question an agent opened (a goal's, or one with options), or a to-do the person added. */
 const todoRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({
   ...common({ ...fields, state: "waiting" }, true),
   kind: "todo",
-  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", awaited: "person", answer: null, answered_by: null, judgement: false },
+  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", answer: null, note: null, answered_by: null, opened_by: fields.goal || fields.options ? "agent" : "person", judgement: false },
 });
 
 export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptions): Scene {

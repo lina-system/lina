@@ -350,8 +350,6 @@ export interface components {
                 tasks_verified: number | null;
                 /** @description What the goal waits for. Empty when it waits for nothing, including while it is stuck. */
                 waits: {
-                    /** @description Who a to-do waits for. person, unless the to-do names someone else. */
-                    awaited?: string;
                     /** @description The agent a handed task was given to. */
                     doer?: string;
                     /**
@@ -704,25 +702,30 @@ export interface components {
             /** @description What is asked or needed, one sentence. */
             title: string;
             todo: {
-                /** @description The chosen option or the person's words; null while open. */
+                /** @description The chosen option or the person's words. When the agent closed the to-do in a turn that holds a message of the person, this is their words from that message. Null while open. */
                 answer: string | null;
                 /**
                  * @description Who ended it; null while open.
                  * @enum {string|null}
                  */
                 answered_by: "person" | "agent" | "core" | null;
-                /** @description person, the only one a to-do waits for. */
-                awaited: string;
                 /** @description True for a judgement, a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing is. `rest` never ends one. */
                 judgement: boolean;
                 /** @description What the agent prepared for the decision. */
                 material: string;
+                /** @description The agent's line, when it closed the to-do in a turn that holds a message of the person. Null otherwise. */
+                note: string | null;
+                /**
+                 * @description Who opened it: person for one the person added, agent for one an agent or the core opened.
+                 * @enum {string}
+                 */
+                opened_by: "person" | "agent";
                 /** @description The real answers the agent offers; empty for a plain to-do. */
                 options: string[];
                 /** @description Why it is asked, and the ground for the recommendation. */
                 reason: string;
-                /** @description One of the options; with no options, the recommended step in words; empty when none. */
-                recommend: string;
+                /** @description One of the options; with no options, the recommended step in words; absent when the agent gave none. */
+                recommend?: string;
             };
         };
         TodoProgress: {
