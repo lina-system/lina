@@ -32,8 +32,9 @@ Cyrillic, Kana or Latin) is not stored, and the batch is drawn once more. Latin 
 Spanish message is kept.
 A line of the second draw that still fails is not stored. Lines already written are left as they are.
 
-A pass reads the agents of `work.agents` in `Store::shared`, in id order. For each agent it asks the summary refiner,
-then the person refiner, for inputs until the refiner has none. One input takes three steps:
+A pass reads the served agents, the rows of `work.agents` whose model is set, in `Store::shared`, in id
+order. For each agent it asks the summary refiner, then the person refiner, for inputs until the refiner has
+none. One input takes three steps:
 
 1. `next` reads the input from the rows, in one `Store::scoped` transaction for the agent.
 2. `refine` does the model work while no transaction is open. The refiner decides what a failed call gives; when it

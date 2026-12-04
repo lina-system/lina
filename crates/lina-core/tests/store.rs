@@ -2,7 +2,7 @@ mod support;
 
 use std::process::{Command, Output};
 
-use lina_core::store::{AgentId, Store};
+use lina_core::store::{AgentId, CoreLock, LOCK_WAIT, Store, StoreError};
 use tokio_postgres::NoTls;
 
 /// The backend process, and how many of the conversation, the turn and the message the scope sees.
@@ -129,4 +129,17 @@ async fn a_migration_numbered_below_the_highest_applied_one_is_refused() {
         "{stderr}"
     );
     assert!(!ledger().await.contains(below));
+}
+
+#[tokio::test]
+async fn a_second_core_beside_a_living_one_is_refused_after_the_wait() {
+    let database = support::database("second_core");
+    let dsn = database.app_dsn();
+    let _first = CoreLock::take(&dsn).await.unwrap();
+
+    let started = tokio::time::Instant::now();
+    let second = CoreLock::take(&dsn).await;
+
+    assert!(matches!(second, Err(StoreError::Locked)));
+    assert!(started.elapsed() >= LOCK_WAIT);
 }

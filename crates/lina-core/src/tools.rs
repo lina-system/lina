@@ -655,7 +655,7 @@ mod tests {
             .collect();
         assert_eq!(contract, coded);
         let mut expect: BTreeMap<_, _> = [
-            ("checklist", "todo_list"),
+            ("checklist", "other"),
             ("clarify", "asking_the_person"),
             ("goal_open", "goal"),
             ("goal_set", "goal"),
@@ -687,6 +687,12 @@ mod tests {
             expect.insert("probe".to_owned(), step.clone());
         }
         assert_eq!(found, expect);
+        let todo_list: Vec<_> = found
+            .iter()
+            .filter(|(_, step)| step.as_str() == "todo_list")
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(todo_list, ["todo_close", "todo_open"]);
         assert!(found.values().all(|step| contract.contains(step)));
         let mut schema = json!({
             "$ref": "#/components/schemas/AgentTalkEvent",
