@@ -396,7 +396,14 @@ async fn the_read_path_returns_the_same_bytes_from_the_forge_once_the_staged_cop
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(!home.join("artifacts").join(run.0.to_string()).exists());
+    // The core removes the staged copy just after it writes the commit to the rows.
+    while home.join("artifacts").join(run.0.to_string()).exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the staged copy outlived its commit"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     assert_eq!(read(&core).await, expected);
 }
 
