@@ -1,4 +1,5 @@
-import type { MachinesView, RunCard, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { MachineRunner, MachinesView, RunCard, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import { ago } from "../time";
 import { serviceName, SEP, W } from "../words";
 
 /** The runner `lina worker` uses when the settings name none, and that is there even when not listed. */
@@ -72,6 +73,8 @@ export interface DeviceRow {
   readonly role: DeviceRole;
   /** From the devices read; null when the read does not hold the machine. */
   readonly connected: boolean | null;
+  /** The machine's coding tools from the devices read; none when the read does not hold the machine. */
+  readonly runners: readonly MachineRunner[];
 }
 
 /**
@@ -82,15 +85,22 @@ export function devicesOf(settings: Settings, machines: MachinesView | undefined
   const listed = settings.devices?.workers ?? {};
   const read = machines?.machines ?? [];
   const at = machines?.at ?? 0;
-  const connected = (name: string): boolean | null => {
+  const seen = (name: string): Pick<DeviceRow, "connected" | "runners"> => {
     const machine = read.find((each) => each.name === name);
-    if (!machine) return null;
-    return machine.seenAt !== null && at - machine.seenAt <= CONNECTED_WITHIN;
+    if (!machine) return { connected: null, runners: [] };
+    return { connected: machine.seenAt !== null && at - machine.seenAt <= CONNECTED_WITHIN, runners: machine.runners };
   };
   const joined = read.filter((machine) => machine.joined).map((machine) => machine.name);
-  const work = joined.filter((name) => (listed[name]?.role ?? "work") === "work").map((name): DeviceRow => ({ name, device: listed[name] ?? {}, role: "work", connected: connected(name) }));
+  const work = joined.filter((name) => (listed[name]?.role ?? "work") === "work").map((name): DeviceRow => ({ name, device: listed[name] ?? {}, role: "work", ...seen(name) }));
   const rest = Object.entries(listed).filter(([, device]) => device.role === "files" || device.role === "person");
-  return [...work, ...rest.map(([name, device]): DeviceRow => ({ name, device, role: device.role === "person" ? "person" : "files", connected: connected(name) }))];
+  return [...work, ...rest.map(([name, device]): DeviceRow => ({ name, device, role: device.role === "person" ? "person" : "files", ...seen(name) }))];
+}
+
+/** A machine's coding tool in one line: 정상, or why it fails, the exit code when there is one, and since when. */
+export function machineRunnerLine({ state, failure }: MachineRunner, now: number): string {
+  if (!failure) return W.runnerState[state];
+  const code = failure.exitCode === null ? "" : W.exitCode(failure.exitCode);
+  return [W.failureWord[failure.kind], code, ago(Math.max(0, now - failure.since))].filter(Boolean).join(SEP);
 }
 
 /** The settings field a machine's 동시 작업 writes: `cap` for a work machine, `named_cap` for a file machine, which takes named work only. */

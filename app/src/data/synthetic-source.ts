@@ -1,4 +1,4 @@
-import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
@@ -999,6 +999,17 @@ export class SyntheticSource implements Source {
   async removePushSubscription(body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> {
     this.push.removes += 1;
     return { ok: true, data: { ok: true, removed: this.push.subscriptions.delete(body.endpoint) } };
+  }
+
+  /** Records the ask and answers started, as the core does; the runner stays signing in, since no machine ends it here. */
+  async signInDevice(name: string, runner: string): Promise<WriteResult<DeviceAsk>> {
+    const machine = this.scene.devices.machines.find((each) => each.name === name);
+    if (!machine) return fail(404, "no work machine has this name");
+    const found = machine.runners.find((each) => each.name === runner);
+    if (!found) return fail(404, "the machine reports no runner of this name");
+    found.signingIn = true;
+    this.changed(work("machine", name));
+    return { ok: true, data: { ok: true, device: name, action: "sign-in", state: "started" } };
   }
 
   /** A JSON Merge Patch over the settings, refused like the core: read-only device, stale If-Match, invalid result. */

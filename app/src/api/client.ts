@@ -121,6 +121,10 @@ export type RouteName = keyof Routes;
 /** The core's address on the origin the app is served from. */
 /** What the core serves for `/devices`: the machines 설정 lists (lina-app#408). */
 export type MachinesView = Board["schemas"]["MachinesView"];
+/** One coding tool a work machine reports: passing, or failing with why and since when (lina-app#397). */
+export type MachineRunner = Board["schemas"]["RecordMachine"]["runners"][number];
+/** The core's answer to a sign-in it recorded; the machine's own runner carries it out. */
+export type DeviceAsk = Board["schemas"]["DeviceAsk"];
 export const BOARD_BASE = "/api/lina";
 
 /** How many final rows the `final` route asks for when its id names no limit. */

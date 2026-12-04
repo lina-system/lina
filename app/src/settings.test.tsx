@@ -53,7 +53,7 @@ describe("the settings screen", () => {
     expect(runners).toEqual(["model-a높음", "model-c보통", "model-d"]);
     const rules = [...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule], [data-testid=rule-other]")].map((row) => row.textContent);
     expect(rules).toEqual(["문서 → model-c", "급함 · S → model-d", "그 외 → model-a"]);
-    expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["모래톱연결됨", "솔방울연결됨", "물레방아연결 끊김"]);
+    expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["모래톱연결됨", "솔방울연결됨 · 탐색 실패", "물레방아연결 끊김 · 글결 실패"]);
     expect(within(view.getByTestId("devices-files")).getByTestId("row").textContent).toBe("징검돌연결됨");
     expect(screen.textContent).not.toMatch(/입찰|지정/);
     expect(view.getByTestId("settings-models").textContent).toContain("켜진 모델 3개");
@@ -206,7 +206,7 @@ describe("the settings screen", () => {
     expect(synthetic.settingsWrites).toEqual([{ kind: "patch", ifMatch: "r3", status: 412 }]);
     await waitFor(() => expect(view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
     expect(switchOf(view, "모래톱 켜기").getAttribute("aria-checked")).toBe("true");
-    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울연결됨");
+    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울연결됨 · 탐색 실패");
     expect(view.queryByTestId("write-error")).toBeNull();
     fireEvent.click(switchOf(view, "모래톱 켜기"));
     await waitFor(() => expect(view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
@@ -235,7 +235,7 @@ describe("the settings screen", () => {
     expect(now.devices?.workers?.["솔방울"].cap).toBe(2);
     expect(now.worker?.routing?.map((rule) => rule.name)).toEqual(["quick", "docs"]);
     expect([...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule] .title")].map((row) => row.textContent)).toEqual(["급함 · S → model-d", "문서 → model-c"]);
-    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울연결됨");
+    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울연결됨 · 탐색 실패");
   });
 
   test("a refused write (422) puts the control back and shows the core's detail under its row", async () => {
