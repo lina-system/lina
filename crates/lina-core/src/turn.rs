@@ -82,7 +82,7 @@ const REQUEST: &str =
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1),
-        conversations.kind, agents.role
+        conversations.kind, agents.role, (SELECT name FROM work.person)
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -376,6 +376,8 @@ struct Context {
     tokens: Option<i64>,
     /// The agent's role, which decides the skills it is offered.
     role: String,
+    /// The person's display name, when the install has one.
+    person: Option<String>,
 }
 
 /// One model request as the store holds it: the system message, which is the stored prompt and the summary block, and
@@ -1019,6 +1021,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
                 tokens: row.get(5),
                 kind,
                 role,
+                person: row.get(8),
             })
         })
         .await
@@ -1264,7 +1267,7 @@ async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<boo
 }
 
 /// The next model request of the turn, from the conversation's row and its messages after the cut, with today's
-/// calendar in the agent's time zone first; a goal's turn has no summary block.
+/// calendar in the agent's time zone and the agent's setup first; a goal's turn has no summary block.
 async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt, StoreError> {
     let kind = context.kind;
     store
@@ -1289,7 +1292,11 @@ async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt
                 _ => system,
             };
             Ok(Prompt {
-                system: format!("{}\n\n{system}", prompt::calendar(today, &context.timezone)),
+                system: format!(
+                    "{}\n{}\n\n{system}",
+                    prompt::calendar(today, &context.timezone),
+                    prompt::setup(&context.model, &context.effort, context.person.as_deref())
+                ),
                 messages: answered(messages),
                 stale: row.get(2),
             })
