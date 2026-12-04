@@ -51,6 +51,16 @@ pub struct Answer {
     pub stop: Vec<Uuid>,
     /// In seconds.
     pub lease: f64,
+    /// The notes left for runs this poll renewed, in the order they were left. An older core sends none.
+    #[serde(default)]
+    pub notes: Vec<Noted>,
+}
+
+/// A note for a run that is running.
+#[derive(Deserialize)]
+pub struct Noted {
+    pub run: Uuid,
+    pub words: String,
 }
 
 #[derive(Deserialize)]
