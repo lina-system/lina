@@ -23,8 +23,9 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
 
-/// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run. The task's
-/// joined needs are read against the facts the same poll stored.
+/// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run, and a false $5
+/// leaves out every run whose task names skills. The task's joined needs are read against the facts the same poll
+/// stored.
 const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now()
     FROM work.tasks task
@@ -35,6 +36,7 @@ const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, 
           AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
           AND ($4::uuid IS NULL OR q.run_id = $4)
+          AND ($5 OR cardinality(t.skills) = 0)
           AND work.machine_has((SELECT facts FROM work.machines WHERE machine_id = $1), t.needs->'joined')
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
@@ -349,7 +351,19 @@ pub async fn run_claim(
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(transaction).await?;
-    claim_queued(transaction, machine, tools, lease, None).await
+    claim_queued(transaction, machine, tools, lease, None, true).await
+}
+
+/// [`run_claim`] of a run whose task names no skills: the core's skills folder could not be read, so no task's needs
+/// could be joined at the version its run would be given. A run that names skills waits for a poll that reads it.
+pub async fn run_claim_without_skills(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    lease: Duration,
+) -> Result<Option<Claimed>, StoreError> {
+    lock(transaction).await?;
+    claim_queued(transaction, machine, tools, lease, None, false).await
 }
 
 /// Takes one silent run whose hold is over for a machine with one of `tools`: the run is rejected as lost, and its
@@ -373,7 +387,7 @@ pub async fn run_take(
     let Some(next) = queue_again(transaction, &silent).await? else {
         return Ok(None);
     };
-    claim_queued(transaction, machine, tools, lease, Some(next)).await
+    claim_queued(transaction, machine, tools, lease, Some(next), true).await
 }
 
 /// The claim of the oldest queued run the machine may take, or of `only` that one.
@@ -383,10 +397,14 @@ async fn claim_queued(
     tools: &[String],
     lease: Duration,
     only: Option<RunId>,
+    skills: bool,
 ) -> Result<Option<Claimed>, StoreError> {
     let only = only.map(|run| run.0);
     let row = transaction
-        .query_opt(CLAIM, &[&machine.0, &tools, &lease.as_secs_f64(), &only])
+        .query_opt(
+            CLAIM,
+            &[&machine.0, &tools, &lease.as_secs_f64(), &only, &skills],
+        )
         .await?;
     granted(transaction, row).await
 }
