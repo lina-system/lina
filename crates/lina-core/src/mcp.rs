@@ -27,13 +27,13 @@ use uuid::Uuid;
 
 use crate::ask::{Question, Questions};
 use crate::frames::Frame;
+use crate::redact;
 use crate::tools::{Entry, Needs, Sharing, Tools};
 
 /// The protocol version the client asks for in `initialize`.
 const PROTOCOL: &str = "2025-06-18";
 /// The notification a server sends when its tool list changed.
 const LIST_CHANGED: &str = "notifications/tools/list_changed";
-const SECRET: &str = "«redacted-secret»";
 const MAX_NAME: usize = 64;
 const HASH_CHARS: usize = 8;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -355,7 +355,7 @@ async fn launch(home: &Path, name: String, config: &Config) -> Option<(Arc<Serve
         Err(reason) => {
             eprintln!(
                 "lina-core: mcp server '{name}' did not start: {}",
-                mask(&secrets, &reason)
+                redact::exact(&secrets, &reason)
             );
             None
         }
@@ -550,15 +550,9 @@ fn secrets(config: &Config) -> Vec<String> {
     secrets
 }
 
-fn mask(secrets: &[String], text: &str) -> String {
-    secrets
-        .iter()
-        .fold(text.to_owned(), |text, secret| text.replace(secret, SECRET))
-}
-
 fn mask_value(secrets: &[String], value: Value) -> Value {
     match value {
-        Value::String(text) => Value::String(mask(secrets, &text)),
+        Value::String(text) => Value::String(redact::exact(secrets, &text)),
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
@@ -762,7 +756,7 @@ impl Server {
                 eprintln!(
                     "lina-core: mcp server '{}' could not list its tools again: {}",
                     self.name,
-                    mask(&self.secrets_now(), &reason)
+                    redact::exact(&self.secrets_now(), &reason)
                 );
                 return None;
             }
@@ -787,7 +781,7 @@ impl Server {
         eprintln!(
             "lina-core: mcp server '{}' changed its tools{}",
             self.name,
-            mask(&self.secrets_now(), &changes)
+            redact::exact(&self.secrets_now(), &changes)
         );
         Some(listed)
     }
@@ -848,8 +842,8 @@ impl Server {
         }
         let secrets = self.secrets_now();
         Some(Question::Approval {
-            target: mask(&secrets, &format!("MCP server '{}'", self.name)),
-            summary: mask(&secrets, &summary),
+            target: redact::exact(&secrets, &format!("MCP server '{}'", self.name)),
+            summary: redact::exact(&secrets, &summary),
             code: None,
         })
     }
@@ -908,7 +902,7 @@ impl Server {
         };
         match answer {
             Ok(result) => mask_value(&self.secrets_now(), outcome_of(&result)),
-            Err(reason) => json!({"error": mask(
+            Err(reason) => json!({"error": redact::exact(
                 &self.secrets_now(),
                 &format!("mcp server '{}': {reason}", self.name),
             )}),
@@ -935,7 +929,7 @@ impl Server {
                 eprintln!(
                     "lina-core: mcp server '{}' asked for a {}-mode elicitation, which is declined",
                     self.name,
-                    mask(&self.secrets_now(), mode)
+                    redact::exact(&self.secrets_now(), mode)
                 );
                 return decline;
             }
@@ -947,14 +941,16 @@ impl Server {
         if fields.is_empty() {
             let message = params["message"].as_str().unwrap_or_default();
             let choices = vec!["accept".to_owned(), "decline".to_owned()];
-            let answer = asker.ask(mask(&self.secrets_now(), message), choices).await;
+            let answer = asker
+                .ask(redact::exact(&self.secrets_now(), message), choices)
+                .await;
             if answer.as_deref().map(str::trim) != Some("accept") {
                 return decline;
             }
         }
         for field in fields {
             let secrets = self.secrets_now();
-            let hide = |text: &str| mask(&secrets, text);
+            let hide = |text: &str| redact::exact(&secrets, text);
             let Some(answer) = asker.ask(hide(&field.question), field.shown(hide)).await else {
                 return decline;
             };
@@ -1168,15 +1164,11 @@ mod tests {
     }
 
     #[test]
-    fn every_secret_is_masked_in_text_and_in_nested_values() {
+    fn every_secret_is_masked_in_nested_values() {
         let secrets = vec!["Bearer abc".to_owned(), "abc".to_owned()];
 
-        assert_eq!(
-            mask(&secrets, "sent Bearer abc and abc"),
-            format!("sent {SECRET} and {SECRET}")
-        );
         let masked = mask_value(&secrets, json!({"a": ["x abc"], "n": 1}));
-        assert_eq!(masked, json!({"a": [format!("x {SECRET}")], "n": 1}));
-        assert_eq!(mask(&[], "abc"), "abc");
+        let secret = redact::SECRET;
+        assert_eq!(masked, json!({"a": [format!("x {secret}")], "n": 1}));
     }
 }
