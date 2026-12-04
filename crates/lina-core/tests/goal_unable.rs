@@ -1,7 +1,5 @@
-//! A result that says it could not do the work as asked is not a goal's result (lina#1698). The mock follows the
-//! session's rules: with the refusal in the prompt it retries, and without it, it accepts and ends the goal. When a
-//! goal ends, the keeper names the goal's document and adds no result of its own, and says nothing of an earlier
-//! reply the chat does not hold.
+//! A result that says it could not do the work as asked is not a goal's result (lina#1698). The session retries
+//! that run, and the goal stays open. When a goal ends, the person is shown the document's name and not its body.
 
 use lina_mock_magpie as magpie;
 mod server;
@@ -20,43 +18,16 @@ use support::Database;
 use uuid::Uuid;
 
 const UNABLE: &str = "result: blocked\nstands: No web access, written from memory, and most values are still to be confirmed.\nnext: Read the vendors on the web.\nneeds: web\n\nNo web access. Written from memory. Most values are still to be confirmed.\n";
+const DOCUMENT: &str = "Northwind, Eastwind, Southwind, Westwind and Midwind.";
 const POINTER: &str = "The list is in Chair vendors.";
-const INVENTED: &str = "As I said earlier, Northwind leads.\n\n| Vendor | Price |\n| Northwind | 12 |\n| Eastwind | 9 |";
 
-/// The goal session offers `plan`. A bad result is retried when the prompt refuses it, and accepted when it does not.
-/// An ended goal is named by its document when the wake says to write no result of one's own.
-fn lane(request: &Request) -> &'static str {
+/// The goal session's requests offer `plan`. Every other request is the conversation's.
+fn session(request: &Request) -> &'static str {
     let tools = request.body["tools"].as_array();
-    let goal =
-        tools.is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan"));
-    let messages = request.body["messages"].as_array().unwrap();
-    let system = messages[0].to_string().to_lowercase();
-    let said = messages[1..]
-        .iter()
-        .map(|message| message.to_string().to_lowercase())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if !goal {
-        if said.contains("this goal ended") {
-            if said.contains("write no result, comparison or table of your own")
-                && said.contains("nothing of earlier replies the chat does not hold")
-            {
-                return "point";
-            }
-            return "invent";
-        }
-        return "app";
-    }
-    let bad = said.contains("no web access")
-        && said.contains("written from memory")
-        && said.contains("still to be confirmed");
-    let refuses = system.contains("could not do the work as asked is not accepted");
-    if bad && refuses {
-        "retry"
-    } else if bad {
-        "accept"
+    if tools.is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan")) {
+        "goal"
     } else {
-        "plan"
+        "app"
     }
 }
 
@@ -64,7 +35,7 @@ fn asked(magpie: &Magpie, of: &str) -> Vec<Request> {
     magpie
         .requests()
         .into_iter()
-        .filter(|request| lane(request) == of)
+        .filter(|request| session(request) == of)
         .collect()
 }
 
@@ -263,9 +234,8 @@ async fn a_result_that_could_not_do_the_work_is_not_accepted() {
         "note": "The run had no web and wrote from memory, so most values are still to be confirmed.",
         "brief": "Read the vendors on the web and confirm every value."
     });
-    let accept = json!({"task": 1, "verdict": "accept", "note": "The list is enough."});
     let magpie = Magpie::keyed(
-        lane,
+        session,
         vec![
             (
                 "app",
@@ -275,17 +245,10 @@ async fn a_result_that_could_not_do_the_work_is_not_accepted() {
                 ),
             ),
             ("app", text("The goal is open.")),
-            ("plan", call("plan", plan)),
-            ("plan", text("One task is planned.")),
-            ("retry", call("verify", retry)),
-            ("retry", text("The task runs again.")),
-            ("accept", call("verify", accept)),
-            ("accept", text("Taken.")),
-            (
-                "accept",
-                call("goal_set", done("The vendors are listed from memory.")),
-            ),
-            ("accept", text("The goal is done.")),
+            ("goal", call("plan", plan)),
+            ("goal", text("One task is planned.")),
+            ("goal", call("verify", retry)),
+            ("goal", text("The task runs again.")),
         ],
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
@@ -314,10 +277,21 @@ async fn a_result_that_could_not_do_the_work_is_not_accepted() {
         ran[1].state == "queued" || ran[1].state == "running",
         "{ran:?}"
     );
-    let verdicts = asked(&magpie, "accept");
+    let judging = asked(&magpie, "goal")
+        .into_iter()
+        .find(|request| {
+            request.body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .any(|message| message.to_string().contains("still to be confirmed"))
+        })
+        .expect("the session was not shown the result");
+    let system = judging.body["messages"][0]["content"].as_str().unwrap();
     assert!(
-        verdicts.is_empty(),
-        "the session accepted the result: {verdicts:?}"
+        system.contains(include_str!("../src/goal.md").trim()),
+        "{system}"
     );
 }
 
@@ -369,7 +343,7 @@ async fn open_goal(name: &str) -> (Database, Store, GoalId) {
                 .execute(
                     "INSERT INTO reports.report_version (report_id, version, agent_id, title, summary, body)
                      VALUES ('rep_aabbccddeeff', 1, 'alpha', 'Chair vendors', 'Five vendors.', $1)",
-                    &[&"Northwind, Eastwind, Southwind, Westwind and Midwind."],
+                    &[&DOCUMENT],
                 )
                 .await?;
             Ok(())
@@ -401,12 +375,11 @@ async fn app_turns(store: &Store) -> Vec<String> {
 async fn a_finished_goal_is_told_by_its_document_and_no_second_result() {
     let (database, store, _) = open_goal("goal_one_result").await;
     let magpie = Magpie::keyed(
-        lane,
+        session,
         vec![
-            ("plan", call("goal_set", done("The vendors are listed."))),
-            ("plan", text("The vendors are listed.")),
-            ("point", text(POINTER)),
-            ("invent", text(INVENTED)),
+            ("goal", call("goal_set", done("The vendors are listed."))),
+            ("goal", text("The vendors are listed.")),
+            ("app", text(POINTER)),
         ],
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
@@ -415,18 +388,14 @@ async fn a_finished_goal_is_told_by_its_document_and_no_second_result() {
     })
     .await;
 
-    let requests = asked(&magpie, "point");
-    assert_eq!(requests.len(), 1, "{requests:?}");
-    let sent = requests[0].body["messages"].to_string();
+    let sent = asked(&magpie, "app")
+        .into_iter()
+        .find(|request| request.body["messages"].to_string().contains("this goal ended"))
+        .expect("the end was not sent")
+        .body["messages"]
+        .to_string();
     assert!(sent.contains("Chair vendors"), "{sent}");
-    assert!(
-        sent.contains("write no result, comparison or table of your own"),
-        "{sent}"
-    );
-    assert!(
-        sent.contains("nothing of earlier replies the chat does not hold"),
-        "{sent}"
-    );
+    assert!(sent.contains(DOCUMENT), "{sent}");
 
     let history: Value = reqwest::Client::new()
         .get(format!("{}/alpha/talk", core.agents))
@@ -444,4 +413,5 @@ async fn a_finished_goal_is_told_by_its_document_and_no_second_result() {
         .map(|message| message["content"].as_str().unwrap())
         .collect();
     assert_eq!(shown, [POINTER], "{history}");
+    assert!(!shown[0].contains("Northwind"), "{shown:?}");
 }
