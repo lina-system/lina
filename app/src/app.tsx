@@ -11,7 +11,6 @@ import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
-import { PinnedBar } from "./screens/pinned-bar";
 import { AgentTalk, TalkHead, TalkNameLine, TalkPreview } from "./screens/talk";
 import { GoalScreen, ItemScreen } from "./screens/details";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
@@ -140,12 +139,7 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
     case "talk":
       if (route.goal) return <GoalScreen id={route.goal} />;
       return (
-        <AgentTalk key={route.id} agent={route.id} card={route.card} field={field}>
-          {/* Pinned under the bar while the conversation scrolls, so the strip is never out of reach (lina-app#206). */}
-          <div class="talk-strip">
-            <PinnedBar agent={route.id} />
-          </div>
-        </AgentTalk>
+        <AgentTalk key={route.id} agent={route.id} card={route.card} field={field} />
       );
     case "settings":
       return <SettingsScreen />;

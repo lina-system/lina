@@ -1,13 +1,13 @@
 import { useState } from "preact/hooks";
 import type { Approval, Item } from "../api/client";
 import { chatHolding, localDay } from "../model";
-import { cardOf, type Card } from "../model/card";
+import type { Card } from "../model/card";
 import { approvalTitle } from "../model/todos";
 import { reopenable, type FinishedRow, type GoalLine, type TodoGroup, type TodoRow } from "../model/items";
 import { back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../time";
 import { useActions } from "../ui/actions";
-import { CardMark, openDetail } from "../ui/card";
+import { CardMark, openDetail, useCards } from "../ui/card";
 import { QuickAddForm } from "../ui/quick-add";
 import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
 import { ROUND9_WORD, STATE_WORD, W } from "../words";
@@ -18,14 +18,6 @@ import { AgentTalk, TalkHead } from "./talk";
 /** An agent's chat in the panel, at the card of `card` when one is named, else at its newest line. */
 export function openChat(agent: string, card?: string): void {
   openTodoPanel(card ? { kind: "chat", agent, card } : { kind: "chat", agent });
-}
-
-/** Each row's card (lina-app#293): its mark and status are the ones the same item's card in the chat draws. */
-function useCards(): (item: Item) => Card {
-  const { model, store } = useApp();
-  const actions = useActions();
-  const rows = [...(store.get("items")?.items ?? []), ...(store.final()?.items ?? [])];
-  return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
 
 /** Closes the panel: back to the list it was opened over, else the list alone in its place. */

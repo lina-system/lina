@@ -3,7 +3,6 @@ import type { GoalItem, ItemSummary, Person, TaskItem, TodoItem } from "../api/c
 import { cardOf } from "./card";
 import { buildModel, cardNow, cardTitle, itemContext, storedTitle } from "./index";
 import { itemDetail, recordView, todoList } from "./items";
-import { pinnedTodos } from "./todos";
 import { W } from "../words";
 
 const NOW = 1_794_600_000;
@@ -73,7 +72,7 @@ test("a task title with Latin letters is shown as the core stored it", () => {
   expect(itemContext(items, { title: TITLE, parent: "g1" })).not.toBe(GOAL);
 });
 
-test.each(["ISRC/UPC 발급 방법 조사", "API 문서 정리", "Release notes draft"])("a goal and a task titled %j are drawn as stored on the card, the 할 일 row, the detail and the pinned bar (lina-app#394)", (stored) => {
+test.each(["ISRC/UPC 발급 방법 조사", "API 문서 정리", "Release notes draft"])("a goal and a task titled %j are drawn as stored on the card, the 할 일 row, and the detail (lina-app#394)", (stored) => {
   const named: GoalItem = { ...goal, title: stored };
   const own: TaskItem = { ...task, title: stored };
   const todo: TodoItem = {
@@ -105,8 +104,6 @@ test.each(["ISRC/UPC 발급 방법 조사", "API 문서 정리", "Release notes 
   expect(itemDetail(named).title).toBe(stored);
   expect(storedTitle(named.title)).toBe(stored);
   expect(itemContext(model.items, { title: todo.title, parent: "g1" }).startsWith(stored)).toBe(true);
-
-  expect(pinnedTodos([todo], "ag", [], [named])[0]?.title.startsWith(stored)).toBe(true);
 });
 
 test("제목 없음 stands only where the stored title is empty (lina-app#394)", () => {

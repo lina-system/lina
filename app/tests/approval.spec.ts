@@ -77,8 +77,6 @@ test("a turn asks for an approval: its card stands in the chat, and a reload hol
   await expect(card).toContainText(COMMAND);
   await expect(talk.getByTestId("talk-reply")).toHaveCount(2);
   await expect.poll(() => conversation(page)).toEqual(before);
-  const bar = page.getByTestId("pinned-bar");
-  await expect(bar).toBeVisible();
   await card.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath(`approval-${info.project.name}.png`) });
 });

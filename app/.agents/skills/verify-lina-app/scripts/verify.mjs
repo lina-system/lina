@@ -698,7 +698,10 @@ async function turnControls(page, step, where) {
     await field().press("Enter");
     await box.getByTestId("talk-live").waitFor({ timeout: 5_000 });
     check(await send().isDisabled(), "보내기 is enabled while the reply streams on an empty field");
-    check((await box.getByTestId("send-why").innerText()).trim() === "답하는 중", "the line by 보내기 is not 답하는 중");
+    const doing = box.locator(".agent-talk-form > p[data-testid=doing-line]");
+    check((await doing.innerText()).trim() === "답하는 중", "the line above the field reads " + (await doing.innerText()));
+    check(await box.getByTestId("talk-stop").isVisible(), "중단 does not show while the reply streams");
+    check((await page.getByTestId("pinned-bar").count()) === 0, "a to-do strip shows during a turn");
     check((await box.getByTestId("after-this").count()) === 0, "이 다음에 shows on an empty field");
     await field().fill("이어서");
     check(!(await send().isDisabled()), "보내기 stays disabled once the field has text");
@@ -2233,8 +2236,9 @@ const drivers = {
       for (const word of ["글 입력 대기", "보내는 중", "답하는 중"]) check(!turns.includes(word), "the window reads " + word);
       const send = box().getByRole("button", { name: "보내기", exact: true });
       check((await send.innerText()).trim() === "" && (await send.isDisabled()), "보내기 is not a dim icon on an empty field");
-      // An empty field says nothing beside 보내기: the owner took 글 입력 대기 out of the chat (lina-app#200).
-      check((await box().getByTestId("send-why").count()) === 0, "the line by 보내기 is drawn on an empty field");
+      // An empty field says nothing beside 보내기 (lina-app#200), and with no turn going the line above it is no turn's.
+      check((await box().getByTestId("send-why").count()) === 0, "a line is drawn beside 보내기");
+      check((await box().locator("p[data-testid=doing-line]").count()) === 0, "a turn's line stays with no turn going");
       return groups.length + " groups under " + days.join(", ");
     });
     await step("Shift+Enter breaks a line and the field grows up to about 5 lines, then scrolls; Enter sends", async () => {
@@ -2382,17 +2386,32 @@ const drivers = {
         await context.close();
       }
     });
-    await step("the chat pins the to-dos that agent waits on from the person", async () => {
-      await openApp(page, "#/talk/ag-1");
-      const bar = page.getByTestId("pinned-bar");
-      await bar.waitFor();
-      const summary = await text(bar.locator("summary"));
-      check(summary.includes("할 일 2") && !summary.includes("배포를 금요일 오후에 할지 결정 필요"), "folded bar reads " + summary);
-      check(!summary.includes("저장소 접근 권한 주기"), "another agent's to-do is in the bar: " + summary);
-      await bar.locator("summary").click();
-      const rows = await bar.locator("li button").allInnerTexts();
-      check(rows.includes("배포를 금요일 오후에 할지 결정 필요") && rows.includes("공지 문구 확인") && !rows.some((row) => row.includes("저장소 접근 권한 주기")), "open bar reads " + JSON.stringify(rows));
-      return summary;
+    await step("between turns one line above the field names an open goal, with 외 N개 for more, and opens it; no to-do strip (lina-app#467)", async () => {
+      const line = box().locator(".agent-talk-form > button[data-testid=doing-line]");
+      const seen = [];
+      for (const [agent, title, more] of [
+        ["ag-1", "릴리스 노트 정리", ""],
+        ["ag-3", "백업 주기 점검", "외 2개"],
+      ]) {
+        await openApp(page, "#/talk/" + agent);
+        await line.waitFor();
+        check((await page.locator("[data-testid=pinned-bar], .talk-strip").count()) === 0, agent + " draws a to-do strip");
+        const read = { title: await text(line.locator(".doing-title")), status: await text(line.locator(".doing-status")), more: (await line.locator(".doing-more").allInnerTexts()).join("").trim() };
+        check(read.title === title && read.status !== "" && read.more === more, agent + "'s line reads " + JSON.stringify(read));
+        // Above the field, and under the turns: it takes its own room in the bar and covers no message.
+        const edges = await box().evaluate((talk) => {
+          const at = (selector) => talk.querySelector(selector).getBoundingClientRect();
+          return { turns: at(".agent-talk-turns").bottom, top: at("[data-testid=doing-line]").top, bottom: at("[data-testid=doing-line]").bottom, field: at(".agent-talk-form textarea").top };
+        });
+        check(edges.top >= edges.turns - 1 && edges.bottom <= edges.field + 1, agent + "'s line is not between the turns and the field: " + JSON.stringify(edges));
+        seen.push([read.title, read.status, read.more].filter(Boolean).join(" "));
+      }
+      await line.click();
+      await page.locator("article.detail .detail-title").filter({ hasText: "백업 주기 점검" }).waitFor({ timeout: 5_000 });
+      await openApp(page, "#/talk/ag-4", "&todos=delegated");
+      await box().getByRole("textbox", { name: "메시지" }).waitFor();
+      check((await box().getByTestId("doing-line").count()) === 0, "an agent with no open goal draws a line");
+      return seen.join(" / ") + "; ag-4 has no line";
     });
     // lina-app#213: every text on the first screens of the three tabs, against what it is drawn on, from computed styles.
     await step("every text on the three tabs' first screens reaches 4.5:1 (3:1 large), light and dark", async () => {

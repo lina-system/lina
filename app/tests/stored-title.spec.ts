@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 // lina-app#394: a goal's and a task's stored title with Latin words is drawn as stored, never 제목 없음: on its chat
-// cards, its 할 일 rows, its details and the pinned bar, before and after a reload. It runs against a local core with the
+// cards, its 할 일 rows and its details, before and after a reload. It runs against a local core with the
 // mock model, from a checkout of lina-system/lina, seeded with tests/stored-title.sql. The core asks the model nothing,
 // so it needs no script file; each width runs against its own core (build the app first):
 //   for p in wide phone; do TMPDIR=<dir> scripts/mock-core.sh -- sh -c 'cd <app> && LINA_STORE=$(ls -d "$TMPDIR"/mock-core.*) npx playwright test tests/stored-title.spec.ts --workers=1 --project='$p || exit 1; done
@@ -72,13 +72,6 @@ test("a goal's and a task's stored title is drawn as stored, before and after a 
       await reads(`${state} task card`, cardTitle(each.task), each.title);
       await reads(`${state} to-do card`, cardTitle(each.todo), each.ask);
     }
-  });
-
-  await twice(page, "pinned", async (state) => {
-    const bar = page.getByTestId("pinned-bar");
-    await bar.locator("summary").click();
-    await expect(bar.locator("li button")).toHaveCount(GOALS.length);
-    for (const each of GOALS) await reads(`${state} line`, bar.getByRole("button", { name: each.ask, exact: true }), each.ask);
   });
 
   // Each detail, opened by the title on its card in the chat.

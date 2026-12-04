@@ -13,7 +13,7 @@ import { clock } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
 import { AgentMark, agentName, ErrorLine, useApp } from "../ui/parts";
 import { SEP, STATE_WORD, W } from "../words";
-import { PinnedBar } from "./pinned-bar";
+import { DoingLine } from "./doing-line";
 
 /**
  * One agent message of a turn. `message.started` opens it under `id`. The relay sends no `message.started`, so its
@@ -414,7 +414,6 @@ function TalkField({
   return (
     <div ref={form} class={className ? `comment-form talk-form ${className}` : "comment-form talk-form"}>
       <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={onEnter} inline multiline />
-      <SendWhy replying={streaming && !canSteer} sending={posting} />
       {canSteer ? (
         <button type="button" class="talk-after" aria-pressed={afterThis} data-testid="after-this" onClick={onAfterThis}>
           {W.afterThis}
@@ -434,21 +433,6 @@ function TalkField({
       />
       {children}
     </div>
-  );
-}
-
-/**
- * Why 보내기 is off, in the words 댓글 and 답 use (lina-app#200): the reply coming in or the turn going out. An empty
- * field says nothing: the owner took 글 입력 대기 out of the chat as noise (11-15), and a dim 보내기 on an empty field
- * needs no reason. It sits beside 보내기 on the field's row, so the bar keeps its height and the field its place.
- */
-function SendWhy({ replying, sending }: { replying: boolean; sending: boolean }) {
-  const why = replying ? W.replying : sending ? W.sendWhyBusy : null;
-  if (!why) return null;
-  return (
-    <span class="send-why" data-testid="send-why">
-      {why}
-    </span>
   );
 }
 
@@ -523,6 +507,20 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     return () => document.removeEventListener("scroll", scrolled, true);
   }, []);
 
+  // The field's bar grows (the line above the field, lina-app#467) and the window shrinks, or on a phone the bar covers
+  // more of it: at its end, the window stays there.
+  useEffect(() => {
+    const scroller = list.current && scrollerOf(list.current);
+    if (!scroller || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => {
+      if (atEnd.current) scroller.scrollTop = scroller.scrollHeight;
+    });
+    observer.observe(scroller);
+    const bar = list.current?.closest(".agent-talk")?.querySelector(".agent-talk-form");
+    if (bar) observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
+
   const last = lines.at(-1);
   // The owner's newest message sent from this window, wherever it stands: a send adds it together with the agent's empty
   // reply after it. A history line is not one: when a read confirms the send the line changes key (`t…-mine` to `h…`)
@@ -544,7 +542,8 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
       const arrived = arrivedAfter(before.lines, lines) + (questionArrived ? 1 : 0) + approvalsArrived;
       if (arrived) setUnseen((count) => count + arrived);
     }
-  }, [lines.length, last?.key, last?.text, lastMine, questionKey, approvalKey]);
+    // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
+  }, [lines.length, last?.key, last?.text, last?.ref?.id, lastMine, questionKey, approvalKey]);
 
   // After the move to the end above: the card the window opens at, once, when its message is drawn.
   const marked = useRef<string | null>(null);
@@ -556,6 +555,12 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     if (!card) return;
     marked.current = mark;
     card.scrollIntoView?.({ block: "center" });
+    // Brought into view, the window is no longer at its end, so a later change of size leaves the card where it is.
+    const scroller = list.current && scrollerOf(list.current);
+    if (scroller) {
+      atEnd.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX;
+      setAway(!atEnd.current);
+    }
     card.classList.remove("is-marked");
     void card.offsetWidth;
     card.classList.add("is-marked");
@@ -1243,8 +1248,8 @@ export function TalkHead({ agent }: { agent: string }) {
  * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295). `field` is false when a goal
  * sheet already holds the one composer, so the window under it draws no second 메시지 (lina-app#153).
  */
-export function AgentTalk({ agent, card, children, field = true }: { agent: string; card?: string; children?: ComponentChildren; field?: boolean }) {
-  const { model, store, wide } = useApp();
+export function AgentTalk({ agent, card, field = true }: { agent: string; card?: string; field?: boolean }) {
+  const { model, store } = useApp();
   /** The core's history as last read; null until the first read lands. This page's own turns are drawn after it (`withTurns`). */
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
   const [flight, setFlight] = useState(NO_FLIGHT);
@@ -1724,9 +1729,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
 
   return (
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
-      {children}
       <div class="agent-talk-turns">
-        {wide ? <PinnedBar agent={agent} /> : null}
         {lines === null ? (
           <p class="empty" data-testid="talk-loading">
             {W.loading}
@@ -1755,6 +1758,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
           onStop={stop}
         >
           {/* Inside the field's bar: on a phone the bar is sticky and would cover a line drawn after it (lina-app#158). */}
+          <DoingLine agent={agent} turn={streaming ? W.replying : posting ? W.sendWhyBusy : null} />
           <ErrorLine line={error ?? undefined} />
         </TalkField>
       ) : null}

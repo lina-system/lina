@@ -1,4 +1,4 @@
-import type { Approval, Item, TodoItem } from "../api/client";
+import type { Item, TodoItem } from "../api/client";
 import { APPROVAL_RULE, GOAL_ASK, SEP } from "../words";
 
 export function quickAddKeeper(text: string, agents: readonly { readonly id: string; readonly name: string }[]): { readonly agent: string | null; readonly text: string } {
@@ -14,11 +14,6 @@ export function openTodos(items: readonly Item[]): readonly TodoItem[] {
   return items.filter((item): item is TodoItem => item.kind === "todo" && item.on_person && item.state !== "done" && item.state !== "dropped");
 }
 
-export interface PinnedTodo {
-  readonly id: string;
-  readonly title: string;
-}
-
 /** The label of the rule that asked, by its code, or null when there is no code or it is not listed. */
 export function approvalLabel(approval: { readonly code?: string; readonly target?: string }): string | null {
   const { code } = approval;
@@ -28,14 +23,6 @@ export function approvalLabel(approval: { readonly code?: string; readonly targe
 /** An approval's one line in a list: its rule's label, else the command. Never the core's `action_summary`. */
 export function approvalTitle(approval: { readonly code?: string; readonly target: string }): string {
   return approvalLabel(approval) ?? approval.target;
-}
-
-/** The agent's open approvals, then its open to-dos; `goals` gives a goal's to-do its goal's title. */
-export function pinnedTodos(todos: readonly TodoItem[], agent: string, approvals: readonly Approval[] = [], goals: readonly { readonly id: string; readonly title: string }[] = []): readonly PinnedTodo[] {
-  return [
-    ...approvals.filter((approval) => approval.agent === agent).map((approval) => ({ id: approval.request_id, title: approvalTitle(approval) })),
-    ...todos.filter((todo) => todo.agent === agent).map((todo) => ({ id: todo.id, title: todoTitle(todo, goals.find((goal) => goal.id === todo.goal_id)?.title) })),
-  ];
 }
 
 /** A to-do the core raised about a goal (lina#1510): its title is the goal's state, its options are codes. */

@@ -83,7 +83,6 @@ test("a fresh page reads the pending approval and answers it", async () => {
   Object.assign(source, { resolveApproval: resolve });
   const view = await open(source);
   const options = expectCard(view);
-  expect(within(view.getByTestId("pinned-bar")).getByText("rm -r build")).toBeTruthy();
   fireEvent.click(options[0]);
   await flush();
   expect(resolve).toHaveBeenCalledWith("ap-1", { content_version: "v1", decision: "reject" });

@@ -206,7 +206,7 @@ export const W = {
   talkStop: "중단",
   /** One quiet choice on the field while a reply streams: the next message waits until this turn ends (lina-app#286). */
   afterThis: "이 다음에",
-  /** The typing dots' name for a screen reader; nothing shows it as text (lina-app#187). */
+  /** The line above the field while a turn goes and no step is known, and the typing dots' name (lina-app#187, #467). */
   replying: "답하는 중",
   /** 맨 아래로, with how many messages came in while the owner read up (lina-app#187). */
   toLatest: (unseen: number) => (unseen ? `맨 아래로 ${unseen}` : "맨 아래로"),

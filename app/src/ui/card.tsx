@@ -7,6 +7,14 @@ import { SEP, W } from "../words";
 import { useActions } from "./actions";
 import { AgentMark, agentName, ErrorLine, useApp } from "./parts";
 
+/** Each row's card (lina-app#293): its mark and status are the ones the same item's card in the chat draws. */
+export function useCards(): (item: Item) => Card {
+  const { model, store } = useApp();
+  const actions = useActions();
+  const rows = [...(store.get("items")?.items ?? []), ...(store.final()?.items ?? [])];
+  return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
+}
+
 /**
  * Opens an item's detail by its id (lina-app#96): the one entry for a card's row, a link in a detail and the to-do list.
  * In the to-do list the main area never switches: the detail opens in its panel (lina-app#295).
