@@ -446,6 +446,7 @@ impl Round {
                     target,
                     summary,
                     code,
+                    data,
                 } => {
                     let verdict = questions
                         .approval(
@@ -456,6 +457,7 @@ impl Round {
                                 target,
                                 summary,
                                 code: *code,
+                                data: data.as_ref(),
                             },
                             frames,
                         )

@@ -29,6 +29,8 @@ pub enum Question {
         target: String,
         summary: String,
         code: Option<&'static str>,
+        /// Named values the app lays out beside the agent that asks, for a code whose card the app words.
+        data: Option<Value>,
     },
     /// A question in words with the choices offered; no choices for a free-form answer. `recommend` is one of
     /// `choices` when the call names one. A `secret` answer is never stored: the history shows only that it came.
@@ -46,6 +48,7 @@ pub(crate) struct ApprovalAsk<'a> {
     pub target: &'a str,
     pub summary: &'a str,
     pub code: Option<&'static str>,
+    pub data: Option<&'a Value>,
 }
 
 /// What the person is asked, as their to-do and the history show it.
@@ -62,6 +65,8 @@ pub struct Asked {
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl Question {
@@ -71,6 +76,7 @@ impl Question {
                 summary,
                 target,
                 code,
+                data,
             } => Asked {
                 kind: todo::Kind::Approval,
                 what: redact::file_content(summary, true),
@@ -79,6 +85,7 @@ impl Question {
                 judgement: true,
                 target: Some(redact::file_content(target, true)),
                 code: *code,
+                data: data.clone(),
             },
             Question::Clarify {
                 question,
@@ -94,6 +101,7 @@ impl Question {
                 judgement: *judgement,
                 target: None,
                 code: None,
+                data: None,
             },
         }
     }
@@ -108,6 +116,8 @@ pub struct Approval {
     action_summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Box<Value>>,
     content_version: String,
     expires_at: f64,
     state: &'static str,
@@ -213,6 +223,7 @@ impl Questions {
             target: redact::file_content(ask.target, true),
             action_summary,
             code: ask.code,
+            data: ask.data.cloned().map(Box::new),
             content_version,
             expires_at: self.expiry(),
             state: "pending",
