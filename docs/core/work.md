@@ -201,6 +201,8 @@ and insert; a row never changes.
 
 `secret_use` is the one writer. It takes the agent from the run's goal, or from the call's row, so a call's transaction
 is bound to the call's agent; an unknown run or call is an error, and a use that has no row hands no value. It writes no
-event and takes no lock, since no screen reads the table. The claim is its first caller: it writes one `use` row with
-the run for each entry of the task's `secrets` before it hands the values out, and a refused read writes none.
+event and takes no lock, since no screen reads the table. The claim is its first caller. It reads the values with
+`Vault`'s `read` after the claim's commit, and `record` writes one `use` row with the run for each entry of the task's
+`secrets`, under the claim, before the values are handed out ([secrets.md](secrets.md#the-interface)). A refused read
+writes none.
 `terminal` and the `secrets` tool call it as they are built.

@@ -164,56 +164,70 @@ impl Vault {
         }
     }
 
-    /// One value for each pair of title and field label, in their order. Each has its row of the record in the
-    /// caller's transaction before it is handed over, and a refused read writes none.
-    pub async fn r#use(
-        &self,
-        transaction: &Transaction<'_>,
-        by: SecretBy<'_>,
-        pairs: &[(&str, &str)],
-    ) -> Result<Result<Vec<Secret>, SecretsError>, StoreError> {
+    /// One value for each pair of title and field label, in their order, which only [`Read::record`] hands over. It
+    /// takes no transaction, so a slow backend holds no lock of the store.
+    pub async fn read(&self, pairs: &[(&str, &str)]) -> Result<Read, SecretsError> {
         match self {
-            Vault::Off => Ok(Err(SecretsError::Off)),
-            Vault::Op(op) => recorded(op.as_ref(), &op.vault, transaction, by, pairs).await,
+            Vault::Off => Err(SecretsError::Off),
+            Vault::Op(op) => ask(op.as_ref(), &op.vault, pairs).await,
             #[cfg(any(test, feature = "test-tools"))]
-            Vault::StandIn(stand_in) => {
-                recorded(stand_in.as_ref(), STAND_IN, transaction, by, pairs).await
-            }
+            Vault::StandIn(stand_in) => ask(stand_in.as_ref(), STAND_IN, pairs).await,
         }
     }
 }
 
-/// Reads every pair from `backend`, refuses a value shorter than 8 characters, and writes one row for each pair
-/// before it returns the values.
-async fn recorded(
+/// Reads every pair from `backend` and refuses a value shorter than 8 characters.
+async fn ask(
     backend: &impl Secrets,
     vault: &str,
-    transaction: &Transaction<'_>,
-    by: SecretBy<'_>,
     pairs: &[(&str, &str)],
-) -> Result<Result<Vec<Secret>, SecretsError>, StoreError> {
-    let used = match backend.r#use(pairs).await {
-        Ok(used) => used,
-        Err(error) => return Ok(Err(error)),
-    };
+) -> Result<Read, SecretsError> {
+    let used = backend.r#use(pairs).await?;
     let short = pairs
         .iter()
         .zip(&used)
         .find(|(_, used)| used.value.0.chars().count() < 8);
     if let Some(((title, _), _)) = short {
-        return Ok(Err(SecretsError::Short((*title).to_owned())));
+        return Err(SecretsError::Short((*title).to_owned()));
     }
-    for ((title, field), used) in pairs.iter().zip(&used) {
-        let row = SecretUse {
-            action: SecretAction::Use(field),
-            title,
-            item: &used.item,
-            vault,
-            by,
-        };
-        secret_use(transaction, row).await?;
+    let pairs = pairs
+        .iter()
+        .map(|&(title, field)| (title.to_owned(), field.to_owned()))
+        .collect();
+    Ok(Read {
+        vault: vault.to_owned(),
+        pairs,
+        used,
+    })
+}
+
+/// What [`Vault::read`] read. Its values leave it only with their rows of the record, and a read that is dropped writes
+/// none.
+pub struct Read {
+    vault: String,
+    pairs: Vec<(String, String)>,
+    used: Vec<Used>,
+}
+
+impl Read {
+    /// Writes one row for each pair in `transaction`, then returns the values in the pairs' order.
+    pub async fn record(
+        self,
+        transaction: &Transaction<'_>,
+        by: SecretBy<'_>,
+    ) -> Result<Vec<Secret>, StoreError> {
+        for ((title, field), used) in self.pairs.iter().zip(&self.used) {
+            let row = SecretUse {
+                action: SecretAction::Use(field),
+                title,
+                item: &used.item,
+                vault: &self.vault,
+                by,
+            };
+            secret_use(transaction, row).await?;
+        }
+        Ok(self.used.into_iter().map(|used| used.value).collect())
     }
-    Ok(Ok(used.into_iter().map(|used| used.value).collect()))
 }
 
 #[cfg(any(test, feature = "test-tools"))]
@@ -241,12 +255,19 @@ mod stand_in {
         items: Mutex<BTreeMap<String, Item>>,
         /// The line `list` and `use` answer while the backend is away.
         away: Mutex<Option<String>>,
+        /// Every `use` takes it first, so a test that holds it holds the read open.
+        open: tokio::sync::Mutex<()>,
     }
 
     impl StandIn {
         /// Sets the backend away with the line it answers, or with None back.
         pub fn away(&self, line: Option<&str>) {
             *self.away.lock().unwrap() = line.map(str::to_owned);
+        }
+
+        /// Holds every `use` until the guard is dropped.
+        pub async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
+            self.open.lock().await
         }
 
         fn answers(&self) -> Result<(), SecretsError> {
@@ -290,6 +311,7 @@ mod stand_in {
         }
 
         async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
+            drop(self.open.lock().await);
             self.answers()?;
             pairs
                 .iter()

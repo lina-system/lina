@@ -59,7 +59,8 @@ paths:
         also carries the values of the vault items its task names. When the core cannot read them, this poll hands out
         no run either: with secrets off or the secrets backend away, the same run goes back to the queue for 5 minutes
         with cause `secrets: ...`, as no new attempt; for anything else, as a missing item or a value too short to use,
-        it ends unverified with cause `secrets: ...`.
+        it ends unverified with cause `secrets: ...`. The read of the vault has 20 seconds, and a read that takes longer
+        counts as the backend away.
       requestBody:
         required: true
         content:

@@ -17,7 +17,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use lina_core::store::{AgentId, Store};
 use lina_core::work::secrets::{self, Field, Secret, Secrets, StandIn, Vault};
-use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
+use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind};
 use magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
 use support::Database;
@@ -488,6 +488,57 @@ async fn a_claim_the_backend_does_not_answer_waits_and_goes_out_later_as_the_sam
     );
     assert_eq!(run(&store, run_id).await.2, 1);
     assert_eq!(uses(&store).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_claim_reads_the_vault_after_its_commit_and_hands_nothing_once_its_run_is_cancelled() {
+    let (database, store) = store("task_secrets_held").await;
+    let vault = vault(&[("mail", &[("password", "a-mail-password")])]).await;
+    let run_id = queued(
+        &store,
+        vec![entry("mail", "password", "MAIL_PASSWORD", false)],
+    )
+    .await;
+    let token = machine(&store).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = core(
+        "task_secrets_held",
+        &database,
+        &magpie,
+        Vault::StandIn(Arc::clone(&vault)),
+        false,
+    )
+    .await;
+
+    let held = vault.hold().await;
+    let polled = tokio::spawn(async move { poll(&core, &token).await });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while run(&store, run_id).await.0 != "running" {
+        assert!(
+            Instant::now() < deadline,
+            "the claim did not commit while its read was held"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let dropped = store.shared(async |transaction| {
+        let row = transaction
+            .query_one(
+                "SELECT task_id, goal_id FROM work.runs JOIN work.tasks USING (task_id) WHERE run_id = $1",
+                &[&run_id.0],
+            )
+            .await?;
+        let (task, goal) = (TaskId(row.get(0)), GoalId(row.get(1)));
+        work::plan_change(transaction, goal, &[], &[(task, "not needed")]).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), dropped)
+        .await
+        .expect("the work change waited for the vault's read")
+        .unwrap();
+    drop(held);
+
+    assert_eq!(polled.await.unwrap(), Value::Null);
+    assert_eq!(run(&store, run_id).await.0, "cancelled");
+    assert_eq!(uses(&store).await, []);
 }
 
 #[tokio::test]
