@@ -183,7 +183,11 @@ impl Model for Magpie {
         text: Sender<String>,
     ) -> Result<Completion, ModelError> {
         let response = self.send(&request).await?;
-        stream::read(response, &text, &self.key).await
+        let label = format!(
+            "{} {} {}",
+            request.conversation, request.model, request.effort
+        );
+        stream::read(response, &text, &self.key, &label).await
     }
 }
 

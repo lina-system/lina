@@ -35,7 +35,7 @@ pub use decision::{Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
     Marked, goal_area, goal_done, goal_done_by_person, goal_open, goal_rename, goal_resume,
-    goal_stop, goal_wake,
+    goal_stop, goal_titles_now, goal_wake,
 };
 pub use line::line_set;
 pub(crate) use machine::machines_note;
@@ -64,7 +64,7 @@ pub use settings::{
     settings_write,
 };
 pub use todo::{
-    Answer, Answered, EndedBy, Held, NewTodo, Reopened, Revision, Same, todo_answer,
+    Answer, Answered, EndedBy, Held, NewTodo, OpenedBy, Reopened, Revision, Same, todo_answer,
     todo_ask_again, todo_close, todo_held, todo_line, todo_open, todo_reopen, todo_revise,
     todo_same,
 };

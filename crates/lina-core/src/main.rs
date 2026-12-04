@@ -22,7 +22,7 @@ use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::work::secrets::{Account, Secret, SecretsError};
+use lina_core::work::secrets::{Account, Op, Secret, SecretsError, Vault};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -31,7 +31,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
-       lina-core person set [--lina-agent <id>] [--name <text>]
+       lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
@@ -46,7 +46,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check [--transcripts] <set folder> <output folder>";
+       lina-core voice check [--transcripts] <set folder> <output folder> [--all-tools on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -285,6 +285,26 @@ fn account(vault: Option<&str>, token: Option<String>) -> Result<Account, &'stat
     }
 }
 
+/// The vault the core's secrets operations run on; None once the line that says why is printed.
+fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
+    // The integration tests' seam, as LINA_CORE_PROBE is: the variable holds a path, the file the values.
+    #[cfg(feature = "test-tools")]
+    if let (Some(name), Some(path)) = (name, env::var_os("LINA_CORE_STAND_IN")) {
+        let items = lina_core::work::secrets::StandIn::read(&PathBuf::from(path))?;
+        let name = name.to_owned();
+        return Ok(Some(Vault::StandIn { name, items }));
+    }
+    let account = account(name, env::var("LINA_SECRETS_TOKEN").ok());
+    Ok(account
+        .inspect_err(|line| eprintln!("{line}"))
+        .ok()
+        .map(|account| {
+            let path = env::var_os("PATH").unwrap_or_default();
+            let home = env::var_os("HOME").unwrap_or_default();
+            Vault::Op(Op::new(account, path, home))
+        }))
+}
+
 /// A shut-down core ends every terminal command with its process group: they are its children, and a default
 /// SIGTERM or SIGINT would leave a shell and what it started running with nobody to stop them.
 async fn end_terminals() -> Result<(), Error> {
@@ -317,9 +337,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
-    let secrets = account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok())
-        .inspect_err(|line| eprintln!("{line}"))
-        .ok();
+    let secrets = vault(flags.secrets)?;
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;
@@ -364,8 +382,31 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     }
 }
 
+fn voice_args<'a>(args: &'a [&'a str]) -> Result<(&'a str, &'a str, bool, bool), Error> {
+    let mut transcripts = false;
+    let mut all_tools = false;
+    let mut folders = Vec::new();
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--transcripts" => transcripts = true,
+            "--all-tools" => all_tools = switch(args.next().ok_or(Error::Usage)?)?,
+            other => folders.push(other),
+        }
+    }
+    match folders.as_slice() {
+        [set, output] => Ok((set, output, transcripts, all_tools)),
+        _ => Err(Error::Usage),
+    }
+}
+
 /// `lina-core voice check`: the environment as `serve` reads it, and the owner's connection as `agent set` reads it.
-async fn voice_check(set: &str, output: &str, transcripts: bool) -> Result<(), Error> {
+async fn voice_check(
+    set: &str,
+    output: &str,
+    transcripts: bool,
+    all_tools: bool,
+) -> Result<(), Error> {
     let run = voice::Run {
         set: PathBuf::from(set),
         output: PathBuf::from(output),
@@ -375,6 +416,7 @@ async fn voice_check(set: &str, output: &str, transcripts: bool) -> Result<(), E
         home: home()?,
         question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,
+        all_tools,
         transcripts,
     };
     Ok(voice::check(run).await?)
@@ -397,8 +439,10 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
-        ["voice", "check", "--transcripts", set, output] => voice_check(set, output, true).await,
-        ["voice", "check", set, output] => voice_check(set, output, false).await,
+        ["voice", "check", args @ ..] => {
+            let (set, output, transcripts, all_tools) = voice_args(args)?;
+            voice_check(set, output, transcripts, all_tools).await
+        }
         _ => Err(Error::Usage),
     }
 }

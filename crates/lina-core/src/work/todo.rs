@@ -10,9 +10,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
 /// second open to-do with its key.
 const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
-                                           once_key, options, due, judgement, same_as)
+                                           once_key, options, due, judgement, same_as, opened_by)
     VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
-            $10, $11::text::date, $12, $13)
+            $10, $11::text::date, $12, $13, $14)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
@@ -45,7 +45,7 @@ const REVISE: &str =
 /// and task each agree with the call's ($2, $4): none on either side, or the same. An open one first, then the latest
 /// ended.
 const ASKED: &str = "SELECT todo_id FROM work.todos
-    WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND recommend <> ''
+    WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent'
         AND (goal_id IS NULL OR $2::uuid IS NULL OR goal_id = $2)
         AND (task_id IS NULL OR $4::uuid IS NULL OR task_id = $4)
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
@@ -62,19 +62,20 @@ const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
     WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
     ORDER BY created_at, todo_id";
 
-/// The open to-dos of an agent that offer the same set of choices, whatever their order, outside any `once_key`, oldest
-/// first, each with where it was opened.
+/// The open to-dos an agent opened that offer the same set of choices, whatever their order, outside any `once_key`,
+/// oldest first, each with where it was opened.
 const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
     FROM work.todos w LEFT JOIN work.goals g ON g.goal_id = w.goal_id LEFT JOIN work.tasks t ON t.task_id = w.task_id
-    WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND cardinality(w.options) > 0
+    WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND w.opened_by = 'agent'
+        AND cardinality(w.options) > 0
         AND w.options @> $2 AND w.options <@ $2
     ORDER BY w.created_at, w.todo_id";
 
-/// The to-do an agent names as the same decision, when it is open, the agent's, and offers the same set of choices;
-/// with its goal, its task and the root of its group.
+/// The to-do an agent names as the same decision, when it is open, one the agent opened, and offers the same set of
+/// choices; with its goal, its task and the root of its group.
 const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement FROM work.todos
-    WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND cardinality(options) > 0
-        AND options @> $3 AND options <@ $3";
+    WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
+        AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
 
 /// The to-do a goal's open names as the same one, when it is of no goal, becomes that goal's, on its task, and a
 /// judgement opened again stays one, so `rest` never ends it. No row when nothing changes.
@@ -109,6 +110,7 @@ pub struct NewTodo<'a> {
     pub due: Option<NaiveDate>,
     /// A decision on the person's ground, which only their own answer to it ends: `Answer::Rest` does not.
     pub judgement: bool,
+    pub opened_by: OpenedBy,
 }
 
 /// What an agent asks again when the person pushed back: the question, the answers it offers and its recommendation.
@@ -165,6 +167,22 @@ pub enum Same {
     Opened(TodoId),
     /// The named to-do is not an open to-do the agent keeps with the same choices.
     NotHeld,
+}
+
+/// Who opened a to-do: the person for one they added, an agent for one an agent or the core opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenedBy {
+    Person,
+    Agent,
+}
+
+impl OpenedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            OpenedBy::Person => "person",
+            OpenedBy::Agent => "agent",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +249,7 @@ async fn insert(
                 &new.due.map(|due| due.to_string()),
                 &new.judgement,
                 &same_as.map(|root| root.0),
+                &new.opened_by.as_str(),
             ],
         )
         .await?

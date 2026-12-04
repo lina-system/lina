@@ -9,6 +9,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 
 use super::lock;
+use super::read::Person;
 use super::settings_check::check;
 use crate::store::{StoreError, Transaction};
 
@@ -68,16 +69,22 @@ impl SettingsRevision {
     /// The revision and a hash of its settings, so a read of a revision that changed nothing is 304 and a write
     /// names the revision it was made on.
     pub fn etag(&self) -> String {
-        self.etag_with(None, None, false)
+        self.etag_with(&Person::default(), false)
     }
 
-    pub fn etag_with(&self, lina_agent: Option<&str>, name: Option<&str>, picture: bool) -> String {
+    pub fn etag_with(&self, person: &Person, picture: bool) -> String {
         let mut hasher = DefaultHasher::new();
         self.settings.to_string().hash(&mut hasher);
-        if lina_agent.is_some() || name.is_some() || picture {
+        let Person {
+            lina_agent,
+            watch_agent,
+            name,
+        } = person;
+        if lina_agent.is_some() || watch_agent.is_some() || name.is_some() || picture {
             lina_agent.hash(&mut hasher);
             name.hash(&mut hasher);
             picture.hash(&mut hasher);
+            watch_agent.hash(&mut hasher);
         }
         format!("\"r{}-{:016x}\"", self.rev, hasher.finish())
     }
@@ -157,11 +164,7 @@ pub async fn settings_write(
     lock(transaction).await?;
     let newest = newest(transaction).await?;
     let person = super::read::person(transaction).await?;
-    let etag = newest.etag_with(
-        person.lina_agent.as_deref(),
-        person.name.as_deref(),
-        picture,
-    );
+    let etag = newest.etag_with(&person, picture);
     if expect != etag {
         return Ok(SettingsWrite::Stale {
             revision: newest,
@@ -218,11 +221,7 @@ pub async fn settings_write(
         .execute(EVENT, &[&kind, &format!("r{rev}")])
         .await?;
     let revision = SettingsRevision::from_row(&row);
-    let etag = revision.etag_with(
-        person.lina_agent.as_deref(),
-        person.name.as_deref(),
-        picture,
-    );
+    let etag = revision.etag_with(&person, picture);
     Ok(SettingsWrite::Written {
         revision,
         changes,

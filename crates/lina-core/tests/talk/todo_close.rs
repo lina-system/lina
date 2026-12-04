@@ -1,7 +1,7 @@
 //! A to-do the agent closes in the chat keeps the person's own words as its answer (lina#1662).
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, EndedBy, NewTodo};
+use lina_core::work::{self, EndedBy, NewTodo, OpenedBy};
 use serde_json::{Value, json};
 
 use crate::magpie::{Magpie, Reply};
@@ -70,6 +70,7 @@ async fn open(store: &Store, agent: &AgentId, what: &str) -> lina_core::work::To
                     options: &[],
                     due: None,
                     judgement: false,
+                    opened_by: OpenedBy::Person,
                 },
             )
             .await
