@@ -18,6 +18,7 @@ Code is cited as `path:line` at `dev` 94d87f9cdb. "Read" means the claim comes f
 | What it does not carry | To-dos, goals, decisions, search hits, the agent's own notes, the date and time. |
 | When it is rendered | When a conversation or a goal session is created, and at each compression. Never between. |
 | Caps | Fixed rules 4,000 characters. Person card 6,000. Relationship card 2,000. The two cards start at 8,000 together and come down only on measurement. |
+| Where the card reads from | The person's page file marked `person: owner` is the compiled part. The newest lines from the refiners and `remember` follow it. With no file, the card is the lines alone. Two marked files are reported as data. A line the file already says is not shown. |
 | Person card vs peer card | One thing. The person card is the successor of the peer card: the page's compiled truth and its newest lines. |
 | A question to a memory service | Not built. The agent searches, opens and reasons on what it finds. |
 | "Remember this" | A line on the person's shared page, which every agent searches and every agent's card shows. The `about: us` form writes the agent's relationship page. |
@@ -115,13 +116,30 @@ The briefing holds nothing else. Not taken:
 
 ### What a card is
 
-A card is a page's compiled truth, then its newest lines that fit, shown oldest first.
+A card is a compiled part, then the newest lines that fit, shown oldest first.
 
-- **Compiled truth** is the text the nightly `consolidate` writes for a page, up to 6,000 characters (#1412).
-- **Lines** are the page's timeline. A card shows lines of grade `owner` or `agent`, and `external` lines only once confirmed. A line replaced by `remember` is not shown.
-- A compiled truth longer than the card's cap is cut at a line boundary and ends with the page's `page:` reference, so the agent can open the rest.
+**The person card reads from the person's page file.** Its compiled part is the page file in the brain repository that has type `person` and carries `person: owner` in its front matter. The compiled part is the file's text between the front matter and the timeline divider (`docs/core/brain.md`). The person reads and edits that file on the Desk, so the card has no second copy to drift from. The core does not write the file, and the nightly `consolidate` writes no compiled truth of its own for the person's shared page while such a file exists.
 
-This is the Python `card` (`hermes_cli/brain/people.py:113-127`) with two changes. The first change keeps unconfirmed external text out of the card altogether, where the Python card quotes it in a data block. The second skips replaced lines.
+The lines follow the compiled part. They are the lines the refiners and `remember` add to the person's shared page, `person:<person>`. A card shows lines of grade `owner` or `agent`, and `external` lines only once confirmed. A line replaced by `remember` is not shown.
+
+Three cases are decided:
+
+| Case | The person card |
+| --- | --- |
+| No file is marked | The lines alone, up to the cap. |
+| Two or more files are marked | No compiled part, refused as data. The card says that the files named are both marked, with their `page:` references, and shows the lines alone. The agent can tell the person. The core picks neither, since either pick could be the stale one. |
+| A line the file already says | Not shown. A line is skipped when its text, after `memory.fold`, is contained in the folded compiled part. A line the person has since copied into the file leaves the card at the next render, and the file says it once. |
+
+A compiled part longer than the card's cap is cut at a line boundary and ends with the file's `page:` reference, so the agent can open the rest. The relationship card has no file. Its compiled part is the compiled truth of `person:<person>@<agent>` that `consolidate` writes (#1412), then that page's lines.
+
+This is the Python `card` (`hermes_cli/brain/people.py:113-127`) with four changes:
+
+- It finds the file by `person: owner`, where the Python card finds it by `person_id` (`hermes_cli/brain/people.py:72`).
+- Two marked files are reported as data, where the Python card silently uses none.
+- Unconfirmed external text stays out of the card altogether, where the Python card quotes it in a data block.
+- Replaced lines and lines the file already says are skipped.
+
+Today `brain.index` stores a file page without its `person` (`services/store/migrations/0077_brain_lines.sql:170`), so the core cannot find the marked file yet. That gap is a build issue below.
 
 **The person card is the successor of the peer card.** They are one thing, not two. The peer card held up to 40 prefixed facts written by a memory service. The person card is the person's page as the core compiled it, with its newest lines. Nothing else in the briefing repeats it: there is no peer card, no user representation and no "user file" beside it.
 
@@ -130,7 +148,7 @@ This is the Python `card` (`hermes_cli/brain/people.py:113-127`) with two change
 | Part | Cap in characters | Reason |
 | --- | --- | --- |
 | Fixed rules | 4,000 | The cap of `docs/design/standing-rules.md` §5. Over it, the rules are never cut silently, and that design says what happens. |
-| Person card | 6,000 | Holds one whole compiled truth of `consolidate`'s cap, with no room left for lines when the page is full. A full page is the case where the nightly batch already folded its lines in. |
+| Person card | 6,000 | The same as `consolidate`'s cap on compiled truth (#1412), so a page file of that length fits whole. A file that long leaves no room for lines, and the person who wrote that much has already folded the lines in. |
 | Relationship card | 2,000 | What is particular to this agent and the person is short. Room it leaves free does not go to the person card, so neither card's size depends on the other's. |
 
 The two cards start at 8,000 characters together, as the issue asks. That is generous on purpose: the harnesses above chose 1,375 to 6,075 characters with no measurement, and a card cut too short loses the newest correction. The caps come down only where the measurement below says so.
@@ -261,6 +279,22 @@ The exact wording is #1734's, and it waits for the voice check like every base-t
 | Real check: another agent | The person tells agent `a` to remember a fact. Agent `b` finds it. | That "remember this" lands where every agent looks. |
 
 The real checks run with a real model through the gateway's `claude/` model ids. The voice check needs a switch to run without the briefing. The cache check is the T7 test that #1410 already asks for.
+
+## Build issues and their end-to-end tests
+
+Each build issue proves that the memory side and the conversation work together with one test in the core's own suite (`crates/lina-core/tests/`). The test runs through the talk path with the mock model on a migrated store. A unit test of the card renderer, of `brain.add_line` or of a tool alone does not count as this proof.
+
+| Issue | Size | What it builds | Its end-to-end test |
+| --- | --- | --- | --- |
+| #1410 | M | The briefing: fixed rules, the person card from the marked file, the relationship card, rendered at creation and compression; the goal session's copy. | A page file marked `person: owner` is seeded with a fact, and a new conversation is opened. The first request's system message holds the fact in the person card, after the fixed rules. It holds no placeholder in braces, no slot text, and nothing that a route added. |
+| #1411 | S | The work branch of `search`. | A goal and a to-do are opened in one agent's conversation. A scripted `search` in another agent's conversation returns them by a term they hold. |
+| #1734 | S | The base text holds part 1 only, plus the three rows. | A new conversation's first request holds the three rows and no `{`. |
+| #1735 | S | The list of open to-dos and goals in one call. | A to-do is opened in a turn. In the next turn, the list call returns it, and the system message is the same bytes as before. |
+| #1738 | S | `remember` and the `replaces` mark. | The person says to remember a fact to agent `a`, and the scripted model calls `remember`. A scripted `search` from agent `b`'s new conversation finds the line. Agent `b`'s next new conversation holds the fact in its person card. |
+| New: the marked file in the index | S | `brain.index` records `person` from a file's front matter, so the card can find the file marked `person: owner`. | Two files marked `person: owner` are seeded. A new conversation's person card names both as data and holds no compiled part. After one mark is removed and the index runs, the next new conversation holds that file's text. |
+| New: the briefing measurement | M | The runs of "How it is measured": recall at three card sizes, the voice check with and without the briefing (a switch on `lina-core voice check`), the two real checks. | The cached-start test of #1410 is reused. This issue adds the real-model runs and their report, which set the caps. |
+
+#1410 stays M: it gains the file lookup and the three cases. #1411 loses its goals and decisions in the prompt and keeps only its search side, so it stays S.
 
 ## What this changes in the Python tree
 
