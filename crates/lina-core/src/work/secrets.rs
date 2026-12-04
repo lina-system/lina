@@ -51,6 +51,10 @@ pub enum SecretsError {
     /// The backend did not start, did not end in time, or failed: its own line, masked.
     #[error("The secrets backend did not answer: {0}. Nothing was read.")]
     Away(String),
+    /// A write that sent an item failed. The backend's own output is not in it: it may repeat the value in a spelling
+    /// no mask knows.
+    #[error("The write to \"{title}\" failed: {why}.")]
+    NotWritten { title: String, why: String },
     /// A write was sent and no answer came; the core never sends it again.
     #[error(
         "The secrets backend did not answer. \"{0}\" may or may not have been changed. List the vault to see."

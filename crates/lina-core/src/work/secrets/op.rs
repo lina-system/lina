@@ -1,8 +1,8 @@
 //! The backend that runs 1Password's command-line program `op` (docs/design/secrets.md, "The interface"). Each call
 //! has an environment of its own and names the vault, a value goes in on standard input and never as an argument, and
-//! the child's error line is masked for the values the call holds before it leaves this module.
+//! the child's error line is masked for the token before it leaves this module. A call that sends an item reads no
+//! error output at all, since a mask cannot know every spelling in which the child may repeat a value.
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::process::Stdio;
@@ -32,8 +32,10 @@ pub struct Op {
 enum Failed {
     /// It did not end within [`LIMIT`].
     Late,
-    /// It did not start or it failed: its line, masked.
+    /// It did not start or it failed: its line, masked for the token.
     Line(String),
+    /// A call that sent an item did not start or failed: what the core knows without the child's error output.
+    Sent(String),
 }
 
 impl Failed {
@@ -43,7 +45,7 @@ impl Failed {
             Failed::Late => {
                 SecretsError::Away(format!("op did not end within {} seconds", LIMIT.as_secs()))
             }
-            Failed::Line(line) => SecretsError::Away(line),
+            Failed::Line(line) | Failed::Sent(line) => SecretsError::Away(line),
         }
     }
 
@@ -52,6 +54,10 @@ impl Failed {
         match self {
             Failed::Late => SecretsError::Unanswered(title.to_owned()),
             Failed::Line(line) => SecretsError::Away(line),
+            Failed::Sent(why) => SecretsError::NotWritten {
+                title: title.to_owned(),
+                why,
+            },
         }
     }
 }
@@ -109,15 +115,6 @@ fn field_json(field: &Field) -> Value {
     json!({"label": field.label, "type": kind, "value": field.value.0})
 }
 
-/// `line` with each value replaced by the mark, longest first, so no part of a longer value is left.
-fn mask(line: &str, values: &[String]) -> String {
-    let mut values: Vec<&String> = values.iter().filter(|value| !value.is_empty()).collect();
-    values.sort_by_key(|value| Reverse(value.len()));
-    values
-        .into_iter()
-        .fold(line.to_owned(), |line, value| line.replace(value, SECRET))
-}
-
 impl Op {
     /// `path` and `home` are the PATH and HOME `op` runs with.
     pub fn new(account: Account, path: OsString, home: OsString) -> Self {
@@ -135,19 +132,15 @@ impl Op {
         Ok(parse::<Vec<IgnoredAny>>(&stdout)?.len())
     }
 
-    /// Runs `op` once with `args`, and `item` on its standard input. Its line is masked for the token and every field
-    /// value `item` holds, as it is and as the JSON writes it.
+    /// Runs `op` once with `args`, and `item` on its standard input. With no item its line is masked for the token;
+    /// with one its error output is never read, and a failure says only what the core knows.
     async fn call(&self, args: &[&str], item: Option<&Value>) -> Result<Vec<u8>, Failed> {
-        let mut held = vec![self.token.0.clone()];
-        let fields = item.and_then(|item| item["fields"].as_array());
-        for value in fields.into_iter().flatten().map(|field| &field["value"]) {
-            if let Some(raw) = value.as_str() {
-                // op may repeat the item as it was sent, where a quote or a line end of the value is escaped.
-                let sent = value.to_string();
-                held.extend([raw.to_owned(), sent[1..sent.len() - 1].to_owned()]);
-            }
-        }
-        let line = |text: String| Failed::Line(mask(&text, &held));
+        let token = &self.token.0;
+        let line = |text: String| match item {
+            Some(_) => Failed::Sent(text),
+            None if token.is_empty() => Failed::Line(text),
+            None => Failed::Line(text.replace(token.as_str(), SECRET)),
+        };
         let mut child = Command::new("op")
             .args(args)
             .env_clear()
@@ -160,15 +153,19 @@ impl Op {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(if item.is_some() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| line(format!("op did not start: {error}")))?;
         let stdin = child.stdin.take();
         let input = item.map(Value::to_string);
         // Written while the output is read, and closed once written, which is the end of the input. A failed write
-        // is no failure of its own: op that stopped reading either failed on it, and its line says so, or needed no
-        // more.
+        // is no failure of its own: op that stopped reading either failed on it, and its exit status says so, or
+        // needed no more.
         let write = async move {
             if let (Some(mut stdin), Some(input)) = (stdin, input) {
                 let _ = stdin.write_all(input.as_bytes()).await;
@@ -598,7 +595,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_backends_line_is_masked_for_the_values_the_call_holds() {
+    async fn a_call_that_sends_no_item_keeps_the_backends_line_masked_for_the_token() {
         let fake = Fake::new(&[login("mailid1", "mail")]);
 
         let wrong = "ops_wrong-service-token";
@@ -609,16 +606,27 @@ mod tests {
         );
         assert!(refused.contains(SECRET), "{refused}");
         assert!(!refused.contains(wrong), "{refused}");
+    }
 
+    #[tokio::test]
+    async fn a_failed_write_of_an_item_carries_nothing_of_the_backends_output() {
+        let fake = Fake::new(&[login("mailid1", "mail")]);
         fake.mark("refuse");
-        // The script repeats the item as it was sent, where the quotes of this value are escaped.
-        let changed = field("password", r#"new-"mail"-password"#, true);
-        let failed = error(fake.op(TOKEN).change("mail", changed).await);
-        assert!(failed.contains(SECRET), "{failed}");
-        assert!(failed.contains("\"title\":\"mail\""), "{failed}");
-        for value in [r#"mail\"-password"#, "mailid1@example.com", TOKEN] {
-            assert!(!failed.contains(value), "{failed}");
-        }
+        let op = fake.op(TOKEN);
+        // The script repeats the item it was sent as JSON with \u escapes, as HTML and quoted.
+        let value = "new-<mail>&\"value\"\nline";
+
+        let changed = op.change("mail", field("password", value, true)).await;
+        let added = op.add("site", vec![field("password", value, true)]).await;
+
+        assert_eq!(
+            error(changed),
+            r#"The write to "mail" failed: op ended with exit status: 1."#
+        );
+        assert_eq!(
+            error(added),
+            r#"The write to "site" failed: op ended with exit status: 1."#
+        );
     }
 
     #[tokio::test]

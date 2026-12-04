@@ -63,12 +63,17 @@ archived items, so a title in the archive is refused.
 | The item has no field with the label, or that field has no value | `"<title>" has no field "<label>"` |
 | An `add` meets a title that an item carries | `An item is already titled "<title>" in this install's vault.` |
 | `op` does not start, does not end in 30 seconds, or fails | `The secrets backend did not answer: <line>. Nothing was read.` |
+| An `add` or a `change` sent its item and `op` did not start or failed | `The write to "<title>" failed: <reason>.` |
 | A write was sent and `op` did not end in 30 seconds | `The secrets backend did not answer. "<title>" may or may not have been changed. List the vault to see.` |
 
 `<line>` is the last line `op` wrote to standard error. The core does not sort failures by that text: a refused
-token, no network and a request limit all take this path. A write that `op` refuses takes it too. Before the line
-leaves the backend, each value the call holds becomes `«redacted-secret»`: the token, and the value of every field
-of an item the call sent, both as it is and as the item's JSON writes it.
+token, no network and a request limit all take this path, and so do an `archive`, a `delete` and a `share` that
+`op` refuses. Before the line leaves the backend, the token becomes `«redacted-secret»`.
+
+A call that sends an item, the write of an `add` or a `change`, does not read `op`'s standard error at all, and no
+error, log line or row holds any of it. `op` may repeat its input in a spelling that no mask knows. `<reason>` is
+what the core knows without that text: `op did not start: <cause>`, or `op ended with exit status: <code>`. So
+the agent learns that the write failed and not why, whether a limit, a missing right or a refused field.
 
 ## `lina-core secrets check`
 
