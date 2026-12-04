@@ -665,6 +665,7 @@ mod tests {
             ("routine_set", "other"),
             ("search", "memory"),
             ("search_files", "reading_a_file"),
+            ("secrets", "other"),
             ("skill_view", "reading_a_file"),
             ("skills_list", "other"),
             ("terminal", "running_a_command"),
