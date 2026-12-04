@@ -30,7 +30,14 @@ alone: its request is that prompt and the rows of the turn only, so a goal's con
 block when it has one, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's
 message, every row of a complete or interrupted turn, and every row of the turn that is running. A call with no
 stored result is left
-out of the request, and so is a row that then holds neither text nor a call. The message of a turn that waits behind it is not in
+out of the request, and so is a row that then holds neither text nor a call. A tool result of a turn that has ended
+goes out cut when it is longer than 3,000 characters (`ENDED_RESULT` in `crates/lina-core/src/turn.rs`): its first
+3,000 characters, then a line that says how many were left out and that running the tool again reads them. The
+results of the running turn go out whole. The stored row keeps the whole text, and the cut depends on that text
+alone, so every request after the turn's end sends the same bytes and the cached start of the conversation stays. The
+bound is above the block a result too large for its round already became (a 1,500-character preview and the path of
+the saved whole), so that block goes out whole. A file the agent read to edit and a skill it loaded are cut like any
+other result: the next turn reads the file again before an edit, and loads the skill again when it needs it. The message of a turn that waits behind it is not in
 the request. A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn
 before it has ended, and ends `complete`, `failed` or `interrupted`. A message that arrives while a turn runs steers
 that turn, or waits behind it when the owner marks it 'after this' ([A message while a turn
