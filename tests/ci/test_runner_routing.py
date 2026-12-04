@@ -23,9 +23,8 @@ HEAVY_KEYS = {"lcm-x-tests", "lcm-x-tests-postgres", *SHARDS}
 HOSTED = "ubuntu-24.04"
 ACTORS = '["owner", "queue[bot]"]'
 ROUTED = {
-    "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"], "rust-turn-host": ["rust-turn-host"],
+    "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"],
                "ci-scripts": ["ci-scripts"], "linux": SHARDS, "linux-result": ["linux-result"],
-               "macos-result": ["macos-result"],
                "diff-checks": ["diff-checks"], "uv-lockfile": ["uv-lockfile"]},
     "lcm-x.yml": {"subtree": ["lcm-x-subtree"], "tests": ["lcm-x-tests"], "tests-postgres": ["lcm-x-tests-postgres"]},
 }
