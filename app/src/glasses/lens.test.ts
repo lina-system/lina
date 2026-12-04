@@ -202,3 +202,55 @@ describe("the agent the settings name", () => {
     expect(plain.drawn.at(-1)).toBe("나: 안녕");
   });
 });
+
+describe("a goal's to-do the core raised (lina-app#396)", () => {
+  /** What the core sends for these to-dos: its title is the goal's state, its options are codes. */
+  const SENT = [
+    { state: "stopped", options: ["continue", "stop"] },
+    { state: "stuck", options: ["change", "stop"] },
+  ] as const;
+  const codes = new Set<string>(SENT.flatMap((sent) => [sent.state, ...sent.options]));
+  const goal = { id: "g1", kind: "goal", title: "가계부 정리", state: "waiting", on_person: false, goal_id: null, line: "" };
+  const todo = (sent: (typeof SENT)[number], line: string) => ({ id: "t1", kind: "todo", title: sent.state, state: "waiting", on_person: true, goal_id: "g1", line, todo: { options: [...sent.options] } });
+
+  async function drawnFor(sent: (typeof SENT)[number], line: string) {
+    const sentAnswers: string[] = [];
+    const source = {
+      read: async (name: string) => {
+        if (name === "settings") return { kind: "unchanged", at: 0 };
+        return data(name === "agents" ? AGENTS : { items: [goal, todo(sent, line)] });
+      },
+      agentTalkHistory: async () => data({ ...HISTORY, messages: [{ id: "card-t1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "t1" } }] }),
+      answer: async (_id: string, body: { option: string }) => (sentAnswers.push(body.option), { ok: true }),
+      changes: () => ({ close() {} }),
+    } as unknown as Source;
+    let touch: (event: unknown) => void = () => {};
+    const pages: { text: string; options: readonly string[] }[] = [];
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async (page) => (pages.push({ text: page.textObject?.[0]?.content ?? "", options: page.listObject?.[0]?.itemContainer?.itemName ?? [] }), 0),
+      rebuildPageContainer: async (page) => (pages.push({ text: page.textObject?.[0]?.content ?? "", options: page.listObject?.[0]?.itemContainer?.itemName ?? [] }), true),
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 }).start();
+    await settle();
+    const page = pages.at(-1)!;
+    touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: 0 } });
+    await settle();
+    return { page, sentAnswers };
+  }
+
+  test("draws the goal's title and the state's word, each choice by its label, and a tap sends the code", async () => {
+    for (const sent of SENT) {
+      const { page, sentAnswers } = await drawnFor(sent, "");
+      expect(page.text).toContain("가계부 정리");
+      expect(page.options).toHaveLength(sent.options.length);
+      for (const shown of [page.text, ...page.options]) for (const code of codes) expect(shown).not.toContain(code);
+      expect(sentAnswers).toEqual([sent.options[0]]);
+    }
+  });
+
+  test("draws the agent's sentence when it wrote one", async () => {
+    const { page } = await drawnFor(SENT[1], "같은 오류가 세 번 났어요. 방향을 바꿀까요?");
+    expect(page.text).toBe("같은 오류가 세 번 났어요. 방향을 바꿀까요?");
+  });
+});

@@ -1,5 +1,6 @@
 import type { AgentTalkHistory, Item } from "../api/client";
 import { optionOf } from "../model/card";
+import { choiceLabel, todoTitle } from "../model/todos";
 import { ownText } from "../screens/talk";
 
 export interface Line {
@@ -7,11 +8,12 @@ export interface Line {
   readonly text: string;
 }
 
-/** A question card of the conversation that still waits on the person: its to-do, and the options it offers. */
+/** A question card of the conversation that still waits on the person: its to-do, the options it sends and their labels. */
 export interface Question {
   readonly id: string;
   readonly title: string;
   readonly options: readonly string[];
+  readonly labels: readonly string[];
 }
 
 export interface Conversation {
@@ -37,11 +39,12 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
       continue;
     }
     const item = message.ref?.kind === "item" ? byId.get(message.ref.id) : undefined;
+    const title = item && todoTitle(item, item.goal_id === null ? undefined : byId.get(item.goal_id)?.title);
     if (isOpenQuestion(item)) {
-      question = { id: item.id, title: item.title, options: item.todo.options };
-      lines.push({ mine: false, text: item.title });
+      question = { id: item.id, title: title ?? "", options: item.todo.options, labels: item.todo.options.map((option) => choiceLabel(item, option)) };
+      lines.push({ mine: false, text: question.title });
     } else if (message.content.trim()) lines.push({ mine: false, text: message.content.trim() });
-    else if (item) lines.push({ mine: false, text: item.title });
+    else if (title) lines.push({ mine: false, text: title });
   }
   return { lines: lines.filter((line) => line.text), question };
 }
