@@ -447,7 +447,7 @@ test("a stream that fails after the answer moved to a steered message ends that 
           yield frame("message.started", { ...session, message: { id: "a-answer", role: "assistant" } });
           yield frame("assistant.delta", { ...session, message_id: "a-answer", delta: "앞부분" });
           await broken.promise;
-          yield frame("error", { ...session, message: "연결이 끊겼어요" });
+          yield frame("error", { ...session, cause: "ended_early" });
         })(),
       };
     }
@@ -477,7 +477,7 @@ test("a stream that fails after the answer moved to a steered message ends that 
   expect(box.getByRole("button", { name: "중단" })).toBeTruthy();
   broken.open();
   await flush();
-  expect(box.getByTestId("write-error").textContent).toBe("연결이 끊겼어요");
+  expect(box.getByTestId("write-error").textContent).toBe("답이 중간에 끊김");
   expect(box.queryByTestId("talk-live")).toBeNull();
   expect(box.queryByRole("button", { name: "중단" })).toBeNull();
   expect(bubbleText(view.getByTestId("agent-talk"))).toContain("앞부분");

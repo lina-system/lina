@@ -219,6 +219,16 @@ export const W = {
   assignedBot: (name: string) => `맡은 봇${SEP}${name}`,
   talkTooLong: "글은 4000자까지",
   talkFailed: "답을 받지 못함",
+  /** One line per cause of a failed turn's `error` frame (lina#1720); a cause not here reads as talkFailed. */
+  talkFailedCause: {
+    refused: "모델이 요청을 거절함",
+    unreachable: "모델에 연결 안 됨",
+    limit: "사용 한도 도달",
+    ended_early: "답이 중간에 끊김",
+    store: "대화를 저장하지 못함",
+  } as Readonly<Record<string, string>>,
+  /** A usage limit with its reset time: 14:05, 어제 23:41 or 11월 2일 09:10. */
+  talkLimitUntil: (at: string) => `사용 한도 도달${SEP}${at}에 풀림`,
   talkUnknownAgent: "없는 에이전트",
   talkRefusedKey: "에이전트가 연결을 거절함",
   historyFailed: "지난 대화를 읽지 못함",
