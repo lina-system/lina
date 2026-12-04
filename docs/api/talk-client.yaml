@@ -313,6 +313,7 @@ components:
         - $ref: "#/components/schemas/AssistantCompletedEvent"
         - $ref: "#/components/schemas/RunEndedEvent"
         - $ref: "#/components/schemas/ToolEvent"
+        - $ref: "#/components/schemas/RelayToolEvent"
         - $ref: "#/components/schemas/ProgressEvent"
         - $ref: "#/components/schemas/ErrorEvent"
         - $ref: "#/components/schemas/DoneEvent"
@@ -364,6 +365,7 @@ components:
         - $ref: "#/components/schemas/AssistantCompletedEvent"
         - $ref: "#/components/schemas/RunEndedEvent"
         - $ref: "#/components/schemas/ToolEvent"
+        - $ref: "#/components/schemas/RelayToolEvent"
         - $ref: "#/components/schemas/ProgressEvent"
         - $ref: "#/components/schemas/ClarifyRequestEvent"
         - $ref: "#/components/schemas/ErrorEvent"
@@ -717,11 +719,37 @@ components:
                   type: string
                 step:
                   $ref: "#/components/schemas/ToolStep"
+    RelayToolEvent:
+      type: object
+      required: [event, data]
+      description: >
+        The Python relay sends `tool.started`, `tool.completed` or `tool.failed` with `message_id`, `tool_name`,
+        `preview` and `args`, and no `step`. The core's tool frame is a `ToolEvent`.
+      properties:
+        event:
+          type: string
+          enum: [tool.started, tool.completed, tool.failed]
+        data:
+          allOf:
+            - $ref: "#/components/schemas/GatewayFrame"
+            - type: object
+              required: [message_id, tool_name]
+              not:
+                required: [step]
+              properties:
+                message_id:
+                  type: string
+                tool_name:
+                  type: string
+                preview:
+                  type: string
+                args: {}
     ProgressEvent:
       type: object
       required: [event, data]
       description: >
-        Commentary progress and approval prompts, as the gateway sends them. A tool frame is a `ToolEvent`.
+        Commentary progress and approval prompts, as the gateway sends them. The core's tool frame is a `ToolEvent`.
+        The relay's tool frame is a `RelayToolEvent`.
         When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus
         the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`,
         `code`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched.
