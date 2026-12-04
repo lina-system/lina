@@ -714,12 +714,28 @@ function revisionOf(source: Source, agent: string): number {
   return lastLineRevisions.get(source)?.get(agent) ?? 0;
 }
 
+/** The line the row would read if its chat were closed: the newest the stream or a read gave while it is open. The row reads it once the window closes. */
+const heldLines = new WeakMap<Source, Map<string, string | undefined>>();
+
+function heldLinesOf(source: Source): Map<string, string | undefined> {
+  let lines = heldLines.get(source);
+  if (!lines) heldLines.set(source, (lines = new Map()));
+  return lines;
+}
+
 /** A row's line. While its chat is open, the window alone moves it, to the last message it has shown (lina-app#485). */
 function keepLastLine(source: Source, agent: string, line: string | undefined, fromWindow = false) {
-  if (!fromWindow && outboxes.get(source)?.get(agent)?.window) return;
   let revisions = lastLineRevisions.get(source);
   if (!revisions) lastLineRevisions.set(source, (revisions = new Map()));
-  revisions.set(agent, revisionOf(source, agent) + 1);
+  if (!fromWindow) {
+    // A read that began before this line is older than it, held or not.
+    revisions.set(agent, revisionOf(source, agent) + 1);
+    if (outboxes.get(source)?.get(agent)?.window) {
+      heldLinesOf(source).set(agent, line);
+      return;
+    }
+    heldLinesOf(source).delete(agent);
+  }
   if (line === undefined) lastLinesOf(source).delete(agent);
   else lastLinesOf(source).set(agent, line);
   for (const watcher of lastLineWatchers) watcher();
@@ -1389,7 +1405,9 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
     // Leaving the window does not cancel the turn the owner sent; it stays in the outbox for the next window (lina-app#127).
     return () => {
       if (box.window === open) box.window = null;
-      tellRows();
+      const held = heldLinesOf(store.source);
+      if (!box.window && held.has(agent)) keepLastLine(store.source, agent, held.get(agent));
+      else tellRows();
       opened.current += 1;
     };
   }, [agent, store]);
@@ -1456,8 +1474,10 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
     }
     box.turns.push(turn);
     box.window?.redraw();
-    const before = lastLinesOf(store.source).get(agent);
+    const held = heldLinesOf(store.source);
+    const before = held.has(agent) ? held.get(agent) : lastLinesOf(store.source).get(agent);
     keepLastLine(store.source, agent, firstLine(message));
+    const rowAt = revisionOf(store.source, agent);
     const result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
     if (!result.ok) {
       box.turns.splice(box.turns.indexOf(turn), 1);
@@ -1467,8 +1487,8 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
         asking.approval = pendingApproval;
         if (asking.state === "streaming" && !asking.bubbles.some((bubble) => bubble.open)) asking.bubbles = [...asking.bubbles, OPEN_BUBBLE];
       }
-      // A refused turn is not the last message: the row goes back to what it showed before the send.
-      keepLastLine(store.source, agent, before);
+      // A refused turn is not the last message: the row goes back to what it showed before the send, unless a newer line came meanwhile.
+      if (revisionOf(store.source, agent) === rowAt) keepLastLine(store.source, agent, before);
       const refusal = talkError(result);
       if (box.window) box.window.refused(refusal, message);
       else box.refusal = { line: refusal, message };
@@ -1752,8 +1772,8 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
   const newest = shown.filter((line) => line.text && !line.asked).at(-1);
   const newestLine = newest ? (newest.mine ? firstLine(newest.text) : plainLine(referencesAsSummaries(newest.text))) : "";
   useLayoutEffect(() => {
-    if (lines !== null) keepLastLine(store.source, agent, newestLine, true);
-  }, [agent, lines === null, newestLine]);
+    if (newestLine) keepLastLine(store.source, agent, newestLine, true);
+  }, [agent, newestLine]);
   useEffect(() => {
     if (step.wake === null) return;
     const timer = window.setTimeout(() => redraw((count) => count + 1), step.wake - Date.now());

@@ -4,6 +4,7 @@ import type { AgentTalkEvent, AgentTalkHistory } from "./api/client";
 import { App } from "./app";
 import { Store } from "./data/store";
 import { APP_FIRST_LINE, SyntheticSource } from "./data/synthetic-source";
+import { navigate } from "./router";
 
 // lina-app#464: a live turn's bubbles arrive one at a time, each once its text is complete, with the typing dots between.
 
@@ -313,4 +314,21 @@ test("the open chat's row moves with the bubbles the window shows, not ahead of 
     });
   }
   expect(rows).toEqual(["세 줄로 답해 주세요", ONE, TWO, THREE]);
+});
+
+test("leaving the chat before its paced bubbles all show moves its row to the reply's last bubble (lina-app#485)", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({ ok: true as const, events: threeAtOnce() }));
+  const view = await open(source);
+  const row = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+  view.send("세 줄로 답해 주세요");
+  const seen = await watch(view.getByTestId("agent-talk"), "세 줄로 답해 주세요", 1_000);
+  expect(seen.at(-1)?.shown).toEqual([ONE, "…"]);
+  expect(row()).toBe(ONE);
+  await act(async () => {
+    navigate({ name: "talk", id: "ag-2" });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(row()).toBe(THREE);
 });
