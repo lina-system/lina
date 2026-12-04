@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Answer, Answered, EndedBy, GoalId, NewTask, NewTodo, TaskId, TaskKind,
+    self, Answer, Answered, EndedBy, GoalId, NewTask, NewTodo, OpenedBy, TaskId, TaskKind,
 };
 use magpie::Magpie;
 use server::{Core, GOAL_DRIVER_ON};
@@ -85,6 +85,7 @@ fn shade(goal: GoalId, task: Option<TaskId>, judgement: bool) -> NewTodo<'static
         options: &[],
         due: None,
         judgement,
+        opened_by: OpenedBy::Agent,
     }
 }
 

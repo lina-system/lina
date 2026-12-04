@@ -12,7 +12,7 @@ work).
 
 [`docs/api/desk-client.yaml`](../api/desk-client.yaml) declares ten paths under `/api/lina`, each behind the token:
 
-- `GET /desk/tree`: every folder and file at the head of each Desk repository.
+- `GET /desk/tree`: every folder and file at the head of each Desk repository. A folder whose path is a goal's id also carries that id and the goal's current title.
 - `GET /desk/file`: a file's bytes at the head or at a commit, typed by its extension. A pointer is answered
   `application/vnd.lina.large-file+json`, `{sha256, size, url, expires_at}`, with an address signed for the app, or
   `503 large_files_off` on a core with no large-file store.

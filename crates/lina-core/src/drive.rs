@@ -12,7 +12,7 @@ use crate::point;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Turn};
 use crate::verify;
-use crate::work::{self, GoalId, NewRun, NewTodo, Reading, StartedBy, TaskId, TodoId};
+use crate::work::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
 
 /// The goals a pass drives, oldest first.
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, wakes FROM work.goals
@@ -474,6 +474,7 @@ async fn ask(
         options: asked.options,
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Agent,
     };
     let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {
         return Ok(None);

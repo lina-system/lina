@@ -1,11 +1,11 @@
-//! todo_open: a to-do on the person, kept by this agent and recorded only with its reason and a recommendation. In a
-//! goal's conversation it names the goal, and the task when one is given. Its card goes to the person's chat either
-//! way, in the same commit, and streams with the turn when the turn is in that chat. An agent that already keeps an open
-//! to-do with the same choices opens nothing until the call says which it is: `same_as` that to-do, or `different`.
-//! The same decision is one card for a goal and its agent: a goal's call makes a to-do of no goal the goal's, on its
-//! task, and a judgement call makes it a judgement. Named from another goal or task, it is a row of its own whose
-//! answer ends both. A question the agent keeps open, or ended with no answer of the person's, is asked again in place,
-//! on its own card.
+//! todo_open: a to-do on the person, kept by this agent and recorded only with its reason, and with a recommendation
+//! when the agent has ground for one. In a goal's conversation it names the goal, and the task when one is given. Its
+//! card goes to the person's chat either way, in the same commit, and streams with the turn when the turn is in that
+//! chat. An agent that already keeps an open to-do with the same choices opens nothing until the call says which it is:
+//! `same_as` that to-do, or `different`. The same decision is one card for a goal and its agent: a goal's call makes a
+//! to-do of no goal the goal's, on its task, and a judgement call makes it a judgement. Named from another goal or
+//! task, it is a row of its own whose answer ends both. A question the agent keeps open, or ended with no answer of the
+//! person's, is asked again in place, on its own card.
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Kind};
-use crate::work::{self, Held, NewTodo, Same, TodoId};
+use crate::work::{self, Held, NewTodo, OpenedBy, Same, TodoId};
 
 /// Every result is a to-do id, the to-dos held, or one short refusal.
 const BUDGET: usize = 1_000;
@@ -26,7 +26,7 @@ const BUDGET: usize = 1_000;
 struct Arguments {
     what: String,
     why: String,
-    recommend: String,
+    recommend: Option<String>,
     #[serde(default)]
     options: Vec<String>,
     due: Option<String>,
@@ -52,7 +52,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "properties": {
             "what": {"type": "string", "description": "What the person must do or decide, as one short line"},
             "why": {"type": "string", "description": "Why it is needed: what waits on it"},
-            "recommend": {"type": "string", "description": "Your recommendation; one of options when options are given"},
+            "recommend": {"type": "string", "description": "One of the options when options are given, when there is real ground for it. Leave it out otherwise."},
             "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
             "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
             "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"},
@@ -60,7 +60,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "same_as": {"type": "string", "description": "The id of an open to-do you already keep that is this same decision, when the call told you of it"},
             "different": {"type": "boolean", "description": "True when you already keep an open to-do with these choices and this one is another decision"}
         },
-        "required": ["what", "why", "recommend"]
+        "required": ["what", "why"]
     });
     if needs.kind == Kind::Goal {
         parameters["properties"]["task"] = json!({"type": "integer", "description": "The number of the task that waits on it; it does not start until the to-do is done"});
@@ -69,10 +69,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "todo_open",
         Entry {
             description: "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
-                only way to ask the person something that outlives this turn. Always give the reason and your \
-                recommendation. A decision you already keep open with the same choices is not opened again until you say \
-                which it is. The same what as a to-do you keep open, or closed with no answer from the person, changes \
-                that to-do in place. Tell the person the recommendation as your own, with its reason, or not at all, never \
+                only way to ask the person something that outlives this turn. Always give the reason. Set \
+                `recommend` when you have real ground for it, and leave it out when you do not. A decision you \
+                already keep open with the same choices is not opened again until you say which it is. The same what \
+                as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell \
+                the person the recommendation as your own, with its reason, or not at all, never \
                 as something this tool asked for."
                 .to_owned(),
             parameters,
@@ -115,17 +116,17 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 
 /// The due date, or the refusal of arguments the record would not take.
 fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
-    if [&arguments.what, &arguments.why, &arguments.recommend]
+    if [&arguments.what, &arguments.why]
         .iter()
         .any(|text| text.trim().is_empty())
     {
-        return Err(
-            "a to-do needs what, why and recommend: it is recorded only with its reason and your recommendation"
-                .to_owned(),
-        );
+        return Err("a to-do needs what and why: it is recorded only with its reason".to_owned());
     }
-    if !arguments.options.is_empty() && !arguments.options.contains(&arguments.recommend) {
-        return Err("recommend must be one of the options".to_owned());
+    if let Some(recommend) = &arguments.recommend
+        && (recommend.trim().is_empty()
+            || !arguments.options.is_empty() && !arguments.options.contains(recommend))
+    {
+        return Err("recommend must be one of the options, or be left out".to_owned());
     }
     arguments
         .due
@@ -170,12 +171,13 @@ async fn open(
         task,
         what: &arguments.what,
         why: &arguments.why,
-        recommend: &arguments.recommend,
+        recommend: arguments.recommend.as_deref().unwrap_or_default(),
         material: &arguments.material,
         once_key: None,
         options: &arguments.options,
         due,
         judgement: arguments.judgement,
+        opened_by: OpenedBy::Agent,
     };
     let todo = match same_as {
         Some(same_as) => match work::todo_same(transaction, agent, same_as, new).await? {

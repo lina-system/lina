@@ -23,7 +23,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, EndedBy, NewTodo, Revision, TodoId};
+use lina_core::work::{self, EndedBy, NewTodo, OpenedBy, Revision, TodoId};
 use magpie::Magpie;
 use p256::ecdsa::signature::Verifier as _;
 use p256::ecdsa::{Signature, VerifyingKey};
@@ -280,6 +280,7 @@ impl Setup {
             options: &[],
             due: None,
             judgement: false,
+            opened_by: OpenedBy::Person,
         };
         self.store
             .shared(async |transaction| {

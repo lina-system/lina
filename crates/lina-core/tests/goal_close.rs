@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, NewTodo, TaskKind};
+use lina_core::work::{self, GoalId, NewTask, NewTodo, OpenedBy, TaskKind};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -80,6 +80,7 @@ fn new_todo<'a>(
         options: &[],
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Agent,
     }
 }
 
