@@ -316,6 +316,8 @@ async fn a_long_line_is_cut_so_the_result_fits_the_budget() {
     alpha(&database);
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let long = "x".repeat(1_000);
+    let long_title = "Plan the quay ".repeat(12);
+    let long_goal = goal(&store, "alpha", &long_title).await;
     let agent = AgentId::new("alpha");
     let closed = todo(
         &store,
@@ -333,7 +335,7 @@ async fn a_long_line_is_cut_so_the_result_fits_the_budget() {
         .await
         .unwrap();
     assert!(matches!(answered, Answered::Ended(_)), "{answered:?}");
-    for n in 0..20 {
+    for n in 0..19 {
         let id = goal(&store, "alpha", &format!("g{n:02}")).await;
         assert!(
             store
@@ -362,6 +364,14 @@ async fn a_long_line_is_cut_so_the_result_fits_the_budget() {
     assert_eq!(goals.len(), 20);
     assert!(goals.iter().all(|line| line.chars().count() <= 180));
     assert!(goals.iter().any(|line| line.starts_with("g00 (goal ")));
+    let long_line = goals
+        .iter()
+        .find(|line| line.contains(&long_goal.to_string()))
+        .unwrap();
+    assert!(
+        long_line.contains(&format!("(goal {long_goal}): running")),
+        "{long_line}"
+    );
     let todos = lines(&listed, "todos");
     assert_eq!(todos.len(), 1);
     assert!(

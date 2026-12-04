@@ -231,26 +231,37 @@ fn goal_line(row: &Row, every: bool) -> String {
     let (id, title, state, line, keeper): (String, String, String, String, String) =
         (row.get(0), row.get(1), row.get(2), row.get(4), row.get(5));
     let detail: Vec<String> = row.get(3);
-    let mut text = match every {
-        true => format!("{title} (goal {id}, kept by {keeper}): {state}"),
-        false => format!("{title} (goal {id}): {state}"),
-    };
+    let id_mark = format!(" (goal {id}");
+    let state_mark = format!("): {state}");
+    let mut keeper_mark = String::new();
+    if every {
+        keeper_mark.push_str(", kept by ");
+        keeper_mark.push_str(&keeper);
+    }
+    // The id and the state stay whole when the rest is cut, so a long title cannot hide which goal this is.
+    let keeper_room = LINE.saturating_sub(id_mark.chars().count() + state_mark.chars().count());
+    if keeper_mark.chars().count() > keeper_room {
+        keeper_mark = keeper_mark.chars().take(keeper_room).collect();
+    }
+    let identity = format!("{id_mark}{keeper_mark}{state_mark}");
+    let mut tail = String::new();
     if !detail.is_empty() {
-        text.push_str(" - ");
-        text.push_str(&detail.join("; "));
+        tail.push_str(" - ");
+        tail.push_str(&detail.join("; "));
     }
     if !line.is_empty() {
-        text.push_str(". ");
-        text.push_str(&line);
+        tail.push_str(". ");
+        tail.push_str(&line);
     }
-    cut(text)
-}
-
-fn cut(line: String) -> String {
-    if line.chars().count() <= LINE {
-        return line;
+    let room = LINE.saturating_sub(identity.chars().count());
+    let mut head: String = title.chars().take(room).collect();
+    let left = room - head.chars().count();
+    if tail.chars().count() > left {
+        tail = tail.chars().take(left).collect();
     }
-    line.chars().take(LINE).collect()
+    head.push_str(&identity);
+    head.push_str(&tail);
+    head
 }
 
 fn total(rows: &[Row], column: usize) -> i64 {
