@@ -49,7 +49,8 @@ words reach the goal's session through the digest or the note that renders them,
 the same transaction to the id of the goal turn that carries them, so no later turn reads them again while that turn
 is queued, running or complete. When that turn failed or was interrupted (the person stopped it, or a restart of the
 core cut it off), the session may never have read them, so the next digest or note carries them again and names its
-own turn.
+own turn. When the person's words are a decision they already made, the session records it with `plan` as decided and
+opens no to-do for it.
 
 The driver wakes the session (rule 2) for words never told, and for words whose turn failed at most `tries` times in a
 row: once the goal conversation's last `tries` turns all failed or were interrupted, it wakes no more for them. Words
@@ -216,7 +217,7 @@ goal, never by id.
 | Tool | Takes | Does |
 | --- | --- | --- |
 | `goal_open` | `title`, `direction` | opens a goal with its conversation and its one card, as above |
-| `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; writes no message |
+| `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; when those words are a decision the person already made, the session records it and opens no to-do; writes no message |
 | `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows and the shared rows ([tools/search.md](tools/search.md)) |
 | `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |
 | `secrets` | `action` (`list`, `add`, `change` or `archive`), `title`, `fields`, `field` | the same tool a conversation turn has; a write's data is also a decision of the goal, the agent's with tier 2 ([work.md](work.md)) |
