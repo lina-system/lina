@@ -237,9 +237,11 @@ agent keeps an open to-do with the same set of choices, and answers with those t
 too, for the to-do its question becomes when nobody answers.
 
 The reading's detail for a run with no verdict is `verify: <task>`, a word of the view; the session answers such a wake
-with `verify`. A result that says it could not do the work as asked is not accepted. It had no web, it was written
-from memory, or it leaves most of its values still to be confirmed. The session retries the task with a brief that
-can do the work, or stops the goal with that reason, and does not end the goal on that result. A retry first takes
+with `verify`. A result that says it could not do the work as asked is not accepted: for example it had no web, it was written
+from memory, or it leaves most of its values still to be confirmed. Call verify with retry and a brief that can do the work.
+When the task's tool is what kept it from the work, drop the task and add it again with a tool that can. If the work cannot
+be done, call verify with reject, then goal_set with stopped and why set to what kept it from the work. Never end the goal
+as done on such a result. A retry first takes
 the events lock, as the driver does, then counts the goal's runs queued or running with the driver's own count
 (`drive::live`). At `live` it changes nothing and is refused: the refusal says to retry the task when one of those
 runs has ended, and to reject now a run that waits for a verdict.
