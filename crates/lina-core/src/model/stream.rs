@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use eventsource_stream::{EventStreamError, Eventsource as _};
@@ -10,7 +10,8 @@ use serde_json::Value;
 use tokio::sync::mpsc::Sender;
 
 use super::magpie::{MAX_ERROR_BYTES, error_message, failure, transport};
-use super::{Call, Completion, ModelError};
+use super::report_card::Scan;
+use super::{Call, Completion, ModelError, Out};
 use crate::failure::{Cause, Failure};
 
 const THINK_TAGS: [(&str, &str); 9] = [
@@ -112,12 +113,13 @@ struct FunctionDelta {
 }
 
 /// Reads magpie's server-sent events, sending the visible, redacted text on `channel` as it comes.
-/// Tool call fragments are not text: they are gathered into the completion's calls.
+/// Tool call fragments are not text: they are gathered into the completion's calls. A `report` call also sends its
+/// title and line so far, and those frames are not part of the reply's text.
 /// Whether any text was sent decides if a failure may be retried; a reply of tool calls alone is an answer.
 /// The order of what the chunks held is logged under `label` once the stream ends, as [`Order`] shows it.
 pub(super) async fn read(
     response: Response,
-    channel: &Sender<String>,
+    channel: &Sender<Out>,
     key: &str,
     label: &str,
 ) -> Result<Completion, ModelError> {
@@ -152,7 +154,7 @@ pub(super) async fn read(
 
 async fn events(
     response: Response,
-    channel: &Sender<String>,
+    channel: &Sender<Out>,
     key: &str,
     order: &mut Order,
     sent: &mut String,
@@ -163,6 +165,8 @@ async fn events(
     let mut usage = None;
     // Keyed by the provider's index, which is untrusted: a map, not a Vec sized by it.
     let mut calls: BTreeMap<usize, Call> = BTreeMap::new();
+    let mut scans: BTreeMap<usize, Scan> = BTreeMap::new();
+    let mut shown: BTreeSet<usize> = BTreeSet::new();
     let mut finished = false;
     while let Some(event) = events.next().await {
         let event = event.map_err(|error| {
@@ -201,22 +205,30 @@ async fn events(
             order.note(Kind::Call);
         }
         for fragment in delta.tool_calls.into_iter().flatten() {
-            let call = calls.entry(fragment.index).or_insert_with(|| Call {
-                id: String::new(),
-                name: String::new(),
-                arguments: String::new(),
-            });
-            if let Some(id) = fragment.id {
-                call.id = id;
+            let index = fragment.index;
+            {
+                let call = calls.entry(index).or_insert_with(|| Call {
+                    id: String::new(),
+                    name: String::new(),
+                    arguments: String::new(),
+                });
+                if let Some(id) = fragment.id {
+                    call.id = id;
+                }
+                if let Some(function) = fragment.function {
+                    if let Some(name) = function.name {
+                        call.name = name;
+                    }
+                    if let Some(arguments) = function.arguments {
+                        call.arguments.push_str(&arguments);
+                    }
+                }
             }
-            let Some(function) = fragment.function else {
-                continue;
-            };
-            if let Some(name) = function.name {
-                call.name = name;
-            }
-            if let Some(arguments) = function.arguments {
-                call.arguments.push_str(&arguments);
+            if let Some(out) = note_report(&calls, &mut scans, &mut shown, index) {
+                channel
+                    .send(out)
+                    .await
+                    .map_err(|_| ended_early("the turn stopped reading the reply"))?;
             }
         }
         if let Some(content) = delta.content.filter(|content| !content.is_empty()) {
@@ -234,13 +246,35 @@ async fn events(
     Ok((usage, calls.into_values().collect()))
 }
 
-async fn emit(channel: &Sender<String>, sent: &mut String, text: String) -> Result<(), Failure> {
+fn note_report(
+    calls: &BTreeMap<usize, Call>,
+    scans: &mut BTreeMap<usize, Scan>,
+    shown: &mut BTreeSet<usize>,
+    index: usize,
+) -> Option<Out> {
+    let call = calls.get(&index)?;
+    if call.name != "report" || call.id.is_empty() {
+        return None;
+    }
+    let scan = scans.entry(index).or_default();
+    let grew = scan.push(&call.arguments);
+    if !(shown.insert(index) || grew) {
+        return None;
+    }
+    Some(Out::Report {
+        call_id: call.id.clone(),
+        title: scan.title().to_owned(),
+        line: scan.line().to_owned(),
+    })
+}
+
+async fn emit(channel: &Sender<Out>, sent: &mut String, text: String) -> Result<(), Failure> {
     if text.is_empty() {
         return Ok(());
     }
     sent.push_str(&text);
     channel
-        .send(text)
+        .send(Out::Text(text))
         .await
         .map_err(|_| ended_early("the turn stopped reading the reply"))
 }
