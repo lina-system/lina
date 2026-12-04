@@ -173,6 +173,7 @@ impl Record {
 fn task(title: &str, after: &[i32]) -> NewTask {
     NewTask {
         title: title.to_owned(),
+        purpose: title.to_owned(),
         done_when: format!("{title} is done"),
         kind: TaskKind::Other { doer: None },
         brief: format!("do {title}"),
