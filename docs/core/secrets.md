@@ -68,7 +68,7 @@ archived items, so a title in the archive is refused.
 `<line>` is the last line `op` wrote to standard error. The core does not sort failures by that text: a refused
 token, no network and a request limit all take this path. A write that `op` refuses takes it too. Before the line
 leaves the backend, each value the call holds becomes `«redacted-secret»`: the token, and the value of every field
-of an item the call sent.
+of an item the call sent, both as it is and as the item's JSON writes it.
 
 ## `lina-core secrets check`
 
