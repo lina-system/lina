@@ -134,7 +134,8 @@ export function applyAssistantFrame(bubbles: readonly TalkBubble[], event: TalkE
     const id = event.data.message.id;
     const ref = event.data.message.ref;
     const opened: TalkBubble = { id, text: "", open: true, ...(ref ? { ref } : {}) };
-    if (bubbles.length === 1 && bubbles[0].id === null && bubbles[0].text === "") return [opened];
+    const last = bubbles.at(-1);
+    if (last && last.id === null && last.text === "") return [...bubbles.slice(0, -1), opened];
     return [...bubbles, opened];
   }
   if (event.event !== "assistant.delta" && event.event !== "assistant.completed") return bubbles;
@@ -513,8 +514,8 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     return () => document.removeEventListener("scroll", scrolled, true);
   }, []);
 
-  // The field's bar grows (the line above the field, lina-app#467) and the window shrinks, or on a phone the bar covers
-  // more of it: at its end, the window stays there.
+  // The field's bar grows (the line above the field, lina-app#467) and the window shrinks, on a phone the bar covers
+  // more of it, or a drawn line grows after it was drawn: at its end, the window stays there.
   useEffect(() => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || typeof ResizeObserver !== "function") return;
@@ -522,6 +523,7 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
       if (atEnd.current) scroller.scrollTop = scroller.scrollHeight;
     });
     observer.observe(scroller);
+    if (list.current) observer.observe(list.current);
     const bar = list.current?.closest(".agent-talk")?.querySelector(".agent-talk-form");
     if (bar) observer.observe(bar);
     return () => observer.disconnect();
@@ -1577,7 +1579,15 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
           }
           case "tool.started":
           case "tool.completed":
-          case "tool.failed":
+          case "tool.failed": {
+            // The model's text before its tools is complete; each message's `assistant.completed` comes only at the turn's end (lina-app#478).
+            // A relay's bubble has no id and takes the text after the tools too, so it stays open.
+            const fed = liveOwner.get(turn) ?? turn;
+            if (event.event === "tool.started" && fed.state === "streaming") {
+              const closed = fed.bubbles.map((bubble) => (bubble.text && bubble.id !== null ? { ...bubble, open: false } : bubble));
+              fed.bubbles = closed.some((bubble) => bubble.open) ? closed : [...closed, OPEN_BUBBLE];
+              box.window?.redraw();
+            }
             // The core's frame carries the tool's step; the relay's has none and moves no line.
             if ("step" in event.data) {
               const call = event.data.call_id;
@@ -1586,6 +1596,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
               box.window?.redraw();
             }
             break;
+          }
           case "error":
             failed = true;
             turn.error = failedLine(event.data);
