@@ -28,6 +28,11 @@ eight messages the conversation's history shows; and what the person said about 
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
 
+When a planned task names a tool that fails its proof on a machine the goal's agent keeps, the digest lists it under
+`Failing tools this plan needs:`, one line
+`- <tool> on <machine>: <kind>, exit <code or none>, since <YYYY-MM-DDTHH:MMZ>`. A tool the plan does not name is left
+out, and so is a tool of a done or dropped task.
+
 A message the person writes in the goal's conversation (`POST /api/lina/work/items/{item_id}/talk` on the goal or one
 of its items) opens a turn there: the digest first, woken because the person wrote, then the person's message, which
 points at the item. The history of that conversation (`GET` on the same path) never shows a digest or a note row.

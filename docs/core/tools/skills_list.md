@@ -27,6 +27,6 @@ index. It is the library `LINA_HOME/skills` only, each skill named by its folder
 the description collapsed to one line. A profile skill is not in it, and a frontmatter `name` that differs from the
 folder is not the name it shows. A subagent task cannot name skills, because that worker does not load them.
 
-At the start of an app turn the core also stores a `[LINA machines]` row, for the model alone, when a machine the turn's
-agent keeps has failing tools the conversation has not been told of. Each is one line:
-`- <tool> on <machine>: <kind>, exit <code or none>, since <YYYY-MM-DDTHH:MMZ>`. Nothing is sent to the person.
+A turn the person opened stores no note of tools that fail their proof. Nothing is added beside the message the person
+wrote. The keeper learns of a failing tool in the goal session's digest, when a planned task names that tool
+([goal.md](../goal.md)). An agent has no tool that reads its machines.
