@@ -6,7 +6,8 @@ the interface, its stand-in, the token's flag and variable, and the four names i
 `op` backend and `lina-core secrets check` ([what is built](../core/secrets.md)). Build 3 is built: the record of
 secret uses. Build 4 is built: `secrets` on `terminal`, with the mask of exact values moved to `redact`. Build 5 is
 built: the `secrets` tool with `list`, `add`, `change` and `archive`, which reaches the vault through the `op`
-backend. Each section changes in the pull request that builds it.
+backend. Build 7 is built: a task's `secrets`, `plan`'s refusals, `Given.secrets`, and the claim's read, its causes
+and its wait. Each section changes in the pull request that builds it.
 
 Where dev stands:
 
@@ -60,8 +61,8 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 **No operation returns a value to a caller that can put it into a model request.** `list` returns titles and labels.
 The writes return the title they were given. `share` returns a link, which opens only for the addresses it names.
 `use` returns `Secret` beside the item's id, which is no secret and which the record stores. Its two callers are in
-the core: the claim (`give` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Neither hands the value back to
-its own caller.
+the core: the claim (`handed` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Both reach the backend through
+`Vault`, in the same file. Neither hands the value back to its own caller.
 
 **What a model can call.** One tool, `secrets`, with an `action`: `list`, `add`, `change`, `archive`, `delete` or
 `share`. It has no `use`. A model uses an item by naming it on a `terminal` call or on a task
@@ -168,19 +169,21 @@ the backend refuses shows on the first operation ([Failure](#failure)).
 `env` is the variable the tool reads, in capital letters, digits and `_`. With `file`, the variable holds the path of
 a file that holds the value, for a program that wants a key file. The task keeps the list in one new column,
 `work.tasks.secrets`, empty by default. `plan` refuses the list when secrets are off, when a title names no item or
-two, and on a task the core or an agent does itself, which uses [`terminal`](#a-conversation). The titles are checked
-again at the claim, because the vault may have changed.
+two, when an `env` is not such a name, and on a task the core or an agent does itself, which uses
+[`terminal`](#a-conversation). The titles are checked again at the claim, because the vault may have changed.
 
 **How the values reach the tool.**
 
-1. At the claim, `give` reads each entry with `use`. A value shorter than 8 characters is refused, because it
+1. At the claim, the poll reads each entry with `use`. A value shorter than 8 characters is refused, because it
    cannot be told apart from ordinary text in a result. The limit protects the mask and the check. Its cost is
    that an agent cannot use an item whose value is a PIN or a short code, though it can still store one. Lifting
    the limit for a named item is not built. When an entry cannot be read, the run is not handed out
    ([Failure](#failure)).
 2. The claim's answer carries them in one new field, `Given.secrets`, beside `skills`: for each entry its `item`,
-   `env`, `file` and the value in base64. The core writes one row of the record for each entry in the claim's commit
-   and keeps no value after the answer is sent.
+   `env`, `file` and the value in base64. The core reads the values after the claim's commit, so a slow backend holds
+   no lock, and the read has 20 seconds, under the runner's 30 second request timeout. Then, under the claim, it writes
+   one row of the record for each entry, and keeps no value after the answer is sent. A claim cancelled or lost during
+   the read gets nothing.
 3. The runner sets each variable on the tool's process, on top of its own environment. For a `file` entry it writes
    `tasks/<task id>/secrets/<env>` with mode 0600 and sets the variable to that path. The folder is beside `work/`,
    not in it, so no checkout, push or artifact can hold it.
@@ -226,6 +229,11 @@ and needs no value of its own to check with.
 LINA puts no value into a model request. A tool whose model prints the variable puts it into that tool's own request.
 The brief forbids it, and the mask and the check catch a value that is printed or written as it is. A value whose
 form was changed, encoded or split, passes both. The one vault and the token's permissions bound what can be lost.
+
+Built (lina#1671): `work.tasks.secrets`, `secrets` on `plan` with its refusals, `Given.secrets`, and the claim's read,
+its causes and its wait ([work.md](../core/work.md#a-tasks-secrets), [runner.md](../core/runner.md)). The claim reads
+after its commit, for 20 seconds at most, and then writes the rows under the claim. The runner does not use the values
+yet: steps 3 and 4, the mask of the log and the check are build 8.
 
 ## A conversation
 
@@ -328,7 +336,7 @@ No to-do and no card.
 
 Built (lina#1669): the three writes as actions of the `secrets` tool. A write's data is the tool's result in every
 conversation. In a goal's session the same transaction also writes it as a decision of the goal with origin `agent`
-and tier 2: migration `0135_work_decision_data.sql` adds `work.decisions.data`, lets `sentence` be null and holds a
+and tier 2: migration `0143_work_decision_data.sql` adds `work.decisions.data`, lets `sentence` be null and holds a
 row to exactly one of the two, and the goal's item gives `data` beside `sentence`. The record's rows are written in
 that transaction after the backend answered: one for each field of an `add`, one for the field of a `change` and one
 for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
@@ -457,14 +465,14 @@ result or the run's cause. No screen reads the table in the first cut. On its bu
 report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
-`terminal` calls the writer for a `use` (lina#1668), and the `secrets` tool for `add`, `change` and `archive`
-(lina#1669); the claim calls it as it is built.
+`terminal` calls the writer for a `use` (lina#1668), the claim after its read, under the claim (lina#1671), and the
+`secrets` tool for `add`, `change` and `archive` (lina#1669).
 
 ## Failure
 
 | Case | How the core knows | A run | An agent in a conversation |
 | --- | --- | --- | --- |
-| Secrets are off | the flag or the token was missing at start | `plan` refuses the task's `secrets` | `Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.` |
+| Secrets are off | the flag or the token was missing at start | `plan` refuses the task's `secrets`; a claim waits as for the backend away, with the off line as its cause | `Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.` |
 | The backend is away | `op` does not start, does not end within 30 seconds, or fails | the run stays queued, not before 5 minutes later, with cause `secrets: <the backend's line>` | `The secrets backend did not answer: <the backend's line>. Nothing was read.` |
 | The token is refused | the same failed call | the same wait, and the cause carries the backend's refusal | the same error, and the line carries the refusal |
 | An item is missing | the core's own reading of the list | the run ends `unverified` with cause `secrets: no item titled "<title>"` and waits for the goal's agent | `No item is titled "<title>" in this install's vault.` The command does not run |
@@ -474,7 +482,8 @@ request limit, and no exit code. So the core does not sort failures by their tex
 on, masked, and that line says which it is: no network, a refused token, or a limit with the time to wait. A waiting
 run is tried again by the next poll after its time, as a run that met its usage limit is. No agent is woken and no
 attempt is spent. A refused token stays refused until the operator replaces it, and the waiting runs go on once the
-core has started with the new one. For a limit, the wait is the time the backend's line names.
+core has started with the new one. For a limit, the wait is the time the backend's line names. That wait is not
+built: every wait is 5 minutes.
 
 **A write with no answer.** When a write was sent and `op` did not end in time, the agent reads `The secrets backend
 did not answer. "<title>" may or may not have been changed. List the vault to see.` The core sends nothing again.

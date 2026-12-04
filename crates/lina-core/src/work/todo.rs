@@ -26,12 +26,12 @@ const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $
 const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING todo_id";
 
 const CLOSE: &str =
-    "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, state_at = now()
+    "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement";
 
 const REOPEN: &str =
-    "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, state_at = now()
+    "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
     RETURNING goal_id";
 
@@ -39,7 +39,7 @@ const ROW: &str = "SELECT state FROM work.todos WHERE todo_id = $1";
 
 const REVISE: &str =
     "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
-        state = 'open', answer = NULL, note = NULL, ended_by = NULL, state_at = now()
+        state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1
     RETURNING goal_id";
 
@@ -193,19 +193,44 @@ impl OpenedBy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndedBy {
     Person,
-    /// `word` is the person's message in the turn the agent ended the to-do in.
-    Agent {
-        word: Option<i64>,
-    },
+    Agent(Source),
     Core,
+}
+
+/// Where an agent's close found its answer, as the agent says: only the agent knows whether a message answers a to-do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The person's message of this turn, which holds the answer.
+    ThisTurn(i64),
+    /// Something the person said or chose earlier.
+    Earlier,
+    /// Evidence, with no word of the person's.
+    Evidence,
+}
+
+impl Source {
+    fn as_str(self) -> &'static str {
+        match self {
+            Source::ThisTurn(_) => "this_turn",
+            Source::Earlier => "earlier",
+            Source::Evidence => "evidence",
+        }
+    }
 }
 
 impl EndedBy {
     fn as_str(self) -> &'static str {
         match self {
             EndedBy::Person => "person",
-            EndedBy::Agent { .. } => "agent",
+            EndedBy::Agent(_) => "agent",
             EndedBy::Core => "core",
+        }
+    }
+
+    fn source(self) -> Option<&'static str> {
+        match self {
+            EndedBy::Agent(source) => Some(source.as_str()),
+            _ => None,
         }
     }
 
@@ -213,8 +238,8 @@ impl EndedBy {
     fn decides(self) -> Option<(Origin, Option<i64>)> {
         match self {
             EndedBy::Person => Some((Origin::Person, None)),
-            EndedBy::Agent { word: Some(word) } => Some((Origin::Person, Some(word))),
-            EndedBy::Agent { word: None } => Some((Origin::Agent, None)),
+            EndedBy::Agent(Source::ThisTurn(word)) => Some((Origin::Person, Some(word))),
+            EndedBy::Agent(_) => Some((Origin::Agent, None)),
             EndedBy::Core => None,
         }
     }
@@ -390,8 +415,9 @@ pub async fn todo_reopen(
 }
 
 /// Ends an open to-do with the answer and who ended it. `note` is the agent's line: beside the person's words, or alone
-/// when the agent ended it with no answer of theirs. On a goal, the person's or an agent's answer, or else the agent's
-/// note, is also a decision of the goal.
+/// when the agent ended it with no answer of theirs. On a goal it is also a decision: the person's answer when they
+/// ended it, and the agent's line when an agent did, with the person's words beside it when they are stored, so a
+/// sentence of the person's alone never stands as an agent's decision.
 pub async fn todo_close(
     transaction: &Transaction<'_>,
     todo: TodoId,
@@ -401,7 +427,16 @@ pub async fn todo_close(
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(CLOSE, &[&todo.0, &answer, &ended_by.as_str(), &note])
+        .query_opt(
+            CLOSE,
+            &[
+                &todo.0,
+                &answer,
+                &ended_by.as_str(),
+                &note,
+                &ended_by.source(),
+            ],
+        )
         .await?
     else {
         return Ok(false);
@@ -411,7 +446,10 @@ pub async fn todo_close(
         let goal = GoalId(goal);
         touch(transaction, goal).await?;
         if let Some((origin, message)) = ended_by.decides() {
-            let said = answer.or(note).unwrap_or_default();
+            let said = match (note, answer) {
+                (Some(note), Some(words)) => format!("{note} (the person: {words})"),
+                (note, answer) => note.or(answer).unwrap_or_default().to_owned(),
+            };
             let sentence = format!("{} -> {said}", row.get::<_, &str>(1));
             let decision = Decision {
                 content: Content::Sentence(&sentence),

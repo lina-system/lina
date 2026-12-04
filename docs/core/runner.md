@@ -12,7 +12,7 @@ names and the time it was seen.
 
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
 `os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`,
-`permissions`, `gpus`, `gpu_slots` and `unconfined`. `unconfined` names the tools the machine runs without their
+`permissions`, `gpus`, `gpu_slots`, `unconfined` and `user_setup`. `unconfined` names the tools the machine runs without their
 sandbox (see the tools below), and is absent when every tool runs confined. `permissions` names `screen_recording` and `accessibility` only when the screen
 driver says the grant holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or
 any operating system but macOS, leaves the list empty. The runner does not read these grants from its own process.
@@ -27,7 +27,8 @@ as 1.
 
 When `facts` differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so
 the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that
-object, null before the first poll, and `unconfined`, empty then and whenever no tool runs unconfined; it does not show
+object, null before the first poll, `unconfined`, empty then and whenever no tool runs unconfined, and `userSetup`,
+empty then and whenever no proved tool still reads the machine user's own files; it does not show
 `permissions` or `gpus` yet. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 Each poll also names in `failing` the tools that failed their proof run, each with `kind`, `exit_code` and `tail`
@@ -74,6 +75,19 @@ folder, only the `lina-` folders it rendered itself (each holds a `.lina-runner`
 track. It refuses a run whose skill collides with a folder that is left or that the checkout tracks. Nothing is written
 outside the task's folder.
 
+The claim's answer also carries `secrets`: for each entry of the task's `secrets` ([work.md](work.md#a-tasks-secrets)),
+in its order, its `item`, `env`, `file` and the value in base64, and an empty list for a task that names none. The core
+reads the values from the vault after the claim's commit, so a slow backend holds no lock. The read has 20 seconds,
+under the runner's 30 second request timeout, and a read that takes longer counts as the backend away. Then, under the
+claim, the core renews the run's lease and writes one row of the record for each value in one commit
+([work.md](work.md#the-record-of-secret-uses)). A claim that no longer holds the run, cancelled or lost during the
+read, gets nothing: the poll hands out no run and writes no row. When an entry cannot be read, the poll hands out no
+run either. With secrets off or the backend away, the same run goes back to `queued`, not before 5 minutes later, with
+cause `secrets: ...`. It is no new attempt, and a later poll tries it again. A missing item, two items of one title, a
+missing field, or a value shorter than 8 characters ends the run `unverified` with cause `secrets: ...`, and it waits
+for the goal's agent. The cause names the item, as `secrets: no item titled "<title>"` or
+`secrets: 2 items are titled "<title>"`. The runner does not use `secrets` yet (lina#1672).
+
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
 A `running` run whose lease ran out is silent. Its row does not change, and its claim holds: the machine's next poll
 renews the lease, and its uploads and end report are accepted.
@@ -109,6 +123,16 @@ fails with kind `sandbox` and that line as its `tail`, so the tool takes no run 
 proves such a tool again without its sandbox (cursor-agent `--force --sandbox disabled`, agy with
 `{"toolPermission":"always-proceed"}` for that session alone), runs it so, and names it in `facts.unconfined`. The
 runner changes no settings file of a tool.
+
+A run reads none of the machine user's own instruction files, memory or settings where the tool has a switch for that:
+only the brief, the task's folder and what the runner hands it (lina#1760). claude 2.1.332 starts with `--safe-mode`
+(`claude --help`: CLAUDE.md and the rest of the user's customizations are off, auto-memory with them, and auth still
+works; `--bare` is not used, because it never reads the sign-in). codex-cli 0.172.0 starts with `--ignore-user-config`
+and `--ignore-rules` (`codex exec --help`: `config.toml` and execpolicy rules are not loaded, and auth still uses
+`CODEX_HOME`). No flag of that version skips `$CODEX_HOME/AGENTS.md` while keeping the sign-in. cursor-agent 2026.12.02
+and agy 1.5.20 document no such switch, and no version of aside was present to check. A tool whose row has no switch is
+named in `facts.user_setup` once its proof passes. The devices read shows that list as `userSetup`. The core still
+hands the tool a run, because the tool has no switch that keeps its sign-in, and the list is what the person sees.
 
 A run reads the public web with its tool's own search and page fetch, and nothing asks the person for it (lina#1696,
 checked with the versions above): claude runs with `--allowedTools WebSearch,WebFetch`, codex with

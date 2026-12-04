@@ -1123,7 +1123,7 @@ components:
     RecordMachine:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined]
+      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup]
       properties:
         name:
           type: string
@@ -1220,6 +1220,14 @@ components:
             The runners this machine runs without their sandbox, which it cannot start; only a machine whose runner
             was set to `unconfined` does. From its last poll; empty when every runner runs confined, and before the
             first poll.
+          items:
+            type: string
+        userSetup:
+          type: array
+          description: >
+            The runners that still read the machine user's own instruction files, memory or settings, because that
+            tool has no switch that leaves those out and keeps its sign-in. The core still hands such a runner a run.
+            From its last poll; empty when none do, and before the first poll.
           items:
             type: string
     DeviceAsk:

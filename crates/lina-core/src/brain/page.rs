@@ -59,6 +59,8 @@ pub struct Page {
     pub title: String,
     pub compiled: String,
     pub sha256: String,
+    /// The front matter `person` when it is a non-empty string.
+    pub person: Option<String>,
     pub lines: Vec<Line>,
 }
 
@@ -131,6 +133,12 @@ fn page(path: String, bytes: Vec<u8>) -> Option<Page> {
         .and_then(Value::as_str)
         .filter(|title| !title.trim().is_empty())
         .map_or_else(|| stem(&path).to_owned(), nfc);
+    let person = front
+        .get("person")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|person| !person.is_empty())
+        .map(nfc);
     Some(Page {
         slug: String::new(),
         path,
@@ -138,6 +146,7 @@ fn page(path: String, bytes: Vec<u8>) -> Option<Page> {
         title,
         compiled,
         sha256,
+        person,
         lines,
     })
 }
