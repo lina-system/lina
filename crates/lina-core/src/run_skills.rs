@@ -13,6 +13,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_norway::Value;
 use sha2::{Digest, Sha256};
 
+use crate::work::{Needs, TaskNeeds};
+
 /// The skills of one run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skills {
@@ -63,56 +65,71 @@ pub enum GatherError {
     Frontmatter(String),
 }
 
-/// Every skill of the folder by its name, each with its files in path order.
-type Folder = BTreeMap<String, Vec<SkillFile>>;
+/// The core's skills folder as one read saw it: every skill by its name, each with its files in path order, and the
+/// version of the whole.
+pub struct Folder {
+    pub version: String,
+    all: BTreeMap<String, Vec<SkillFile>>,
+}
 
-/// The skills `names` names, in that order, then those they call, breadth first, each once. A folder that does not
-/// exist holds no skill. `may_start` sees the skill's name and its SKILL.md. A skill it refuses is not given, and
-/// neither is a skill that one calls.
-pub fn gather(
-    folder: &Path,
-    names: &[String],
-    may_start: impl Fn(&str, &str) -> bool,
-) -> Result<Skills, GatherError> {
-    let mut all = Folder::new();
-    if folder.try_exists()? {
-        scan(folder, &mut all)?;
-    }
-    let version = version(&all);
-    let mut wanted: Vec<String> = Vec::new();
-    for name in names {
-        if !wanted.contains(name) {
-            wanted.push(name.clone());
+impl Folder {
+    /// Reads every skill under `folder`. A folder that does not exist holds no skill.
+    pub fn read(folder: &Path) -> Result<Self, GatherError> {
+        let mut all = BTreeMap::new();
+        if folder.try_exists()? {
+            scan(folder, &mut all)?;
         }
+        Ok(Folder {
+            version: version(&all),
+            all,
+        })
     }
-    let mut skills = Vec::new();
-    while let Some(name) = wanted.get(skills.len()).cloned() {
-        let Some(files) = all.get(&name) else {
-            return Err(GatherError::Missing(name));
-        };
-        let text = files
-            .iter()
-            .find(|file| file.path == "SKILL.md")
-            .map(|file| String::from_utf8_lossy(&file.content))
-            .unwrap_or_default();
-        if !may_start(&name, &text) {
-            return Err(GatherError::Role(name));
-        }
-        for called in calls(&name, files)? {
-            if !wanted.contains(&called) {
-                wanted.push(called);
+
+    /// The skills `names` names, in that order, then those they call, breadth first, each once. `may_start` sees the
+    /// skill's name and its SKILL.md. A skill it refuses is not given, and neither is a skill that one calls.
+    pub fn gather(
+        &self,
+        names: &[String],
+        may_start: impl Fn(&str, &str) -> bool,
+    ) -> Result<Skills, GatherError> {
+        let mut wanted: Vec<String> = Vec::new();
+        for name in names {
+            if !wanted.contains(name) {
+                wanted.push(name.clone());
             }
         }
-        skills.push(Skill {
-            files: files.clone(),
-            name,
-        });
+        let mut skills = Vec::new();
+        while let Some(name) = wanted.get(skills.len()).cloned() {
+            let Some(files) = self.all.get(&name) else {
+                return Err(GatherError::Missing(name));
+            };
+            let text = files
+                .iter()
+                .find(|file| file.path == "SKILL.md")
+                .map(|file| String::from_utf8_lossy(&file.content))
+                .unwrap_or_default();
+            if !may_start(&name, &text) {
+                return Err(GatherError::Role(name));
+            }
+            for called in calls(&name, files)? {
+                if !wanted.contains(&called) {
+                    wanted.push(called);
+                }
+            }
+            skills.push(Skill {
+                files: files.clone(),
+                name,
+            });
+        }
+        Ok(Skills {
+            version: self.version.clone(),
+            skills,
+        })
     }
-    Ok(Skills { version, skills })
 }
 
 /// Adds the skills under `folder`. A skill's own folders are its files, never more skills.
-fn scan(folder: &Path, all: &mut Folder) -> Result<(), GatherError> {
+fn scan(folder: &Path, all: &mut BTreeMap<String, Vec<SkillFile>>) -> Result<(), GatherError> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -160,13 +177,24 @@ fn read(folder: &Path, prefix: &str, files: &mut Vec<SkillFile>) -> io::Result<(
 
 /// The skills a skill calls: `metadata.hermes.related_skills` of its SKILL.md's frontmatter.
 fn calls(name: &str, files: &[SkillFile]) -> Result<Vec<String>, GatherError> {
+    let front = front(name, files).map_err(GatherError::Frontmatter)?;
+    Ok(front["metadata"]["hermes"]["related_skills"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .filter_map(|called| called.as_str().map(str::to_owned))
+        .collect())
+}
+
+/// The YAML frontmatter of a skill's SKILL.md; null when it has none.
+fn front(name: &str, files: &[SkillFile]) -> Result<Value, String> {
     let Some(file) = files.iter().find(|file| file.path == "SKILL.md") else {
-        return Ok(Vec::new());
+        return Ok(Value::Null);
     };
     let text = String::from_utf8_lossy(&file.content);
     let mut lines = text.lines();
     if lines.next() != Some("---") {
-        return Ok(Vec::new());
+        return Ok(Value::Null);
     }
     let mut yaml = String::new();
     loop {
@@ -176,25 +204,44 @@ fn calls(name: &str, files: &[SkillFile]) -> Result<Vec<String>, GatherError> {
                 yaml.push_str(line);
                 yaml.push('\n');
             }
-            None => return Ok(Vec::new()),
+            None => return Ok(Value::Null),
         }
     }
-    let front: Value = serde_norway::from_str(&yaml).map_err(|error| {
-        GatherError::Frontmatter(format!(
-            "the frontmatter of the skill {name} does not parse: {error}"
-        ))
-    })?;
-    Ok(front["metadata"]["hermes"]["related_skills"]
-        .as_sequence()
-        .into_iter()
-        .flatten()
-        .filter_map(|called| called.as_str().map(str::to_owned))
-        .collect())
+    serde_norway::from_str(&yaml)
+        .map_err(|error| format!("the frontmatter of the skill {name} does not parse: {error}"))
+}
+
+/// The task's `own` needs joined with the `needs` of the frontmatter of each skill it is given, at the version those
+/// were read at (docs/design/work-machines.md#what-a-task-needs). The refusal names the skill: a need or a value the
+/// core does not know, or an `os` other than one the join already holds.
+pub fn join(own: &Needs, skills: &Skills) -> Result<TaskNeeds, String> {
+    let mut joined = own.clone();
+    for skill in &skills.skills {
+        let front = front(&skill.name, &skill.files)?;
+        let needs = match &front["needs"] {
+            Value::Null => continue,
+            needs => serde_norway::from_value::<Needs>(needs.clone())
+                .map_err(|error| format!("the needs of the skill {}: {error}", skill.name))?,
+        };
+        joined = joined.with(&needs).map_err(|(held, os)| {
+            format!(
+                "the skill {} needs os {}, and the task already needs os {}",
+                skill.name,
+                os.as_str(),
+                held.as_str()
+            )
+        })?;
+    }
+    Ok(TaskNeeds {
+        own: own.clone(),
+        joined,
+        skills: Some(skills.version.clone()),
+    })
 }
 
 /// The first 8 bytes, in hex, of a sha256 over every skill of the folder: one folder state is one version, whatever
 /// the task.
-fn version(all: &Folder) -> String {
+fn version(all: &BTreeMap<String, Vec<SkillFile>>) -> String {
     let mut hash = Sha256::new();
     for (name, files) in all {
         for file in files {
@@ -242,7 +289,9 @@ mod tests {
     #[test]
     fn a_called_skill_comes_with_its_caller() {
         let folder = folder(true);
-        let given = gather(&folder, &["plan".to_owned()], |_, _| true).unwrap();
+        let given = Folder::read(&folder)
+            .unwrap()
+            .gather(&["plan".to_owned()], |_, _| true).unwrap();
         let names: Vec<_> = given.skills.iter().map(|skill| &skill.name).collect();
         assert_eq!(names, ["plan", "review"]);
         fs::remove_dir_all(folder).unwrap();
@@ -251,7 +300,9 @@ mod tests {
     #[test]
     fn a_called_skill_that_is_not_there_is_missing() {
         let folder = folder(false);
-        let error = gather(&folder, &["plan".to_owned()], |_, _| true).unwrap_err();
+        let error = Folder::read(&folder)
+            .unwrap()
+            .gather(&["plan".to_owned()], |_, _| true).unwrap_err();
         assert!(matches!(error, GatherError::Missing(name) if name == "review"));
         fs::remove_dir_all(folder).unwrap();
     }

@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, secrets, touch};
+use super::{
+    Claim, GoalId, Kind, MachineId, RunId, TaskId, TaskNeeds, event, lock, secrets, touch,
+};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The `verified_by` of a run the core verified itself.
@@ -53,6 +55,13 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
       AND task.task_id = r.task_id
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
         task.skills, task.secrets";
+
+/// The queued runs whose task names skills, with the task's needs: the claim joins them again first when the skills
+/// folder changed since.
+const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
+
+const NEEDS_SET: &str = "UPDATE work.tasks SET needs = $2 WHERE task_id = $1";
 
 /// Only under the claim that holds the run; a renewal moves no state, so it appends no event.
 const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
@@ -171,6 +180,15 @@ pub struct Claimed {
     pub skills: Vec<String>,
     /// The vault items the task's run needs.
     pub secrets: Vec<secrets::Entry>,
+}
+
+/// A queued run whose task names skills.
+#[derive(Clone, Debug)]
+pub struct WithSkills {
+    pub run: RunId,
+    pub task: TaskId,
+    pub skills: Vec<String>,
+    pub needs: TaskNeeds,
 }
 
 /// A running run whose lease ran out, with what queues its task's next attempt.
@@ -496,6 +514,50 @@ pub async fn run_unstarted(
         cause: Some(cause),
         claim: Some(claim),
         ..Move::new(&[State::Running], State::Unverified)
+    };
+    Ok(move_run(transaction, run, change).await?.is_some())
+}
+
+/// Every queued run whose task names skills.
+pub async fn runs_with_skills(
+    transaction: &Transaction<'_>,
+) -> Result<Vec<WithSkills>, StoreError> {
+    lock(transaction).await?;
+    let rows = transaction.query(WITH_SKILLS, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| WithSkills {
+            run: RunId(row.get(0)),
+            task: TaskId(row.get(1)),
+            skills: row.get(2),
+            needs: row.get::<_, Json<TaskNeeds>>(3).0,
+        })
+        .collect())
+}
+
+/// Writes the task's needs joined again for its queued run.
+pub async fn task_needs_set(
+    transaction: &Transaction<'_>,
+    task: TaskId,
+    needs: &TaskNeeds,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(NEEDS_SET, &[&task.0, &Json(needs)])
+        .await?;
+    Ok(())
+}
+
+/// A queued run whose task's needs could not be joined again with its skills as they are now; it waits for the goal's
+/// agent, as a run whose skill is missing does.
+pub async fn run_unjoined(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    cause: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let change = Move {
+        cause: Some(cause),
+        ..Move::new(&[State::Queued], State::Unverified)
     };
     Ok(move_run(transaction, run, change).await?.is_some())
 }

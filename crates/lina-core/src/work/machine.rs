@@ -159,6 +159,15 @@ pub enum Os {
     Macos,
 }
 
+impl Os {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Os::Linux => "linux",
+            Os::Macos => "macos",
+        }
+    }
+}
+
 /// What the owner asks of a machine.
 #[derive(Clone, Copy, Debug)]
 pub enum Ask<'a> {

@@ -47,7 +47,7 @@ pub use machine::{
 pub use notice::{
     Notice, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say, notices_owed,
 };
-pub use plan::{Needs, NewTask, TaskKind, plan_change};
+pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };
@@ -57,9 +57,10 @@ pub use read::{
 };
 pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
 pub use run::{
-    Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, run_cancel_silent, run_check,
-    run_claim, run_end, run_lost, run_queue, run_renew, run_start, run_take, run_unstarted,
-    run_verdict, run_waits, runs_lapsed,
+    Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, WithSkills, run_cancel_silent,
+    run_check, run_claim, run_end, run_lost, run_queue, run_renew, run_start, run_take,
+    run_unjoined, run_unstarted, run_verdict, run_waits, runs_lapsed, runs_with_skills,
+    task_needs_set,
 };
 pub use secret_use::{SecretAction, SecretBy, SecretUse, secret_use};
 pub use settings::{
