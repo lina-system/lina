@@ -383,12 +383,13 @@ components:
                 type: string
               kind:
                 type: string
-                enum: [no_start, version, timeout, no_token, unknown]
+                enum: [no_start, version, timeout, no_token, sandbox, unknown]
                 default: unknown
                 description: >
                   `no_start`: the tool or its proof run could not start or be set up. `version`: `--version` did not end
                   with code 0. `timeout`: `--version` or the proof run passed its time limit. `no_token`: the proof run
-                  ended and wrote no token. `unknown` is what the core reads from a runner that sends no kind, or a
+                  ended and wrote no token. `sandbox`: the machine cannot start the tool's sandbox and the runner is not
+                  set to `unconfined`; `tail` is the tool's own line that says so. `unknown` is what the core reads from a runner that sends no kind, or a
                   word it does not know.
               exit_code:
                 type: integer
@@ -434,6 +435,13 @@ components:
           items:
             type: string
             enum: [screen_recording, accessibility]
+        unconfined:
+          type: array
+          description: >
+            The tools that passed their proof without their sandbox, which this machine cannot start. Only a runner
+            whose state.json sets `unconfined` (`lina-runner join --unconfined`) runs a tool so. Absent means none.
+          items:
+            type: string
         gpus:
           type: array
           description: >
