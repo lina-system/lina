@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// lina-app#368: a reload while a reply streams draws the words so far, then the rest, as one reply.
+// lina-app#368: a reload while a reply streams draws the words so far, then the rest, as one reply. Before the reload the
+// live reply shows the typing dots only (lina-app#464).
 // It runs against a local core with the mock model, from a checkout of lina-system/lina:
 //   scripts/mock-core.sh <app>/tests/reload-stream.mock.json -- npm --prefix <app> exec -- playwright test tests/reload-stream.spec.ts --workers=1
 // The mock script holds one slow reply for each project.
@@ -36,17 +37,18 @@ test("a reload mid-reply draws the words so far and then the rest, once", async 
   await expect(mine).toHaveCount(1);
   await expect(mine).not.toHaveAttribute("data-state", "sending");
 
-  await expect.poll(() => replyText(page), { timeout: 20_000 }).toContain("one");
-  const streamed = await replyText(page);
-  expect(streamed.startsWith("one")).toBe(true);
-  expect(streamed).not.toContain("eight");
+  // The live reply shows the typing dots, not its words so far (lina-app#464).
+  const reply = talk.getByTestId("talk-reply").last();
+  await expect(reply.getByTestId("talk-live")).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(2_500);
+  expect(await replyText(page)).toBe("");
   expect(await talk.getByTestId("talk-reply").count()).toBe(repliesBefore + 1);
 
   await page.reload();
   await expect(talk.getByTestId("talk-loading")).toHaveCount(0);
   await expect.poll(() => replyText(page), { timeout: 1_000 }).toContain("one");
   const restored = await replyText(page);
-  for (const word of streamed.split(" ")) expect(restored).toContain(word);
+  expect(restored.startsWith("one")).toBe(true);
   expect(restored).not.toContain("eight");
   expect(await talk.getByTestId("talk-reply").count()).toBe(repliesBefore + 1);
   await expect(mine).toHaveCount(1);

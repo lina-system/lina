@@ -120,6 +120,8 @@ test("a live question is answered with a tap: it folds to one line, and a reload
   await page.evaluate(() => (window as unknown as TalkStream).talkStream?.close());
   await expect(talk.getByTestId("talk-reply")).toHaveCount(3);
   await expect(talk.getByTestId("talk-mine")).toHaveCount(2);
+  // The last bubble arrives after its gap (lina-app#464).
+  await expect(talk.getByTestId("talk-live")).toHaveCount(0);
   const before = await conversation(page);
   expect(before).toHaveLength(6);
   expect(before[4]).toContain("금요일 오후");

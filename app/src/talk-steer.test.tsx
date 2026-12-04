@@ -139,10 +139,16 @@ function started(id: string, delivery?: "steered"): AgentTalkEvent {
   return frame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: id, ...(delivery ? { delivery } : {}) });
 }
 
-async function flush() {
+/** One step per second, so each bubble of a live turn can arrive in its own render (lina-app#464). */
+async function flush(ms = 6_000) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
+  for (let passed = 0; passed < ms; passed += 1_000) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(Math.min(1_000, ms - passed));
+    });
+  }
 }
 
 function bubbleText(root: ParentNode): string[] {
@@ -465,7 +471,9 @@ test("a stream that fails after the answer moved to a steered message ends that 
   await flush();
   toolFinished.open();
   await flush();
-  expect(bubbleText(view.getByTestId("agent-talk"))).toContain("앞부분");
+  // A bubble still open shows the typing dots, not its words so far (lina-app#464).
+  expect(bubbleText(view.getByTestId("agent-talk"))).not.toContain("앞부분");
+  expect(box.getByTestId("talk-live")).toBeTruthy();
   expect(box.getByRole("button", { name: "중단" })).toBeTruthy();
   broken.open();
   await flush();
@@ -537,7 +545,8 @@ test("a second steer during a handed-off answer leaves that answer in its bubble
   await flush();
   toolFinished.open();
   await flush();
-  expect(bubbleText(view.getByTestId("agent-talk"))).toContain("앞부분 ");
+  expect(bubbleText(view.getByTestId("agent-talk"))).not.toContain("앞부분 ");
+  expect(box.getByTestId("talk-live")).toBeTruthy();
   type(field, "다시");
   fireEvent.click(send);
   await flush();
@@ -640,7 +649,7 @@ test("a live question after an assistant bubble keeps the reader at the bottom",
   type(field, "골라 주세요");
   fireEvent.click(send);
   await flush();
-  expect(bubbleText(view.getByTestId("agent-talk")).some((text) => text.includes("볼게요"))).toBe(true);
+  expect(box.getByTestId("talk-live")).toBeTruthy();
   const turns = view.getByTestId("agent-talk").querySelector(".agent-talk-turns") as HTMLElement;
   let top = 0;
   const height = () => (document.querySelector("[data-testid=talk-question]") ? 2400 : 2000);

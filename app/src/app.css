@@ -1083,6 +1083,12 @@ button:disabled {
   }
 }
 
+/* A live turn's bubble or card pops in as it arrives (lina-app#464); with reduced motion `--motion` is 0 ms. */
+.talk-turn.is-arrived,
+.talk-card.is-arrived {
+  animation: pop var(--motion);
+}
+
 /* The card a chat opens at from the to-do list (lina-app#295): an outline that fades. */
 .item-card.is-marked {
   animation: card-mark 1.6s ease-out;
