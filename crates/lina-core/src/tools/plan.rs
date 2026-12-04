@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
 use crate::point;
 use crate::skills;
@@ -61,6 +61,8 @@ struct Add {
     #[serde(default)]
     after: Vec<i32>,
     #[serde(default)]
+    needs: Value,
+    #[serde(default)]
     secrets: Vec<secrets::Entry>,
 }
 
@@ -100,8 +102,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage \
                 when you are woken with nothing pending. A task starts by itself once every task in its `after` is \
                 done. Name a task's skills from skills_list; a name that is not in that index is refused, and no run \
-                is made. A subagent task names no skills. A task whose run needs a credential names the vault \
-                item in `secrets`, never its value. Give at least one of add, drop, decided or line."
+                is made. A subagent task names no skills and no needs. A task whose run needs a credential names \
+                the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -123,6 +125,18 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 "tool": {"type": "string", "description": "The coding tool that must run it, one a joined machine offers as proven, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
                                 "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
                                 "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
+                                "needs": {
+                                    "type": "object",
+                                    "description": "What the machine that runs it must have; left out, any machine. Not on a subagent task or a handed part",
+                                    "properties": {
+                                        "os": {"type": "string", "enum": ["linux", "macos"]},
+                                        "memory": {"type": "integer", "description": "The least memory of the machine, in MiB"},
+                                        "permissions": {"type": "array", "items": {"type": "string", "enum": ["screen_recording", "accessibility"]}},
+                                        "steady": {"type": "boolean", "description": "true for a run of hours: a machine that does not go away or restart without warning"},
+                                        "fast_link": {"type": "boolean", "description": "true for work that moves large files"}
+                                    },
+                                    "additionalProperties": false
+                                },
                                 "secrets": {
                                     "type": "array",
                                     "description": "The vault items the run needs, by name; its tool reads each value from a variable. Not on a subagent task or a part handed to an agent",
@@ -168,6 +182,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "line": {"type": "string", "description": "Your one sentence on where the goal stands, which the person sees on it"}
                 }
             }),
+            step: Step::Goal,
             preview: Box::new(|args| {
                 let count = |key: &str| args[key].as_array().map_or(0, Vec::len);
                 format!("+{} -{}", count("add"), count("drop"))
@@ -198,7 +213,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     if let Some(refusal) = refused(&arguments) {
                         return json!({"error": refusal});
                     }
-                    if let Some(refusal) = subagent_skills(&add) {
+                    if let Some(refusal) = subagent_extras(&add) {
                         return json!({"error": refusal});
                     }
                     if let Some(name) = unindexed(&home, &role, &add) {
@@ -414,6 +429,11 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
             {
                 return Err("every task needs a title, a purpose and a done_when".to_owned());
             }
+            let needs = match &task.needs {
+                Value::Null => work::Needs::default(),
+                needs => serde_json::from_value::<work::Needs>(needs.clone())
+                    .map_err(|error| format!("the needs of '{}': {error}", task.title))?,
+            };
             if task.agent.is_some() {
                 if matches!(task.kind, AddKind::Code) {
                     return Err(format!(
@@ -425,6 +445,12 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
                     return Err("a handed part takes no tool or after; hand a part when it can start: plan it in a \
                          later stage"
                         .to_owned());
+                }
+                if !needs.is_empty() {
+                    return Err(format!(
+                        "the part '{}' is handed to an agent and takes no needs",
+                        task.title
+                    ));
                 }
             }
             if !task.secrets.is_empty()
@@ -462,6 +488,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
                 skills: task.skills.clone(),
                 tool: task.tool.clone(),
                 after: task.after.clone(),
+                needs,
                 secrets: task.secrets.clone(),
             })
         })
@@ -505,16 +532,26 @@ fn unindexed(home: &Path, role: &str, add: &[NewTask]) -> Option<String> {
     skills::missing(home, role, &names)
 }
 
-/// A subagent reads the brief and no skill files. Naming skills on one would make a run that never loads them.
-fn subagent_skills(add: &[NewTask]) -> Option<String> {
-    add.iter().find_map(|task| {
-        (task.tool.as_deref() == Some("subagent") && !task.skills.is_empty()).then(|| {
-            format!(
-                "the task '{}' is a subagent and does not load skills",
-                task.title
-            )
+/// A subagent reads the brief and no skill files, and the core runs it on no machine. Naming skills or needs on one
+/// would make a run that never loads or meets them.
+fn subagent_extras(add: &[NewTask]) -> Option<String> {
+    add.iter()
+        .filter(|task| task.tool.as_deref() == Some("subagent"))
+        .find_map(|task| {
+            if !task.skills.is_empty() {
+                Some(format!(
+                    "the task '{}' is a subagent and does not load skills",
+                    task.title
+                ))
+            } else if !task.needs.is_empty() {
+                Some(format!(
+                    "the task '{}' is a subagent, which the core runs, and takes no needs",
+                    task.title
+                ))
+            } else {
+                None
+            }
         })
-    })
 }
 
 /// Why the arguments change nothing the table takes, if they do not.

@@ -180,6 +180,7 @@ fn task(title: &str, after: &[i32]) -> NewTask {
         skills: Vec::new(),
         tool: None,
         after: after.to_vec(),
+        needs: Default::default(),
         secrets: Vec::new(),
     }
 }
@@ -1050,6 +1051,82 @@ async fn a_silent_machine_s_run_is_held_until_its_hold_is_over() {
         .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
         .await;
     assert!(!late);
+}
+
+#[tokio::test]
+async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
+    const HOLD: Duration = Duration::from_secs(1800);
+    let record = Record::new("work_take_needs", 2).await;
+    let tools = ["codex".to_owned()];
+    let seen = async |name: &str, os: work::Os| {
+        let machine = record.machine(name).await;
+        let facts = work::Facts {
+            os,
+            arch: "x86_64".to_owned(),
+            cpus: 32,
+            memory: 128_000,
+            gpus: Vec::new(),
+            permissions: work::Permissions::default(),
+            unconfined: Vec::new(),
+            slots: 1,
+            gpu_slots: 1,
+            steady: true,
+            fast_link: true,
+        };
+        record
+            .shared(async |transaction| {
+                work::machine_seen(transaction, machine, &tools, &facts).await
+            })
+            .await;
+        machine
+    };
+    let first = seen("mac", work::Os::Macos).await;
+    let linux = seen("box", work::Os::Linux).await;
+    let second = seen("spare-mac", work::Os::Macos).await;
+    let goal = record.goal("needs").await;
+    let mut on_mac = task("one", &[]);
+    on_mac.needs = work::Needs {
+        os: Some(work::Os::Macos),
+        ..Default::default()
+    };
+    let tasks = record.add(goal, &[on_mac]).await;
+    let run = record.queue(tasks[0], None).await.unwrap();
+    let claimed = record.claim(first, "codex", LEASE).await;
+    // The run's machine has been silent for longer than the hold.
+    let silent = async || {
+        record
+            .shared(async |transaction| {
+                let sql = "UPDATE work.runs SET lease_until = now() - interval '40 minutes',
+                        state_at = now() - interval '41 minutes'
+                     WHERE run_id = $1";
+                Ok(transaction.execute(sql, &[&run.0]).await?)
+            })
+            .await
+    };
+    silent().await;
+    let take = async |machine: MachineId| {
+        record
+            .shared(async |transaction| {
+                work::run_take(transaction, machine, &tools, HOLD, LEASE).await
+            })
+            .await
+    };
+
+    assert_eq!(take(linux).await, None, "a machine without the needs");
+    assert_eq!(record.run_state(run).await, "running");
+    let held = record
+        .shared(async |transaction| {
+            work::run_renew(transaction, run, claimed.claim, Duration::ZERO).await
+        })
+        .await;
+    assert!(held, "the first machine's claim still holds the run");
+
+    // The renewal moved the lease, so the machine goes silent again.
+    silent().await;
+    let taken = take(second).await.expect("a machine with the needs");
+    assert_eq!(taken.task, tasks[0]);
+    assert_ne!(taken.run, run);
+    assert_eq!(record.run_state(run).await, "rejected");
 }
 
 #[tokio::test]
