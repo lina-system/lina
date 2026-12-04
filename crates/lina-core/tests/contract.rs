@@ -907,14 +907,19 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             file: "work",
             operation: "GET /notices",
             succeeds: Call::to("/notices"),
-            // It takes no input, so with the token it cannot fail.
-            fails: None,
+            fails: Some(Call::to(format!("/notices?before={NO_ITEM}"))),
         },
         Row {
             file: "work",
             operation: "POST /notices/{id}/read",
             succeeds: Call::to(format!("/notices/{}/read", notice.0)),
             fails: Some(Call::to(format!("/notices/{NO_ITEM}/read"))),
+        },
+        Row {
+            file: "work",
+            operation: "POST /notices/read",
+            succeeds: Call::with("/notices/read", json!({"through": notice.0})),
+            fails: Some(Call::with("/notices/read", json!({"through": NO_ITEM}))),
         },
         Row {
             file: "work",
