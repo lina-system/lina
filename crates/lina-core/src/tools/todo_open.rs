@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::store::{AgentId, StoreError, Transaction};
@@ -75,6 +75,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 as something this tool asked for."
                 .to_owned(),
             parameters,
+            step: Step::TodoList,
             preview: Box::new(|args| args["what"].as_str().unwrap_or_default().to_owned()),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),

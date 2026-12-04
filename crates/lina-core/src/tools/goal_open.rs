@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::turn;
@@ -37,6 +37,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["title", "direction"]
             }),
+            step: Step::Goal,
             preview: Box::new(|args| args["title"].as_str().unwrap_or_default().to_owned()),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),

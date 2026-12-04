@@ -26,7 +26,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
 
 use crate::ask::{Question, Questions};
-use crate::frames::Frame;
+use crate::frames::{Frame, Step};
 use crate::redact;
 use crate::tools::{Entry, Needs, Sharing, Tools};
 
@@ -725,6 +725,7 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker)
             .schema
             .clone()
             .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+        step: Step::Other,
         preview: Box::new(|_| String::new()),
         // The server may have an effect, and nothing says what it touches.
         sharing: Box::new(|_| Sharing {
