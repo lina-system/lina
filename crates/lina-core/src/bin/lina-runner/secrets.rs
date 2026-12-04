@@ -11,7 +11,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{self, Path};
 
 use lina_core::redact::Exact;
-use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 
 use crate::folder::SECRETS;
@@ -178,6 +178,36 @@ pub async fn search(
     }
 }
 
+/// Copies the file at `path` to `copy`, which only its owner may read, and answers the first item whose value the
+/// copied bytes hold. The copy is what is sent, so what was searched and what leaves the machine are the same bytes.
+pub async fn snapshot<'a>(
+    path: &Path,
+    copy: &Path,
+    secrets: &'a [Handed],
+) -> io::Result<Option<&'a Handed>> {
+    let mut from = tokio::fs::File::open(path).await?;
+    let mut into = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(copy)
+        .await?;
+    let mut search = Search::new(secrets);
+    let mut chunk = vec![0; CHUNK];
+    loop {
+        let read = from.read(&mut chunk).await?;
+        if read == 0 {
+            into.flush().await?;
+            return Ok(None);
+        }
+        if let Some(found) = search.feed(&chunk[..read]) {
+            return Ok(Some(found));
+        }
+        into.write_all(&chunk[..read]).await?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +244,24 @@ mod tests {
         assert!(stream.iter().any(|byte| search.feed(&[*byte]).is_some()));
         let mut search = Search::new(&secrets);
         assert!(search.feed(b"sent mail-pass-7f3 once").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_copy_holds_the_bytes_that_were_searched_whatever_is_written_after() {
+        let dir = std::env::temp_dir().join(format!("lina-runner-copy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (file, copy) = (dir.join("notes.md"), dir.join("upload"));
+        let secrets = [handed("MAIL_PASSWORD", b"mail-pass-7f3k")];
+
+        fs::write(&file, "signed in\n").unwrap();
+        assert!(snapshot(&file, &copy, &secrets).await.unwrap().is_none());
+        fs::write(&file, "signed in with mail-pass-7f3k\n").unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"signed in\n");
+        let found = snapshot(&file, &copy, &secrets).await.unwrap();
+        assert_eq!(
+            found.map(|handed| handed.env.as_str()),
+            Some("MAIL_PASSWORD")
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

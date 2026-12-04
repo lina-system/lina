@@ -109,7 +109,9 @@ push, the periodic ones and the last, the runner resolves the task's branch to o
 that commit has and origin does not (commits, trees and blobs: `git rev-list --objects <commit> --not
 --remotes=origin` into `git cat-file --batch`), and pushes exactly that commit as `<commit>:refs/heads/<branch>`. A
 search that cannot run pushes nothing and says so in `log.txt`. Before the end report it searches the text of
-`RESULT.md` the report would carry, and before each upload the file, a chunk at a time, whichever path it would take. A
+`RESULT.md` the report would carry, and before each upload the file, whichever path it would take. It copies the file
+to `tasks/<task id>/upload` with mode 0600, searches the bytes as it copies them, sends the copy on every try and
+removes it, so a process the tool left running cannot write to what is sent after the search. A
 value found is a leak: the runner pushes and uploads nothing more for the run, and a leak a push finds while the tool
 runs stops the tool at once. The end report then carries `leak`, the item's title and what held the value:
 `RESULT.md`; a file's name as `RESULT.md` gives it; for a push, a blob's path in the repository, `the message of commit

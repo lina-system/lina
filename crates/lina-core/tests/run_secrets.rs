@@ -196,13 +196,14 @@ async fn reaches(store: &Store, run: RunId, state: &str) -> (String, Option<Stri
 }
 
 /// Prints each value as the tool has it, a line of the key alone, the key file's path and whether only its owner may
-/// read it, and writes a RESULT.md that holds no value.
+/// read it, and writes a file and a RESULT.md that names it, neither of which holds a value.
 const PRINTS: &str = r#"echo "password: $MAIL_PASSWORD"
 cat "$MAIL_KEY_FILE"; echo
 sed -n 2p "$MAIL_KEY_FILE"
 echo "path: $MAIL_KEY_FILE"
 if [ -n "$(find "$MAIL_KEY_FILE" -perm 600)" ]; then echo "mode: 600"; else echo "mode: other"; fi
-printf 'signed in' > RESULT.md
+echo 'signed in' > notes.md
+printf 'result: done\nstands: It is signed in.\nnext: Read the notes.\nartifacts: notes.md\n\nSee the notes.\n' > RESULT.md
 "#;
 
 #[tokio::test]
@@ -217,16 +218,17 @@ async fn a_run_is_handed_its_variable_and_its_file_and_leaves_no_value_behind() 
     let folder = scratch.0.join("machine");
     let _runner = Runner::start_at(&folder, &core, &token, 1, &bin, &[]);
 
-    // The core cannot read "signed in" as a run result, so it ends the run unverified at once, its end's cause kept.
-    let (cause, result) = reaches(&store, run, "unverified").await;
-    assert_eq!(
-        (cause.as_str(), result.as_deref()),
-        (
-            "exit: RESULT.md is missing or does not parse",
-            Some("signed in")
-        )
-    );
+    // The run is proven only when its file reached the core before its end report.
+    reaches(&store, run, "proven").await;
+    let stored = store
+        .shared(async |transaction| work::artifact(transaction, run, "notes.md").await)
+        .await
+        .unwrap()
+        .unwrap();
+    let sent = lina_core::artifacts::sha256(b"signed in\n").to_vec();
+    assert_eq!((stored.sha256, stored.bytes), (sent, 10));
     let task_folder = folder.join("tasks").join(task.0.to_string());
+    assert!(!task_folder.join("upload").exists());
     let log = fs::read_to_string(task_folder.join("log.txt")).unwrap();
     let secrets = task_folder.join("secrets");
     let printed = |prefix: &str| log.lines().find_map(|line| line.strip_prefix(prefix));

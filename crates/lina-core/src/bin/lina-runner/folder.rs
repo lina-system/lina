@@ -277,6 +277,11 @@ impl Folder {
         self.root.join(SECRETS)
     }
 
+    /// Where a run with secrets copies each file before it sends it: beside work/, where no tool writes.
+    pub fn upload(&self) -> PathBuf {
+        self.root.join("upload")
+    }
+
     /// The path of [`Folder::log`], to read what a run wrote there.
     pub fn log_path(&self) -> PathBuf {
         self.root.join(LOG)

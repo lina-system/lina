@@ -157,24 +157,74 @@ fn away(error: &CallError) -> bool {
     }
 }
 
-/// The leak of a file the run would upload: the first of `secrets` whose value it holds, by the name RESULT.md gives
-/// the file. A run without secrets reads nothing.
-async fn leak_in(path: &Path, name: &str, secrets: &[Handed]) -> io::Result<Option<Leak>> {
-    if secrets.is_empty() {
-        return Ok(None);
-    }
-    let file = tokio::fs::File::open(path).await?;
-    Ok(secrets::search(file, secrets).await?.map(|handed| Leak {
+/// The leak of this item's value in what the run names `file`.
+fn leak(handed: &Handed, file: &str) -> Leak {
+    Leak {
         item: handed.item.clone(),
-        file: name.to_owned(),
-    }))
+        file: file.to_owned(),
+    }
 }
 
-/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report.
-/// While the core cannot be reached or answers a server error, a file is tried again after PAUSE, until it is in or the
-/// run is stopped. A file that cannot be read, or that the core refuses, is only logged, as the next try would end the
-/// same: the end report goes on, and the core verifies the run without that file. A file that holds a value of the
-/// run's secrets is the leak, and no file goes after it.
+/// Sends the file at `path` as the run's file `name`. While the core cannot be reached or answers a server error, it is
+/// tried again after PAUSE, until it is in or the run is stopped. A file that cannot be read, or that the core refuses,
+/// is only logged, as the next try would end the same.
+async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) {
+    // A file over the pointer limit goes to the large-file store, and waits for the core as any upload does: its
+    // address is the core's to sign.
+    let large = loop {
+        match large::upload(core, held, name, path).await {
+            Err(LargeError::Core(error)) if away(&error) => {
+                note(
+                    &folder.log,
+                    format_args!("could not upload {name}: {error}; trying again"),
+                );
+                time::sleep(PAUSE).await;
+            }
+            large => break large,
+        }
+    };
+    match large {
+        Ok(Large::Stored) => return,
+        Ok(Large::ByCore) => {}
+        Err(error) => {
+            note(
+                &folder.log,
+                format_args!("could not upload {name}: {error}"),
+            );
+            return;
+        }
+    }
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            note(
+                &folder.log,
+                format_args!("could not upload {name}: {error}"),
+            );
+            return;
+        }
+    };
+    while let Err(error) = core.upload(held, name, bytes.clone()).await {
+        if !away(&error) {
+            note(
+                &folder.log,
+                format_args!("could not upload {name}: {error}"),
+            );
+            break;
+        }
+        note(
+            &folder.log,
+            format_args!("could not upload {name}: {error}; trying again"),
+        );
+        time::sleep(PAUSE).await;
+    }
+}
+
+/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report. A
+/// file that is not sent is only logged: the end report goes on, and the core verifies the run without that file. A run
+/// with secrets sends a copy of each file, taken once beside work/ and searched as it is taken, so a process the tool
+/// left running cannot write to what is sent after the search. A copy that holds a value is the leak, and no file goes
+/// after it.
 async fn upload(
     core: &Core,
     held: Held,
@@ -191,65 +241,23 @@ async fn upload(
             );
             continue;
         };
-        match leak_in(&path, name, secrets).await {
+        if secrets.is_empty() {
+            send(core, held, folder, name, &path).await;
+            continue;
+        }
+        let copy = folder.upload();
+        let found = secrets::snapshot(&path, &copy, secrets).await;
+        if let Ok(None) = found {
+            send(core, held, folder, name, &copy).await;
+        }
+        let _ = fs::remove_file(&copy);
+        match found {
             Ok(None) => {}
-            Ok(leak) => return leak,
-            Err(error) => {
-                note(
-                    &folder.log,
-                    format_args!("could not upload {name}: {error}"),
-                );
-                continue;
-            }
-        }
-        // A file over the pointer limit goes to the large-file store, and waits for the core as any upload does: its
-        // address is the core's to sign.
-        let large = loop {
-            match large::upload(core, held, name, &path).await {
-                Err(LargeError::Core(error)) if away(&error) => {
-                    note(
-                        &folder.log,
-                        format_args!("could not upload {name}: {error}; trying again"),
-                    );
-                    time::sleep(PAUSE).await;
-                }
-                large => break large,
-            }
-        };
-        match large {
-            Ok(Large::Stored) => continue,
-            Ok(Large::ByCore) => {}
-            Err(error) => {
-                note(
-                    &folder.log,
-                    format_args!("could not upload {name}: {error}"),
-                );
-                continue;
-            }
-        }
-        let bytes = match tokio::fs::read(&path).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                note(
-                    &folder.log,
-                    format_args!("could not upload {name}: {error}"),
-                );
-                continue;
-            }
-        };
-        while let Err(error) = core.upload(held, name, bytes.clone()).await {
-            if !away(&error) {
-                note(
-                    &folder.log,
-                    format_args!("could not upload {name}: {error}"),
-                );
-                break;
-            }
-            note(
+            Ok(Some(handed)) => return Some(leak(handed, name)),
+            Err(error) => note(
                 &folder.log,
-                format_args!("could not upload {name}: {error}; trying again"),
-            );
-            time::sleep(PAUSE).await;
+                format_args!("could not upload {name}: {error}"),
+            ),
         }
     }
     None
@@ -447,10 +455,7 @@ async fn watch(
         report.leak = report.result.as_deref().and_then(|text| {
             Search::new(secrets)
                 .feed(text.as_bytes())
-                .map(|handed| Leak {
-                    item: handed.item.clone(),
-                    file: "RESULT.md".to_owned(),
-                })
+                .map(|handed| leak(handed, "RESULT.md"))
         });
     }
     if report.leak.is_some() {
