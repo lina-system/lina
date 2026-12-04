@@ -120,6 +120,48 @@ async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() 
 }
 
 #[tokio::test]
+async fn a_steer_during_a_report_drops_its_card() {
+    let database = support::database("talk_steer_report");
+    alpha(&database);
+    let (gate, held) = mpsc::channel();
+    let plan = json!({"title":"Plan","summary":"Short.","body":"Hi.","line":"Read it."});
+    let magpie = Magpie::start(vec![
+        Reply::GatedCalls(vec![("call_report".into(), "report".into(), plan)], held),
+        Reply::Stream(vec!["Changed course.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut first = send(&core, "alpha", "Plan the calendar move.").await;
+    let mut first_body = String::new();
+    read(&mut first, &mut first_body, Some("event: run.started")).await;
+    // `run.started` is before the model call. A steer that arrives then is taken as the prompt, and the scripted
+    // report call still runs. The request being recorded means the call is in flight, so the steer waits until after it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while magpie.requests().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the model was not called"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let (mut second, mut second_body) = steer(&core, "Stop, do something else.").await;
+    gate.send(()).unwrap();
+
+    read(&mut first, &mut first_body, None).await;
+    read(&mut second, &mut second_body, None).await;
+    let first = frames(&first_body);
+    assert!(!data(&first, "report.card").is_empty());
+    let failed = data(&first, "tool.failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["call_id"], "call_report");
+    assert!(
+        data(&first, "message.started")
+            .iter()
+            .all(|started| started["message"].get("ref").is_none())
+    );
+}
+
+#[tokio::test]
 async fn a_message_sent_while_the_final_answer_streams_opens_the_next_turn_at_once() {
     let database = support::database("talk_steer_answer");
     alpha(&database);

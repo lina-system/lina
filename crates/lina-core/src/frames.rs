@@ -105,6 +105,8 @@ pub enum Frame {
         id: String,
         /// Only on a message the core writes that points at an item or a report.
         pointer: Option<Pointer>,
+        /// The `report` call this message stores, so the app can replace that call's `report.card`.
+        call_id: Option<String>,
     },
     AssistantDelta {
         message_id: String,
@@ -122,6 +124,12 @@ pub enum Frame {
         message_id: String,
     },
     ToolStarted(ToolCall),
+    /// A `report` call's title and line so far. Nothing is stored for it.
+    ReportCard {
+        call_id: String,
+        title: String,
+        line: String,
+    },
     /// `failed` when the tool's result is a refusal or an error.
     ToolEnded {
         call: ToolCall,
@@ -150,6 +158,7 @@ impl Frame {
             Self::RunCompleted { .. } => "run.completed",
             Self::RunCancelled { .. } => "run.cancelled",
             Self::ToolStarted(_) => "tool.started",
+            Self::ReportCard { .. } => "report.card",
             Self::ToolEnded { failed: false, .. } => "tool.completed",
             Self::ToolEnded { failed: true, .. } => "tool.failed",
             Self::ApprovalRequest(_) => "approval.request",
@@ -183,13 +192,26 @@ impl Frame {
             Self::RunStarted { content } => {
                 json!({"user_message": {"role": "user", "content": content}})
             }
-            Self::MessageStarted { id, pointer } => {
+            Self::MessageStarted {
+                id,
+                pointer,
+                call_id,
+            } => {
                 let mut message = json!({"id": id, "role": "assistant"});
                 if let Some(pointer) = pointer {
                     message["ref"] = json!(pointer);
                 }
-                json!({"message": message})
+                let mut data = json!({"message": message});
+                if let Some(call_id) = call_id {
+                    data["call_id"] = json!(call_id);
+                }
+                data
             }
+            Self::ReportCard {
+                call_id,
+                title,
+                line,
+            } => json!({"call_id": call_id, "title": title, "line": line}),
             Self::AssistantDelta { message_id, delta } => {
                 json!({"message_id": message_id, "delta": delta})
             }
