@@ -221,6 +221,33 @@ async fn end(
     Ok(true)
 }
 
+/// What the person's renaming a goal did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Renamed {
+    Changed,
+    /// The goal already had this title, so nothing was written.
+    Unchanged,
+    /// No goal has the id.
+    Unknown,
+}
+
+/// The person gives the goal this title. [`goal_rename`] writes it.
+pub async fn goal_rename_by_person(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    title: &str,
+) -> Result<Renamed, StoreError> {
+    if goal_rename(transaction, goal, title).await? {
+        return Ok(Renamed::Changed);
+    }
+    let known = transaction.query_opt(KNOWN, &[&goal.0]).await?.is_some();
+    Ok(if known {
+        Renamed::Unchanged
+    } else {
+        Renamed::Unknown
+    })
+}
+
 /// What the person's marking a goal done did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Marked {
