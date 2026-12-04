@@ -316,7 +316,7 @@ export class Store {
     this.notify();
   }
 
-  /** The first tail came: a turn another device finished after a history was read is in no event, so a window reads again (lina-app#209). */
+  /** The first tail came, or a connection opened again: a turn another device finished after a history was read is in no event, and a read may have failed while the core was away, so a window reads again (lina-app#209, #340). */
   talkTailed(): void {
     this.talkTails += 1;
     this.notify();

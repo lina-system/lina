@@ -176,6 +176,49 @@ test("scrolled up while a reply streams, the history read that confirms the owne
   expect(scroll.top).toBe(200);
 });
 
+test("scrolled up, a history read that draws earlier turns above adds nothing to 맨 아래로: it counts only the reply that came in (lina-app#340)", async () => {
+  let answer: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (answer = resolve));
+  let failing = true;
+  class Away extends SyntheticSource {
+    override async agentTalk(agent: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
+      await gate;
+      return super.agentTalk(agent, body, signal);
+    }
+    override async agentTalkHistory(agent: string) {
+      if (failing) return { kind: "failed" as const, offline: true, at: Math.floor(Date.now() / 1000) };
+      return super.agentTalkHistory(agent);
+    }
+  }
+  const view = await open("#/talk/ag-1", true, new Away({ now: Math.floor(Date.now() / 1000) }));
+  const talk = view.getByTestId("agent-talk");
+  const box = within(talk);
+  await waitFor(() => expect(box.getByTestId("no-turns")).toBeTruthy());
+  const scroll = scrollBox(talk.querySelector(".agent-talk-turns") as HTMLElement, 2000, 500);
+
+  const field = box.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement;
+  field.value = "하나 더";
+  fireEvent.input(field);
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(box.getAllByTestId("talk-mine")).toHaveLength(1));
+  scroll.to(200);
+  await waitFor(() => expect(box.getByTestId("talk-jump")).toBeTruthy());
+
+  failing = false;
+  answer();
+  // The turn's end reads the history: the earlier exchange is drawn above the owner's message.
+  await waitFor(() => expect(box.getAllByTestId("talk-mine")).toHaveLength(2), { timeout: 8000 });
+  await waitFor(() => expect(box.getAllByTestId("talk-reply")[1].getAttribute("aria-busy")).toBeNull(), { timeout: 8000 });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(box.getByTestId("talk-jump").getAttribute("aria-label")).toBe("맨 아래로 1");
+
+  fireEvent.click(box.getByTestId("talk-jump"));
+  await waitFor(() => expect(box.queryByTestId("talk-jump")).toBeNull());
+  scroll.to(200);
+  await waitFor(() => expect(box.getByTestId("talk-jump").getAttribute("aria-label")).toBe("맨 아래로"));
+  expect(box.getByTestId("talk-jump").textContent).toBe("");
+});
+
 test("at the bottom, a new reply keeps the window at the bottom", async () => {
   const view = await open("#/talk/ag-1", true);
   const talk = view.getByTestId("agent-talk");
