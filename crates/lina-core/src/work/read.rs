@@ -54,10 +54,10 @@ macro_rules! item_select {
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose,
                         'direction', g.direction,
-                        'decided', ARRAY(SELECT d.sentence FROM work.decisions d WHERE d.goal_id = g.goal_id
-                            ORDER BY d.decision_id),
+                        'decided', ARRAY(SELECT d.sentence FROM work.decisions d
+                            WHERE d.goal_id = g.goal_id AND d.sentence IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(json_build_object(
-                                    'sentence', d.sentence, 'origin', d.origin, 'tier', d.tier)
+                                    'sentence', d.sentence, 'data', d.data, 'origin', d.origin, 'tier', d.tier)
                                 ORDER BY d.decision_id)
                             FROM work.decisions d WHERE d.goal_id = g.goal_id), '[]'),
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,

@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 from contextlib import closing
 from pathlib import Path
 
@@ -40,8 +39,7 @@ def assert_empty_recovery_parity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    binary = Path(shutil.which("lina-turn-host") or parity.ROOT / "target/debug/lina-turn-host")
-    assert binary.is_file(), binary
+    binary = parity.turn_host_binary()
     store_dsn = PROCESS_STORE.app_dsn()
     monkeypatch.setattr(parity, "TIMEOUT", 65)
 

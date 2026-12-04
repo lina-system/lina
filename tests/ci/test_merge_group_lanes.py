@@ -39,6 +39,11 @@ def test_a_python_entry_runs_the_full_suite():
     assert lines[lines.index("head_diff<<HEAD_DIFF_END") + 1] == "HEAD_DIFF_END"
 
 
+def test_a_queue_entry_starts_the_parity_tests_only_for_a_diff_that_selects_them():
+    assert _lanes(_output(["tui_gateway/server.py"]))["parity"]
+    assert not _lanes(_output(["cron/jobs.py"]))["parity"]
+
+
 def test_queue_entry_keeps_path_bound_lanes_from_the_diff():
     lanes = _lanes(_output(["helper/macos/Makefile"]))
     assert lanes["helper"] and lanes["macos"] and lanes["macos_python"]
