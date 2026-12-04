@@ -7,7 +7,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | --- | --- |
 | `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
 | `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
-| `work.tasks` | one task of a goal, numbered `n` in the goal: done-when, kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, the `secrets` its run needs ([below](#a-tasks-secrets)), state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
+| `work.tasks` | one task of a goal, numbered `n` in the goal: `purpose` (what it is for, in the person's words; null when the task was planned before that field) and done-when (the check a run is verified by), kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, the `secrets` its run needs ([below](#a-tasks-secrets)), state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
 | `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation (empty when the agent gave none), who opened it (`opened_by`, `person` or `agent`), whether it is a judgement, state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
@@ -178,7 +178,7 @@ because secrets are off or the backend did not answer, waits 5 minutes with caus
 
 ## A task's secrets
 
-Migration `0125_task_secrets.sql` adds `work.tasks.secrets` (lina#1671,
+Migration `0126_task_secrets.sql` adds `work.tasks.secrets` (lina#1671,
 [secrets.md](../design/secrets.md#a-run)), a JSON list, `[]` for the rows that were there. Each entry names one vault
 item the task's run needs: `item`, the item's title, `field`, the field's label, `env`, the variable the tool reads,
 and `file`, true when that variable holds the path of a file that holds the value. Names only, never a value.

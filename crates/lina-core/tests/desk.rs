@@ -171,6 +171,7 @@ async fn ran(store: &Store, goal: GoalId, repo: &str, commit: &str) -> (TaskId, 
         .shared(async |transaction| {
             let new = NewTask {
                 title: "Write the notes".to_owned(),
+                purpose: "Write the notes".to_owned(),
                 done_when: "written".to_owned(),
                 kind: TaskKind::Other { doer: None },
                 brief: "write".to_owned(),

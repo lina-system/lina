@@ -153,7 +153,7 @@ fn plan(task: Value) -> (&'static str, Reply) {
 }
 
 fn task(tool: Option<&str>, secrets: Value) -> Value {
-    let mut task = json!({"title": "Sign in", "done_when": "RESULT.md says signed in", "kind": "other",
+    let mut task = json!({"title": "Sign in", "purpose": "Sign in to the service.", "done_when": "RESULT.md says signed in", "kind": "other",
                           "brief": "Sign in to the service.", "secrets": secrets});
     if let Some(tool) = tool {
         task["tool"] = json!(tool);
@@ -265,6 +265,7 @@ async fn queued(store: &Store, secrets: Vec<secrets::Entry>) -> RunId {
         .shared(async |transaction| {
             let task = NewTask {
                 title: "Sign in".to_owned(),
+                purpose: "Sign in to the service.".to_owned(),
                 done_when: "RESULT.md says signed in".to_owned(),
                 kind: TaskKind::Other { doer: None },
                 brief: "Sign in to the service.".to_owned(),

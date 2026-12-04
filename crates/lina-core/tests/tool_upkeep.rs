@@ -79,6 +79,7 @@ async fn queued(store: &Store, tool: &str) -> RunId {
         let goal = work::goal_open(transaction, &owner, conversation, tool, "do it", None).await?;
         let task = NewTask {
             title: tool.to_owned(),
+            purpose: tool.to_owned(),
             done_when: "it is done".to_owned(),
             kind: TaskKind::Other { doer: None },
             brief: "true".to_owned(),
