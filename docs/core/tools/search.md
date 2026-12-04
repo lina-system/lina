@@ -1,7 +1,7 @@
 # `search`
 
 `search` finds what was said earlier in the agent's own conversations and in the messages shared with every agent
-(`scope = 'agents'`); another agent's private rows are never among its hits. The query is split at white space, and a
+(`scope = 'agents'`). Another agent's private messages are never among its hits. The query is split at white space, and a
 word matches a text that holds it as a substring after both are put in NFC and lower case, so two Korean characters
 match inside a compound word. One trailing Korean particle is removed from a word when two characters or more remain.
 Rows holding more of the words come first, then the newest. A call returns up to 10 hits, `limit` up to 50, each
@@ -20,9 +20,21 @@ are searched by the same rule. A line hit has the ref `line:<id>`, kind `line`, 
 has the ref `page:<slug>`, kind `page`, the date its text was last written, grade `agent`, and is found by its title
 and compiled truth.
 
+Goals, to-dos and decisions in the work record are searched by the same rule. Every agent reads the same rows.
+The tables have no row-level security, and these arms do not filter on the caller. A goal hit has the ref
+`goal:<uuid>`, kind `goal`, the date the goal last changed, and grade `agent`. Its text is the title, the direction
+and the line. A to-do hit has the ref `todo:<uuid>`, kind `todo`, and the date of its state. Its grade is `owner`
+when the person opened it, and `agent` otherwise. Its text is what, why, the line, the note and the answer. A
+decision hit has the ref `decision:<id>`, kind `decision`, and the date it was recorded. Its grade says who made it.
+`owner` means the person, `agent` means the agent's assumption, and `default` means a default. Its text is the
+sentence, or the data's text when the row holds data and no sentence. The tables are small, so the match is `strpos`
+on `memory.fold` and there is no gram index. Tasks, runs, artifacts, schedules, corrections, retros, machines, past
+titles, and a to-do's recommendation, material and options are not searched.
+
 Migration `0057_memory_search.sql` adds `memory.grams`, every one- and two-character window of the folded text, a GIN
 index on it over `memory.messages`, and `memory.search`, which runs with the store owner's rights so that the index
 serves it and filters every row to the caller's own and the shared ones itself. Migration `0068_memory_summaries.sql`
 adds the same GIN index over `memory.summaries` and replaces `memory.search` to return their hits; message hits come
 out as before. Migration `0077_brain_lines.sql` does the same for `brain.lines` and `brain.pages`; message and summary
-hits come out among themselves as before.
+hits come out among themselves as before. Migration `0154_search_work_record.sql` replaces `memory.search` to return
+goals, to-dos and decisions. Message, summary, line and page hits come out among themselves as before.
