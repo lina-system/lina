@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Answer, Answered, EndedBy, GoalId, NewTask, NewTodo, OpenedBy, TaskId, TaskKind,
+    self, Answer, Answered, EndedBy, GoalId, NewTask, NewTodo, OpenedBy, Source, TaskId, TaskKind,
 };
 use magpie::Magpie;
 use server::{Core, GOAL_DRIVER_ON};
@@ -36,6 +36,7 @@ fn task(title: &str) -> NewTask {
         after: Vec::new(),
         purpose: title.to_owned(),
         needs: Default::default(),
+        secrets: Vec::new(),
     }
 }
 
@@ -125,7 +126,7 @@ async fn a_judgement_asked_again_is_not_ended_by_the_rest() {
                 transaction,
                 question,
                 None,
-                EndedBy::Agent { word: None },
+                EndedBy::Agent(Source::Evidence),
                 Some("답은 아직 없음"),
             )
             .await

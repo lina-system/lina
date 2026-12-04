@@ -3,8 +3,9 @@
 //! conversation has been quiet for an hour, one call draws the explicit atomic facts they state, the agent's reply
 //! before each given as context only, and a second call keeps the ones the messages support; nothing is rewritten. A
 //! fact about the person lands on the shared page, one about the person and this agent on the agent's private page.
-//! The store grades each line, skips a text the page holds, and gives the line its messages as sources. The mark is
-//! the last turn of the batch. The refiner never writes a page file.
+//! The store grades each line, skips a text the page holds, and gives the line its messages as sources. A
+//! conclusion the redactor would mask holds a secret and is dropped. The mark is the last turn of the batch. The
+//! refiner never writes a page file.
 
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
@@ -14,6 +15,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::model::Model;
+use crate::redact;
 use crate::refine::{self, Refiner};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn;
@@ -35,7 +37,7 @@ const CONTEXT: i32 = 2_000;
 const AGENT: &str = "SELECT public.lina_current_agent()";
 
 /// The same agents the refine pass reads, so the wait and the pass see one set of conversations.
-const AGENTS: &str = "SELECT id FROM work.agents ORDER BY id";
+const AGENTS: &str = "SELECT id FROM work.agents WHERE model IS NOT NULL ORDER BY id";
 
 /// Characters of one stored message. The due check sums these and the wait sums the same expression, so the two
 /// agree on [`LEAST`] and [`DUE`].
@@ -391,7 +393,7 @@ async fn drawn(model: &impl Model, batch: &Batch) -> Option<Vec<Conclusion>> {
     let drawn: Vec<Drawn> = parsed::<Extracted>(&answer)
         .map_or_else(Vec::new, |extracted| extracted.conclusions)
         .into_iter()
-        .filter(|drawn| !drawn.text.trim().is_empty())
+        .filter(|drawn| !drawn.text.trim().is_empty() && !secret(&drawn.text))
         .collect();
     if drawn.is_empty() {
         return Some(Vec::new());
@@ -427,6 +429,12 @@ fn shown(said: &[Said]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Whether the redactor of file content would mask part of `text`: a token, a key, a credential in a URL or header,
+/// or a secret-named assignment. A line on the person's page reaches every agent's prompt.
+fn secret(text: &str) -> bool {
+    redact::file_content(text, true) != text
 }
 
 /// The JSON between the answer's first `{` and its last `}`.

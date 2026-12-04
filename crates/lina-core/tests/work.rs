@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use lina_core::store::{AgentId, CoreLock, Store, StoreError, Transaction};
 use lina_core::work::{
     self, Answer, Answered, Check, End, EndedBy, GoalId, MachineId, NewRun, NewTask, NewTodo,
-    OpenedBy, Reading, RunId, StartedBy, TaskId, TaskKind, Verdict,
+    OpenedBy, Reading, RunId, Source, StartedBy, TaskId, TaskKind, Verdict,
 };
 use serde_json::{Value, json};
 use support::Database;
@@ -181,6 +181,7 @@ fn task(title: &str, after: &[i32]) -> NewTask {
         tool: None,
         after: after.to_vec(),
         needs: Default::default(),
+        secrets: Vec::new(),
     }
 }
 
@@ -916,7 +917,7 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
                 transaction,
                 by_alpha,
                 Some("done"),
-                EndedBy::Agent { word: None },
+                EndedBy::Agent(Source::Evidence),
                 None,
             )
             .await
@@ -1067,6 +1068,7 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
             gpus: Vec::new(),
             permissions: work::Permissions::default(),
             unconfined: Vec::new(),
+            user_setup: Vec::new(),
             slots: 1,
             gpu_slots: 1,
             steady: true,
@@ -1146,6 +1148,7 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
         gpus: Vec::new(),
         permissions: work::Permissions::default(),
         unconfined: Vec::new(),
+        user_setup: Vec::new(),
         slots: 1,
         gpu_slots: 1,
         steady: true,

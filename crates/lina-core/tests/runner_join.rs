@@ -70,6 +70,7 @@ async fn queued_runs(store: &Store, n: usize) -> Vec<RunId> {
                 tool: None,
                 after: Vec::new(),
                 needs: Default::default(),
+                secrets: Vec::new(),
             })
             .collect();
         let mut runs = Vec::new();
