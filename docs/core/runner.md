@@ -95,7 +95,9 @@ below. The core reads the rows in the claim's transaction and the bytes after it
 as the app's read does; a staged copy the forge pass dropped in between is read from the commit its row names now. A
 file it cannot read ends the run `unverified` with cause `after: the file <name> of task <n> was not read: ...`, and
 reads that take more than 2 minutes end it with `after: the files were not read within 120 s`; either way the poll hands
-out no run. The files are read before the secrets, so a run they end gets no secret and no row of a use. The runner
+out no run. The files are read before the secrets, so a run they end gets no secret and no row of a use. Once they are read, the core
+checks the claim again in a short transaction, with secrets or without, and hands out no run whose claim no longer holds,
+as one whose goal was stopped during the read. The runner
 waits 5 minutes for a poll's answer, 30 seconds for any other call. The brief names each file and the task it came from
 ([goal.md](goal.md)). The runner writes each file to `work/after/<task>/<name>` with mode 0444, in a folder that holds
 its `.lina-runner` marker and a `.gitignore` of `*`, so git never sees the folder while a checkout's own `after/` stays
