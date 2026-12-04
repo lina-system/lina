@@ -223,6 +223,15 @@ its usage limit waits for the limit's reset with cause `usage limit`. A run whos
 because secrets are off or the backend did not answer, waits 5 minutes with cause `secrets: ...`
 ([below](#a-tasks-secrets)).
 
+Migration `0160_batch_gpu.sql` adds `work.runs.gpu` (lina#1604): the index on its machine of the GPU a batch run, one
+whose task's joined needs have `gpu_memory`, was given; null for every other run. `work.machine_has` now matches
+`gpu_memory` against the GPUs the machine offers, busy or not, which is what `no_machine` asks. The migration also adds
+`work.gpu_for(facts, needs, free)`: of the machine's GPUs in `free`, the smallest that fits, or null. `run_claim` and
+`run_take` take the poll's `free_gpus`, give a batch run only with such a GPU, and the claim writes it on the run and
+returns it. A batch run with none keeps its place in the queue. The core does not leave a GPU out of `free` because of
+its own rows ([runner.md](runner.md)). The devices read shows a GPU as `busy` while a `running` run of its machine has
+it ([`board-client.yaml`](../api/board-client.yaml)).
+
 Migration `0147_run_line.sql` adds `work.runs.line` (lina#1700), null for the rows that were there. `line_set` on a task
 writes the new line onto the task's run that is `running`. A later `line_set` does not change a run that is no longer
 `running`. The item read lists a task's runs with the first attempt first. Each run's `line` is the line that run kept.
