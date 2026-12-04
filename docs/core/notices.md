@@ -70,18 +70,26 @@ the app then shows the notice from its `kind` and `data`.
 
 ## The read
 
-`lina-core serve` serves two paths of [`docs/api/work-client.yaml`](../api/work-client.yaml). Both take the session
-token and neither passes the owner-device gate.
+`lina-core serve` serves the notice paths of [`docs/api/work-client.yaml`](../api/work-client.yaml). They take the
+session token and do not pass the owner-device gate.
 
 - `GET /api/lina/notices` answers `{notices, unread}`: the newest 100 notices, newest first (`at`, then the id), read
   and unread together, and `unread`, the count of every unread notice, not only of those 100. A notice is `{id, agent,
-  kind, sentence, data, item_id, at, read}`, `at` in epoch seconds.
+  kind, sentence, data, item_id, at, read}`, `at` in epoch seconds. `before=<notice id>` answers the 100 notices older
+  than that one, in the same order. Two notices written at the same time stay in id order, so a page neither skips nor
+  repeats one. Without `before` the read is the newest 100. An id that is not a uuid, or that no notice has, is
+  `404 unknown_notice`.
 - `POST /api/lina/notices/{id}/read` marks the notice read (`notice_read`) and answers it. A notice read already is
   answered the same and nothing is written. An id that is not a uuid, or that no notice has, is
   `404 unknown_notice`.
+- `POST /api/lina/notices/read` with `{"through": "<notice id>"}` marks read every unread notice whose `at` is at or
+  before that notice's (`notices_read_through`) and answers `{"unread": <the new count>}`. A notice written after it
+  stays unread. A notice with the same `at` is marked too. An id that is not a uuid, a body with no `through`, or an
+  id no notice has, is `404 unknown_notice` and writes nothing.
 
 ## Events
 
 A new notice, a kept sentence written, and a read mark each append one event `{source: "work", kind: "notice", id:
-<the notice>}` in their transaction ([events.md](events.md)). The claim appends none, and neither does a sentence
-that was not kept or a second read mark. The app reads the list again on such an event.
+<the notice>}` in their transaction ([events.md](events.md)). A mark through one notice appends one event, whose id
+is that notice, not one event per notice it marks. The claim appends none, and neither does a sentence that was not
+kept, a second read mark, or a through mark that changes nothing. The app reads the list again on such an event.
