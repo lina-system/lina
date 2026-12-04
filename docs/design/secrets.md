@@ -1,10 +1,11 @@
 # Secrets: an agent uses, adds and removes secrets without seeing a value
 
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
-answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Builds 1, 3 and 5
-are built: the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`; the record of
-secret uses; and the `secrets` tool with `list`, `add`, `change` and `archive`. Each section changes in the pull
-request that builds it.
+answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Builds 1, 2, 3 and 5
+are built: the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`; the `op`
+backend and `lina-core secrets check` ([what is built](../core/secrets.md)); the record of secret uses; and the
+`secrets` tool with `list`, `add`, `change` and `archive`, which does not reach the `op` backend yet. Each section
+changes in the pull request that builds it.
 
 Where dev stands:
 
@@ -88,7 +89,7 @@ as a plain field, and with `concealed: true` as a concealed one.
 **Why a child process.** The backend has official libraries for Go, JavaScript and Python and none for Rust, and
 their own page says they are at version 0. Its self-hosted server needs two containers, and its API can neither
 archive nor share. `op` does all seven operations with a service-account token and nothing to host. It needs version
-2.18.0 or later.
+2.18.0 or later, and a `change` needs 2.23.0, the first that takes an item's JSON on standard input for an edit.
 
 **How the child is run.** Its environment is built from nothing: `PATH`, `HOME` and the token as
 `OP_SERVICE_ACCOUNT_TOKEN`. Every call names the vault. A value goes in on standard input as the item's JSON, never as
@@ -105,10 +106,10 @@ Built (lina#1669): the `secrets` tool with `list`, `add`, `change` and `archive`
 session, also when secrets are off. `delete` and `share` are not actions yet. The trait's `add`, `change` and
 `archive` return the item's id to the core, which the record needs and only the backend knows; the tool gives the
 caller the title in the write's data. A turn reaches the vault as `Vault`, its name and its `Backend`, which has one
-variant for each backend. Until build 2 adds `op`, only a test build has a variant, the stand-in, so no install has a
-backend and every operation answers `Secrets are off on this install. The operator starts the core with --secrets and
-LINA_SECRETS_TOKEN.` The stand-in keeps one item for each title, so the answer for two items of one title comes with
-build 2.
+variant for each backend. The `op` backend of build 2 is not one of them yet: only a test build has a variant, the
+stand-in, so no install's turn reaches a vault and every operation answers `Secrets are off on this install. The
+operator starts the core with --secrets and LINA_SECRETS_TOKEN.` The stand-in keeps one item for each title, so the
+tool gives the answer for two items of one title once it reaches the `op` backend.
 
 ## The token
 
@@ -129,8 +130,8 @@ gave it.
    `write_items` when agents may add, change and archive. Give it `share_items` only when agents may ask to share.
 2. Put the token in the environment the core starts with, beside `LINA_STORE_DSN`. The backend shows it once.
 3. Start the core with `--secrets <vault>`.
-4. Run `lina-core secrets check`. It makes one `list` and prints the number of items, or the backend's own error
-   line. It also prints how many vaults the token reaches when that is more than one.
+4. Run `lina-core secrets check --secrets <vault>`. It makes one `list` and prints the number of items, or the
+   backend's own error line. It also prints how many vaults the token reaches when that is more than one.
 
 The backend fixes a service account's vaults and permissions when it is made. A change of either is a new service
 account and a new token.
@@ -280,7 +281,8 @@ service can be used, and a run on a work machine has the same gap whatever the c
 | `archive` | moves one item to the backend's archive | the item, with its history, until a person restores or deletes it |
 
 `change` reads the item, sets the one field and sends the whole item back, so no other field can change. The backend's
-documentation says a template overwrites a passkey, so `change` refuses an item that has one. `change` stores a value.
+documentation says a template overwrites a passkey, so `change` refuses an item that has one. The refusal is not
+built (lina#1666): the documentation does not say how an item's JSON shows a passkey. `change` stores a value.
 It does not change the credential at its service. A command does that and writes the new value to a file, and
 `change` takes the file.
 
@@ -321,9 +323,10 @@ and tier 2: migration `0120_work_decision_data.sql` adds `work.decisions.data`, 
 row to exactly one of the two, and the goal's item gives `data` beside `sentence`. The record's rows are written in
 that transaction after the backend answered: one for each field of an `add`, one for the field of a `change` and one
 for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
-was taken can choose another and call again with the same file. The base text's line is `report-16`, and the situation `vault-item` of the invented voice set makes an `add` when
-the check is given a vault ([voice.md](../core/voice.md)). The refusal of
-an item with a passkey and the line for a write with no answer come with the `op` backend in build 2.
+was taken can choose another and call again with the same file. The base text's line is `report-16`, and the
+situation `vault-item` of the invented voice set makes an `add` when the check is given a vault
+([voice.md](../core/voice.md)). The line for a write with no answer is the `op` backend's, which the tool does not
+reach yet. The refusal of an item with a passkey is not built.
 
 **How an archived item or an earlier version is brought back, and by whom.** By a person, in the backend's own app or
 site, and by nobody else. An archived item is restored from the archive there. An earlier version is restored from the

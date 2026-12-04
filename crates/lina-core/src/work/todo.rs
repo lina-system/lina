@@ -26,12 +26,12 @@ const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $
 const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING todo_id";
 
 const CLOSE: &str =
-    "UPDATE work.todos SET state = 'done', answer = $2, ended_by = $3, state_at = now()
+    "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement";
 
 const REOPEN: &str =
-    "UPDATE work.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+    "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
     RETURNING goal_id";
 
@@ -39,7 +39,7 @@ const ROW: &str = "SELECT state FROM work.todos WHERE todo_id = $1";
 
 const REVISE: &str =
     "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
-        state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+        state = 'open', answer = NULL, note = NULL, ended_by = NULL, state_at = now()
     WHERE todo_id = $1
     RETURNING goal_id";
 
@@ -334,8 +334,8 @@ pub enum Reopened {
     Refused,
 }
 
-/// Opens again a to-do the person ended. The answer and who ended it are cleared, and the change is one `todo` event.
-/// A to-do of a goal marks that goal changed, as closing it did.
+/// Opens again a to-do the person ended. The answer, the note and who ended it are cleared, and the change is one
+/// `todo` event. A to-do of a goal marks that goal changed, as closing it did.
 pub async fn todo_reopen(
     transaction: &Transaction<'_>,
     todo: TodoId,
@@ -356,17 +356,18 @@ pub async fn todo_reopen(
     Ok(Reopened::Open)
 }
 
-/// Ends an open to-do with the answer and who ended it. On a goal, the person's or an agent's answer is also a decision
-/// of the goal.
+/// Ends an open to-do with the answer and who ended it. `note` is the agent's line when `answer` is the person's
+/// words. On a goal, the person's or an agent's answer is also a decision of the goal.
 pub async fn todo_close(
     transaction: &Transaction<'_>,
     todo: TodoId,
     answer: &str,
     ended_by: EndedBy,
+    note: Option<&str>,
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(CLOSE, &[&todo.0, &answer, &ended_by.as_str()])
+        .query_opt(CLOSE, &[&todo.0, &answer, &ended_by.as_str(), &note])
         .await?
     else {
         return Ok(false);
@@ -481,7 +482,7 @@ async fn person_close(
 ) -> Result<(), StoreError> {
     let group = transaction.query(GROUP, &[&todo.0, &rest]).await?;
     for closing in std::iter::once(todo).chain(group.iter().map(|other| TodoId(other.get(0)))) {
-        if todo_close(transaction, closing, answer, EndedBy::Person).await? {
+        if todo_close(transaction, closing, answer, EndedBy::Person, None).await? {
             ended.push(closing);
         }
     }
