@@ -37,7 +37,7 @@ use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::{Needs, Shells, Tools};
 use crate::work::secrets::Vault;
-use crate::work::{self, EndedBy, TodoId};
+use crate::work::{self, EndedBy};
 
 /// An agent the core serves: a row with a model that is not deleted.
 const AGENT: &str =
@@ -562,19 +562,6 @@ impl Opener {
     }
 }
 
-/// The native members of a message that points at `item` and, when the message answers a to-do, names it.
-pub(crate) fn marked(item: Option<Uuid>, answered: Option<TodoId>) -> Option<Value> {
-    let mut native = pointing(item);
-    let Some(todo) = answered else {
-        return native;
-    };
-    let value = native.get_or_insert_with(|| json!({}));
-    if let Value::Object(map) = value {
-        map.insert("answers".to_owned(), json!(todo.0));
-    }
-    native
-}
-
 /// The native members of a message that points at `item`.
 pub(crate) fn pointing(item: Option<Uuid>) -> Option<Value> {
     item.map(|item| {
@@ -734,94 +721,9 @@ async fn hook_note(
     insert_note(transaction, turn, &content, json!({"hook": true})).await
 }
 
-/// The calls of a conversation's last completed turn, in the order the agent made them, each with its result.
-const LAST_CALLS: &str = "SELECT c.call -> 'function' ->> 'name',
-        c.call -> 'function' ->> 'arguments', results.content
-    FROM memory.messages m
-    CROSS JOIN LATERAL jsonb_array_elements(m.tool_calls) WITH ORDINALITY AS c (call, ordinality)
-    LEFT JOIN memory.messages results
-        ON results.turn_id = m.turn_id AND results.role = 'tool'
-        AND results.tool_call_id = c.call ->> 'id'
-    WHERE m.turn_id = (SELECT turn_id FROM memory.turns
-        WHERE conversation_id = $1 AND state = 'complete' ORDER BY seq DESC LIMIT 1)
-        AND m.role = 'assistant' AND m.tool_calls IS NOT NULL
-    ORDER BY m.message_id, c.ordinality";
-
-const OPEN_PLAIN: &str = "SELECT todo_id FROM work.todos
-    WHERE todo_id = $1 AND state = 'open' AND cardinality(options) = 0";
-
-/// The to-do the person's next message answers. The last call of the conversation's last completed turn opened one
-/// to-do with no choices, and that turn opened no other like it. The to-do is still open.
-async fn plain_opened(
-    transaction: &Transaction<'_>,
-    conversation: Uuid,
-) -> Result<Option<TodoId>, StoreError> {
-    let rows = transaction.query(LAST_CALLS, &[&conversation]).await?;
-    let calls: Vec<(String, String, Option<String>)> = rows
-        .iter()
-        .map(|row| {
-            (
-                row.get::<_, Option<String>>(0).unwrap_or_default(),
-                row.get::<_, Option<String>>(1).unwrap_or_default(),
-                row.get(2),
-            )
-        })
-        .collect();
-    let Some(todo) = one_plain_open(&calls) else {
-        return Ok(None);
-    };
-    Ok(transaction
-        .query_opt(OPEN_PLAIN, &[&todo])
-        .await?
-        .map(|row| TodoId(row.get(0))))
-}
-
-/// One to-do, when the last call opened it with no choices and no other call of the turn did.
-fn one_plain_open(calls: &[(String, String, Option<String>)]) -> Option<Uuid> {
-    let (name, arguments, result) = calls.last()?;
-    if name != "todo_open" || has_choices(arguments) {
-        return None;
-    }
-    let mut opened = Vec::new();
-    for (call, call_arguments, call_result) in calls {
-        if call == "todo_open"
-            && !has_choices(call_arguments)
-            && let Some(todo) = opened_todo(call_result.as_deref())
-            && !opened.contains(&todo)
-        {
-            opened.push(todo);
-        }
-    }
-    if opened.len() == 1 && opened_todo(result.as_deref()) == Some(opened[0]) {
-        Some(opened[0])
-    } else {
-        None
-    }
-}
-
-fn has_choices(arguments: &str) -> bool {
-    serde_json::from_str::<Value>(arguments)
-        .ok()
-        .and_then(|value| value.get("options").cloned())
-        .is_some_and(|options| {
-            options
-                .as_array()
-                .is_some_and(|options| !options.is_empty())
-        })
-}
-
-fn opened_todo(result: Option<&str>) -> Option<Uuid> {
-    let value: Value = serde_json::from_str(result?).ok()?;
-    if value.get("error").is_some() {
-        return None;
-    }
-    Uuid::parse_str(value.get("todo")?.as_str()?).ok()
-}
-
 /// Admits a turn of the owner's under `id` in the target's conversation of the agent, its message with the images sent
 /// with it, as data URLs, pointing at the target's item. Their words answer each question of the conversation that
-/// became their to-do, and the one plain to-do the last turn opened when that open was its last call. The turn carries
-/// them. In a goal's conversation the turn opens with its digest (crate::goal).
+/// became their to-do. In a goal's conversation the turn opens with its digest (crate::goal).
 pub async fn admit(
     store: &Store,
     agent: &AgentId,
@@ -844,12 +746,6 @@ pub async fn admit(
                 work::todo_close(transaction, raised, Some(words), EndedBy::Person, None).await?;
             }
             let goal = goal::of_conversation(transaction, conversation).await?;
-            let mut answered = None;
-            if let Some(todo) = plain_opened(transaction, conversation).await?
-                && work::todo_close(transaction, todo, Some(words), EndedBy::Person, None).await?
-            {
-                answered = Some(todo);
-            }
             if let Some(goal) = goal {
                 let turn = goal::admit_words(
                     transaction,
@@ -858,7 +754,7 @@ pub async fn admit(
                     id,
                     words,
                     images,
-                    marked(target.item, answered),
+                    pointing(target.item),
                 )
                 .await?;
                 return Ok(Admission::Admitted(turn));
@@ -872,7 +768,7 @@ pub async fn admit(
                 Opener::Owner,
                 words,
                 images,
-                marked(target.item, answered),
+                pointing(target.item),
             )
             .await?;
             Ok(Admission::Admitted(turn))

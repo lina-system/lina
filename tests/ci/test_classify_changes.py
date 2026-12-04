@@ -28,7 +28,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("python", "scan", "deps", "uv_lock", "helper", "macos", "macos_python", "ci_scripts")
+LANES = ("python", "scan", "deps", "uv_lock", "helper", "macos", "macos_python", "ci_scripts", "parity")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -73,8 +73,10 @@ CASES = {
     "crate data file → nothing": (["crates/lina-core/fixtures/frame.json"], _lanes()),
     "rust outside crates → nothing": (["tools/native/src/lib.rs", "tools/native/Cargo.toml", "deny.toml"], _lanes()),
     "rust + python → python": (["crates/lina-core/src/lib.rs", "agent/x.py"], _lanes("python", "scan")),
-    # Python tests are the only check of several store migrations.
-    "store migration → python": (["services/store/migrations/0001_memory_messages.sql"], _lanes("python")),
+    # The store is the Rust core's: its tests check the migrations.
+    "store migration → nothing": (["services/store/migrations/0001_memory_messages.sql"], _lanes()),
+    "store + python → python": (
+        ["services/store/migrations/0001_memory_messages.sql", "agent/x.py"], _lanes("python", "scan")),
     # Unknown top-level file keeps Python on rather than risk a silent skip.
     "unknown toplevel → python": (["Makefile"], _lanes("python")),
     "mixed docs+python → python": (["README.md", "agent/x.py"], _lanes("python", "scan")),
@@ -117,14 +119,27 @@ def _main_output(monkeypatch, capsys, paths: list[str]) -> list[str]:
 
 @pytest.mark.parametrize("paths,python,macos_python,ci_scripts", [
     (["crates/lina-core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false", "false", "false"),
+    (["services/store/migrations/0004_work.sql", "services/store/compose.yaml"], "false", "false", "false"),
     ([".github/workflows/lcm-x.yml"], "false", "false", "true"),
     ([".github/workflows/ci.yml"], "true", "true", "true"),
-], ids=["rust-only", "other-workflow", "ci-yml"])
+], ids=["rust-only", "store-only", "other-workflow", "ci-yml"])
 def test_main_starts_each_suite_for_its_own_files(monkeypatch, capsys, paths, python, macos_python, ci_scripts):
     out = _main_output(monkeypatch, capsys, paths)
     assert f"python={python}" in out
     assert f"macos_python={macos_python}" in out
     assert f"ci_scripts={ci_scripts}" in out
+
+
+@pytest.mark.parametrize("paths,parity", [
+    (["crates/lina-store-reader/src/main.rs"], "true"),
+    (["tui_gateway/server.py"], "true"),
+    (["cron/jobs.py"], "false"),
+    (["crates/lina-core/src/lib.rs", "services/store/migrations/0004_work.sql", "docs/api/runner.yaml"], "false"),
+    ([".github/workflows/ci.yml", "scripts/run_tests.sh", "pyproject.toml"], "false"),
+], ids=["its-crate", "selects-its-tests", "selects-none-of-its-tests", "core-store-runner", "full-suite-paths"])
+def test_main_starts_the_parity_tests_for_their_crates_and_for_a_diff_that_selects_them(
+        monkeypatch, capsys, paths, parity):
+    assert f"parity={parity}" in _main_output(monkeypatch, capsys, paths)
 
 
 def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):

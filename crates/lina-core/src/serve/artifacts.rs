@@ -16,7 +16,7 @@ use super::runner::TICK;
 use super::{App, Refusal};
 use crate::artifacts;
 use crate::forge::{self, Forge as _};
-use crate::work::{self, RunId};
+use crate::work::{self, Artifact, RunId};
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new().route("/runs/{run}/artifacts/{*name}", get(one))
@@ -45,15 +45,41 @@ async fn one(
     if artifact.large {
         return large_artifact(&app, &artifact.sha256, artifact.bytes);
     }
-    let bytes = match (&artifact.commit, &app.forge) {
+    let bytes = read(&app, run, &name, &artifact)
+        .await
+        .map_err(|unread| match unread {
+            Unread::Missing => unknown_artifact(),
+            Unread::Forge(error) => forge_error(&error),
+        })?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+/// Why the bytes of a file that is not large were not read.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Unread {
+    #[error("its staged copy is gone")]
+    Missing,
+    #[error("the forge that holds it cannot be read: {0}")]
+    Forge(String),
+}
+
+/// The bytes of the run's file `name`, which is not large: from the forge once its row names a commit, from the staging
+/// folder before.
+pub(super) async fn read(
+    app: &App,
+    run: RunId,
+    name: &str,
+    artifact: &Artifact,
+) -> Result<Vec<u8>, Unread> {
+    match (&artifact.commit, &app.forge) {
         (Some(commit), Some(forge)) => {
-            let path = forge::path(artifact.goal, &name);
+            let path = forge::path(artifact.goal, name);
             forge
                 .read(&commit.repo, Some(&commit.id), &path)
                 .await
-                .map_err(|error| forge_error(&error))?
+                .map_err(|error| Unread::Forge(error.to_string()))
         }
-        (Some(_), None) => return Err(forge_error(&"the core runs with no --forge")),
+        (Some(_), None) => Err(Unread::Forge("the core runs with no --forge".to_owned())),
         (None, _) => {
             let path = artifacts::blob(&app.services.home, run, &artifact.sha256);
             // A file read may be slow, so it leaves the async threads alone.
@@ -61,10 +87,9 @@ async fn one(
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .ok_or_else(unknown_artifact)?
+                .ok_or(Unread::Missing)
         }
-    };
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+    }
 }
 
 fn forge_error(error: &dyn std::fmt::Display) -> Refusal {

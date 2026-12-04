@@ -11,6 +11,10 @@ pub(crate) enum Task {
 
 /// Each row with the kind of task it is for; None is every kind.
 const ROWS: &[(Option<Task>, &str)] = &[
+    (
+        None,
+        "Do the work of this run in this process and start no background helper.",
+    ),
     (None, "Work only in the folder you start in."),
     (
         None,

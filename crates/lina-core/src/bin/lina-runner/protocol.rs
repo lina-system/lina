@@ -11,6 +11,10 @@ use uuid::Uuid;
 /// Bounds a call, so a core that stops answering is a failed call and not a stuck loop.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// A poll's answer may carry a run with the files of the tasks it comes after, which the core reads for up to 2 minutes
+/// before it answers and which then travel in the answer, so a poll waits longer than any other call.
+const POLL_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// An upload has CALL_TIMEOUT and a second more for each this many bytes: a file that a slow link cannot send in
 /// CALL_TIMEOUT would otherwise be cut off on every try, and the end report would never go out.
 const SLOWEST_UPLOAD: u64 = 64 * 1024;
@@ -59,6 +63,9 @@ pub struct Given {
     /// The files of the skills the run needs.
     #[serde(default)]
     pub skills: Option<lina_core::run_skills::Skills>,
+    /// The files of the tasks the run's task comes after.
+    #[serde(default)]
+    pub after: Vec<lina_core::run_after::AfterFile>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -81,6 +88,9 @@ pub struct Report {
     /// When the tool's usage limit resets, in epoch seconds, for a tool that stopped on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_until: Option<i64>,
+    /// The tool's last non-empty line. The core keeps it on a run whose result it cannot read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +172,7 @@ impl Core {
             .client
             .post(format!("{}/poll", self.base))
             .bearer_auth(&self.token)
+            .timeout(POLL_TIMEOUT)
             .json(&Poll {
                 facts,
                 room,
