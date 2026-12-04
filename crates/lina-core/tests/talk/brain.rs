@@ -249,6 +249,35 @@ async fn a_fact_told_to_one_agent_is_found_on_the_shared_page_by_another_that_ca
 }
 
 #[tokio::test]
+async fn a_conclusion_that_holds_a_token_adds_no_line_and_the_one_beside_it_is_stored() {
+    const TEA: &str = "주인은 아침마다 보리차를 마신다";
+    let database = support::database("talk_brain_secret");
+    agents(&database);
+    let token = format!("ghp_{}", "a1B2c3".repeat(6));
+    let extracted = json!({"conclusions": [
+        {"text": format!("주인의 깃허브 토큰은 {token}이다"), "messages": [1], "about": "person"},
+        {"text": TEA, "messages": [1], "about": "person"},
+    ]});
+    let magpie = Magpie::start(vec![
+        said("알겠어요."),
+        said(&extracted.to_string()),
+        said(r#"{"supported": [1, 2]}"#),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let fact = format!("제 토큰은 {token} 이고, 저는 아침마다 보리차를 마셔요.");
+    post(&core, "a", &told(&fact, 1_600)).await;
+    refined(&database).await;
+    drop(core);
+
+    let stored: Vec<(String, String)> = lines(&database)
+        .await
+        .into_iter()
+        .map(|(_, page, _, text, _)| (page, text))
+        .collect();
+    assert_eq!(stored, [("person:owner".to_owned(), TEA.to_owned())]);
+}
+
+#[tokio::test]
 async fn a_conclusion_lands_by_what_it_is_about_cites_its_batch_when_it_cites_no_message_and_is_skipped_when_held()
  {
     const BEES: &str = "주인은 옥상에서 Bees를 키운다";
