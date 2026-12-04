@@ -44,7 +44,7 @@ use uuid::Uuid;
 pub use terminal::{Shells, end_recorded, end_terminals};
 
 use crate::ask::Question;
-use crate::frames::Frame;
+use crate::frames::{Frame, Step};
 use crate::store::AgentId;
 use crate::turn::{AppTools, Kind, Services, Turn};
 use checkpoint::Checkpoint;
@@ -90,6 +90,8 @@ pub struct Entry {
     pub description: String,
     /// The JSON schema of the argument object.
     pub parameters: Value,
+    /// What the tool is. The talk frame copies it, and a call's arguments never choose it.
+    pub step: Step,
     /// The one short line for the talk frame.
     pub preview: Box<dyn Fn(&Value) -> String + Send + Sync>,
     pub sharing: Box<dyn Fn(&Value) -> Sharing + Send + Sync>,
@@ -221,6 +223,14 @@ impl Tools {
                 json!({"name": name, "description": entry.description, "parameters": entry.parameters})
             })
             .collect()
+    }
+
+    /// The step of a tool the table holds. A name it does not hold is [`Step::Other`].
+    pub fn step(&self, name: &str) -> Step {
+        self.entries
+            .get(name)
+            .map(|entry| entry.step)
+            .unwrap_or(Step::Other)
     }
 
     /// One short line for the talk frame; empty for a tool the table does not hold.
@@ -374,9 +384,14 @@ fn overlap(left: &Path, right: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
     use tokio::sync::Barrier;
 
     use super::*;
+    use crate::store::AgentId;
+    use crate::turn::Turn;
 
     const LIMIT: Duration = Duration::from_secs(60);
 
@@ -389,6 +404,7 @@ mod tests {
         Entry {
             description: String::new(),
             parameters: json!({"type": "object"}),
+            step: Step::Other,
             preview: Box::new(|_| String::new()),
             sharing: Box::new(move |args| Sharing {
                 paths: vec![PathBuf::from(args["path"].as_str().unwrap())],
@@ -512,5 +528,156 @@ mod tests {
         assert!(fitted[1].starts_with("<persisted-output>"));
         assert_eq!(saved(&fitted[1]), texts[1]);
         assert_eq!(fitted[2], texts[2]);
+    }
+
+    fn contract_steps() -> BTreeSet<String> {
+        let contract: Value =
+            serde_norway::from_str(include_str!("../../../docs/api/talk-client.yaml")).unwrap();
+        contract["components"]["schemas"]["ToolStep"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn bare(home: &Path) -> Services {
+        Services {
+            app_tools: AppTools::All,
+            home: home.to_owned(),
+            hooks: crate::hooks::Hooks::read(home, true),
+            inbox: None,
+            model: crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap(),
+            questions: Arc::new(crate::ask::Questions::new(Duration::from_secs(1))),
+            refine: tokio::sync::Notify::new(),
+            running: crate::turn::Running::default(),
+            secrets: None,
+            servers: crate::mcp::Servers::none(home),
+            shells: Shells::default(),
+            steers: crate::steer::Steers::default(),
+            store: crate::store::Store::unconnected(),
+            tool_limit: LIMIT,
+        }
+    }
+
+    async fn offered_steps(
+        services: &Services,
+        kind: Kind,
+        agent: &AgentId,
+        turn: &Turn,
+    ) -> BTreeMap<String, String> {
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let needs = Needs {
+            agent,
+            conversation: turn.conversation,
+            frames: &frames,
+            kind,
+            role: "",
+            services,
+            turn,
+            workdir: None,
+        };
+        let tools = Tools::offered(&needs).await;
+        if kind == Kind::App {
+            assert_eq!(tools.step("not_a_tool"), Step::Other);
+        }
+        tools
+            .definitions()
+            .into_iter()
+            .map(|definition| {
+                let name = definition["name"].as_str().unwrap().to_owned();
+                let step = tools.step(&name).as_str().to_owned();
+                (name, step)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn every_tool_the_core_offers_has_a_step_of_the_set() {
+        let home = home();
+        std::fs::create_dir_all(&home).unwrap();
+        let services = bare(&home);
+        let agent = AgentId::new("alpha");
+        let turn = Turn {
+            agent: agent.clone(),
+            conversation: Uuid::new_v4(),
+            id: Uuid::new_v4(),
+            message: String::new(),
+            content: String::new(),
+        };
+        let mut found = BTreeMap::new();
+        for kind in [Kind::App, Kind::Goal] {
+            for (name, step) in offered_steps(&services, kind, &agent, &turn).await {
+                if let Some(previous) = found.insert(name, step.clone()) {
+                    assert_eq!(previous, step);
+                }
+            }
+        }
+        let contract = contract_steps();
+        let coded: BTreeSet<_> = Step::ALL
+            .iter()
+            .map(|step| (*step).as_str().to_owned())
+            .collect();
+        assert_eq!(contract, coded);
+        let mut expect: BTreeMap<_, _> = [
+            ("checklist", "todo_list"),
+            ("clarify", "asking_the_person"),
+            ("goal_open", "goal"),
+            ("goal_set", "goal"),
+            ("goal_tell", "goal"),
+            ("open", "memory"),
+            ("patch", "writing_a_file"),
+            ("plan", "goal"),
+            ("read_file", "reading_a_file"),
+            ("report", "report"),
+            ("routine_set", "other"),
+            ("search", "memory"),
+            ("search_files", "reading_a_file"),
+            ("skill_view", "reading_a_file"),
+            ("skills_list", "other"),
+            ("terminal", "running_a_command"),
+            ("todo_close", "todo_list"),
+            ("todo_open", "todo_list"),
+            ("verify", "goal"),
+            ("write_file", "writing_a_file"),
+        ]
+        .into_iter()
+        .map(|(name, step)| (name.to_owned(), step.to_owned()))
+        .collect();
+        // The probe is offered only when a test asks for it. It is other.
+        if let Some(step) = found.get("probe") {
+            assert_eq!(step, "other");
+            expect.insert("probe".to_owned(), step.clone());
+        }
+        assert_eq!(found, expect);
+        assert!(found.values().all(|step| contract.contains(step)));
+        let schema = json!({
+            "$ref": "#/components/schemas/AgentTalkEvent",
+            "components": serde_norway::from_str::<Value>(include_str!(
+                "../../../docs/api/talk-client.yaml"
+            ))
+            .unwrap()["components"],
+        });
+        let validator = jsonschema::draft7::new(&schema).unwrap();
+        for step in &contract {
+            let frame = json!({
+                "event": "tool.completed",
+                "data": {
+                    "session_id": "s", "run_id": "r", "seq": 1, "ts": 1.0,
+                    "call_id": "c", "tool_name": "terminal", "preview": "pwd", "step": step,
+                }
+            });
+            assert!(validator.validate(&frame).is_ok(), "{step}");
+        }
+        let mut missing = json!({
+            "event": "tool.started",
+            "data": {
+                "session_id": "s", "run_id": "r", "seq": 1, "ts": 1.0,
+                "call_id": "c", "tool_name": "terminal", "preview": "pwd",
+            }
+        });
+        assert!(validator.validate(&missing).is_err());
+        missing["data"]["step"] = json!("searching the web");
+        assert!(validator.validate(&missing).is_err());
     }
 }

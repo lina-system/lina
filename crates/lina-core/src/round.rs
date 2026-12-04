@@ -279,6 +279,7 @@ impl Round {
                     call_id: call.id.clone(),
                     tool_name: call.name.clone(),
                     preview: self.tools.preview(&call.name, arguments),
+                    step: self.tools.step(&call.name),
                 };
                 send(
                     frames,
