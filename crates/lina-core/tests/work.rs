@@ -361,7 +361,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
 
     let closed = record
         .shared(async |transaction| {
-            work::todo_close(transaction, opened, "lina", EndedBy::Person).await
+            work::todo_close(transaction, opened, "lina", EndedBy::Person, None).await
         })
         .await;
     assert!(closed);
@@ -834,7 +834,7 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
     );
     record
         .shared(async |transaction| {
-            work::todo_close(transaction, opened, "red", EndedBy::Person).await
+            work::todo_close(transaction, opened, "red", EndedBy::Person, None).await
         })
         .await;
     let (stand, _) = record.stand(goal).await;
@@ -910,7 +910,14 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
 
     let closed = record
         .shared(async |transaction| {
-            work::todo_close(transaction, by_alpha, "done", EndedBy::Agent { word: None }).await
+            work::todo_close(
+                transaction,
+                by_alpha,
+                "done",
+                EndedBy::Agent { word: None },
+                None,
+            )
+            .await
         })
         .await;
     assert!(closed);
@@ -1057,6 +1064,7 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
             memory: 128_000,
             gpus: Vec::new(),
             permissions: work::Permissions::default(),
+            unconfined: Vec::new(),
             slots: 1,
             gpu_slots: 1,
             steady: true,
@@ -1135,6 +1143,7 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
         memory: 128_000,
         gpus: Vec::new(),
         permissions: work::Permissions::default(),
+        unconfined: Vec::new(),
         slots: 1,
         gpu_slots: 1,
         steady: true,

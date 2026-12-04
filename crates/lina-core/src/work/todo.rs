@@ -10,9 +10,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 /// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
 /// second open to-do with its key.
 const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
-                                           once_key, options, due, judgement)
+                                           once_key, options, due, judgement, same_as)
     VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
-            $10, $11::text::date, $12)
+            $10, $11::text::date, $12, $13)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 
@@ -24,12 +24,12 @@ const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $
 const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING todo_id";
 
 const CLOSE: &str =
-    "UPDATE work.todos SET state = 'done', answer = $2, ended_by = $3, state_at = now()
+    "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement";
 
 const REOPEN: &str =
-    "UPDATE work.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+    "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
     RETURNING goal_id";
 
@@ -37,7 +37,7 @@ const ROW: &str = "SELECT state FROM work.todos WHERE todo_id = $1";
 
 const REVISE: &str =
     "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
-        state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+        state = 'open', answer = NULL, note = NULL, ended_by = NULL, state_at = now()
     WHERE todo_id = $1
     RETURNING goal_id";
 
@@ -51,18 +51,22 @@ const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
     WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
     ORDER BY created_at, todo_id";
 
-/// Two open to-dos are the same decision when one agent keeps both, outside any `once_key`, and they ask the same `what`
-/// with the same options. An open reuses one only when neither names another goal or another task than it: a task holds
-/// only on a to-do that names it.
-const TWIN: &str = "SELECT todo_id FROM work.todos
-    WHERE keeper = $1 AND what = $2 AND options = $3 AND cardinality(options) > 0 AND once_key IS NULL
-        AND state = 'open' AND (goal_id IS NULL OR $4::uuid IS NULL OR goal_id = $4)
-        AND (task_id IS NULL OR $5::uuid IS NULL OR task_id = $5)
-    ORDER BY goal_id IS NOT DISTINCT FROM $4 DESC, task_id IS NOT DISTINCT FROM $5 DESC, created_at, todo_id
-    LIMIT 1";
+/// The open to-dos of an agent that offer the same set of choices, whatever their order, outside any `once_key`, oldest
+/// first, each with where it was opened.
+const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
+    FROM work.todos w LEFT JOIN work.goals g ON g.goal_id = w.goal_id LEFT JOIN work.tasks t ON t.task_id = w.task_id
+    WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND cardinality(w.options) > 0
+        AND w.options @> $2 AND w.options <@ $2
+    ORDER BY w.created_at, w.todo_id";
 
-/// The twin a goal's open finds outside any goal becomes that goal's, on its task, and a judgement opened again stays
-/// one, so `rest` never ends it. No row when nothing changes.
+/// The to-do an agent names as the same decision, when it is open, the agent's, and offers the same set of choices;
+/// with its goal, its task and the root of its group.
+const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement FROM work.todos
+    WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND cardinality(options) > 0
+        AND options @> $3 AND options <@ $3";
+
+/// The to-do a goal's open names as the same one, when it is of no goal, becomes that goal's, on its task, and a
+/// judgement opened again stays one, so `rest` never ends it. No row when nothing changes.
 const ADOPT: &str = "UPDATE work.todos
     SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4
     WHERE todo_id = $1
@@ -70,17 +74,14 @@ const ADOPT: &str = "UPDATE work.todos
              OR NOT judgement AND $4)
     RETURNING goal_id";
 
-/// The other open to-dos that are the same decision as this one, judgements left out when $2 is true. A to-do on
-/// another task is no twin: each task waits for its own answer.
-const TWINS: &str =
-    "SELECT twin.todo_id FROM work.todos twin JOIN work.todos todo ON todo.todo_id = $1
-    WHERE twin.todo_id <> todo.todo_id AND twin.keeper = todo.keeper AND twin.what = todo.what
-        AND twin.options = todo.options AND cardinality(todo.options) > 0
-        AND twin.once_key IS NULL AND todo.once_key IS NULL AND twin.state = 'open'
-        AND (twin.goal_id IS NULL OR todo.goal_id IS NULL OR twin.goal_id = todo.goal_id)
-        AND (twin.task_id IS NULL OR todo.task_id IS NULL OR twin.task_id = todo.task_id)
-        AND NOT (twin.judgement AND $2)
-    ORDER BY twin.created_at, twin.todo_id";
+/// The other open to-dos of the same group as this one, judgements left out when $2 is true: those the agent named the
+/// same decision. A group is its root and every to-do that points at it.
+const GROUP: &str =
+    "SELECT other.todo_id FROM work.todos other JOIN work.todos todo ON todo.todo_id = $1
+    WHERE other.todo_id <> todo.todo_id AND other.keeper = todo.keeper AND other.state = 'open'
+        AND coalesce(other.same_as, other.todo_id) = coalesce(todo.same_as, todo.todo_id)
+        AND NOT (other.judgement AND $2)
+    ORDER BY other.created_at, other.todo_id";
 
 #[derive(Clone, Copy, Debug)]
 pub struct NewTodo<'a> {
@@ -133,6 +134,28 @@ pub enum Answered {
     Judgement,
 }
 
+/// An open to-do of an agent with the choices of a new one, and where it was opened.
+#[derive(Debug)]
+pub struct Held {
+    pub todo: TodoId,
+    pub what: String,
+    /// The goal it belongs to, with its title.
+    pub goal: Option<(GoalId, String)>,
+    /// The number of the task it is on.
+    pub task: Option<i32>,
+}
+
+/// What naming a to-do the same decision as `new` did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Same {
+    /// The named to-do is the one: it took `new`'s goal and task and made no row.
+    Merged(TodoId),
+    /// The named to-do is of another goal or on another task, so `new` opened a row of its own.
+    Opened(TodoId),
+    /// The named to-do is not an open to-do the agent keeps with the same choices.
+    NotHeld,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndedBy {
     Person,
@@ -169,6 +192,15 @@ pub async fn todo_open(
     keeper: &AgentId,
     new: NewTodo<'_>,
 ) -> Result<Option<TodoId>, StoreError> {
+    insert(transaction, keeper, new, None).await
+}
+
+async fn insert(
+    transaction: &Transaction<'_>,
+    keeper: &AgentId,
+    new: NewTodo<'_>,
+    same_as: Option<TodoId>,
+) -> Result<Option<TodoId>, StoreError> {
     lock(transaction).await?;
     let todo = TodoId(Uuid::new_v4());
     let Some(row) = transaction
@@ -187,6 +219,7 @@ pub async fn todo_open(
                 &new.options,
                 &new.due.map(|due| due.to_string()),
                 &new.judgement,
+                &same_as.map(|root| root.0),
             ],
         )
         .await?
@@ -204,36 +237,72 @@ pub async fn todo_open(
     Ok(Some(todo))
 }
 
-/// The open to-do of `keeper` that is the same decision as `new`, if one is: of `new`'s goal, else of no goal, and of
-/// any goal when `new` has none; on `new`'s task, else on no task, and on any task when `new` has none. A goal's open makes a twin of no goal the goal's, on its task; a judgement's open makes
-/// it a judgement.
-pub async fn todo_twin(
+/// The open to-dos `keeper` keeps that offer the same set of choices as `options`, in no order, oldest first. A to-do
+/// with no choices holds nothing.
+pub async fn todo_held(
     transaction: &Transaction<'_>,
     keeper: &AgentId,
-    new: NewTodo<'_>,
-) -> Result<Option<TodoId>, StoreError> {
+    options: &[String],
+) -> Result<Vec<Held>, StoreError> {
+    if options.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The open that follows in this transaction must see every to-do a concurrent session opened.
     lock(transaction).await?;
-    let (goal, task) = (new.goal.map(|goal| goal.0), new.task.map(|task| task.0));
+    let rows = transaction
+        .query(HELD, &[&keeper.as_str(), &options])
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| Held {
+            todo: TodoId(row.get(0)),
+            what: row.get(1),
+            goal: row
+                .get::<_, Option<Uuid>>(2)
+                .map(|goal| (GoalId(goal), row.get(3))),
+            task: row.get(4),
+        })
+        .collect())
+}
+
+/// Names `same_as`, an open to-do of `keeper` with the choices of `new`, as the same decision as `new`. When the two
+/// are of no other goal and on no other task, `same_as` is the one: a goal's call makes it the goal's, on its task, and
+/// a judgement call makes it a judgement. Otherwise `new` opens as a to-do of its own that the answer to either ends.
+pub async fn todo_same(
+    transaction: &Transaction<'_>,
+    keeper: &AgentId,
+    same_as: TodoId,
+    new: NewTodo<'_>,
+) -> Result<Same, StoreError> {
+    lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(
-            TWIN,
-            &[&keeper.as_str(), &new.what, &new.options, &goal, &task],
-        )
+        .query_opt(SAME, &[&same_as.0, &keeper.as_str(), &new.options])
         .await?
     else {
-        return Ok(None);
+        return Ok(Same::NotHeld);
     };
-    let twin = TodoId(row.get(0));
+    let (goal, task) = (new.goal.map(|goal| goal.0), new.task.map(|task| task.0));
+    let (held_goal, held_task): (Option<Uuid>, Option<Uuid>) = (row.get(0), row.get(1));
+    let agrees = |held: Option<Uuid>, named: Option<Uuid>| {
+        held.is_none() || named.is_none() || held == named
+    };
+    if !(agrees(held_goal, goal) && agrees(held_task, task)) {
+        let root = TodoId(row.get(2));
+        let opened = insert(transaction, keeper, new, Some(root)).await?;
+        return Ok(Same::Opened(
+            opened.expect("a to-do with no once key always opens"),
+        ));
+    }
     if let Some(row) = transaction
-        .query_opt(ADOPT, &[&twin.0, &goal, &task, &new.judgement])
+        .query_opt(ADOPT, &[&same_as.0, &goal, &task, &new.judgement])
         .await?
     {
-        event(transaction, Kind::Todo, twin.0).await?;
+        event(transaction, Kind::Todo, same_as.0).await?;
         if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
             touch(transaction, GoalId(goal)).await?;
         }
     }
-    Ok(Some(twin))
+    Ok(Same::Merged(same_as))
 }
 
 /// Writes the sentence of a to-do the core raised, without marking the goal changed. False when no to-do has the id.
@@ -263,8 +332,8 @@ pub enum Reopened {
     Refused,
 }
 
-/// Opens again a to-do the person ended. The answer and who ended it are cleared, and the change is one `todo` event.
-/// A to-do of a goal marks that goal changed, as closing it did.
+/// Opens again a to-do the person ended. The answer, the note and who ended it are cleared, and the change is one
+/// `todo` event. A to-do of a goal marks that goal changed, as closing it did.
 pub async fn todo_reopen(
     transaction: &Transaction<'_>,
     todo: TodoId,
@@ -285,17 +354,18 @@ pub async fn todo_reopen(
     Ok(Reopened::Open)
 }
 
-/// Ends an open to-do with the answer and who ended it. On a goal, the person's or an agent's answer is also a decision
-/// of the goal.
+/// Ends an open to-do with the answer and who ended it. `note` is the agent's line when `answer` is the person's
+/// words. On a goal, the person's or an agent's answer is also a decision of the goal.
 pub async fn todo_close(
     transaction: &Transaction<'_>,
     todo: TodoId,
     answer: &str,
     ended_by: EndedBy,
+    note: Option<&str>,
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
     let Some(row) = transaction
-        .query_opt(CLOSE, &[&todo.0, &answer, &ended_by.as_str()])
+        .query_opt(CLOSE, &[&todo.0, &answer, &ended_by.as_str(), &note])
         .await?
     else {
         return Ok(false);
@@ -350,9 +420,9 @@ pub async fn todo_revise(
     Ok(true)
 }
 
-/// Ends the open to-do with the person's answer, each to-do it ends as the person's, with every open to-do that is the
-/// same decision. `Rest` also ends every other open to-do of the goal that has a recommendation, each with its own and
-/// with its twins, so the answer to one to-do can release others.
+/// Ends the open to-do with the person's answer, each to-do it ends as the person's, with every open to-do the agent
+/// named the same decision. `Rest` also ends every other open to-do of the goal that has a recommendation, each with its own and
+/// with its group, so the answer to one to-do can release others.
 /// A judgement is neither answered by `Rest` nor ended with the rest.
 pub async fn todo_answer(
     transaction: &Transaction<'_>,
@@ -399,8 +469,8 @@ pub async fn todo_answer(
     Ok(Answered::Ended(ended))
 }
 
-/// Ends the to-do as the person's and every open to-do that is the same decision with the same answer, adding each one
-/// it ends to `ended`. A `Rest` answer ends no judgement twin.
+/// Ends the to-do as the person's and every open to-do of its group with the same answer, adding each one it ends to
+/// `ended`. A `Rest` answer ends no judgement of the group.
 async fn person_close(
     transaction: &Transaction<'_>,
     todo: TodoId,
@@ -408,9 +478,9 @@ async fn person_close(
     rest: bool,
     ended: &mut Vec<TodoId>,
 ) -> Result<(), StoreError> {
-    let twins = transaction.query(TWINS, &[&todo.0, &rest]).await?;
-    for closing in std::iter::once(todo).chain(twins.iter().map(|twin| TodoId(twin.get(0)))) {
-        if todo_close(transaction, closing, answer, EndedBy::Person).await? {
+    let group = transaction.query(GROUP, &[&todo.0, &rest]).await?;
+    for closing in std::iter::once(todo).chain(group.iter().map(|other| TodoId(other.get(0)))) {
+        if todo_close(transaction, closing, answer, EndedBy::Person, None).await? {
             ended.push(closing);
         }
     }

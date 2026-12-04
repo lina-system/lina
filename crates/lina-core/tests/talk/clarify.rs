@@ -215,3 +215,76 @@ async fn a_recommend_that_is_not_a_choice_asks_nobody() {
         "recommend must be one of the choices, or be left out."
     );
 }
+
+/// The card's title is the question alone: a question with a deadline clause in it is refused, and the person is asked
+/// only once the model resends the question by itself.
+#[tokio::test]
+async fn a_clarify_question_of_more_than_one_sentence_gets_an_error_and_the_question_alone_is_asked()
+ {
+    let database = support::database("talk_clarify_sole_sentence");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Said(
+            Vec::new(),
+            vec![call(
+                "call_clarify",
+                "clarify",
+                r#"{"question": "Keep the old backups after the move? If there is no answer, I will delete them in a week.", "choices": ["Delete after a week", "Keep them all"], "recommend": "Delete after a week"}"#,
+            )],
+        ),
+        Reply::Said(
+            Vec::new(),
+            vec![call(
+                "call_clarify_again",
+                "clarify",
+                r#"{"question": "Keep the old backups after the move?", "choices": ["Delete after a week", "Keep them all"], "recommend": "Delete after a week"}"#,
+            )],
+        ),
+        Reply::Stream(vec!["Keeping them.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut stream = send(&core, "alpha", "Move the backups.").await;
+    let mut body = String::new();
+
+    read(&mut stream, &mut body, Some("clarify.request")).await;
+
+    let asked = frames(&body);
+    let requests = data(&asked, "clarify.request");
+    assert_eq!(requests.len(), 1);
+    let request = requests[0];
+    assert_eq!(request["question"], "Keep the old backups after the move?");
+    assert_eq!(request["recommend"], "Delete after a week");
+    let api = core.agents.strip_suffix("/agents").unwrap();
+    let id = request["request_id"].as_str().unwrap();
+    let answered = client()
+        .post(format!("{api}/clarify/{id}"))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"answer": "Keep them all"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+    read(&mut stream, &mut body, None).await;
+
+    let frames = frames(&body);
+    let events = events(&frames);
+    assert_eq!(
+        events.iter().filter(|e| **e == "clarify.request").count(),
+        1
+    );
+    assert_eq!(events[events.len() - 2..], ["run.completed", "done"]);
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 3);
+    let refused = results(&sent[1].body);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].0, "call_clarify");
+    let refused: Value = serde_json::from_str(&refused[0].1).unwrap();
+    assert!(refused["error"].as_str().unwrap().contains("one sentence"));
+    let answer = results(&sent[2].body);
+    let last = answer.last().unwrap();
+    assert_eq!(last.0, "call_clarify_again");
+    assert_eq!(
+        serde_json::from_str::<Value>(&last.1).unwrap(),
+        json!({"question": "Keep the old backups after the move?", "answer": "Keep them all"})
+    );
+}

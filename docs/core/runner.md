@@ -12,7 +12,8 @@ names and the time it was seen.
 
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
 `os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`,
-`permissions`, `gpus` and `gpu_slots`. `permissions` names `screen_recording` and `accessibility` only when the screen
+`permissions`, `gpus`, `gpu_slots` and `unconfined`. `unconfined` names the tools the machine runs without their
+sandbox (see the tools below), and is absent when every tool runs confined. `permissions` names `screen_recording` and `accessibility` only when the screen
 driver says the grant holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or
 any operating system but macOS, leaves the list empty. The runner does not read these grants from its own process.
 
@@ -26,8 +27,18 @@ as 1.
 
 When `facts` differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so
 the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that
-object, null before the first poll; it does not show `permissions` or `gpus` yet. Its `cap` and the `no_machine` rule
-read `slots` there, 0 before the first poll.
+object, null before the first poll, and `unconfined`, empty then and whenever no tool runs unconfined; it does not show
+`permissions` or `gpus` yet. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
+
+Each poll also names in `failing` the tools that failed their proof run, each with `kind`, `exit_code` and `tail`
+([`runner.yaml`](../api/runner.yaml)). The core rebuilds `work.machines.failing` from that list:
+`{"<tool>": {"kind", "exit_code", "tail", "since"}}`, `since` in epoch seconds. A tool keeps its `since` while it stays
+failing, of any kind. It leaves the object when it passes or the poll no longer names it. When the object changes, the
+core appends one `work` event of kind `machine`. The devices read shows each failing tool with this data
+([devices.md](devices.md)). A failing tool opens no to-do. A tool whose binary is gone, or whose `--version` ends with 126 or 127 (the
+shell's codes for a command it cannot run, as a shim left on the `PATH` gives once its tool is removed: 127 on Linux,
+126 from the bash of macOS), is not on the
+machine: the poll names it in neither list.
 
 A task may say what it needs from a machine ([goal.md](goal.md)). The claim and the `no_machine` rule match the task's
 joined needs against these facts with `work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays
@@ -86,8 +97,20 @@ A runner that cannot reach the core lets the tool finish and keeps the result in
 upload, then the end report, until the core answers.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
-`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus` and `gpu_slots`), polls at a third of the lease, and drives each run with a
-coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
+`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
+coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only.
+
+The tool table (`tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
+2026.12.02, and agy 1.5.23 (lina#1636). Each tool runs without prompts. codex runs in its `workspace-write` sandbox,
+cursor-agent with `--sandbox enabled`, and agy in `--mode auto` with `--sandbox`; each sandbox holds the tool's shell
+to the task's folder. A machine that cannot start the sandbox of cursor-agent or agy (a kernel that refuses
+unprivileged user namespaces, for example) is found by the tool's proof: the tool's own error says so, and the proof
+fails with kind `sandbox` and that line as its `tail`, so the tool takes no run and opens no to-do. Only a machine whose `state.json` has `"unconfined": true`
+proves such a tool again without its sandbox (cursor-agent `--force --sandbox disabled`, agy with
+`{"toolPermission":"always-proceed"}` for that session alone), runs it so, and names it in `facts.unconfined`. The
+runner changes no settings file of a tool.
+
+Each run delivers its own end report
 beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
 429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
@@ -104,15 +127,43 @@ path. On `202` it sends `PUT <url>` with exactly the answer's headers and the fi
 cannot be reached or answers another server error, the runner waits and starts the file again, as for any upload.
 Any other answer, and a PUT the store does not take, is a failed upload, logged and not sent again.
 
+The runner's folder holds a local copy of the large files a work machine fetched, one for all its tasks. The coding tool
+runs `lina-runner fetch [--disk <GiB>] <pointer path | sha256>` from inside a task's `work/`, and every run's brief
+names that command with the runner's own path and the run's `--disk`. The argument is a pointer file inside `work/`, or
+an object's sha256. The bytes are kept as `files/<sha256>` with mode 0444. When that file is not there, the runner asks
+`GET /large-files/{sha256}`, fetches the signed address and refuses bytes with another sha256. It then links the file
+into `work/large/` under the pointer's path relative to `work/`, or under the sha256. The checkout excludes `/large/`,
+the clone's own top folder, from git, as it does `out/`; each run adds the line to a clone an older runner made.
+
+`--disk <GiB>`, a positive whole number and 50 by default, limits `tasks/` and `files/` of the runner's folder together,
+by the files' apparent lengths. `join` takes no `--disk`. `run` measures before each poll that has room for a run, and
+`fetch` before it writes a file, with that file's size counted in. Each measure first drops every entry of `files/`, a
+partial file included, that was last used more than 30 days ago; each link sets the file's modified time, which is its
+last use. While the total is over the limit, it then drops fetched files and the partial files of a fetch that was cut off,
+least recently used first, and after them task
+folders, the one whose `log.txt` was written longest ago first, a folder with no `log.txt` before all. A later run of a
+dropped task starts from a new clone. Never dropped are the folder of a running task and the files it links under
+`work/large/`. A task is running while a runner holds its `log.txt` locked, from the start of the run until its files
+are uploaded. A measure, and a fetch's check of `files/` and its link, hold a lock on `tasks/`, so no file is dropped
+while a fetch links it. A run's start takes that lock while it locks its `log.txt`. Downloads go one at a time under a
+lock on the runner's folder, and a partial file is dropped only by a measure that holds that lock.
+When there is still no room, `fetch` fails with `lina-runner: the disk limit of <n> GiB is reached, raise
+--disk`, and `run` asks for no new run, still renews its leases and prints that line once each time the disk becomes
+full.
+
 `lina-runner join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link]
-[--folder <path>]` is the one command on a new machine. It trades the code for the token, writes `state.json` with mode
+[--unconfined] [--folder <path>]` is the one command on a new machine. It trades the code for the token, writes `state.json` with mode
 0600 into the folder, `~/.lina-runner` by default, and goes on as `lina-runner run` on that folder in the foreground.
 The machine drives 2 runs at once unless `--room` says otherwise. `--unsteady` says the machine may go away or restart
 without warning, and `--slow-link` that its link is slow; both are kept in `state.json`, and a `state.json` without them
 reads as neither. `--gpu 0,2` offers those GPU indexes and `--gpu none` offers none; all are offered by default.
 `--gpu-slots` is the slots a batch GPU run holds, from 1 to the room, 1 by default. `state.json` keeps them as `gpus`
-(null for all) and `gpu_slots`, and a `state.json` without them offers every GPU with `gpu_slots` 1. The runner reads
+(null for all) and `gpu_slots`, and a `state.json` without them offers every GPU with `gpu_slots` 1. `--unconfined`
+lets a tool whose sandbox the machine cannot start run without it; it is kept as `"unconfined": true`, and a
+`state.json` without it runs every tool confined. The runner reads
 `os`, `arch`, `cpus` and `memory` from the system at start, and before every poll asks the screen driver for
-`permissions` and reads `gpus`. To change a set value, edit `state.json` and start the runner again.
+`permissions` and reads `gpus`. To change a set value, edit `state.json` and start the runner again. A machine already
+joined is set to unconfined the same way, with `"unconfined": true` in its `state.json` and a restart of its runner,
+with no second join.
 A machine whose slots are all taken asks for no run, and a machine whose runner is stopped asks for nothing, so
 neither is offered one. After a restart, `lina-runner run ~/.lina-runner` picks up where it was.

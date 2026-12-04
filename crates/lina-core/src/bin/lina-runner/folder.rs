@@ -11,11 +11,13 @@ use rustix::process::{self, Pid, Signal};
 use tokio::process::{Child, Command};
 use uuid::Uuid;
 
+use crate::disk;
+use crate::fetch;
 use crate::protocol::Given;
 use crate::skills;
 use crate::tools::Tool;
 
-const LOG: &str = "log.txt";
+pub const LOG: &str = "log.txt";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
@@ -32,6 +34,8 @@ pub struct Folder {
     pub work: PathBuf,
     /// log.txt, opened for appending: what the tool, git and the runner wrote during the task's runs.
     pub log: File,
+    /// The exclusive lock on log.txt, which marks the task as running to the disk limit.
+    _lock: File,
 }
 
 /// The clone in work/ of a task with a repository, and its branch.
@@ -44,7 +48,7 @@ pub struct Prepared {
     /// An earlier run of the task left work/, and this run continues there as it is.
     pub continued: bool,
     pub checkout: Option<Checkout>,
-    /// The brief as brief.md holds it: the core's, and the note on the run's skills.
+    /// The brief as brief.md holds it: the core's, and the runner's notes on the run's skills and on large files.
     pub brief: String,
 }
 
@@ -128,18 +132,45 @@ async fn read(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Keeps work/large/, the links of fetched files, out of git, so a link to this machine's files/ is never committed.
+fn exclude_large(work: &Path) -> io::Result<()> {
+    let exclude = work.join(".git/info/exclude");
+    let text = match fs::read_to_string(&exclude) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    if text.lines().any(|line| line == "/large/") {
+        return Ok(());
+    }
+    fs::create_dir_all(work.join(".git/info"))?;
+    let mut file = OpenOptions::new().create(true).append(true).open(exclude)?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        file.write_all(b"\n")?;
+    }
+    file.write_all(b"/large/\n")
+}
+
 impl Folder {
+    /// Blocks while a sweep is under way. One that saw the task idle has ended when this returns, with the folder
+    /// made anew if it removed it, and every later one sees the task running.
     pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
+        let gate = disk::gate(folder)?;
+        gate.lock()?;
         let root = folder.join("tasks").join(task.to_string());
         fs::create_dir_all(&root)?;
         let log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(root.join(LOG))?;
+        // A handle of its own: the tool and git get copies of `log`, and what they leave running must not hold the
+        // lock.
+        let lock = File::open(root.join(LOG))?;
+        lock.lock()?;
         Ok(Self {
             work: root.join("work"),
             root,
             log,
+            _lock: lock,
         })
     }
 
@@ -154,7 +185,7 @@ impl Folder {
 
     /// Makes work/ ready for the run, renders its skills for the tool and writes its brief. A RESULT.md an earlier run
     /// left is removed, so a stale result is never reported.
-    pub async fn prepare(&self, given: &Given, tool: &Tool) -> Result<Prepared, SetUp> {
+    pub async fn prepare(&self, given: &Given, tool: &Tool, disk: u64) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
@@ -189,6 +220,8 @@ impl Folder {
                         .await?;
                     fs::rename(&partial, &self.work)?;
                 }
+                // Also for a clone an older runner made, whose exclude file lacks the line.
+                exclude_large(&self.work)?;
                 Some(checkout)
             }
         };
@@ -205,6 +238,7 @@ impl Folder {
                 checkout.is_some(),
             )?);
         }
+        brief.push_str(&fetch::brief_note(disk)?);
         fs::write(self.brief(), &brief)?;
         Ok(Prepared {
             continued,
@@ -280,5 +314,41 @@ impl Checkout {
     pub async fn pushed(&self) -> Option<String> {
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         read(&self.work, &["rev-parse", "--verify", "--quiet", &pushed]).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+
+    use super::*;
+
+    #[test]
+    fn a_clone_an_older_runner_made_keeps_large_out_of_git() {
+        let work = std::env::temp_dir().join(format!("lina-runner-exclude-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&work)
+                .args(args)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        // What an older runner wrote, with no line for large/.
+        fs::write(work.join(".git/info/exclude"), "RESULT.md\nout/\n").unwrap();
+        fs::create_dir_all(work.join("large")).unwrap();
+        symlink("/elsewhere/files/clip", work.join("large/clip.mp4")).unwrap();
+        assert!(git(&["status", "--porcelain"]).contains("large/"));
+
+        exclude_large(&work).unwrap();
+        exclude_large(&work).unwrap();
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        let exclude = fs::read_to_string(work.join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.matches("/large/").count(), 1);
+        fs::remove_dir_all(&work).unwrap();
     }
 }

@@ -164,6 +164,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
                     memory: 128_000,
                     gpus: Vec::new(),
                     permissions: work::Permissions::default(),
+                    unconfined: Vec::new(),
                     slots: 2,
                     gpu_slots: 1,
                     steady: false,
@@ -221,8 +222,8 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
     assert_eq!(
         machine["runners"],
         json!([
-            {"name": "claude", "signIn": null, "signingIn": false},
-            {"name": "codex", "signIn": null, "signingIn": false},
+            {"name": "claude", "state": "passing", "failure": null, "signIn": null, "signingIn": false},
+            {"name": "codex", "state": "passing", "failure": null, "signIn": null, "signingIn": false},
         ])
     );
     assert!(machine["seenAt"].is_u64());

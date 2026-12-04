@@ -22,7 +22,7 @@ use crate::folder::{Checkout, Folder, SetUp, note};
 use crate::large::{self, Large, LargeError};
 use crate::limit;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Report};
-use crate::tools::{Brief, Tool};
+use crate::tools::{Brief, Mode, Tool};
 
 /// How long a tool has between TERM and KILL.
 const GRACE: Duration = Duration::from_secs(5);
@@ -40,6 +40,8 @@ const PUSH_LIMIT: Duration = Duration::from_secs(600);
 pub struct Limits {
     pub push_every: Duration,
     pub wall: Duration,
+    /// The disk limit of the runner's folder, in GiB.
+    pub disk: u64,
 }
 
 /// A started tool. It leads its own process group, so a stop reaches whatever it started.
@@ -211,18 +213,19 @@ fn failed(cause: Cause) -> Report {
 async fn start(
     folder: &Folder,
     given: &Given,
-    tool: Option<(&'static Tool, PathBuf)>,
+    tool: Option<(&'static Tool, PathBuf, Mode)>,
+    disk: u64,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
-    let (tool, binary) =
+    let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-    let prepared = folder.prepare(given, tool).await?;
+    let prepared = folder.prepare(given, tool, disk).await?;
     let log_from = folder.log.metadata()?.len();
     let stdin = match tool.brief {
         Brief::Stdin => Stdio::from(File::open(folder.brief())?),
         Brief::After(_) => Stdio::null(),
     };
     let child = Command::new(binary)
-        .args(tool.args(&prepared.brief, prepared.continued))
+        .args(tool.args(mode, &prepared.brief, prepared.continued))
         .current_dir(&folder.work)
         .process_group(0)
         .stdin(stdin)
@@ -313,11 +316,17 @@ pub async fn drive(
     core: &Core,
     folder: &Path,
     given: Given,
-    tool: Option<(&'static Tool, PathBuf)>,
+    tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
-    let folder = match Folder::open(folder, given.task) {
+    // Off the runtime's threads: it waits for a sweep that is under way.
+    let (root, task) = (folder.to_owned(), given.task);
+    let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
+        .await
+        .map_err(io::Error::other)
+        .and_then(|opened| opened);
+    let folder = match opened {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("lina-runner: run {}: {error}", given.run);
@@ -333,7 +342,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        started = start(&folder, &given, tool) => started,
+        started = start(&folder, &given, tool, limits.disk) => started,
     };
     match started {
         Ok((tool, checkout)) => {

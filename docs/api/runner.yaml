@@ -371,21 +371,35 @@ components:
         failing:
           type: array
           description: >
-            The tools that failed their proof run. A failing tool takes no runs. The core raises one to-do on the person
-            for each machine and tool, kept by the machine's keeper, and ends it itself when the tool is in `tools`
-            again. Left out, it is empty.
+            The tools that failed their proof run. A failing tool takes no runs. The core keeps them as the machine's
+            data: each with its kind, exit code, tail and since when. A tool keeps its since while it stays failing,
+            and leaves when it passes or a poll no longer names it. A change appends one `work` event of kind
+            `machine`. No to-do is raised. Left out, it is empty.
           items:
             type: object
-            required: [tool, why, recommend]
+            required: [tool, kind]
             properties:
               tool:
                 type: string
-              why:
+              kind:
                 type: string
-                description: What failed, in plain text.
-              recommend:
+                enum: [no_start, version, timeout, no_token, sandbox, unknown]
+                default: unknown
+                description: >
+                  `no_start`: the tool or its proof run could not start or be set up. `version`: `--version` did not end
+                  with code 0. `timeout`: `--version` or the proof run passed its time limit. `no_token`: the proof run
+                  ended and wrote no token. `sandbox`: the machine cannot start the tool's sandbox and the runner is not
+                  set to `unconfined`; `tail` is the tool's own line that says so. `unknown` is what the core reads from a runner that sends no kind, or a
+                  word it does not know.
+              exit_code:
+                type: integer
+                nullable: true
+                description: The code the `--version` call or the proof run ended with; null for a signal or none.
+              tail:
                 type: string
-                description: The next step for the person.
+                description: >
+                  The end of the output of `--version` or of the proof's output.log, or the OS error text for
+                  `no_start`; empty when there is none.
         claims:
           type: array
           description: The runs the runner holds, each with its claim.
@@ -421,6 +435,13 @@ components:
           items:
             type: string
             enum: [screen_recording, accessibility]
+        unconfined:
+          type: array
+          description: >
+            The tools that passed their proof without their sandbox, which this machine cannot start. Only a runner
+            whose state.json sets `unconfined` (`lina-runner join --unconfined`) runs a tool so. Absent means none.
+          items:
+            type: string
         gpus:
           type: array
           description: >

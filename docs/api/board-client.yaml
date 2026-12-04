@@ -24,7 +24,7 @@ paths:
       summary: >
         The work machines the record holds (lina#234, build 5; facts lina#1601): for each machine not removed, who
         keeps it, whether it joined, when it last reported, its capacity, and os, arch, cpus, memory, steady and
-        fastLink from its last poll. The read goes to the record each time, so a `work` change event of kind `machine`
+        fastLink from its last poll, and each tool as passing or failing. The read goes to the record each time, so a `work` change event of kind `machine`
         is followed by a read of the new state.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
@@ -1123,7 +1123,7 @@ components:
     RecordMachine:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink]
+      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined]
       properties:
         name:
           type: string
@@ -1147,14 +1147,37 @@ components:
           description: How many runs are running on it now.
         runners:
           type: array
-          description: The runners the machine's own runner reports it has, sorted by name.
+          description: The runners the machine's own runner reports it has, passing and failing, sorted by name.
           items:
             type: object
             additionalProperties: false
-            required: [name, signIn, signingIn]
+            required: [name, state, failure, signIn, signingIn]
             properties:
               name:
                 type: string
+              state:
+                type: string
+                enum: [passing, failing]
+                description: Whether the tool passed its proof run, as of the machine's last poll.
+              failure:
+                type: object
+                nullable: true
+                additionalProperties: false
+                required: [kind, exitCode, tail, since]
+                description: Why the tool is failing; null when it is passing.
+                properties:
+                  kind:
+                    type: string
+                    enum: [no_start, version, timeout, no_token, sandbox, unknown]
+                  exitCode:
+                    type: integer
+                    nullable: true
+                  tail:
+                    type: string
+                    description: The end of the proof's output or the OS error text; may be empty.
+                  since:
+                    type: integer
+                    description: Since when the tool has been failing, Unix epoch seconds.
               signIn:
                 type: string
                 nullable: true
@@ -1191,6 +1214,14 @@ components:
           type: boolean
           nullable: true
           description: False when the machine's link is slow; null before the first poll.
+        unconfined:
+          type: array
+          description: >
+            The runners this machine runs without their sandbox, which it cannot start; only a machine whose runner
+            was set to `unconfined` does. From its last poll; empty when every runner runs confined, and before the
+            first poll.
+          items:
+            type: string
     DeviceAsk:
       type: object
       additionalProperties: false

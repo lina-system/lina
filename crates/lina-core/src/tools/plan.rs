@@ -26,6 +26,13 @@ const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM work.tasks t LEFT JOIN work.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
 
+/// The tools a joined machine offers as proven: the runner lists only those that passed their proof run. A `tools`
+/// that is not an object lists none.
+const PROVEN: &str = "SELECT DISTINCT k FROM work.machines m,
+        jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
+    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
+    ORDER BY k";
+
 #[derive(Deserialize)]
 struct Arguments {
     #[serde(default)]
@@ -108,7 +115,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                                 "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                                 "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from skills_list. A subagent task names none. A name that is not in that index is refused, and no run is made"},
-                                "tool": {"type": "string", "description": "The coding tool that must run it, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
+                                "tool": {"type": "string", "description": "The coding tool that must run it, one a joined machine offers as proven, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
                                 "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
                                 "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
                                 "needs": {
@@ -220,6 +227,9 @@ async fn change(
         dropped.push((task, removal.why.as_str()));
     }
     // A refused call still commits, so every refusal comes before the plan changes.
+    if let Some(refusal) = unproven(transaction, add).await? {
+        return Ok(json!({"error": refusal}));
+    }
     let takers = match takers(transaction, &goal.agent, add).await? {
         Ok(takers) => takers,
         Err(refusal) => return Ok(json!({"error": refusal})),
@@ -251,6 +261,42 @@ async fn change(
         })
         .collect();
     Ok(json!({"tasks": tasks}))
+}
+
+/// The refusal of the first task whose tool no joined machine offers as proven, so no run waits on a tool none can
+/// run. A subagent runs in the core.
+async fn unproven(
+    transaction: &Transaction<'_>,
+    add: &[NewTask],
+) -> Result<Option<String>, StoreError> {
+    let named: Vec<&str> = add
+        .iter()
+        .filter_map(|task| task.tool.as_deref())
+        .filter(|tool| *tool != "subagent")
+        .collect();
+    if named.is_empty() {
+        return Ok(None);
+    }
+    let proven: Vec<String> = transaction
+        .query(PROVEN, &[])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let missing = named
+        .into_iter()
+        .find(|tool| !proven.iter().any(|offered| offered == tool));
+    Ok(missing.map(|tool| {
+        let offered = if proven.is_empty() {
+            "none".to_owned()
+        } else {
+            proven.join(", ")
+        };
+        format!(
+            "no joined machine offers the tool {tool} as proven; the proven tools: {offered}. Name one of them, \
+             or leave tool out"
+        )
+    }))
 }
 
 /// A decision of the goal's session or of the agent that hands it a part.
