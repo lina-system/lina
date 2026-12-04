@@ -98,6 +98,8 @@ async fn goal(store: &Store) -> (GoalId, Uuid) {
         skills: Vec::new(),
         tool: Some("claude".to_owned()),
         after: Vec::new(),
+        needs: Default::default(),
+        secrets: Vec::new(),
     };
     let goal = store
         .shared(async |transaction| {
