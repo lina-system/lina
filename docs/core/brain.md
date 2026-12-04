@@ -107,8 +107,9 @@ message is kept. Hangul in the line counts as the person's Korean even when the 
 A batch that drew any other line is drawn once more. A line of that second draw that still fails is not stored.
 Lines already on an install are not rewritten.
 
-The JSON is read between the answer's first `{` and its last `}`; a conclusion with an empty text is dropped, and
-with none left the verify request is not made. A request that fails writes one line to the core's standard error and
+The JSON is read between the answer's first `{` and its last `}`; a conclusion with an empty text is dropped, and so
+is one that holds a secret: one the redactor of file content would mask ([refine.md](refine.md)). With none left
+the verify request is not made. A request that fails writes one line to the core's standard error and
 leaves the batch for the next wake. An answer that is not that shape gives no conclusion, and the mark moves on.
 
 `store`, in one transaction, adds each conclusion with `brain.add_line` on the person page of `'owner'`: the shared
