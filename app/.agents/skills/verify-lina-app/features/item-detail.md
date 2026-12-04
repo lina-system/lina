@@ -16,7 +16,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 - A goal's head title is changed in place (lina-app#412): tap it, Enter saves, Esc leaves it. A refusal shows the core's text under the head.
 - The head shows `state · time`. A to-do or goal with a due date shows `마감일 · <n월 n일>` under it, red once it has passed and orange on the day (lina-app#161).
 - Right under the head, in this order (lina-app#96):
-  - `왜`: a goal's direction and a task's purpose as the person wrote them, a to-do's reason. Never a task's done condition. No box when it is empty (a task planned before purpose has none).
+  - `왜`: a goal's purpose and a task's purpose as the person wrote them, a to-do's reason. Never a goal's direction or a task's done condition. No box when it is empty (a goal or a task opened before purpose has none).
   - `이어서` box, the earlier item's title as a link: only on a task that waits for a closed task of its goal, the latest of them by its place in the plan.
   - `할 일` box, the to-do's title as a link, then `<agent> · <prepared line>` under it: only on a done item that raised an open to-do of the person; one line at most.
   - `기록`, oldest first, one line each, `<time> · <what>`: each run of a task (its state word, and its line when it has one; no tool, machine or cause), each linked to-do's question while open (its title) or once answered (title and answer), and the close (`완료`, or `완료 안 됨` for a dropped item). No line reads `등록`. The box is absent when nothing happened. A goal's page has no lines for its tasks' runs.
