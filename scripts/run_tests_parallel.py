@@ -1374,16 +1374,15 @@ def _provide_test_store(repo_root: Path, wanted: bool = True) -> bool:
 
     Started here unless ``LINA_TEST_PG_DSN`` names one; stopped at exit. With none to be had the
     store-backed tests skip, except under ``CI=true``, where the run fails instead. A run started
-    with ``--no-store`` (``wanted`` false) starts none, and a test that uses the store reports it
-    unavailable: under ``CI=true`` that test fails.
+    with ``--no-store`` (``wanted`` false) starts none, and a test that uses the store fails.
     """
     if wanted and os.environ.get("LINA_TEST_PG_DSN", "").strip():
         return True
     sys.path.insert(0, str(repo_root))
-    from tests._fixtures.memory_store import UNAVAILABLE_ENV, in_ci, start_cluster
+    from tests._fixtures.memory_store import NO_STORE_REASON, UNAVAILABLE_ENV, in_ci, start_cluster
     if not wanted:
         os.environ.pop("LINA_TEST_PG_DSN", None)
-        os.environ[UNAVAILABLE_ENV] = "this run was started with --no-store"
+        os.environ[UNAVAILABLE_ENV] = NO_STORE_REASON
         return True
     try:
         cluster = start_cluster()
@@ -1512,7 +1511,7 @@ def main() -> int:
         action="store_true",
         help=(
             "Start no Postgres for this run: for a lane whose tests use no memory store. "
-            "A test that does use it then fails under CI=true."
+            "A test that does use it then fails."
         ),
     )
     parser.add_argument(
