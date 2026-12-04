@@ -81,6 +81,7 @@ async fn queued_with(store: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunI
             work::goal_open(transaction, &owner, conversation, "ship", "do it", None).await?;
         let new = NewTask {
             title: "Ship it".to_owned(),
+            purpose: "Ship it".to_owned(),
             done_when: "it is shipped".to_owned(),
             kind: TaskKind::Other { doer: None },
             brief: "ship".to_owned(),

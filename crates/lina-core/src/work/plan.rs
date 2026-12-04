@@ -7,9 +7,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 /// Numbers the task after the goal's last one; a goal that is not open gets no task.
 const ADD: &str = "INSERT INTO work.tasks (task_id, goal_id, n, title, done_when, kind, repo, base, brief, skills,
-                                           tool, doer, after)
+                                           tool, doer, after, purpose)
     SELECT $1, g.goal_id, (SELECT coalesce(max(n), 0) + 1 FROM work.tasks WHERE goal_id = g.goal_id),
-           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
     FROM work.goals g WHERE g.goal_id = $2 AND g.state = 'open'";
 
 const DROP: &str = "UPDATE work.tasks SET state = 'dropped', state_why = $3, state_at = now()
@@ -23,6 +23,9 @@ const LIVE_RUN: &str =
 #[derive(Clone, Debug)]
 pub struct NewTask {
     pub title: String,
+    /// What the task is for, in the person's words. A row planned before the column stays null; this
+    /// writer always sets it.
+    pub purpose: String,
     pub done_when: String,
     pub kind: TaskKind,
     pub brief: String,
@@ -73,6 +76,7 @@ pub async fn plan_change(
                     &task.tool,
                     &doer,
                     &task.after,
+                    &task.purpose,
                 ],
             )
             .await?;
