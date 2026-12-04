@@ -83,7 +83,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /** @description One frame of the owner's window on an agent, as {event, data}. Each `message.started` opens one message and a turn can carry several; `assistant.delta` and `assistant.completed` name their message by `message_id`. The `assistant.completed` frames come after the turn is stored, and `run.completed` names the last message. */
-        AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["RelayToolEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ClarifyRequestEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
+        AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["ReportCardEvent"] | components["schemas"]["RelayToolEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ClarifyRequestEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         AgentTalkHistory: {
             agent: string;
             messages: {
@@ -233,6 +233,8 @@ export interface components {
         };
         MessageStartedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
+                /** @description The core only, and only on the pointing message a finished `report` call just stored. It is the `call_id` of the `report.card` frames that previewed this report. Absent on every other message. */
+                call_id?: string;
                 message: {
                     id: string;
                     ref?: components["schemas"]["MessageRef"];
@@ -259,6 +261,18 @@ export interface components {
             };
             /** @enum {string} */
             event: "tool.started" | "tool.completed" | "tool.failed";
+        };
+        /** @description The core only. While a `report` call's arguments are still arriving, the core sends `report.card` for that call. The first frame is sent once the call's id and name are known, before `tool.started`, even when `title` and `line` are empty. A later frame with the same `call_id` replaces `title` and `line` with the decoded text so far. Empty means that field has not begun. The body and the summary are not on this frame. Nothing is stored. The frame is not a message, it is absent from the history and from `reply`, and GET /reports does not show it. The app draws one card per `call_id` from the latest frame and does not GET a report yet, because there is no report id. A `message.started` whose `call_id` equals that card and whose `message.ref.kind` is `report` replaces the card. `message.ref.id` is the report id, and the `assistant.completed` of that message is the finished line. The title and the summary then come from GET /reports/{id}, as for any stored report. A `tool.failed` for that `call_id` drops the card. The core sends that frame when it discards the call and asks again, before `tool.started`, when a duplicate `report` call is not run, when a hook blocks the call, when the core answers the call without running it, and when a steer keeps the call from starting. A turn that ends with `error` or `run.cancelled` drops every card that was not replaced. A failed or stopped turn stores no report. */
+        ReportCardEvent: {
+            data: components["schemas"]["GatewayFrame"] & {
+                call_id: string;
+                /** @description The line so far, what the person must do with the report. Empty until the call has produced one. */
+                line: string;
+                /** @description The title so far. Empty until the call has produced one. */
+                title: string;
+            };
+            /** @enum {string} */
+            event: "report.card";
         };
         RunEndedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
@@ -334,7 +348,7 @@ export interface components {
             event: "tool.started" | "tool.completed" | "tool.failed";
         };
         /**
-         * @description What the tool is, a fact of the tool and never of the call. One of searching the web (`searching_the_web`), reading a page (`reading_a_page`), running a command (`running_a_command`), reading a file (`reading_a_file`), writing a file (`writing_a_file`), the to-do list (`todo_list`), a goal (`goal`), memory (`memory`), a report (`report`), asking the person (`asking_the_person`), or other (`other`). A client draws a step it does not know as `other`.
+         * @description What the tool is, a fact of the tool and never of the call. One of searching the web (`searching_the_web`), reading a page (`reading_a_page`), running a command (`running_a_command`), reading a file (`reading_a_file`), writing a file (`writing_a_file`), opening, closing or listing the person's to-dos (`todo_list`), a goal (`goal`), memory (`memory`), a report (`report`), asking the person (`asking_the_person`), or other (`other`). A client draws a step it does not know as `other`.
          * @enum {string}
          */
         ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "other";
@@ -419,7 +433,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`, `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error`, which names its cause, and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
+            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`, `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error`, which names its cause, and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. While a `report` call's arguments arrive, the core sends `report.card` (`call_id`, the title so far, the line so far) before `tool.started`. The card is not stored. The pointing `message.started` of a finished report carries the same `call_id` and replaces it. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
             200: {
                 headers: {
                     [name: string]: unknown;

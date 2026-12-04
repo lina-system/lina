@@ -66,19 +66,34 @@ export function ReportCard({ id, reference, known, action }: { id: string; refer
         openReport(id);
       }}
     >
-      <span class="item-card-row">
-        <span class="item-card-mark is-report">
-          <ReportIcon />
-        </span>
-        <span class="item-card-text">
-          <span class="item-card-title">{title}</span>
-          <span class="item-card-status">
-            <AgentMark id={report?.agent} />
-            <span class="one-line">{status}</span>
-          </span>
+      <ReportRow title={title} agent={report?.agent} status={status} />
+    </a>
+  );
+}
+
+function ReportRow({ title, agent, status }: { title: string; agent: string | undefined; status: string }) {
+  return (
+    <span class="item-card-row">
+      <span class="item-card-mark is-report">
+        <ReportIcon />
+      </span>
+      <span class="item-card-text">
+        <span class="item-card-title">{title}</span>
+        <span class="item-card-status">
+          <AgentMark id={agent} />
+          <span class="one-line">{status}</span>
         </span>
       </span>
-    </a>
+    </span>
+  );
+}
+
+/** A report still being written (lina-app#415): the same card with the title and line so far. It has no id yet, so it opens nothing. */
+export function DraftReportCard({ title, line, agent }: { title: string; line: string; agent: string | undefined }) {
+  return (
+    <div class="item-card report-card" data-testid="report-draft">
+      <ReportRow title={title || REPORT_WORD.report} agent={agent} status={line} />
+    </div>
   );
 }
 
