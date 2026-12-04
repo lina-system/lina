@@ -1,9 +1,10 @@
 -- A new judgement to-do of a goal turn may wait for a set time (lina#1540). shown_at is when the to-do reached the
--- person, empty while it is held: one shown at once has it equal to created_at, one shown at a set time later than it.
+-- person, empty while it is held. at_set_time marks one the set-time rule showed, which the day's ceiling counts.
 -- The rows that exist reached the person when they were made. A to-do is on the person only once it is shown.
--- Rollback: recreate work.items as in 0109_todo_no_awaited.sql, then drop the column.
+-- Rollback: recreate work.items as in 0109_todo_no_awaited.sql, then drop the two columns.
 
 ALTER TABLE work.todos ADD COLUMN shown_at timestamptz;
+ALTER TABLE work.todos ADD COLUMN at_set_time boolean NOT NULL DEFAULT false;
 UPDATE work.todos SET shown_at = created_at;
 
 CREATE OR REPLACE VIEW work.items WITH (security_invoker = true) AS

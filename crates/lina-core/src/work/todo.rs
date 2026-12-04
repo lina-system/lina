@@ -21,7 +21,7 @@ const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, w
 
 /// `due`: the held to-dos to show at the instant $1 in the person's zone $2, oldest first. They are the open ones made by
 /// the latest set time of that day that has come, as many as the ceiling leaves after the ones shown at a set time that
-/// day (shown_at later than created_at). The ceiling and the set times are the newest work settings', else five a day at
+/// day (at_set_time). The ceiling and the set times are the newest work settings', else five a day at
 /// 09:00 and 18:00.
 macro_rules! due {
     () => {
@@ -38,7 +38,7 @@ macro_rules! due {
         room AS (
             SELECT greatest(rule.ceiling - count(w.todo_id), 0) AS n
             FROM rule LEFT JOIN work.todos w
-                ON w.shown_at > w.created_at AND (w.shown_at AT TIME ZONE $2)::date = rule.local::date
+                ON w.at_set_time AND (w.shown_at AT TIME ZONE $2)::date = rule.local::date
             GROUP BY rule.ceiling),
         due AS (
             SELECT w.todo_id, w.keeper, w.created_at FROM work.todos w JOIN slot ON w.created_at <= slot.at
@@ -55,10 +55,14 @@ const DUE_HELD: &str = concat!(
 
 const SHOW: &str = concat!(
     due!(),
-    "UPDATE work.todos SET shown_at = $1
+    "UPDATE work.todos SET shown_at = $1, at_set_time = true
     WHERE todo_id = $3 AND todo_id IN (SELECT todo_id FROM due)
     RETURNING todo_id"
 );
+
+const RELEASE: &str = "UPDATE work.todos SET shown_at = now()
+    WHERE todo_id = $1 AND state = 'open' AND shown_at IS NULL
+    RETURNING todo_id";
 
 /// A to-do the core raised is no change of the goal's session, so it ends no run of wakes that changed nothing.
 const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $1";
@@ -371,6 +375,17 @@ pub async fn todo_show(
         .await?
         .is_none()
     {
+        return Ok(false);
+    }
+    event(transaction, Kind::Todo, todo.0).await?;
+    Ok(true)
+}
+
+/// Shows the person a held to-do at once, outside the set times, so the day's ceiling does not count it. False when it
+/// is not open and held.
+pub async fn todo_release(transaction: &Transaction<'_>, todo: TodoId) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    if transaction.query_opt(RELEASE, &[&todo.0]).await?.is_none() {
         return Ok(false);
     }
     event(transaction, Kind::Todo, todo.0).await?;

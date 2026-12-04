@@ -9,7 +9,7 @@ mod support;
 
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
 use lina_core::show_held;
 use lina_core::store::{AgentId, Store};
@@ -416,4 +416,118 @@ async fn a_held_todo_parks_its_task_and_the_goals_other_task_starts() {
     // One pass queues every ready task, so the parked one would have its run by now.
     assert_eq!(runs(tasks[0]).await, 0);
     drop(core);
+}
+
+/// A zone where it is now about three in the morning, so the next 09:00 there is still today.
+fn early_zone() -> Tz {
+    let hour = i64::from(DateTime::<Utc>::from(SystemTime::now()).hour());
+    let ahead = (3 - hour).rem_euclid(24);
+    let ahead = if ahead > 14 { ahead - 24 } else { ahead };
+    // The sign of an Etc zone's name is the reverse of its offset.
+    format!("Etc/GMT{:+}", -ahead).parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_held_judgement_asked_again_to_be_shown_at_once_is_and_leaves_the_days_ceiling_whole() {
+    let (database, store) = store("todo_ceiling_again").await;
+    let zone = early_zone();
+    database.lina_core(&[
+        "agent",
+        "set",
+        "beta",
+        "--model",
+        "test-model",
+        "--timezone",
+        zone.name(),
+    ]);
+    set_ceiling(&store, 1).await;
+    database.lina_core(&["person", "set", "--lina-agent", "beta"]);
+    let (goal, _) = goal(&store, &[]).await;
+    let day = today(zone);
+    // A held judgement of no goal, which the session names as the same one.
+    let options = ["oak".to_owned(), "ash".to_owned()];
+    let new = NewTodo {
+        goal: None,
+        task: None,
+        what: "Which top?",
+        why: "The order waits on it.",
+        recommend: "",
+        material: "",
+        once_key: None,
+        options: &options,
+        due: None,
+        judgement: true,
+        held: true,
+        opened_by: OpenedBy::Agent,
+    };
+    let top = store
+        .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
+        .await
+        .unwrap()
+        .unwrap();
+    let same = json!({"what": "Which top, then?", "why": "The order waits on it.", "judgement": true,
+        "options": options, "same_as": top.0.to_string(), "due": day.to_string()});
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            asks(0, "Pay the deposit?", true, None),
+            asks(1, "Pay the deposit?", true, Some(day)),
+            (
+                "goal",
+                Reply::Calls(vec![("call-2".to_owned(), "todo_open".to_owned(), same)]),
+            ),
+            asks(3, "Keep the old top?", true, None),
+            asks(4, "Which wood?", true, None),
+            asks(5, "Which finish?", true, None),
+            says("Asked."),
+            asks(6, "Keep the old top?", true, None),
+            says("Asked you."),
+        ],
+    );
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    asked(&store, 5).await;
+    let first = magpie.requests()[1].body.to_string();
+    assert!(first.contains("at the next set time"), "not held at first");
+    let mut at_once = vec!["Which top?", "Pay the deposit?"];
+    assert_eq!(carded(&store).await, at_once, "chat after the due date");
+    let mut list = listed(&store).await;
+    list.sort();
+    assert_eq!(list, ["Pay the deposit?", "Which top?"]);
+
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{base}/work/items/{}/talk", goal.0))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Ask me about the old top now."}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("event: run.completed"), "{body}");
+    asked(&store, 5).await;
+    drop(core);
+    at_once.push("Keep the old top?");
+    assert_eq!(
+        carded(&store).await,
+        at_once,
+        "chat after the person's turn"
+    );
+    assert_eq!(listed(&store).await.len(), 3);
+
+    let nine = day
+        .and_hms_opt(9, 0, 0)
+        .unwrap()
+        .and_local_timezone(zone)
+        .unwrap()
+        .to_utc();
+    at_once.push("Which wood?");
+    for when in ["at the set time", "a second time"] {
+        show_held(&store, nine).await;
+        assert_eq!(carded(&store).await, at_once, "chat {when}");
+        assert_eq!(listed(&store).await.len(), 4, "list {when}");
+    }
 }
