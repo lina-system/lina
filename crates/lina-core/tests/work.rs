@@ -1067,6 +1067,7 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
             gpus: Vec::new(),
             permissions: work::Permissions::default(),
             unconfined: Vec::new(),
+            user_setup: Vec::new(),
             slots: 1,
             gpu_slots: 1,
             steady: true,

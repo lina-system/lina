@@ -127,6 +127,7 @@ async fn a_run_waits_for_a_machine_that_has_what_its_task_needs() {
                     gpus: Vec::new(),
                     permissions: work::Permissions::default(),
                     unconfined: Vec::new(),
+                    user_setup: Vec::new(),
                     slots: 1,
                     gpu_slots: 1,
                     steady: true,
