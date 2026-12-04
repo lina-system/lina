@@ -181,8 +181,16 @@ async fn running(store: &Store, machine: MachineId) -> Claimed {
     };
     store
         .shared(async |transaction| {
-            let goal = work::goal_open(transaction, &alpha, conversation, "Ship it", "do it", None)
-                .await?;
+            let goal = work::goal_open(
+                transaction,
+                &alpha,
+                conversation,
+                "Ship it",
+                "do it",
+                None,
+                None,
+            )
+            .await?;
             let tasks = work::plan_change(transaction, goal, &[task], &[]).await?;
             let new = NewRun {
                 brief: "go",

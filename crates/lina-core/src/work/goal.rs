@@ -6,8 +6,8 @@ use super::{GoalId, Kind, RunId, TaskId, artifact, event, lock, run, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
-    "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area)
-    VALUES ($1, $2, $3, $4, $5, $6)";
+    "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)";
 
 /// Part of the opening, so the goal's open event covers it.
 const LINK: &str = "UPDATE work.goals SET task_id = $2 WHERE goal_id = $1";
@@ -83,6 +83,7 @@ pub async fn goal_open(
     title: &str,
     direction: &str,
     area: Option<&str>,
+    purpose: Option<&str>,
 ) -> Result<GoalId, StoreError> {
     lock(transaction).await?;
     let goal = GoalId(Uuid::new_v4());
@@ -96,6 +97,7 @@ pub async fn goal_open(
                 &title,
                 &direction,
                 &area,
+                &purpose,
             ],
         )
         .await?;

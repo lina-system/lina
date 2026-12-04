@@ -251,7 +251,8 @@ pub struct Goal {
 }
 
 /// Opens a goal of `agent` with its conversation; the driver admits its first wake. Caller's transaction is scoped to
-/// the agent. `row` is the agent row of turn::agent. `task` is the handed task a linked goal carries.
+/// the agent. `row` is the agent row of turn::agent. `task` is the handed task a linked goal carries. `purpose` is
+/// why the person wants it, in their terms, or none.
 pub async fn open(
     transaction: &Transaction<'_>,
     agent: &AgentId,
@@ -259,13 +260,23 @@ pub async fn open(
     title: &str,
     direction: &str,
     task: Option<TaskId>,
+    purpose: Option<&str>,
 ) -> Result<GoalId, StoreError> {
     let system = system(transaction, agent, row).await?;
     let conversation = Uuid::new_v4();
     transaction
         .execute(CONVERSATION, &[&conversation, &agent.as_str(), &system])
         .await?;
-    let goal = work::goal_open(transaction, agent, conversation, title, direction, None).await?;
+    let goal = work::goal_open(
+        transaction,
+        agent,
+        conversation,
+        title,
+        direction,
+        None,
+        purpose,
+    )
+    .await?;
     if let Some(task) = task {
         work::goal_link(transaction, goal, task).await?;
     }

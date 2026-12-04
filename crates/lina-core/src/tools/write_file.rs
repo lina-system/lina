@@ -68,6 +68,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
                 summary: format!("write_file: {verb} {target} ({bytes} bytes)"),
                 target,
                 code: None,
+                data: None,
             })
         }),
         body: Box::new(move |args, _, _, _| {

@@ -134,8 +134,16 @@ async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store,
         .await
         .unwrap();
     let (goal, machine) = shared(&store, async |transaction| {
-        let goal =
-            work::goal_open(transaction, &owner, conversation, "write", "do it", area).await?;
+        let goal = work::goal_open(
+            transaction,
+            &owner,
+            conversation,
+            "write",
+            "do it",
+            area,
+            None,
+        )
+        .await?;
         work::machine_invite(transaction, "box", &owner, "box", Duration::from_secs(600)).await?;
         let machine = work::machine_join(transaction, "box", "synthetic-token-box")
             .await?

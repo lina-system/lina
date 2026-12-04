@@ -115,7 +115,16 @@ async fn goal(store: &Store) -> GoalId {
         .unwrap();
     store
         .shared(async |transaction| {
-            work::goal_open(transaction, &agent, conversation, "Sign in", "do it", None).await
+            work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                "Sign in",
+                "do it",
+                None,
+                None,
+            )
+            .await
         })
         .await
         .unwrap()

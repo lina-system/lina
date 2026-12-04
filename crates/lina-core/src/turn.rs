@@ -123,10 +123,11 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
 /// answer turn the item it answers.
-const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, target, code, answers, cause, resets_at
+const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, target, code, data, answers, cause, resets_at
     FROM (
         SELECT place, message_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
-            CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code, answers,
+            CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
+            NULL::jsonb AS data, answers,
             CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at
         FROM (
             SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
@@ -154,7 +155,8 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                 'answer', calls.answer,
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
-            NULL, calls.question ->> 'target', calls.question ->> 'code', NULL, NULL, NULL
+            NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
+            NULL, NULL
         FROM memory.tool_calls AS calls JOIN memory.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM memory.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -448,6 +450,8 @@ pub(crate) struct Entry {
     target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
     /// On the owner's message only: the state of the turn it opened or steered.
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
@@ -1695,6 +1699,9 @@ pub(crate) async fn entries(
                 .map(|Json(question)| question),
             target: row.get("target"),
             code: row.get("code"),
+            data: row
+                .get::<_, Option<Json<Value>>>("data")
+                .map(|Json(data)| data),
             state: row.get("state"),
             answers: row.get("answers"),
             cause: row.get("cause"),

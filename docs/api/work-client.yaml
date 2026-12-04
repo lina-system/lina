@@ -1604,11 +1604,15 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided, decisions, tasks_verified, tasks_planned, waits]
+          required: [purpose, direction, decided, decisions, tasks_verified, tasks_planned, waits]
           properties:
+            purpose:
+              type: string
+              nullable: true
+              description: Why the person wants the goal, in their terms. Null when the goal was opened before this field, and on a linked goal.
             direction:
               type: string
-              description: Where the goal is headed, as the person set it.
+              description: The working direction for the goal's session.
             decided:
               type: array
               description: The sentences of `decisions`, kept until the app reads `decisions`. A row that holds data has none.
@@ -1927,8 +1931,9 @@ components:
           type: string
           nullable: true
           description: >
-            What the run says stands, in the person's language: `stands` of its RESULT.md. Null when it left no result
-            the core reads; the run is then its state alone. Neither its cause nor its tool is handed.
+            The sentence the task said while this run was running. When the run kept none, what its RESULT.md says
+            stands, in the person's language. Null when it kept none and left no result the core reads; the run is then
+            its state alone. Neither its cause nor its tool is handed.
         machine:
           type: string
           nullable: true

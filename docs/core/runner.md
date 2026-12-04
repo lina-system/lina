@@ -144,9 +144,12 @@ runner changes no settings file of a tool.
 A run reads none of the machine user's own instruction files, memory or settings where the tool has a switch for that:
 only the brief, the task's folder and what the runner hands it (lina#1760). claude 2.1.332 starts with `--safe-mode`
 (`claude --help`: CLAUDE.md and the rest of the user's customizations are off, auto-memory with them, and auth still
-works; `--bare` is not used, because it never reads the sign-in). codex-cli 0.172.0 starts with `--ignore-user-config`
-and `--ignore-rules` (`codex exec --help`: `config.toml` and execpolicy rules are not loaded, and auth still uses
-`CODEX_HOME`). No flag of that version skips `$CODEX_HOME/AGENTS.md` while keeping the sign-in. cursor-agent 2026.12.02
+works; `--bare` is not used, because it never reads the sign-in). codex-cli 0.172.0 starts with `--ignore-rules`
+(`codex exec --help`: execpolicy rules are not loaded) and still reads `$CODEX_HOME/config.toml` and
+`$CODEX_HOME/AGENTS.md` (lina#1800). `--ignore-user-config` is not used: `config.toml` also says how the tool reaches its
+model (`model_provider` and `[model_providers.*]`), and on a machine set up through a provider the proof with that flag
+fails with `Failed to refresh token`, while without it the proof passes. No flag of that version skips `AGENTS.md`
+while keeping that setup. cursor-agent 2026.12.02
 and agy 1.5.20 document no such switch, and no version of aside was present to check. A tool whose row has no switch is
 named in `facts.user_setup` once its proof passes. The devices read shows that list as `userSetup`. The core still
 hands the tool a run, because the tool has no switch that keeps its sign-in, and the list is what the person sees.
@@ -179,6 +182,16 @@ when one is given, else the time "reset", "try again" or "retry" in or after a n
 else one hour from now. With `limit_until` set, the runner uploads no file. The same run is verified
 later only on the files it uploads then. A later run of a task in a folder the machine already has
 first fetches the task's branch, and starts from a new clone when the folder cannot fast-forward to it.
+
+After the tool has had a checkout, the runner's git does not use that checkout as its repository. It copies the
+checkout's objects and refs into a git directory it creates for the command, and fetches, merges and pushes from
+there, at the repository URL the task was given. The copy leaves out the checkout's config, hooks, grafts and
+replacement refs, and the commands pass `--no-replace-objects` and `core.hooksPath=/dev/null`. A hook or a program
+the checkout's config names is never started, nor is one a later Git adds: Git reads that setting from the
+checkout's config, and this directory does not have it. The commands are `fetch` and `merge --ff-only` when a later
+run continues a checkout, `rev-list` and `push` while the tool runs and once at its end, and `ls-files` when the
+runner asks whether a folder it rendered is tracked. The commit origin's branch of the task was last seen at is
+read from the ref file. A machine joined `--unconfined` does the same. The rule is the runner's, not the sandbox's.
 
 The runner chooses how to send each file of the result by its size. A file of 8 MiB or less goes by
 `PUT /runs/{run}/artifacts/{name}`, as before. For a larger one it hashes the file as it reads it and asks the large
