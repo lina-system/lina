@@ -67,6 +67,7 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
                 "Plan the pottery class",
                 "do it well",
                 None,
+                None,
             )
             .await?;
             work::goal_stop(transaction, goal, "it used its 40 runs").await?;

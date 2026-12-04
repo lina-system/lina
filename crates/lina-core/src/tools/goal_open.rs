@@ -27,15 +27,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 session of its own that plans it into tasks, hands them out and checks the results, and its card in \
                 this conversation shows where it stands. Do not open a goal for a question you can answer now, nor \
                 while a choice the person said is theirs is unanswered: ask it first. Do not open a second goal for work an open goal already holds: point the person's words at it with \
-                goal_tell."
+                goal_tell. Purpose is why the person wants it, in their terms, kept apart from the direction you write for its session."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "A short title of the goal, as the person would name it"},
-                    "direction": {"type": "string", "description": "What the person wants, with every requirement, preference and limit they gave, in their terms"}
+                    "purpose": {"type": "string", "description": "Why the person wants the goal, in their terms, apart from the direction"},
+                    "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit"}
                 },
-                "required": ["title", "direction"]
+                "required": ["title", "purpose", "direction"]
             }),
             step: Step::Goal,
             preview: Box::new(|args| args["title"].as_str().unwrap_or_default().to_owned()),
@@ -48,6 +49,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             body: Box::new(move |args, _, _, _| {
                 let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
                 Box::pin(async move {
+                    let purpose = args["purpose"].as_str().unwrap_or_default().trim();
+                    if purpose.is_empty() {
+                        return json!({"error": "goal_open needs a purpose: why the person wants it"});
+                    }
                     let title = args["title"].as_str().unwrap_or_default().trim();
                     let Some(direction) = args["direction"].as_str() else {
                         return json!({"error": "goal_open needs a direction: what the person wants"});
@@ -60,7 +65,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             let Some(row) = turn::agent(transaction, &agent).await? else {
                                 return Ok(None);
                             };
-                            let id = goal::open(transaction, &agent, &row, title, direction, None).await?;
+                            let id = goal::open(
+                                transaction,
+                                &agent,
+                                &row,
+                                title,
+                                direction,
+                                None,
+                                Some(purpose),
+                            )
+                            .await?;
                             let card = point::card(transaction, conversation, id.0).await?;
                             Ok(Some((id, card)))
                         })

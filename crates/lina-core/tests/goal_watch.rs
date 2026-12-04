@@ -76,6 +76,7 @@ async fn stuck_goal(store: &Store) -> GoalId {
                 "Renew the lease",
                 "do it well",
                 None,
+                None,
             )
             .await?;
             for _ in 0..3 {

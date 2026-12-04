@@ -157,6 +157,7 @@ async fn goal_in(database: &Database, area: &str) -> (Store, GoalId) {
                 "write",
                 "do it",
                 Some(area),
+                None,
             )
             .await
         })
@@ -369,7 +370,16 @@ async fn the_tree_names_a_goals_inbox_folder_by_the_goals_current_title() {
     let title = "Ship the record";
     let goal = store
         .shared(async |transaction| {
-            work::goal_open(transaction, &owner, conversation, title, "do it", None).await
+            work::goal_open(
+                transaction,
+                &owner,
+                conversation,
+                title,
+                "do it",
+                None,
+                None,
+            )
+            .await
         })
         .await
         .unwrap();

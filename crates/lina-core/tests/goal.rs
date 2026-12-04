@@ -157,9 +157,16 @@ async fn goal(store: &Store, title: &str, tasks: Vec<NewTask>) -> (GoalId, Uuid,
         .unwrap();
     store
         .shared(async |transaction| {
-            let goal =
-                work::goal_open(transaction, &agent, conversation, title, "do it well", None)
-                    .await?;
+            let goal = work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                title,
+                "do it well",
+                None,
+                None,
+            )
+            .await?;
             let tasks = if tasks.is_empty() {
                 Vec::new()
             } else {
@@ -515,7 +522,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
                 "app",
                 call(
                     "goal_open",
-                    json!({"title": "Find chair vendors", "direction": "Five office chair vendors."}),
+                    json!({"title": "Find chair vendors", "purpose": "Chairs to choose from", "direction": "Five office chair vendors."}),
                 ),
             ),
             ("app", text("The goal is open.")),
@@ -572,7 +579,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
                 "app",
                 call(
                     "goal_open",
-                    json!({"title": "Find chair vendors", "direction": "Five office chair vendors, with prices."}),
+                    json!({"title": "Find chair vendors", "purpose": "Chairs with a price", "direction": "Five office chair vendors, with prices."}),
                 ),
             ),
             ("app", text("The goal is open; its session plans it.")),
