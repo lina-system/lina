@@ -70,6 +70,16 @@ folder, only the `lina-` folders it rendered itself (each holds a `.lina-runner`
 track. It refuses a run whose skill collides with a folder that is left or that the checkout tracks. Nothing is written
 outside the task's folder.
 
+A run starts with the files of the tasks its task comes after (lina#1759). The claim's answer carries `after`: each
+file of the last proven or accepted run of each task in the task's `after`, with that task's number, its name and its
+bytes. A large file comes as its pointer ([verify.md](verify.md#files)), which the run fetches with `lina-runner fetch`
+as below. The core reads the rows in the claim's transaction and the bytes after it commits, from the forge or from
+staging as the app's read does. A file it cannot read ends the run `unverified` with cause
+`after: the file <name> of task <n> was not read: ...`, and the poll hands out no run. The brief names each file and the
+task it came from ([goal.md](goal.md)). The runner writes each file to `work/after/<task>/<name>` with mode 0444, in
+place of what an earlier run of the task left in `work/after/`, and keeps `/after/` out of git as it does `/large/`. A
+task handed to another agent, and the plain subagent's run, have no such files.
+
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
 A `running` run whose lease ran out is silent. Its row does not change, and its claim holds: the machine's next poll
 renews the lease, and its uploads and end report are accepted.

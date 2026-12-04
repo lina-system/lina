@@ -15,14 +15,16 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::large_files::{FileBody, pointer_as_file};
+use super::large_files::{FileBody, pointer_as_file, stored};
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
+use crate::large_files::Pointer;
+use crate::run_after::{self, AfterFile};
 use crate::run_skills::{self, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
-use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
+use crate::work::{self, AfterRow, Claim, Claimed, End, NewRun, RunId, StartedBy};
 use crate::{guidance, subagent, verify};
 
 #[derive(Deserialize)]
@@ -78,6 +80,10 @@ struct Given {
     base: Option<String>,
     /// The files of the task's skills; None for a task that names none.
     skills: Option<Skills>,
+    /// The files of the tasks its task comes after, read once the claim has committed.
+    after: Vec<AfterFile>,
+    #[serde(skip)]
+    after_rows: Vec<AfterRow>,
 }
 
 const AGENT: &str = "SELECT goals.agent FROM work.runs AS runs
@@ -128,16 +134,84 @@ async fn give(
     } else {
         guidance::Task::Other
     };
+    let after_rows = work::artifacts_after(transaction, claimed.task).await?;
     Ok(Some(Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
         task: claimed.task.0,
         tool: claimed.tool,
-        brief: claimed.brief + &guidance::rules(task),
+        brief: claimed.brief + &guidance::rules(task) + &after_note(&after_rows),
         repo: claimed.repo,
         base: claimed.base,
         skills,
+        after: Vec::new(),
+        after_rows,
     }))
+}
+
+/// What the brief says of the files of the tasks the run's task comes after: which file came from which task.
+fn after_note(rows: &[AfterRow]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut note = format!(
+        "\n\nThe files of the tasks this task comes after are in work/{}/, read-only. Build on them; do not redo \
+         their work.\n",
+        run_after::FOLDER
+    );
+    for row in rows {
+        let large = if row.artifact.large {
+            ", a large file's pointer"
+        } else {
+            ""
+        };
+        note += &format!(
+            "- {}: from task {}, {}{large}\n",
+            run_after::path(row.task, &row.name),
+            row.task,
+            row.title
+        );
+    }
+    note
+}
+
+/// Reads the bytes of the given run's files of the tasks it comes after, outside the claim's transaction: a forge read
+/// fetches from the network, and the work lock is not held across it. A file that cannot be read ends the run
+/// unverified under its claim, as a missing skill does, and the poll hands out no run.
+async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, StoreError> {
+    for row in std::mem::take(&mut given.after_rows) {
+        let content = if row.artifact.large {
+            Pointer {
+                sha256: stored(&row.artifact.sha256),
+                size: row.artifact.bytes.unsigned_abs(),
+            }
+            .bytes()
+        } else {
+            match super::artifacts::read(app, row.run, &row.name, &row.artifact).await {
+                Ok(bytes) => bytes,
+                Err(unread) => {
+                    let cause = format!(
+                        "after: the file {} of task {} was not read: {unread}",
+                        row.name, row.task
+                    );
+                    let (run, claim) = (RunId(given.run), Claim(given.claim));
+                    app.services
+                        .store
+                        .shared(async |transaction| {
+                            work::run_unstarted(transaction, run, claim, &cause).await
+                        })
+                        .await?;
+                    return Ok(None);
+                }
+            }
+        };
+        given.after.push(AfterFile {
+            task: row.task,
+            name: row.name,
+            content,
+        });
+    }
+    Ok(Some(given))
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -288,6 +362,10 @@ async fn poll(
         .await
         .map_err(Refusal::store)?
         .ok_or_else(unauthorized)?;
+    let run = match run {
+        Some(given) => fill(&app, given).await.map_err(Refusal::store)?,
+        None => None,
+    };
     Ok(Json(Answer {
         run,
         stop,

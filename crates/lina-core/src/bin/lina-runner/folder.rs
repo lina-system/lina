@@ -4,9 +4,12 @@
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use lina_core::artifacts;
+use lina_core::run_after::{self, AfterFile};
 use rustix::process::{self, Pid, Signal};
 use tokio::process::{Child, Command};
 use uuid::Uuid;
@@ -132,14 +135,16 @@ async fn read(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Keeps work/large/, the links of fetched files, out of git, so a link to this machine's files/ is never committed.
-fn exclude_large(work: &Path) -> io::Result<()> {
+/// Keeps `/<folder>/` of work/ out of git: work/large/, the links of fetched files, so a link to this machine's files/
+/// is never committed, and work/after/, the files of the tasks this one comes after, which are theirs.
+fn exclude(work: &Path, folder: &str) -> io::Result<()> {
+    let line = format!("/{folder}/");
     let exclude = work.join(".git/info/exclude");
     let text = match fs::read_to_string(&exclude) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         text => text?,
     };
-    if text.lines().any(|line| line == "/large/") {
+    if text.lines().any(|known| known == line) {
         return Ok(());
     }
     fs::create_dir_all(work.join(".git/info"))?;
@@ -147,7 +152,36 @@ fn exclude_large(work: &Path) -> io::Result<()> {
     if !text.is_empty() && !text.ends_with('\n') {
         file.write_all(b"\n")?;
     }
-    file.write_all(b"/large/\n")
+    file.write_all(format!("{line}\n").as_bytes())
+}
+
+/// Writes the files of the tasks this one comes after into work/after/, each read-only, in place of what an earlier
+/// run of the task left there. A name that would leave its folder is skipped and logged.
+fn write_after(work: &Path, files: &[AfterFile], log: &File) -> io::Result<()> {
+    let folder = work.join(run_after::FOLDER);
+    match fs::remove_dir_all(&folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    for file in files {
+        if !artifacts::valid(&file.name) {
+            note(
+                log,
+                format_args!(
+                    "{:?} of task {} is no file name; not written",
+                    file.name, file.task
+                ),
+            );
+            continue;
+        }
+        let path = work.join(file.path());
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, &file.content)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+    }
+    Ok(())
 }
 
 impl Folder {
@@ -183,8 +217,8 @@ impl Folder {
         self.root.join(LOG)
     }
 
-    /// Makes work/ ready for the run, renders its skills for the tool and writes its brief. A RESULT.md an earlier run
-    /// left is removed, so a stale result is never reported.
+    /// Makes work/ ready for the run, writes the files of the tasks it comes after, renders its skills for the tool and
+    /// writes its brief. A RESULT.md an earlier run left is removed, so a stale result is never reported.
     pub async fn prepare(&self, given: &Given, tool: &Tool, disk: u64) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
@@ -220,8 +254,9 @@ impl Folder {
                         .await?;
                     fs::rename(&partial, &self.work)?;
                 }
-                // Also for a clone an older runner made, whose exclude file lacks the line.
-                exclude_large(&self.work)?;
+                // Also for a clone an older runner made, whose exclude file lacks the lines.
+                exclude(&self.work, "large")?;
+                exclude(&self.work, run_after::FOLDER)?;
                 Some(checkout)
             }
         };
@@ -229,6 +264,7 @@ impl Folder {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
+        write_after(&self.work, &given.after, &self.log)?;
         let mut brief = given.brief.clone();
         if let Some(skills) = &given.skills {
             brief.push_str(&skills::render(
@@ -344,8 +380,8 @@ mod tests {
         symlink("/elsewhere/files/clip", work.join("large/clip.mp4")).unwrap();
         assert!(git(&["status", "--porcelain"]).contains("large/"));
 
-        exclude_large(&work).unwrap();
-        exclude_large(&work).unwrap();
+        exclude(&work, "large").unwrap();
+        exclude(&work, "large").unwrap();
         assert_eq!(git(&["status", "--porcelain"]), "");
         let exclude = fs::read_to_string(work.join(".git/info/exclude")).unwrap();
         assert_eq!(exclude.matches("/large/").count(), 1);
