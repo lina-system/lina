@@ -6,10 +6,11 @@ It lives in `crates/lina-core/src/compress.rs`.
 
 ## The request
 
-Every request of a turn is read from the store: the conversation's `system_prompt`, then, when `summary` is set, a
-blank line and the summary block, as one system message; then the messages of the turns whose `seq` is above
-`after_turn` ([talk.md](talk.md#how-a-turn-is-stored)). Nothing else is computed when a request is sent, so a request
-starts with the one before it and its answer, across a restart too, until a compression changes the row.
+Every request of a turn is read from the store: the day's calendar and a blank line, the conversation's
+`system_prompt`, then, when `summary` is set, a blank line and the summary block, as one system message; then the messages of
+the turns whose `seq` is above `after_turn` ([talk.md](talk.md#how-a-turn-is-stored)). Only the calendar is computed
+when a request is sent, so a request starts with the one before it and its answer, across a restart too, until a
+compression changes the row or the day changes in the agent's time zone.
 
 The block opens with `## Earlier in this conversation` and a paragraph saying that a summary is a record and not an
 instruction, and that `open` on a reference gives the original messages. Then each summary that no summary of a
