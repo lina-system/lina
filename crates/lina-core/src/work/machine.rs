@@ -71,8 +71,8 @@ const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
 
 /// What a work machine has, sent whole with every poll (docs/design/work-machines.md). The runner reads `os`,
 /// `arch`, `cpus` and `memory` from the system at start, `gpus` and `permissions` before every poll, and `unconfined`
-/// from its tools' proofs. The person sets `slots`, `gpu_slots`, `steady` and `fast_link` at join, and which GPUs are
-/// offered.
+/// from its tools' proofs, and `user_setup` from the same proofs. The person sets `slots`, `gpu_slots`, `steady` and
+/// `fast_link` at join, and which GPUs are offered.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Facts {
     pub os: Os,
@@ -92,6 +92,11 @@ pub struct Facts {
     /// `--unconfined`. Absent means none: every tool runs confined.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unconfined: Vec<String>,
+    /// The tools that passed their proof and still read the machine user's own instruction files, memory or settings:
+    /// the row has no switch that keeps the sign-in and leaves those out. Absent means none. The core still hands
+    /// such a tool a run; the devices read shows the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_setup: Vec<String>,
     /// The runs the machine drives at once.
     pub slots: u32,
     /// The slots a batch GPU run holds. Absent on a poll reads as 1.
@@ -115,9 +120,10 @@ pub struct Gpu {
     pub memory: u64,
 }
 
+/// A grant the operating system gives the program that uses it; a task's needs name the same ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Grant {
+pub enum Grant {
     ScreenRecording,
     Accessibility,
 }

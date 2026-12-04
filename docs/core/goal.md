@@ -23,7 +23,7 @@ A request of a goal turn is the system prompt and the rows of that turn only, so
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the goal's decisions in order, each once with
 who made it and the tier of a choice that has one; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
-one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the open to-dos with their ids, then the agent's other open to-dos and what the person answered of them since the session's last turn; the runs and wakes used; the last
+one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the proven tools of each joined machine, with `reads the web` on a tool that reads it there; the open to-dos with their ids, then the agent's other open to-dos and what the person answered of them since the session's last turn; the runs and wakes used; the last
 eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
@@ -140,9 +140,15 @@ session says so in its reply. With no machine joined a queued run waits, and its
 the person about it and does not plan again because of it.
 
 Workers read the public web on their own, and the session never asks the person to allow it. A run whose cause ends
-`needs web` could not reach the web with its tool on its machine ([runner.md](runner.md)): the session drops that task
-and adds it again with a tool that reads the web. When no joined machine offers one, it stops the goal with that as
-`why`.
+`needs web` could not reach the web with its tool on its machine ([runner.md](runner.md)). A task that needs the web
+names a tool that reads it. The digest says which proven tool reads the web on which joined machine, and says nothing
+for a tool that does not. The session drops that task and adds it again with a tool that reads the web. When no
+joined machine offers one, it stops the goal with that as `why`.
+
+A task `plan` adds may carry `needs`, what the machine that runs it must have: `os` (`linux` or `macos`), `memory`, the
+least in MiB, `permissions` (`screen_recording`, `accessibility`), `steady` and `fast_link`
+([work.md](work.md)). Left out, any machine does. `plan` refuses a need or a value it does not know, naming the task.
+It also refuses needs on a subagent task, which the core runs, and on a handed part.
 
 ## A handed part
 
@@ -194,8 +200,8 @@ Which tools a turn is offered depends on its conversation's kind, decided when t
 
 | Kind | Tools |
 | --- | --- |
-| `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close` and `todo_open` |
-| `goal` | `goal_set`, `open`, `plan`, `report`, `search`, `skills_list`, `todo_close`, `todo_open` and `verify`: no file, terminal, MCP, routine or `skill_view` |
+| `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close`, `todo_open` and `work_list` |
+| `goal` | `goal_set`, `open`, `plan`, `report`, `search`, `skills_list`, `todo_close`, `todo_open`, `verify` and `work_list`: no file, terminal, MCP, routine or `skill_view` |
 
 Each runs in one transaction of its agent, so the record's change and the one card or report it writes commit
 together. A refusal is an `{"error": ...}` result the model can act on. Tasks are named by their number `n` in the
@@ -208,12 +214,13 @@ goal, never by id.
 | `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows and the shared rows ([tools/search.md](tools/search.md)) |
 | `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |
 | `skills_list` | nothing | the library skills a worker of this agent's role is given, each as its folder name and one line ([tools/skills_list.md](tools/skills_list.md)) |
-| `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), and returns the tasks it added; a skill name that is not in the index, or any skill on a subagent task, is refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
+| `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`, `needs`, `secrets`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), and returns the tasks it added; a skill name that is not in the index, any skill or need on a subagent task, any need on a handed part, an unknown need or value, and `secrets` the vault does not answer for or that a subagent task or a handed part names ([work.md](work.md#a-tasks-secrets)) are refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
 | `todo_open` | `what`, `why`, `recommend` (optional: only with real ground for it), `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
-| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent. When the turn holds a message of the person, their words are the stored answer and `answer` is the note; otherwise there is no stored answer and `answer` is the note ([work.md](work.md)). On a goal the stored answer is a decision, the person's when the turn holds a message of theirs, and else the note is the agent's |
+| `todo_close` | `todo`, `answer`, `source` (`this_turn`, `earlier` or `evidence`) | ends an open to-do kept by this agent; `answer` is the note. Only with `this_turn`, the person's message of this turn answers the to-do, are their words the stored answer, and the call is refused in a turn with no message of theirs; `earlier` (they said or chose it before) and `evidence` (no word of theirs) store no answer. On a goal the agent's line is a decision, with the person's words beside it when stored: the person's with `this_turn`, else the agent's ([work.md](work.md)) |
+| `work_list` | `closed_days`, `done_days`, `every` | lists this agent's open to-dos (id, what, choices, where, due, who opened it) and the goals that are not done (id, title, state, detail, line), one line each, as the work view has them. `closed_days` and `done_days` add closed to-dos and done goals of that many days; none of them otherwise. Past 20 lines of either, the rest is a count. A line is cut at 180 characters, keeping the goal id, the state, and a closed mark, so the result stays within what the turn reads. `every` lists every agent's goals, and only the agent that watches all goals may ask |
 
 A to-do needs `what` and `why`; `recommend` may be left out, and one given outside non-empty `options` is refused. `judgement`,
 false unless set, marks a decision on the person's ground ([work.md](work.md)). With options, a call opens nothing while the
@@ -231,8 +238,37 @@ the task when one of those runs has ended, and to reject now a run that waits fo
 `goal_set` with `done` takes `line`, one sentence for the person on what now stands. It is refused while a task is
 planned or a run has no verdict, and the refusal names each. When it is taken, one transaction ends the goal with its
 retro, `worked` and `failed`, and sets the goal's line to that sentence. It writes no message and no card: the goal's
-item reads `done` with the agent's sentence, and the note of the agent's app conversation carries the line at its next
-step.
+item reads `done` with the agent's sentence, the note of the agent's app conversation carries the line at its next
+step, and the driver has the agent tell the person ([Telling the end](#telling-the-end)).
+
+## Telling the end
+
+When a goal ends, done or stopped with its reason, the agent that keeps it tells the person in its app conversation, in
+its own words, as new messages at the bottom of the thread. Three ends are not told: a linked goal's, which the first
+goal's session learns of ([A handed part](#a-handed-part)); a goal the person marked done, which keeps `state_why`
+`person`, where the agent's own end leaves it empty; and an end more than a day old, so a core that starts does not
+tell every goal that ever ended, and a restart catches up on one day at most.
+
+After its rules over the goals, `drive::pass` admits a turn in the app conversation for each end still to be told. It
+waits while a turn of the goal's own conversation is queued or running, since the session's last turn holds the finish
+report, and it skips a goal whose agent the core does not serve. There is one turn per end: its id is made from the
+goal's id and the time of its end, so a second pass or a restart finds it and adds none, even when it failed or was
+interrupted. A goal that resumes and ends again has a new time, so that end is told too.
+
+The turn's first message, labelled `[LINA goal]` with speaker `gateway` and `native.ended.goal` set to the goal's id,
+is for the model alone, and the history hides it as it hides a digest. Its material lines are:
+
+- `<title> (goal <id>) ended: done`, or `<title> (goal <id>) ended: stopped - <state_why>`.
+- `Line:` and the goal's line, when it has one.
+- `Files:`, the files of the goal's runs, each as `<name> (run <run_id>)`.
+- `Reports:`, the goal's reports in their newest version, each as `<title> (report <id>): <summary>` with its body
+  under it.
+- `Finish report:`, what the agent said in the last complete turn of the goal's conversation.
+- `Why you are woken:`, that this goal ended and the person is to be told.
+
+A part with nothing to list is left out. The last line asks the agent to tell the person in its own words, in at most a
+few sentences, to point to the goal's files and reports, to write no result, comparison or table of its own
+(lina#1698), and to say nothing of earlier replies the chat does not hold.
 
 ## What the person sees
 
@@ -249,7 +285,9 @@ draws from the item read ([work.md](work.md)); the record changes, and the item 
 - The finish report, which is the session's own turn. At the goal's end it writes the report in its own words, with
   `report` when it is longer than a few chat messages, else as its reply, then calls `goal_set` with `done`. What it
   planned it says in its own reply too.
+- At the goal's end, what the agent says in its app conversation ([Telling the end](#telling-the-end)).
 
-The digest and the note are rows the core writes into a turn for the model, hidden from every history. The to-dos the
-driver raises (stuck, limit) are rows of the work record, shown by their cards. A sentence the goal's agent wrote for
-one of them is that to-do's line. When the line is empty, the to-do still shows its state and its cause.
+The digest, the note and the first message of an end's turn are rows the core writes into a turn for the model, hidden
+from every history. The to-dos the driver raises (stuck, limit) are rows of the work record, shown by their cards. A
+sentence the goal's agent wrote for one of them is that to-do's line. When the line is empty, the to-do still shows its
+state and its cause.

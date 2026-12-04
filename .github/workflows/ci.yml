@@ -3,8 +3,9 @@ name: CI
 # LINA CI (docs/ci.md). One workflow, one run per pull request or push, after the upstream
 # ci.yaml orchestrator: `detect` classifies the diff once (scripts/ci/classify_changes.py) and
 # the lanes a change cannot affect do not start a runner. A manual run has no diff, so every
-# lane runs (the classifier fails open). A push to dev forces the Linux-shard outputs
-# false, so those jobs do not start. The merge queue already ran them on that commit.
+# lane runs (the classifier fails open). A push to dev forces the Python test outputs
+# false, so no Python test job starts. Each Python suite runs by itself only when its own
+# files change, never for a change to the Rust core (#1717); a manual run starts them all.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
@@ -21,8 +22,8 @@ on:
   push:
     branches: [dev]
   # The merge queue: required checks must report on the queue's merge commit too, or a queued
-  # pull request never merges. A queue run is the last gate before dev. It runs the Linux
-  # suite on every entry and the macOS job only on the macos lane. A skip passes that check.
+  # pull request never merges. A queue run is the last gate before dev. Its lanes follow the
+  # entry's diff, as on a pull request. A skip passes a check.
   merge_group:
     types: [checks_requested]
     branches: [dev]
@@ -42,15 +43,16 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'detect') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
-      # False on a push. The merge queue already ran the shards on this commit.
+      # The Python test lanes are false on a push to dev: they run by hand (workflow_dispatch).
       python: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.python }}
+      macos_python: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.macos_python }}
       scan: ${{ steps.classify.outputs.scan }}
       deps: ${{ steps.classify.outputs.deps }}
       uv_lock: ${{ steps.classify.outputs.uv_lock }}
       helper: ${{ steps.classify.outputs.helper }}
+      # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
-      # The Rust job does not read this output. A push still forces it false so the shards stay off.
-      rust: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.rust }}
+      ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
       # A pull request head's changed paths when its shards run only the tests they select.
       head_diff: ${{ steps.classify.outputs.head_diff }}
     steps:
@@ -96,7 +98,9 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   rust:
-    name: Rust turn host
+    # Required check under this name once the ruleset changes (#1717): format, Clippy and
+    # `cargo test --workspace` on Linux, on every run.
+    name: Rust tests (Linux)
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
@@ -115,13 +119,59 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --workspace
 
+  rust-turn-host:
+    # Required check under its old name until the ruleset requires Rust tests (Linux) (#1717);
+    # #1746 removes this job. Green exactly when Rust tests (Linux) passed.
+    name: Rust turn host
+    needs: rust
+    if: always()
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust-turn-host') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Rust tests (Linux) passed
+        env:
+          RUST: ${{ needs.rust.result }}
+        run: |
+          echo "Rust tests (Linux): $RUST"
+          test "$RUST" = success
+
+  ci-scripts:
+    # The tests of CI's own scripts and of the merge gate (tests/ci; hermes_cli/codex_review_gate.py
+    # and scripts/ci are what they test), with pytest and ruamel.yaml only: no Python test environment.
+    # Runs when those paths or .github/ change, and when detect failed (fail open); skipped otherwise.
+    name: CI script tests
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'ci-scripts') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: true
+          prune-python-cache: true
+
+      - name: Install pytest and ruamel.yaml
+        uses: ./.github/actions/retry
+        with:
+          command: python -m scripts.ci.python_packages pytest==9.1.1 ruamel.yaml==0.18.16
+
+      - name: Run tests/ci
+        # The runner takes HERMES_PYTHON (exported by the install step) when it has pytest.
+        # tests/ci uses no memory store, so the run starts no Postgres (--no-store).
+        run: scripts/run_tests.sh --no-store tests/ci
+
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
+
   linux:
     # Upstream tests.yml ran the suite in two slices on 32-core runners. A GitHub-hosted
     # runner has 4 cores (the project's own runners are given 4 as well), so the same per-file runner is split into more slices; every slice
     # computes the same partition from the checkout (scripts/run_tests_parallel.py).
     name: Python tests (Linux ${{ matrix.slice }}/8)
     needs: detect
-    if: needs.detect.outputs.python == 'true' || needs.detect.outputs.rust == 'true'
+    if: needs.detect.outputs.python == 'true'
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), format('linux-{0}', matrix.slice)) && fromJSON('["self-hosted","linux","x64","lina-ci","lina-ci-heavy"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     strategy:
@@ -214,7 +264,7 @@ jobs:
     # the tests skipped on every lane. Never routed: the project's runners lack these needs.
     name: Python tests (Linux, machine needs)
     needs: detect
-    if: needs.detect.outputs.python == 'true' || needs.detect.outputs.rust == 'true'
+    if: needs.detect.outputs.python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -252,9 +302,9 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   linux-result:
-    # Required check: one stable name for the ruleset. Green when every slice passed, or when
-    # detect found no change the Python suite can see (docs and prose only). The machine-needs
-    # job is held here too, on the slices' condition.
+    # Required check until #1763 (which then removes it). Green when every slice
+    # passed, or when detect found no change to the Python tree. The machine-needs job is held
+    # here too, on the slices' condition.
     name: Python tests (Linux)
     needs: [detect, linux, machine-needs]
     if: always()
@@ -264,7 +314,7 @@ jobs:
       - name: Every Linux slice passed or was not needed
         env:
           DETECT: ${{ needs.detect.result }}
-          PYTHON: ${{ needs.detect.outputs.python == 'true' || needs.detect.outputs.rust == 'true' }}
+          PYTHON: ${{ needs.detect.outputs.python == 'true' }}
           RESULT: ${{ needs.linux.result }}
           NEEDS_RESULT: ${{ needs.machine-needs.result }}
         run: |
@@ -275,11 +325,11 @@ jobs:
 
   rust-macos:
     # The Rust tests on macOS: the core and the lina entry, with no Python test environment.
-    # Runs where the macOS job ran them before #1715: every push to dev and manual run, and a pull
-    # request or merge-queue entry when the macos lane is on.
+    # Required check under this name once the ruleset changes (#1717). Runs on every push to dev and
+    # manual run, and on a pull request or merge-queue entry when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -326,12 +376,13 @@ jobs:
             cargo test --locked --package lina-core
 
   macos:
-    # macOS-marked Python tests (upstream tests-os.yml) on pushes to dev and manual runs. A pull request
-    # or merge-queue entry runs it when the macos lane is on. Its result and Rust tests (macOS)'s are held
-    # by the required check Python tests (macOS) below, so the two jobs run side by side.
+    # macOS-marked Python tests (upstream tests-os.yml) on a pull request or merge-queue entry whose
+    # Python-tree change is macOS-specific (the macos_python lane), and on manual runs; never on a push
+    # to dev or for a Rust change (#1717). Its result and Rust tests (macOS)'s are held by Python tests
+    # (macOS) below until #1746, so the two jobs run side by side.
     name: macOS-marked Python tests
     needs: detect
-    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && needs.detect.outputs.macos_python == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -384,10 +435,9 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   macos-result:
-    # Required check, until the ruleset requires Rust tests (macOS) by its own name (#1715; #1717 removes
-    # this job with the old name). Green when both macOS jobs passed, or both were skipped because the
-    # run is a pull request or queue entry off the macos lane. Red when either failed, was cancelled or
-    # timed out, or when detect failed.
+    # Required check, until the ruleset requires Rust tests (macOS) by its own name (#1717; #1746 removes
+    # this job with the old name). Green when each macOS job passed where its lane is on and was skipped
+    # where it is off. Red when either failed, was cancelled or timed out, or when detect failed.
     name: Python tests (macOS)
     needs: [detect, rust-macos, macos]
     if: always()
@@ -398,14 +448,14 @@ jobs:
         env:
           DETECT: ${{ needs.detect.result }}
           LANE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true' }}
+          PYTHON_LANE: ${{ needs.detect.outputs.macos_python == 'true' }}
           RUST: ${{ needs.rust-macos.result }}
           PYTHON: ${{ needs.macos.result }}
         run: |
-          echo "detect: $DETECT, macos lane: $LANE, Rust tests (macOS): $RUST, macOS-marked Python tests: $PYTHON"
+          echo "detect: $DETECT, macos lane: $LANE, Rust tests (macOS): $RUST, macos_python lane: $PYTHON_LANE, macOS-marked Python tests: $PYTHON"
           test "$DETECT" = success
-          if [ "$LANE" = true ]; then want=success; else want=skipped; fi
-          test "$RUST" = "$want"
-          test "$PYTHON" = "$want"
+          if [ "$LANE" = true ]; then test "$RUST" = success; else test "$RUST" = skipped; fi
+          if [ "$PYTHON_LANE" = true ]; then test "$PYTHON" = success; else test "$PYTHON" = skipped; fi
 
   helper-macos:
     # Required check. LINA Helper (helper/macos): Swift tests, the unlock package's native checks

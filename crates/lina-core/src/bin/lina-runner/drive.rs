@@ -22,7 +22,7 @@ use crate::folder::{Checkout, Folder, SetUp, note};
 use crate::large::{self, Large, LargeError};
 use crate::limit;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Report};
-use crate::tools::{Brief, Mode, Tool};
+use lina_core::runner_tools::{Brief, Mode, Tool};
 
 /// How long a tool has between TERM and KILL.
 const GRACE: Duration = Duration::from_secs(5);

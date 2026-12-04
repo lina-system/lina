@@ -33,6 +33,7 @@ macro_rules! no_machine {
                       END
                   AND (r.pin IS NULL OR r.pin = able.machine_id
                        OR r.state_at < now() - interval '5 minutes')
+                  AND work.machine_has(able.facts, t.needs->'joined')
             )"
     };
 }
@@ -88,7 +89,7 @@ macro_rules! item_select {
                     FROM work.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
-                          'answered_by', w.ended_by, 'opened_by', w.opened_by, 'judgement', w.judgement)
+                          'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by, 'judgement', w.judgement)
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END)::json
                       FROM work.todos w WHERE w.todo_id = i.item_id)
@@ -158,7 +159,9 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         (m.facts->>'steady')::boolean,
         (m.facts->>'fast_link')::boolean,
         ARRAY(SELECT jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END))
+            CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
+        ARRAY(SELECT jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END))
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at FROM work.agents ORDER BY id";
@@ -255,6 +258,10 @@ pub struct Machine {
     pub fast_link: Option<bool>,
     /// The tools it runs without their sandbox, from the last poll. Empty when none, and before the first poll.
     pub unconfined: Vec<String>,
+    /// The tools that still read the machine user's own setup, from the last poll. Empty when none, and before the
+    /// first poll.
+    #[serde(rename = "userSetup")]
+    pub user_setup: Vec<String>,
 }
 
 /// A to-do raised with a once_key, or one an agent opened outside a goal: who keeps it, what it asks and its key.
@@ -413,6 +420,7 @@ pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, Sto
             steady: row.get(11),
             fast_link: row.get(12),
             unconfined: row.get(13),
+            user_setup: row.get(14),
         })
         .collect())
 }

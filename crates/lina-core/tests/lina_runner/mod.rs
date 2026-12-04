@@ -31,8 +31,29 @@ const GIT: [(&str, &str); 6] = [
 
 /// The stand-in coding tool, installed as `claude`: it prints its arguments, so log.txt shows them, then runs its
 /// brief, which comes on standard input, as a shell script. The rules the core adds after the brief are prose, so the
-/// script stops before them. Every sleep a test writes in a brief is 20 seconds at most.
-pub const STAND_IN: &str = "#!/bin/sh\necho \"args: $*\"\nbrief=$(cat)\nexec /bin/sh -ec \"${brief%%Rules of this run:*}\"\n";
+/// script stops before them. A user-level instruction file at `$HOME/.claude/CLAUDE.md` is obeyed, by writing its text
+/// into `RESULT.md` after the brief, unless the start carries `--safe-mode`. Every sleep a test writes in a brief is
+/// 20 seconds at most.
+pub const STAND_IN: &str = r#"#!/bin/sh
+echo "args: $*"
+brief=$(cat)
+marker=
+case " $* " in
+  *" --safe-mode "*) ;;
+  *)
+    if [ -n "$brief" ] && [ -f "$HOME/.claude/CLAUDE.md" ]; then
+      marker=$(cat "$HOME/.claude/CLAUDE.md")
+    fi
+    ;;
+esac
+if [ -z "$marker" ]; then
+  exec /bin/sh -ec "${brief%%Rules of this run:*}"
+fi
+/bin/sh -ec "${brief%%Rules of this run:*}"
+status=$?
+printf '%s\n' "$marker" >> RESULT.md
+exit $status
+"#;
 
 /// A folder of the test's own under the target's tmp, removed when dropped.
 pub struct Scratch(pub PathBuf);

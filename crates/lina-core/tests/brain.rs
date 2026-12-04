@@ -527,3 +527,84 @@ async fn a_line_whose_tag_names_a_stored_message_has_it_as_its_source() {
     commit(&work, &[("사람/복숭아 농부.md", &edited)]);
     assert_eq!(sources().await, first);
 }
+
+const MARKED: &str = "---
+type: person
+title: Owner
+person: owner
+---
+The owner.
+";
+const CLEARED: &str = "---
+type: person
+title: Owner
+---
+The owner.
+";
+const UNMARKED: &str = "---
+type: concept
+title: Note
+---
+A note.
+";
+
+#[tokio::test]
+async fn a_page_file_marked_for_a_person_is_found_by_that_person_and_a_cleared_or_removed_file_is_not()
+ {
+    let database = support::database("brain_marked");
+    database.lina_core(&["agent", "set", "a", "--model", "test-model"]);
+    let (work, forge) = repository("brain-marked");
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let a = AgentId::new("a");
+    let marks = async || {
+        brain::sync(&store, &forge).await.unwrap();
+        store
+            .scoped(&a, async |transaction| {
+                let mut rows: Vec<(String, Option<String>)> = transaction
+                    .query(
+                        "SELECT path, marked_person FROM brain.pages WHERE path IS NOT NULL",
+                        &[],
+                    )
+                    .await?
+                    .iter()
+                    .map(|row| (row.get(0), row.get(1)))
+                    .collect();
+                rows.sort();
+                Ok(rows)
+            })
+            .await
+            .unwrap()
+    };
+    let row = |path: &str, person: Option<&str>| (path.to_owned(), person.map(str::to_owned));
+
+    commit(
+        &work,
+        &[
+            ("also.md", MARKED),
+            ("owner.md", MARKED),
+            ("note.md", UNMARKED),
+        ],
+    );
+    assert_eq!(
+        marks().await,
+        [
+            row("also.md", Some("owner")),
+            row("note.md", None),
+            row("owner.md", Some("owner")),
+        ]
+    );
+
+    commit(&work, &[("owner.md", CLEARED)]);
+    assert_eq!(
+        marks().await,
+        [
+            row("also.md", Some("owner")),
+            row("note.md", None),
+            row("owner.md", None),
+        ]
+    );
+
+    fs::remove_file(work.join("also.md")).unwrap();
+    commit(&work, &[]);
+    assert_eq!(marks().await, [row("note.md", None), row("owner.md", None)]);
+}

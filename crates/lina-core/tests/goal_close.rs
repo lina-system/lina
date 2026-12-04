@@ -153,6 +153,8 @@ async fn a_session_that_closes_its_own_question_leaves_no_answer_and_asks_again_
                 tool: Some("claude".to_owned()),
                 after: Vec::new(),
                 purpose: "Collect vendors".to_owned(),
+                needs: Default::default(),
+                secrets: Vec::new(),
             };
             work::plan_change(transaction, goal, &[task], &[]).await?;
             let fabric = work::todo_open(
@@ -188,7 +190,7 @@ async fn a_session_that_closes_its_own_question_leaves_no_answer_and_asks_again_
                 "goal",
                 call(
                     "todo_close",
-                    json!({"todo": question_id, "answer": "답은 아직 없음"}),
+                    json!({"todo": question_id, "answer": "답은 아직 없음", "source": "evidence"}),
                 ),
             ),
             ("goal", text("Waiting.")),

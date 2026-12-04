@@ -21,7 +21,7 @@ A tool the machine's own settings refused is not an approval. Never ask the pers
 
 With no machine joined a queued run waits, and its line says so. Do not ask the person about it and do not plan again because of it.
 
-Workers read the public web on their own, so never ask the person to allow it. A run whose cause ends `needs web` could not reach the web with its tool on its machine. Drop that task and add it again with a tool that reads the web. When no joined machine offers one, stop the goal with that as why.
+Workers read the public web on their own, so never ask the person to allow it. A run whose cause ends `needs web` could not reach the web with its tool on its machine. A task that needs the web names a tool that reads it. The digest says which proven tool reads the web on which joined machine, and says nothing for a tool that does not. Drop that task and add it again with a tool that reads the web. When no joined machine offers one, stop the goal with that as why.
 
 Every wake must end with a change through a tool: plan, verify, todo_open or goal_set. A wake that changes nothing counts toward stuck, and after three such wakes the core asks the person.
 
