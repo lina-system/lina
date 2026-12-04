@@ -292,14 +292,14 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   // A goal whose record disagrees with itself says how in one line under its state, as its rows do (lina-app#237, #242).
   const why = detail.kind === "goal" ? (model.goals.find((each) => each.id === detail.id)?.why ?? null) : null;
   // The person's own to-do is no decision: it reads its due day and its keeper, and ends by its checkbox (lina-app#386).
-  // Nor is an agent's with nothing to decide, which ends here by its dashed circle (lina-app#492).
+  // Nor is an agent's with nothing to decide, which ends here by its checkbox (lina-app#492, #495).
   const plain = item?.kind === "todo" && (ownTodo(item) || endable(item));
   const decision = !(plain && line.reason === "decision");
-  const card = item && plain ? cardFor(item) : null;
+  const card = item?.kind === "todo" && endable(item) ? cardFor(item) : null;
   return (
     <>
       <div class="head-check">
-        {card?.mark.kind === "dashed" ? <CardMark card={card} /> : null}
+        {card?.mark.kind === "checkbox" ? <CardMark card={card} /> : null}
         {answered ? (
           <span class="sub">
             <span class="state" data-testid="state">
@@ -311,7 +311,7 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
           <ItemState line={line} time={itemTime(line, now)} />
         ) : null}
       </div>
-      {card?.mark.kind === "dashed" ? <ErrorLine line={actions.cardError(detail.id)} /> : null}
+      {card?.mark.kind === "checkbox" ? <ErrorLine line={actions.cardError(detail.id)} /> : null}
       {result ? <WholeReason text={result} /> : null}
       {current ? (
         <span class="sub" data-testid="task-line">

@@ -5,9 +5,9 @@ import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
 
-// lina-app#492: a to-do an agent opened with no choices and no goal has nothing to decide. The person ends it by its
-// dashed mark, in the to-do view and in its detail, as their own to-dos end, and opens it again from 완료. A goal's
-// to-do and one with choices are still answered.
+// lina-app#492, #495: a to-do an agent opened with no choices and no goal has nothing to decide. The person ends it by
+// the solid checkbox of their own to-dos, in the to-do view and in its detail, and opens it again from 완료. A goal's
+// to-do and one with choices are still answered, and their dashed mark is no button.
 
 function setWide(wide: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
@@ -38,12 +38,13 @@ afterEach(() => {
 test.each([
   ["1280", true],
   ["390", false],
-] as const)("at %s the dashed mark ends an agent's to-do as the person's, and 완료 opens it again", async (_width, wide) => {
+] as const)("at %s the checkbox ends an agent's to-do as the person's, and 완료 opens it again", async (_width, wide) => {
   const source = agentsT9();
   const answer = vi.spyOn(source, "answer");
   const view = await open("#/todos", source, wide);
   const row = await waitFor(() => view.getAllByTestId("todo-row").find((each) => each.dataset.id === "T9")!);
-  const mark = row.querySelector("button.item-card-mark.is-question") as HTMLButtonElement;
+  const mark = row.querySelector("button.item-card-mark.is-checkbox") as HTMLButtonElement;
+  expect(mark.classList.contains("is-question")).toBe(false);
   expect(mark.getAttribute("aria-pressed")).toBe("false");
   mark.click();
   await waitFor(() => expect(mark.getAttribute("aria-pressed")).toBe("true"));
@@ -62,25 +63,25 @@ test.each([
 test.each([
   ["1280", true],
   ["390", false],
-] as const)("at %s its detail reads no 결정 필요 and its dashed mark ends it", async (_width, wide) => {
+] as const)("at %s its detail reads no 결정 필요 and its checkbox ends it", async (_width, wide) => {
   const source = agentsT9();
   const view = await open("#/items/T9", source, wide);
   const detail = await waitFor(() => view.container.querySelector("article[data-testid=screen-item]") as HTMLElement);
   await waitFor(() => expect(within(detail).getByTestId("item-keeper")).toBeTruthy());
   expect(detail.textContent).not.toContain("결정 필요");
-  const mark = detail.querySelector(".head-check button.item-card-mark.is-question") as HTMLButtonElement;
+  const mark = detail.querySelector(".head-check button.item-card-mark.is-checkbox:not(.is-question)") as HTMLButtonElement;
   mark.click();
   await waitFor(() => expect(stored(source, "T9").state).toBe("done"), { timeout: 5000 });
   expect(stored(source, "T9").todo.answered_by).toBe("person");
   view.unmount();
 }, 10000);
 
-test.each(["T12", "T2"])("%s, a goal's to-do or one with choices, has no mark to tick and its detail still reads 결정 필요", async (id) => {
+test.each(["T12", "T2"])("%s, a goal's to-do or one with choices, draws the dashed mark with no button and its detail still reads 결정 필요", async (id) => {
   const source = new SyntheticSource({ todoList: true });
   const view = await open("#/todos", source);
   const row = await waitFor(() => view.getAllByTestId("todo-row").find((each) => each.dataset.id === id)!);
   expect(row.querySelector("button.item-card-mark")).toBeNull();
-  expect(row.querySelector(".item-card-mark.is-question")).not.toBeNull();
+  expect(row.querySelector("span.item-card-mark.is-question")).not.toBeNull();
   view.unmount();
   const page = await open(`#/items/${id}`, source);
   const detail = await waitFor(() => page.container.querySelector("article[data-testid=screen-item]") as HTMLElement);
