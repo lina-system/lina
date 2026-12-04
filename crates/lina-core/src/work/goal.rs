@@ -48,8 +48,8 @@ const RESUME: &str =
         wake_tries = 0, wakes = 0
     WHERE goal_id = $1 AND state = 'stopped'";
 
-const DONE: &str = "UPDATE work.goals g SET state = 'done', line = coalesce($2, g.line), state_at = now(),
-        changed_at = now(), wake_tries = 0
+const DONE: &str = "UPDATE work.goals g SET state = 'done', state_why = $3, line = coalesce($2, g.line),
+        state_at = now(), changed_at = now(), wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM work.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
       AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
@@ -191,8 +191,21 @@ pub async fn goal_done(
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
+    end(transaction, goal, line, "", worked, failed).await
+}
+
+/// [`goal_done`], with `why` saying who ended the goal: `person`, whose own end no turn tells them (crate::goal_end),
+/// else empty.
+async fn end(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    line: Option<&str>,
+    why: &str,
+    worked: &[String],
+    failed: &[String],
+) -> Result<bool, StoreError> {
     lock(transaction).await?;
-    if transaction.execute(DONE, &[&goal.0, &line]).await? == 0 {
+    if transaction.execute(DONE, &[&goal.0, &line, &why]).await? == 0 {
         return Ok(false);
     }
     transaction
@@ -222,7 +235,7 @@ pub async fn goal_done_by_person(
     transaction: &Transaction<'_>,
     goal: GoalId,
 ) -> Result<Marked, StoreError> {
-    if goal_done(transaction, goal, None, &[], &[]).await? {
+    if end(transaction, goal, None, "person", &[], &[]).await? {
         artifact::artifacts_accept(transaction, goal).await?;
         return Ok(Marked::Done);
     }

@@ -76,6 +76,7 @@ async fn plan(store: &Store, goal: GoalId, title: &str) -> [TaskId; 1] {
         tool: None,
         after: Vec::new(),
         needs: Default::default(),
+        secrets: Vec::new(),
     };
     store
         .shared(async |transaction| work::plan_change(transaction, goal, &[task], &[]).await)

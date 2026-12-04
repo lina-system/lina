@@ -7,6 +7,7 @@ use tokio_postgres::Row;
 
 use crate::events;
 use crate::goal::{self, Goal};
+use crate::goal_end;
 use crate::model::{self, Model};
 use crate::point;
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -20,7 +21,7 @@ const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, wakes
     ORDER BY created_at, goal_id";
 
 /// A turn of the goal's conversation that has not ended.
-const PENDING: &str = "SELECT EXISTS (SELECT FROM memory.turns
+pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM memory.turns
     WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
 
 /// Runs count as the digest counts them: the ones that moved since the goal last opened.
@@ -218,8 +219,9 @@ pub(crate) async fn live(transaction: &Transaction<'_>, goal: GoalId) -> Result<
 }
 
 /// One pass: the checking runs are checked (rule 1), then each goal that is open or stopped gets the rules in one
-/// transaction of its agent. Returns the turns it admitted, for the caller to run in their conversations' queues, and
-/// the sentences to ask for after those transactions commit. An error in one goal is reported and the pass moves on.
+/// transaction of its agent; then each goal that ended gets its keeper's turn (crate::goal_end). Returns the turns it
+/// admitted, for the caller to run in their conversations' queues, and the sentences to ask for after those
+/// transactions commit. An error in one goal is reported and the pass moves on.
 pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     verify::drive(store).await;
     let goals = store
@@ -264,6 +266,7 @@ pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
             Err(error) => turn::report(&error),
         }
     }
+    turns.extend(goal_end::admit(store).await);
     (turns, says)
 }
 

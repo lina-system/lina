@@ -78,7 +78,7 @@ def test_the_machine_needs_job_gates_the_required_linux_check(python, needs_resu
     assert "machine-needs" in aggregate["needs"]
     step = next(s for s in aggregate["steps"] if s.get("name", "").startswith("Every Linux slice"))
     ctx = {"needs": {
-        "detect": {"result": "success", "outputs": {"python": python, "rust": "false", "catalog": "false"}},
+        "detect": {"result": "success", "outputs": {"python": python}},
         "linux": {"result": "success" if python == "true" else "skipped"},
         "catalog": {"result": "skipped"},
         "machine-needs": {"result": needs_result},

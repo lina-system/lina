@@ -134,6 +134,7 @@ fn task(title: &str, kind: TaskKind) -> NewTask {
         tool: Some("claude".to_owned()),
         after: Vec::new(),
         needs: Default::default(),
+        secrets: Vec::new(),
     }
 }
 
@@ -891,8 +892,8 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         (&read["state"], &read["line"]),
         (&json!("done"), &json!(stands))
     );
-    // The model was asked for the one scripted wake only.
-    assert_eq!(magpie.requests().len(), 3);
+    // The goal's session was asked for the one scripted wake only; the end's turn of alpha's conversation may follow.
+    assert_eq!(asked(&magpie, "goal").len(), 3);
 }
 
 #[tokio::test]
@@ -1562,18 +1563,18 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
         })
         .await
         .unwrap();
-    let close = |todo: Uuid, answer: &str| {
+    let close = |todo: Uuid, answer: &str, source: &str| {
         call(
             "todo_close",
-            json!({"todo": todo.to_string(), "answer": answer}),
+            json!({"todo": todo.to_string(), "answer": answer, "source": source}),
         )
     };
     let magpie = Magpie::keyed(
         session,
         vec![
-            ("app", close(a.0, "500 euros")),
+            ("app", close(a.0, "500 euros", "this_turn")),
             ("app", text("I noted the budget.")),
-            ("goal", close(b.0, "Berlin")),
+            ("goal", close(b.0, "Berlin", "evidence")),
             ("goal", text("The city is set; the goal stays stopped.")),
         ],
     );
@@ -1589,7 +1590,9 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     let digest = messages(&asked(&magpie, "goal")[0]);
     let first = content(&digest[0]);
     assert!(
-        first.contains("- Pick a budget -> The budget is 500 euros. (person)"),
+        first.contains(
+            "- Pick a budget -> 500 euros (the person: The budget is 500 euros.) (person)"
+        ),
         "{first}"
     );
     assert!(

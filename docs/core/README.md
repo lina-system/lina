@@ -75,8 +75,8 @@ the backend at start. Without one the core starts and says which in one line on 
 is the `Secrets` trait in `crates/lina-core/src/work/secrets.rs`, with the `Secret` type, which cannot be printed,
 compared, serialised or logged. Its backend runs the command-line program `op` as a child process, and
 `lina-core secrets check --secrets <vault>` proves the token against the vault ([secrets.md](secrets.md)). With both,
-every turn reaches the vault through that backend (`terminal` and [`secrets`](tools/secrets.md)); a build with the
-`test-tools` feature reaches the stand-in that keeps its items in memory in its place only when `LINA_CORE_STAND_IN`
+the core reaches the vault through that backend (`terminal`, [`secrets`](tools/secrets.md), the `plan` tool and the
+claim); a build with the `test-tools` feature reaches the stand-in that keeps its items in memory in its place only when `LINA_CORE_STAND_IN`
 names a file of its items, as the integration tests do.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.

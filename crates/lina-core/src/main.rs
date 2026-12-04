@@ -11,6 +11,7 @@ mod turn_failure;
 use std::error::Error as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{env, iter};
 
@@ -359,7 +360,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
-    let secrets = vault(flags.secrets)?;
+    let secrets = vault(flags.secrets)?.map(Arc::new);
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;
