@@ -390,7 +390,11 @@ async fn a_finished_goal_is_told_by_its_document_and_no_second_result() {
 
     let sent = asked(&magpie, "app")
         .into_iter()
-        .find(|request| request.body["messages"].to_string().contains("this goal ended"))
+        .find(|request| {
+            request.body["messages"]
+                .to_string()
+                .contains("this goal ended")
+        })
         .expect("the end was not sent")
         .body["messages"]
         .to_string();
