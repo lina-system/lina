@@ -858,10 +858,12 @@ export class SyntheticSource implements Source {
 
   /**
    * A talk turn's stream is over, as the core's `_relay` ends it (lina#742): one `talk` event naming the agent, which
-   * reads it back from the agent's conversation. The scene does not change, so no snapshot route answers anew.
+   * reads it back from the agent's conversation. The agent's `last_message_at` moves with it (lina#1732).
    */
-  private talked(agent: string): void {
-    this.logged({ source: "talk", kind: "message", id: agent });
+  protected talked(agent: string): void {
+    const card = this.scene.agents.agents.find((each) => each.id === agent);
+    if (card) card.last_message_at = nowSeconds();
+    this.changed({ source: "talk", kind: "message", id: agent });
   }
 
   /** `&live=talk`: another device sends the first agent a message, and its reply is kept by the time the event goes out. */
