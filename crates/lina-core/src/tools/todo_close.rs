@@ -1,13 +1,13 @@
-//! todo_close: ends an open to-do this agent keeps, as the agent's: on the person's word in the conversation, whose
-//! words are its answer, or on clear evidence that it is settled, with no answer and the agent's line as its note.
+//! todo_close: ends an open to-do this agent keeps, as the agent's, saying where the answer came from. Only on the
+//! person's message of this turn are their words its answer; on something they said earlier, or on evidence, it has no
+//! answer and the agent's line is its note.
 
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
-use crate::store::{StoreError, Transaction};
 use crate::turn;
-use crate::work::{self, EndedBy, TodoId};
+use crate::work::{self, EndedBy, Source, TodoId};
 
 /// A result is a to-do id, with its stored answer when it had ended, or one short refusal.
 const BUDGET: usize = 1_000;
@@ -20,34 +20,13 @@ const ENDED: &str = "SELECT answer, ended_by FROM work.todos
 const NOT_KEPT: &str = "no open to-do you keep has that id";
 
 /// The person's latest message in the turn, its opening one or its last steer: the one goal_tell points at a goal.
-const WORD: &str = "SELECT message_id FROM memory.messages
+const WORD: &str = "SELECT message_id, content FROM memory.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
 
-const SAID: &str = "SELECT content FROM memory.messages WHERE message_id = $1";
+const NO_SOURCE: &str = "todo_close needs a source: this_turn, earlier or evidence";
 
-/// The stored answer and the agent's note. With the person's message in the turn, their words are the answer and
-/// `answer` the note. With none, the agent's `answer` is no answer of theirs: it is the note, and the answer is empty.
-async fn persons_words(
-    transaction: &Transaction<'_>,
-    word: Option<i64>,
-    answer: &str,
-) -> Result<(Option<String>, Option<String>), StoreError> {
-    let Some(word) = word else {
-        return Ok((None, Some(answer.to_owned())));
-    };
-    let Some(content) = transaction
-        .query_opt(SAID, &[&word])
-        .await?
-        .and_then(|row| row.get::<_, Option<String>>(0))
-    else {
-        return Ok((Some(answer.to_owned()), None));
-    };
-    Ok((
-        Some(turn::words(&content).to_owned()),
-        Some(answer.to_owned()),
-    ))
-}
+const NO_WORD: &str = "this turn holds no message of the person's: say earlier or evidence";
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let (store, agent, id) = (
@@ -58,16 +37,23 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "todo_close",
         Entry {
-            description: "End an open to-do you keep, with its answer: when the person gave it in the conversation, \
-                or when it is settled on clear evidence. The answer is one line: what was decided or done."
+            description: "End an open to-do you keep, with one line of what was decided or done, and where that came \
+                from: this_turn when the person's message of this turn answers this to-do, earlier when they said or \
+                chose it before, evidence when it is settled with no word of theirs."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "todo": {"type": "string", "description": "The to-do's id"},
-                    "answer": {"type": "string", "description": "What was decided or done, in one line"}
+                    "answer": {"type": "string", "description": "What was decided or done, in one line"},
+                    "source": {
+                        "type": "string",
+                        "enum": ["this_turn", "earlier", "evidence"],
+                        "description": "this_turn: the person's message of this turn is the answer. earlier: \
+                            something the person said or chose before. evidence: settled with no word of theirs."
+                    }
                 },
-                "required": ["todo", "answer"]
+                "required": ["todo", "answer", "source"]
             }),
             step: Step::TodoList,
             preview: Box::new(|args| args["todo"].as_str().unwrap_or_default().to_owned()),
@@ -83,6 +69,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     let Some(answer) = args["answer"].as_str() else {
                         return json!({"error": "todo_close needs an answer"});
                     };
+                    // None is this turn's message, which the transaction reads.
+                    let source = match args["source"].as_str() {
+                        Some("this_turn") => None,
+                        Some("earlier") => Some(Source::Earlier),
+                        Some("evidence") => Some(Source::Evidence),
+                        _ => return json!({"error": NO_SOURCE}),
+                    };
                     let Some(todo) = args["todo"]
                         .as_str()
                         .and_then(|todo| Uuid::parse_str(todo.trim()).ok())
@@ -95,20 +88,26 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 .query_opt(KEEPER, &[&todo, &agent.as_str()])
                                 .await?
                                 .is_some();
-                            let word = transaction
-                                .query_opt(WORD, &[&id])
-                                .await?
-                                .map(|row| row.get(0));
-                            let ended_by = EndedBy::Agent { word };
-                            let (stored, note) = persons_words(transaction, word, answer).await?;
+                            let (source, stored) = match source {
+                                Some(source) => (source, None),
+                                None => {
+                                    let Some(row) = transaction.query_opt(WORD, &[&id]).await? else {
+                                        return Ok(json!({"error": NO_WORD}));
+                                    };
+                                    let words = row
+                                        .get::<_, Option<&str>>(1)
+                                        .map(|content| turn::words(content).to_owned());
+                                    (Source::ThisTurn(row.get(0)), words)
+                                }
+                            };
                             // The close is guarded by state, so of two calls on one to-do only the first closes it.
                             if !kept
                                 || !work::todo_close(
                                     transaction,
                                     TodoId(todo),
                                     stored.as_deref(),
-                                    ended_by,
-                                    note.as_deref(),
+                                    EndedBy::Agent(source),
+                                    Some(answer),
                                 )
                                 .await?
                             {

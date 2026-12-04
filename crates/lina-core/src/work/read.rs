@@ -89,7 +89,7 @@ macro_rules! item_select {
                     FROM work.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
-                          'answered_by', w.ended_by, 'opened_by', w.opened_by, 'judgement', w.judgement)
+                          'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by, 'judgement', w.judgement)
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END)::json
                       FROM work.todos w WHERE w.todo_id = i.item_id)

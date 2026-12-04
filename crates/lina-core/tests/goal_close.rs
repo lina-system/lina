@@ -189,7 +189,7 @@ async fn a_session_that_closes_its_own_question_leaves_no_answer_and_asks_again_
                 "goal",
                 call(
                     "todo_close",
-                    json!({"todo": question_id, "answer": "답은 아직 없음"}),
+                    json!({"todo": question_id, "answer": "답은 아직 없음", "source": "evidence"}),
                 ),
             ),
             ("goal", text("Waiting.")),
