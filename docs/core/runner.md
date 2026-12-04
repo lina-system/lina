@@ -36,7 +36,8 @@ Each poll also names in `failing` the tools that failed their proof run, each wi
 `{"<tool>": {"kind", "exit_code", "tail", "since"}}`, `since` in epoch seconds. A tool keeps its `since` while it stays
 failing, of any kind. It leaves the object when it passes or the poll no longer names it. When the object changes, the
 core appends one `work` event of kind `machine`. The devices read shows each failing tool with this data
-([devices.md](devices.md)). A failing tool opens no to-do. A tool whose binary is gone, or whose `--version` ends with 126 or 127 (the
+([devices.md](devices.md)). A failing tool opens no to-do. Tools that begin to fail write one notice to the machine's
+keeper ([notices.md](notices.md)). A tool whose binary is gone, or whose `--version` ends with 126 or 127 (the
 shell's codes for a command it cannot run, as a shim left on the `PATH` gives once its tool is removed: 127 on Linux,
 126 from the bash of macOS), is not on the
 machine: the poll names it in neither list.

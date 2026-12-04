@@ -399,6 +399,12 @@ pub(super) async fn goals(app: Arc<App>) {
                 drive::phrase(&app.services, say).await;
             });
         }
+        for owed in drive::owed(store).await {
+            let app = Arc::clone(&app);
+            tokio::spawn(async move {
+                drive::tell(&app.services, owed).await;
+            });
+        }
     }
 }
 

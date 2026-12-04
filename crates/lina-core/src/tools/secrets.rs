@@ -18,7 +18,7 @@ use crate::goal;
 use crate::store::{AgentId, Store};
 use crate::turn;
 use crate::work::secrets::{Field, Secret, Secrets, SecretsError, Vault};
-use crate::work::{self, Content, Decision, Origin, SecretAction, SecretBy, SecretUse};
+use crate::work::{self, Content, Decision, Notice, Origin, SecretAction, SecretBy, SecretUse};
 
 /// A result is a list of titles or labels, a write's data, or one short refusal.
 const BUDGET: usize = 8_000;
@@ -355,7 +355,7 @@ async fn share_item(scope: &Scope, vault: &Vault, share: Share, call: &str) -> V
 }
 
 /// Writes the rows of the record for a write the backend made, and in a goal's conversation `decision` as a tier 2
-/// decision of the goal, in one transaction.
+/// decision of the goal and as a notice, in one transaction.
 async fn record(
     scope: &Scope,
     vault: &Vault,
@@ -393,6 +393,9 @@ async fn record(
                     message: None,
                 };
                 work::decision_add(transaction, goal.id, decision).await?;
+                // In an app conversation the agent's reply tells the person; a goal's session has no reply to them.
+                let notice = Notice::SecretWrite(data);
+                work::notice_add(transaction, &scope.agent, notice, Some(goal.id.0)).await?;
             }
             Ok(())
         })

@@ -101,9 +101,10 @@ After the backend made the write, one transaction of the turn's agent writes the
 ([work.md](../work.md#the-record-of-secret-uses)): one row for each field of an `add`, one for the field of a
 `change` and one for an `archive`, each with the title, the item's id the backend returned, the label, the vault and
 the call. In a goal's conversation the same transaction writes the write's data as a decision of the goal, the
-agent's with tier 2, in `work.decisions.data` in place of a sentence ([work.md](../work.md)). When that transaction
-fails the result is `the store failed; the core's log has the detail`, though the write was made. A `list` and a
-refusal record nothing.
+agent's with tier 2, in `work.decisions.data` in place of a sentence ([work.md](../work.md)), and the same data as a
+notice about the goal (lina#1655, [notices.md](../notices.md)); a write in a conversation writes no notice. When
+that transaction fails the result is `the store failed; the core's log has the detail`, though the write was made. A
+`list` and a refusal record nothing.
 
 After a yes and the backend's answer, a `delete` and a `share` each write one row, with the title, the item's id, the
 vault and the call; a `share`'s row holds the addresses in `shared_with`. Neither writes a decision of a goal. After a
