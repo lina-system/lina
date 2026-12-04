@@ -3,7 +3,10 @@
 The refine loop derives, off the turn path, what the stored rows hold for later. It has two refiners. The summary
 refiner turns the older turns of a conversation into a tree of summaries that open back to their messages
 ([`open`](tools/open.md)) and that [`search`](tools/search.md) finds. The person refiner turns what the person states
-to an agent into lines on the person's page ([brain.md](brain.md#the-person-refiner)).
+to an agent into lines on the person's page ([brain.md](brain.md#the-person-refiner)). Every agent's prompt carries
+that page, so a conclusion that holds a secret is never stored: one that `redact::file_content`
+(`crates/lina-core/src/redact.rs`) would mask, a known token or key, a credential in a URL or a header, or a
+secret-named assignment, is dropped before the verify call, and the mark still moves on.
 
 ## The loop
 
