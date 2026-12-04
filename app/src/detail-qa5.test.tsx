@@ -22,12 +22,6 @@ async function open(hash: string, source: SyntheticSource, wide = true) {
   return view;
 }
 
-async function frame(view: ReturnType<typeof render>): Promise<HTMLElement> {
-  await waitFor(() => expect(view.container.querySelector("[data-testid=detail-frame] article.detail")).not.toBeNull());
-  await waitFor(() => expect(view.container.querySelector("[data-testid=detail-loading]")).toBeNull());
-  return view.getByTestId("detail-frame");
-}
-
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -37,24 +31,6 @@ const scene = () => new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
 
 
 
-test("#/running shows the to-do list", async () => {
-  const view = await open("#/running", scene());
-  expect(view.queryByTestId("screen-running")).toBeNull();
-  expect(view.getByTestId("screen-todos")).toBeTruthy();
-});
-
-
-
-test("item 5: a card with no kind of its own shows no kind in its head, never 코드; a documents card keeps 문서", async () => {
-  const plain = await open("#/cards/k-101", scene());
-  const head = (await frame(plain)).querySelector(".detail-head");
-  expect(head?.querySelector("[data-testid=kind]")).toBeNull();
-  expect(head?.textContent).not.toContain("코드");
-  plain.unmount();
-  const docs = await open("#/cards/k-102", scene());
-  expect((await frame(docs)).querySelector(".detail-head [data-testid=kind]")?.textContent).toBe("문서");
-});
-
 test("item 7: a goal opened in 대화 on a wide window adds no second talk box beside the agent's window", async () => {
   const view = await open("#/talk/ag-1?goal=G1", scene());
   await waitFor(() => expect(view.getByTestId("card-pane").querySelector("[data-testid=screen-goal]")).not.toBeNull());
@@ -62,15 +38,15 @@ test("item 7: a goal opened in 대화 on a wide window adds no second talk box b
   expect(within(view.getByTestId("card-pane")).queryByRole("textbox", { name: "메시지" })).toBeNull();
 });
 
-test("item 7: on a phone the goal sheet in 대화 keeps its one talk box, and the conversation stays under it", async () => {
+test("item 7: on a phone the goal sheet in 대화 has no talk box of its own, and the sheet draws over the agent's window", async () => {
   const view = await open("#/talk/ag-1?goal=G1", scene(), false);
   const goal = await waitFor(() => {
     const screen = view.container.querySelector("[data-testid=screen-goal]");
     expect(screen).not.toBeNull();
     return screen as HTMLElement;
   });
-  expect(within(goal).getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
-  expect(view.getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
+  expect(within(goal).queryByRole("textbox", { name: "메시지" })).toBeNull();
+  expect(view.queryByRole("textbox", { name: "메시지" })).toBeNull();
   expect(view.getByTestId("agent-talk")).toBeTruthy();
   expect(view.queryByTestId("agent-card")).toBeNull();
 });

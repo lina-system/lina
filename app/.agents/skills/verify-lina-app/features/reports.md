@@ -1,10 +1,10 @@
 # 보고서
 
-An agent's long report reaches the owner as one report card in the conversation and in its work card's detail. The card opens the report as the document alone: beside the conversation on a wide window, in a sheet on a phone. The viewer reads like a document (a reading width, three text sizes, real headings, tables, the report's own images) and draws charts, diagrams, callouts and folds from the body. The open report follows its agent's edits, and its earlier versions are one tap away.
+An agent's long report reaches the owner as one report card in the conversation. The card opens the report as the document alone: beside the conversation on a wide window, in a sheet on a phone. The viewer reads like a document (a reading width, three text sizes, real headings, tables, the report's own images) and draws charts, diagrams, callouts and folds from the body. The open report follows its agent's edits, and its earlier versions are one tap away.
 
 ## Platforms
 
-- `web`: shipped: the card in 대화 and in a work card's detail, the inspector at 900 px and wider, the sheet below that.
+- `web`: shipped: the card in 대화, the inspector at 900 px and wider, the sheet below that.
 - `mac`: planned (the GPUI app draws an inspector beside the conversation; nothing is built in `native/` yet).
 - `iphone`: planned (the GPUI app's full-height sheet; nothing is built in `native/` yet).
 
@@ -19,11 +19,10 @@ An agent's long report reaches the owner as one report card in the conversation 
 - Blocks in fenced code: ````lina:chart [bar|line|share|stacked] [title]```` then a table (first column the labels, up to four series; `share` is a donut of one series or stacked bars, and a donut or stacked chart with a negative value is refused (bar and line draw negative values); one row is a stat row; `type:` and `title:` lines say the same), ````mermaid```` (theme colours light and dark, `−`, `맞춤`, `+` and a sideways drag in its own box; `맞춤` shows the whole diagram inside its box, and once pressed it follows the box's width by itself, with no second press, when the inspector is resized or a fold around it opens, until `−` or `+` picks a zoom (which then stays), the steps run from the smaller of 50 % and the fit up to 300 %, and `−` or `+` is disabled at either end; it opens at no less than 75 %, so a wide one is read by dragging), ````lina:callout [note|decision|warning] [title]```` (a quiet box), and `````lina:fold <title>````` (closed; it may hold blocks in shorter fences; one holding a decision or warning box shows `안에 결정 필요` or `안에 주의` on its closed line, the box staying in place inside).
 - A block that does not parse (a non-number cell, no table, more than four series, an unknown chart or callout kind, an unknown `lina:` name, an empty diagram, a fold without a title, a diagram Mermaid refuses) shows its source and one line `<kind> 블록을 그리지 못함: <why>`. Nothing is dropped.
 - When the agent edits the open report (the core's `reports` change event), the viewer shows the new version in place with a small `업데이트됨`; a tap on it clears it. A `reports` event that replaces only the report's image files (a Desk sync: same version, time and body) redraws its images in place; each image stays on screen until its new copy is in. `버전 N개` lists every version (number, time, line); one opens with `이전 버전 vN을 보는 중` and `최신 보기`, and its head reads that version's own time. An earlier version on screen when a new one comes in stays with its own body and `이전 버전` line, while `버전 N개` lists the new one first and `업데이트` reads it, so every listed version opens itself and only the newest opens the plain address (lina-app#274).
-- A work card's detail shows a `보고서` box with the same card for each report that belongs to the card.
 
 ## Sub-features
 
-- `report-card` one card per reference line or report message in the chat and per report of a work card
+- `report-card` one card per reference line or report message in the chat
 - `report-inspector` the wide inspector: beside the chat, resizable, closeable, replaced by the next card
 - `report-sheet` the phone sheet: half height, drag to full or close
 - `report-reading` header, text sizes, headings, tables with sticky headers, number columns and row cards
@@ -34,7 +33,6 @@ An agent's long report reaches the owner as one report card in the conversation 
 ## How to get to it (user POV)
 
 - 대화 → an agent → a report card in its messages, or a report page link in a message.
-- 작업 → a work card the report belongs to → `보고서` → the card.
 - Address `/app/#/reports/<id>` (`?v=<n>` for one earlier version).
 
 ## Driving it with verify.mjs

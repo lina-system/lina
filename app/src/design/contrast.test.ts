@@ -129,8 +129,8 @@ function hueGap(a: Rgba, b: Rgba): number {
   return Math.min(gap, 360 - gap);
 }
 
-// lina-app#213: the bell's count is a white number on red at 11-13 px; on the red the state words use it measured
-// 3.41:1 in dark. Every white word on a red fill (the count, a current row's stopped count, a settings remove) needs
+// lina-app#213: a count is a white number on red at 11-13 px; on the red the state words use it measured
+// 3.41:1 in dark. Every white word on a red fill (a current row's stopped count, a settings remove) needs
 // 4.5:1, light and dark, and the fill stays the alert red: the state red's own hue, within 5 degrees.
 const whiteOnRed = [...readFileSync("src/app.css", "utf8").matchAll(/\{([^{}]*)\}/g)]
   .map((rule) => rule[1])
@@ -142,7 +142,7 @@ test.each([
   ["light", light],
   ["dark", dark],
 ])("every white word on a red fill reaches 4.5:1, and the fill reads as the red (%s)", (_scheme, block) => {
-  expect(whiteOnRed.length).toBeGreaterThanOrEqual(3);
+  expect(whiteOnRed.length).toBeGreaterThanOrEqual(2);
   for (const name of whiteOnRed) {
     const fill = parse(schemeToken(block, name));
     expect(contrast(MARK_LETTER, fill), `--${name}`).toBeGreaterThanOrEqual(4.5);
@@ -181,7 +181,7 @@ test("the current sidebar row and the sidebar's red counts reach 4.5:1 in dark, 
   expect(token(light, "red-text")).toBe(token(light, "red"));
 });
 
-// lina-app#242: the owner's chat bubble and the selected range and filter chips are white 15 px words on the accent,
+// lina-app#242: the owner's chat bubble and the selected filter chips are white 15 px words on the accent,
 // 3.65:1 in dark (4.02:1 in light). Each is filled with --accent-fill, which reaches 4.5:1 under white in light and dark
 // and keeps the accent's hue within 5 degrees.
 test.each([
@@ -189,7 +189,7 @@ test.each([
   ["dark", dark],
 ])("the owner's bubble and the selected chips fill with --accent-fill, 4.5:1 under white words (%s)", (_scheme, block) => {
   const app = readFileSync("src/app.css", "utf8");
-  for (const selector of ['.is-mine .talk-bubble', '.usage-range .choice[aria-pressed="true"]', '.filter .choice[aria-pressed="true"]']) {
+  for (const selector of ['.is-mine .talk-bubble', '.filter .choice[aria-pressed="true"]']) {
     const start = app.indexOf(`\n${selector} {`);
     expect(start, selector).toBeGreaterThan(-1);
     expect(app.slice(start, app.indexOf("}", start)), selector).toContain("background: var(--accent-fill);");

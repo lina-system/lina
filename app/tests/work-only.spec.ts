@@ -15,29 +15,19 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   await expect(page.getByTestId("tab-talk")).toHaveCount(0);
   await expect(page.getByTestId("tab-status")).toHaveCount(0);
   await expect(page.getByTestId("screen-todos")).toBeVisible();
-  await expect(page.getByTestId("screen-running")).toHaveCount(0);
-  await expect(page.getByTestId("retry")).toHaveCount(0);
 
   // On a phone the lists live in the header 메뉴 sheet (chrome-qa9); wide keeps the sidebar on screen.
   const phone = info.project.name === "phone";
   if (phone) await page.getByRole("button", { name: "메뉴" }).click();
   const nav = phone ? page.getByRole("dialog", { name: "메뉴" }) : page.getByTestId("sidebar");
-  await expect(nav.getByTestId("nav-running")).toHaveCount(0);
-  await expect(nav.getByTestId("nav-status")).toHaveCount(0);
   await expect(nav.getByTestId("nav-settings")).toHaveCount(0);
   await expect(nav.locator("[data-testid^=nav-agent-]")).toHaveCount(0);
   await expect(nav.locator("[data-testid^=nav-talk-]")).toHaveCount(0);
-  await expect(nav.getByTestId("nav-inbox")).toHaveCount(0);
-  await expect(nav.getByTestId("nav-due")).toBeVisible();
-  await expect(nav.getByTestId("nav-today")).toBeVisible();
-  await expect(nav.getByTestId("nav-done")).toBeVisible();
-  await expect(nav.getByTestId("nav-goals")).toBeVisible();
+  await expect(nav.getByTestId("nav-todos")).toBeVisible();
 
   await page.goto(`${APP}#/talk`);
   await expect(page.locator("[data-lina-mode=work]")).toBeVisible();
   await expect(page.getByTestId("screen-todos")).toBeVisible();
-  await expect(page.getByTestId("screen-running")).toHaveCount(0);
-  await expect(page.getByTestId("screen-status")).toHaveCount(0);
   expect(new URL(page.url()).hash).toBe("#/");
 });
 
@@ -47,4 +37,16 @@ test("work-only item detail keeps 맡은 봇, with no talk or runs", async ({ pa
   await expect(page.getByTestId("talk")).toHaveCount(0);
   await expect(page.getByRole("list", { name: "실행" })).toHaveCount(0);
   await expect(page.getByTestId("assigned-bot")).toHaveText(/^맡은 봇/);
+});
+
+// lina-app#430: the recommended choice is first and filled, with no word.
+test("work-only to-do's recommended choice is first and filled, with no word", async ({ page }) => {
+  await page.goto(`${APP}#/items/T2`);
+  const choices = page.getByTestId("decision-answer").locator(".choice");
+  await expect(choices).toHaveText(["금요일 오후", "월요일 오전"]);
+  await expect(choices.nth(0)).toHaveClass(/is-filled/);
+  const fill = (index: number) => choices.nth(index).evaluate((node) => [getComputedStyle(node).backgroundColor, getComputedStyle(node).color].join(" "));
+  expect(await fill(0)).toBe("rgb(0, 113, 227) rgb(255, 255, 255)");
+  expect(await fill(1)).not.toBe(await fill(0));
+  await expect(page.getByTestId("screen-item")).not.toContainText("추천");
 });

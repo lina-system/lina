@@ -4,22 +4,21 @@ import { HttpSource, type AppLabel } from "./data/http-source";
 import { forgetToken, readToken } from "./data/token";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nowSeconds } from "./data/source";
-import { SLOW_ROUTES, useClock, useStore, type Store, type Want } from "./data/store";
+import { useClock, useStore, type Store, type Want } from "./data/store";
 import { buildModel, chatHolding, firstChat, sidebarAgents, type Model } from "./model";
 import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, linkClick, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
-import { AgentScreen, DoneScreen, DueScreen, GoalsScreen, InboxScreen, RestartSheet, StatusScreen, TodayScreen } from "./screens/lists";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
 import { PinnedBar } from "./screens/pinned-bar";
 import { AgentTalk, TalkHead, TalkNameLine, TalkPreview } from "./screens/talk";
-import { CardScreen, GoalScreen, GroupScreen, groupOf, ItemScreen } from "./screens/details";
+import { GoalScreen, ItemScreen } from "./screens/details";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
-import { BackIcon, BellIcon, CalendarIcon, DoneIcon, GearIcon, GoalIcon, MenuIcon, ReportIcon } from "./ui/icons";
+import { BackIcon, BellIcon, DoneIcon, GearIcon, MenuIcon, ReportIcon } from "./ui/icons";
 import { AgentMark, CountPair, Ctx, Disclosure, PersonFace, useApp, type AppContext } from "./ui/parts";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
@@ -49,16 +48,9 @@ function useWide(): boolean {
 export function titleOf(route: Route, model: Model, store: Store): string {
   switch (route.name) {
     case "home":
-    case "running":
       // The work list has one name, the tab's, on every header and back (lina-app#148).
       return W.tabWork;
-    case "inbox":
-    case "due":
-    case "done":
-    case "goals":
-    case "status":
     case "settings":
-    case "today":
     case "todos":
     case "desk":
       return W[route.name];
@@ -69,18 +61,12 @@ export function titleOf(route: Route, model: Model, store: Store): string {
       return model.names.get(route.id) ?? W.talk;
     case "setting":
       return settingTitle(route.page);
-    case "agent":
-      return model.names.get(route.id) ?? W.agents;
     case "goal":
     case "item": {
       const item = store.get("item", route.id);
       const goal = item?.goal_id ? (store.get("item", item.goal_id)?.title ?? model.items.get(item.goal_id)?.title) : undefined;
       return (item && todoTitle(item, goal)) ?? model.items.get(route.id)?.title ?? (route.name === "goal" ? W.goals : W.todo);
     }
-    case "card":
-      return model.cards.get(route.id)?.name ?? W.cards;
-    case "group":
-      return groupOf(route, model, store)?.name ?? W.done;
     case "report":
       return store.get("report", reportKey(route.id, route.version))?.title ?? store.get("report", route.id)?.title ?? REPORT_WORD.report;
     case "file":
@@ -107,8 +93,6 @@ function wantsFor(route: Route, store: Store): Want {
   switch (route.name) {
     case "talk":
       return route.goal ? wantsFor({ name: "goal", id: route.goal }, store) : [];
-    case "group":
-      return route.goal ? wantsFor({ name: "goal", id: route.goal }, store) : [];
     case "goal":
     case "item":
       return itemWants(route.id, store, true);
@@ -117,18 +101,12 @@ function wantsFor(route: Route, store: Store): Want {
       // reports stand as cards. The record says which it is, so a task's reports are asked once it is read.
       return route.panel?.kind === "detail" ? itemWants(route.panel.id, store, true) : [];
     }
-    case "card":
-      // The card's own row, and the reports that belong to it stand in its detail as cards (lina-app#50).
-      return [["item", route.id], ["reports", route.id]];
     case "report":
       return [["report", reportKey(route.id, route.version)]];
     case "desk":
     case "file":
       // The tree stands beside (or under) an open file, also when its address was opened directly.
       return [["desk"]];
-    case "status":
-      // Its machines, OCX's state and checks are drawn on its first screen, so they come with the lists.
-      return SLOW_ROUTES.filter(([name]) => name !== "settingsModels");
     case "settings":
     case "setting": {
       const want: Want = [["settings"], ["settingsModels"], ["devices"], ["settingsHistory", SETTINGS_HISTORY.recent]];
@@ -144,13 +122,8 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
     switch (route.name) {
       case "talks":
       case "talk":
-      case "status":
       case "settings":
       case "setting":
-      case "running":
-      case "agent":
-      case "card":
-      case "group":
       case "report":
         return <TodoListScreen />;
     }
@@ -158,8 +131,6 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
   switch (route.name) {
     case "home":
       return <TodoListScreen />;
-    case "today":
-      return <TodayScreen />;
     case "talks":
       return <NoChat />;
     case "todos":
@@ -176,32 +147,14 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
           </div>
         </AgentTalk>
       );
-    case "inbox":
-      return <InboxScreen />;
-    case "running":
-      return <TodoListScreen />;
-    case "due":
-      return <DueScreen />;
-    case "done":
-      return <DoneScreen agent={route.agent} />;
-    case "goals":
-      return <GoalsScreen />;
-    case "status":
-      return <StatusScreen />;
     case "settings":
       return <SettingsScreen />;
     case "setting":
       return <SettingPage page={route.page} />;
-    case "agent":
-      return <AgentScreen id={route.id} />;
     case "goal":
       return <GoalScreen id={route.id} />;
     case "item":
       return <ItemScreen id={route.id} />;
-    case "card":
-      return <CardScreen id={route.id} />;
-    case "group":
-      return <GroupScreen route={route} />;
     case "report":
       return <PanelReport id={route.id} version={route.version} />;
     case "file":
@@ -288,22 +241,13 @@ function AppSidebar({ current }: { current?: Route }) {
   );
 }
 
-/** The work-only build's sidebar: today, the work lists and the goals. */
+/** The work-only build's sidebar: the to-do view. */
 function WorkSidebar({ current }: { current?: Route }) {
   const { model } = useApp();
-  const is = (name: string) => current?.name === name;
-  const doneCount = [...model.items.values()].filter((item) => item.state === "done").length;
   return (
     <nav class="sidebar-list" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
       <ul class="nav-group">
-        <NavRow to={{ name: "today" }} icon={<CalendarIcon />} label={W.today} current={is("today")} testid="nav-today" />
-      </ul>
-      <ul class="nav-group">
-        <NavRow to={{ name: "due" }} icon={<CalendarIcon />} label={W.due} count={model.counts.due} current={is("due")} testid="nav-due" />
-        <NavRow to={{ name: "done" }} icon={<DoneIcon />} label={W.done} count={doneCount} current={is("done")} testid="nav-done" />
-      </ul>
-      <ul class="nav-group">
-        <NavRow to={{ name: "goals" }} icon={<GoalIcon />} label={W.goals} count={model.counts.goals} current={is("goals")} testid="nav-goals" />
+        <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={current?.name === "todos"} testid="nav-todos" />
       </ul>
     </nav>
   );
@@ -914,7 +858,6 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
             {WORK_ONLY ? null : (
               <>
                 <RollbackSheet />
-                <RestartSheet />
               </>
             )}
           </SettingsCtx.Provider>

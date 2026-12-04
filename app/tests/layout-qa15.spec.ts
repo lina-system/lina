@@ -7,7 +7,7 @@ import { LONG_TALK_TURNS, longTalk } from "./long-talk";
 // with a first agent whose app conversation is as long as the live hub's (tests/long-talk.ts) and a model row as long
 // as the hub's: a provider/model id, no price (`—`) and a four-digit token count. Invented names.
 test.use({ serviceWorkers: "block" });
-const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["devices"], ["modelsState"], ["checks"], ["settingsModels"]];
+const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", "final:50"], ["agents"], ["settingsModels"]];
 
 async function serveCore(page: Page): Promise<void> {
   const source = new SyntheticSource();

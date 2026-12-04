@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 
-// lina-app#395: a goal that waits on the person says 결정 필요 once in its card, its card page and its detail, before
+// lina-app#395: a goal that waits on the person says 결정 필요 once in its detail, and so does the to-do, before
 // and after a reload. It runs against a local core with the mock model, from a checkout of lina-system/lina, seeded with
 // tests/state-word-once.sql through the store's socket folder under TMPDIR:
 //   TMPDIR=<dir> scripts/mock-core.sh <app>/tests/state-word-once.mock.json -- sh -c 'cd <app> && LINA_STORE=$(ls -d "$TMPDIR"/mock-core.*) npx playwright test tests/state-word-once.spec.ts --project=wide --project=phone --workers=1'
@@ -33,25 +33,11 @@ async function shot(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: process.env.LINA_SHOTS ? `${process.env.LINA_SHOTS}/${file}` : info.outputPath(file) });
 }
 
-test("a goal waiting on the person says 결정 필요 once in its card, its card page and its detail, before and after a reload", async ({ page, request }, info) => {
+test("a goal and a to-do waiting on the person say 결정 필요 once in their detail, before and after a reload", async ({ page, request }, info) => {
   const { items } = (await (await request.get("/api/lina/work/items", { headers })).json()) as { items: { id: string; kind: string; title: string }[] };
   const goal = items.find((each) => each.kind === "goal" && each.title === "모임 날짜 정하기")!;
   const todo = items.find((each) => each.kind === "todo" && each.title === "언제가 좋아요?")!;
   await page.addInitScript((kept) => localStorage.setItem("lina-app:token", kept), token ?? "");
-
-  // The card: its 수신함 row, which opens its card page.
-  await page.goto("/app/#/inbox");
-  const row = page.getByRole("link", { name: /언제가 좋아요\?/ });
-  await once(row, "수신함 row");
-  await row.click();
-  await expect(page).toHaveURL(new RegExp(`#/cards/${todo.id}`));
-  for (const read of ["before reload", "after reload"]) {
-    if (read === "after reload") await page.reload();
-    const card = page.locator("article[data-testid=screen-card]");
-    await expect(card.getByTestId("decision")).toBeVisible({ timeout: 30_000 });
-    await once(card, `card page ${read}`);
-  }
-  await shot(page, info, "card-page");
 
   // The goal's detail.
   await page.goto(`/app/#/todos?detail=${goal.id}`);

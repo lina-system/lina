@@ -10,29 +10,19 @@ afterEach(async () => {
   await act(async () => cleanup());
 });
 
-describe("the 완료 filter lives in the address", () => {
-  test("#/done?agent=<id> reads back as the same filter and writes the same address", () => {
-    expect(parse("#/done?agent=ag-1")).toEqual({ name: "done", agent: "ag-1" });
-    expect(href({ name: "done", agent: "ag-1" })).toBe("#/done?agent=ag-1");
-    expect(parse("#/done")).toEqual({ name: "done" });
-    expect(href({ name: "done" })).toBe("#/done");
+describe("the retired addresses (lina-app#285)", () => {
+  test("a retired list opens the to-do view, 상태 opens settings, an agent its chat, a card or a group its item", () => {
+    for (const hash of ["#/inbox", "#/today", "#/due", "#/goals", "#/done", "#/done?agent=a", "#/running", "#/home"]) expect(parse(hash), hash).toEqual({ name: "todos" });
+    expect(parse("#/agents/ag-1")).toEqual({ name: "talk", id: "ag-1" });
+    expect(parse("#/status")).toEqual({ name: "settings" });
+    expect(parse("#/cards/k-1")).toEqual({ name: "item", id: "k-1" });
+    expect(parse("#/group/k-1?agent=a")).toEqual({ name: "item", id: "k-1" });
   });
-});
 
-describe("a finished group's own address carries its list (lina-app#244)", () => {
-  test("#/group/<card> reads back as the same group of the same list, a frame under the work tab; a card's address stays the card's", () => {
-    for (const route of [{ name: "group", id: "hermes:t_1" }, { name: "group", id: "k-1", agent: "ag 1" }, { name: "group", id: "k-1", goal: "G1" }] as const) {
-      expect(parse(href(route))).toEqual(route);
-      expect(tabOf(route)).toBe("work");
-    }
-    expect(href({ name: "group", id: "hermes:t_1" })).toBe("#/group/hermes%3At_1");
-    expect(href({ name: "group", id: "k-1", agent: "ag-1" })).toBe("#/group/k-1?agent=ag-1");
-    expect(href({ name: "group", id: "k-1", goal: "G1" })).toBe("#/group/k-1?goal=G1");
-    expect(parse("#/cards/k-1")).toEqual({ name: "card", id: "k-1" });
-    // Opened directly, it stands on the list it was drawn in.
-    expect(baseOf(parse("#/group/k-1"), ["#/group/k-1"])).toEqual({ name: "done" });
-    expect(baseOf(parse("#/group/k-1?agent=ag-1"), ["#/group/k-1?agent=ag-1"])).toEqual({ name: "done", agent: "ag-1" });
-    expect(baseOf(parse("#/group/k-1?goal=G1"), ["#/group/k-1?goal=G1"])).toEqual({ name: "goals" });
+  test("a work-only build lands each on a screen it has", () => {
+    for (const hash of ["#/inbox", "#/today", "#/due", "#/goals", "#/done", "#/done?agent=a", "#/running", "#/home", "#/agents/ag-1", "#/status"]) expect(parse(hash, true), hash).toEqual({ name: "todos" });
+    expect(parse("#/cards/k-1", true)).toEqual({ name: "item", id: "k-1" });
+    expect(parse("#/group/k-1?agent=a", true)).toEqual({ name: "item", id: "k-1" });
   });
 });
 
@@ -60,8 +50,8 @@ describe("the default build has no home", () => {
     expect(href({ name: "talk", id: "a b" })).toBe("#/talk/a%20b");
     expect(parse("#/talks")).toEqual({ name: "talks" });
     expect(defaultListFor({ name: "talk", id: "ag-1" })).toEqual({ name: "talks" });
-    const tabs = ["#/talk", "#/talk/ag-1", "#/", "#/today", "#/inbox", "#/agents/ag-1", "#/goals/G1", "#/cards/k-1", "#/status", "#/settings", "#/settings/runner/codex"].map((hash) => tabOf(parse(hash)));
-    expect(tabs).toEqual(["talk", "talk", "talk", "work", "work", "work", "work", "work", "status", "status", "status"]);
+    const tabs = ["#/talk", "#/talk/ag-1", "#/", "#/goals/G1", "#/items/T4", "#/todos", "#/settings", "#/settings/runner/codex"].map((hash) => tabOf(parse(hash)));
+    expect(tabs).toEqual(["talk", "talk", "talk", "work", "work", "work", "status", "status"]);
   });
 
   test("a goal opened from an agent's talk stays under 대화 (lina-app#143)", () => {
@@ -71,28 +61,20 @@ describe("the default build has no home", () => {
     expect(tabOf(parse("#/talk/ag-1?goal=G1"))).toBe("talk");
   });
 
-  test("the default build does not remap talk, status or agent-ops addresses", () => {
+  test("the default build does not remap talk or report addresses", () => {
     expect(WORK_ONLY).toBe(false);
     expect(parse("#/talk")).toEqual({ name: "talks" });
-    expect(parse("#/status")).toEqual({ name: "status" });
-    expect(parse("#/running")).toEqual({ name: "todos" });
-    expect(parse("#/cards/k-1")).toEqual({ name: "card", id: "k-1" });
     expect(parse("#/reports/rep_1")).toEqual({ name: "report", id: "rep_1" });
     expect(parse("#/reports/rep_1?v=2")).toEqual({ name: "report", id: "rep_1", version: 2 });
   });
 });
 
 describe("a work-only build lands hidden addresses on the to-do list", () => {
-  test("talk, status, cards, groups and settings parse as the to-do list; running does too", () => {
-    const hidden = ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/status", "#/settings", "#/settings/runner/codex", "#/agents/ag-1", "#/cards/k-1", "#/group/k-1", "#/reports/rep_1", "#/reports/rep_1?v=2"];
-    for (const hash of [...hidden, "#/running"]) expect(parse(hash, true), hash).toEqual({ name: "todos" });
+  test("talk, settings and report addresses parse as the to-do list", () => {
+    const hidden = ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/settings", "#/settings/runner/codex", "#/reports/rep_1", "#/reports/rep_1?v=2"];
+    for (const hash of hidden) expect(parse(hash, true), hash).toEqual({ name: "todos" });
     for (const hash of hidden) expect(isHiddenInWork(parse(hash, false).name), hash).toBe(true);
     expect(parse("#/", true)).toEqual({ name: "todos" });
-    expect(parse("#/inbox", true)).toEqual({ name: "inbox" });
-    expect(parse("#/due", true)).toEqual({ name: "due" });
-    expect(parse("#/today", true)).toEqual({ name: "today" });
-    expect(parse("#/done", true)).toEqual({ name: "done" });
-    expect(parse("#/goals", true)).toEqual({ name: "goals" });
     expect(parse("#/goals/G1", true)).toEqual({ name: "goal", id: "G1" });
     expect(parse("#/items/T4", true)).toEqual({ name: "item", id: "T4" });
   });
@@ -229,7 +211,7 @@ describe("the screen a detail frame stands over (lina-app#142)", () => {
   });
 
   test("a frame opened from a screen stands on that screen, and a lone frame falls back to its list", () => {
-    expect(baseOf(parse("#/items/T4"), ["#/done", "#/items/T4"])).toEqual(parse("#/done"));
+    expect(baseOf(parse("#/items/T4"), ["#/settings", "#/items/T4"])).toEqual({ name: "settings" });
     expect(baseOf(parse("#/items/T4"), ["#/items/T4"])).toEqual(defaultListFor(parse("#/items/T4")));
   });
 });

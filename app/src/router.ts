@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { WORK_ONLY } from "./mode";
 
-export type ListName = "inbox" | "running" | "due" | "done" | "goals" | "status" | "settings" | "today" | "talks" | "todos" | "desk";
+export type ListName = "settings" | "talks" | "todos" | "desk";
 /**
  * What the to-do list's panel holds (lina-app#295): an agent's chat, scrolled to a card's message when it names one, or a
  * goal's detail.
@@ -9,18 +9,10 @@ export type ListName = "inbox" | "running" | "due" | "done" | "goals" | "status"
 export type TodoPanel = { readonly kind: "chat"; readonly agent: string; readonly card?: string } | { readonly kind: "detail"; readonly id: string };
 export type Route =
   | { readonly name: "home" }
-  | { readonly name: Exclude<ListName, "done" | "todos"> }
+  | { readonly name: Exclude<ListName, "todos"> }
   /** The to-do list, its panel open beside it when the address names one (`#/todos?chat=<agent>&card=<id>`, `?detail=<id>`). */
   | { readonly name: "todos"; readonly panel?: TodoPanel }
-  /** 완료, optionally filtered to one agent: the filter lives in the address (`#/done?agent=<id>`), never in storage. */
-  | { readonly name: "done"; readonly agent?: string }
-  | { readonly name: "agent" | "goal" | "item" | "card"; readonly id: string }
-  /**
-   * A finished line of the cards nothing names, by its newest card, in the list it was drawn in (lina-app#244): every
-   * agent's 완료 (`#/group/<card>`), one agent's (`?agent=<id>`) or a goal's work list (`?goal=<id>`). The card's own
-   * address stays the card's.
-   */
-  | { readonly name: "group"; readonly id: string; readonly agent?: string; readonly goal?: string }
+  | { readonly name: "goal" | "item"; readonly id: string }
   /**
    * `talk` is the owner's own window on one agent (`#/talk/<agent>`); `talks` (`#/talk`) lists the agents. A goal
    * chosen in 대화 opens under it too (`#/talk/<agent>?goal=<id>`, lina-app#143); `card` opens the window at that item's
@@ -34,17 +26,22 @@ export type Route =
   /** One Desk file, shown in place (`#/desk/<repo>/<path>`, lina-app#79). */
   | { readonly name: "file"; readonly repo: string; readonly path: string };
 
-const LISTS: readonly ListName[] = ["inbox", "running", "due", "done", "goals", "status", "settings", "today", "talks", "todos", "desk"];
-const PATHS: Record<string, Route["name"]> = { agents: "agent", goals: "goal", items: "item", cards: "card", talk: "talk" };
-const SEGMENT: Record<string, string> = { agent: "agents", goal: "goals", item: "items", card: "cards", talk: "talk" };
+const LISTS: readonly ListName[] = ["settings", "talks", "todos", "desk"];
+/**
+ * The retired screens' addresses (lina-app#285): a list opens the to-do view, 상태 opens settings, an agent its chat, and a
+ * work card or a finished group its item.
+ */
+const RETIRED_LISTS: Readonly<Record<string, Route>> = { home: { name: "todos" }, running: { name: "todos" }, inbox: { name: "todos" }, today: { name: "todos" }, due: { name: "todos" }, goals: { name: "todos" }, done: { name: "todos" }, status: { name: "settings" } };
+const PATHS: Record<string, Route["name"]> = { agents: "talk", goals: "goal", items: "item", cards: "item", group: "item", talk: "talk" };
+const SEGMENT: Record<string, string> = { goal: "goals", item: "items", talk: "talk" };
 
 /**
- * Talk, status, agent-ops and worker-card routes: a work-only build has no screens for them, so their addresses
+ * Talk, settings, report and Desk routes: a work-only build has no screens for them, so their addresses
  * open the work home. Default builds never pass this set.
  */
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "status", "settings", "setting", "running", "agent", "card", "group", "report", "desk", "file"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "settings", "setting", "report", "desk", "file"]);
 
-/** Whether a route is gone from a work-only install (talk, status, running cards, worker runs). */
+/** Whether a route is gone from a work-only install (talk, settings, reports, the Desk). */
 export function isHiddenInWork(name: Route["name"]): boolean {
   return HIDDEN_IN_WORK.has(name);
 }
@@ -57,7 +54,6 @@ export function tabOf(route: Route): Tab {
     case "talks":
     case "talk":
       return "talk";
-    case "status":
     case "settings":
     case "setting":
       return "status";
@@ -74,15 +70,8 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   let route: Route = root;
   if (parts.length === 0) route = root;
-  else if (parts.length === 1 && parts[0] === "done") {
-    const agent = new URLSearchParams(query).get("agent");
-    route = agent ? { name: "done", agent } : { name: "done" };
-  } else if (parts.length === 2 && parts[0] === "group") {
-    const scope = new URLSearchParams(query);
-    const agent = scope.get("agent");
-    const goal = scope.get("goal");
-    route = { name: "group", id: parts[1], ...(agent ? { agent } : {}), ...(goal ? { goal } : {}) };
-  } else if (parts.length === 1 && (parts[0] === "todos" || parts[0] === "home" || parts[0] === "running")) {
+  else if (parts.length === 1 && Object.hasOwn(RETIRED_LISTS, parts[0])) route = RETIRED_LISTS[parts[0]];
+  else if (parts.length === 1 && parts[0] === "todos") {
     const panel = new URLSearchParams(query);
     const [chat, card, detail] = [panel.get("chat"), panel.get("card"), panel.get("detail")];
     route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : { name: "todos" };
@@ -110,12 +99,7 @@ export function href(route: Route): string {
   if (route.name === "talk" && route.card) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ card: route.card })}`;
   if (route.name === "file") return `#/desk/${[route.repo, ...route.path.split("/")].map(encodeURIComponent).join("/")}`;
   if (route.name === "report") return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
-  if (route.name === "group") {
-    const scope = String(new URLSearchParams(route.agent ? { agent: route.agent } : route.goal ? { goal: route.goal } : {}));
-    return `#/group/${encodeURIComponent(route.id)}${scope ? `?${scope}` : ""}`;
-  }
   if ("id" in route) return `#/${SEGMENT[route.name]}/${encodeURIComponent(route.id)}`;
-  if (route.name === "done" && route.agent) return `#/done?${new URLSearchParams({ agent: route.agent })}`;
   if (route.name === "todos" && route.panel) {
     const panel = route.panel;
     return `#/todos?${new URLSearchParams(panel.kind === "detail" ? { detail: panel.id } : panel.card ? { chat: panel.agent, card: panel.card } : { chat: panel.agent })}`;
@@ -126,15 +110,15 @@ export function href(route: Route): string {
 
 /** Screens that sit in the middle column on a wide window; the rest open in the detail pane. */
 export function isList(route: Route): boolean {
-  return route.name === "agent" || (LISTS as readonly string[]).includes(route.name);
+  return (LISTS as readonly string[]).includes(route.name);
 }
 
 /**
- * A goal, a to-do or a work card: each opens in the one detail frame, never as a screen of its own (lina-app#142).
+ * A goal or a to-do: each opens in the one detail frame, never as a screen of its own (lina-app#142).
  * So does a goal chosen in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143), and a Desk file (lina-app#79).
  */
 export function isFrame(route: Route): boolean {
-  return route.name === "goal" || route.name === "item" || route.name === "card" || route.name === "group" || route.name === "report" || route.name === "file" || (route.name === "talk" && Boolean(route.goal));
+  return route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || (route.name === "talk" && Boolean(route.goal));
 }
 
 /**
@@ -161,14 +145,8 @@ export function baseOf(route: Route, stack: readonly string[]): Route {
 /** The list a detail falls back to when it was opened directly (a shared link or a reload). */
 export function defaultListFor(route: Route): Route {
   switch (route.name) {
-    case "card":
     case "report":
       return { name: "todos" };
-    case "goal":
-      return { name: "goals" };
-    case "group":
-      if (route.goal) return { name: "goals" };
-      return route.agent ? { name: "done", agent: route.agent } : { name: "done" };
     case "item":
       return { name: "todos" };
     case "setting":

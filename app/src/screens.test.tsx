@@ -4,43 +4,19 @@ import { useEffect, useState } from "preact/hooks";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AgentTalkEvent, RouteName } from "./api/client";
 import { App } from "./app";
-import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS } from "./data/synthetic-source";
+import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import type { ReadResult, Source } from "./data/source";
 import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "./data/live";
 import { Store } from "./data/store";
-import { SCENE_COUNTS } from "./fixtures/synthetic";
-import { containsText } from "./text-match";
-import { TOAST_MS } from "./ui/actions";
 import { APP_VERSION } from "./version";
 import { BANNED_WORDS } from "./words";
 
-/**
- * Where a frame shows its open decision (lina-app#161): the head's second line when it reads the decision row's two lines,
- * else the decision box. Null while no decision box stands.
- */
-function decisionShown(root: Element): string | null {
-  const box = root.querySelector("[data-testid=decision]");
-  return box ? `${root.querySelector("[data-testid=head-line]")?.textContent ?? ""} ${box.textContent ?? ""}` : null;
-}
-
 const SCREENS = [
   "#/",
-  "#/inbox",
-  "#/running",
-  "#/due",
-  "#/done",
-  "#/agents/ag-1",
-  "#/agents/ag-2",
-  "#/agents/ag-3",
-  "#/goals",
   "#/goals/G2",
   "#/goals/G4",
   "#/items/T2",
   "#/items/T3",
-  "#/cards/k-101",
-  "#/cards/k-103",
-  "#/status",
-  "#/today",
   "#/talk",
   "#/talk/ag-1",
 ] as const;
@@ -149,7 +125,6 @@ describe("in the default scene", () => {
   const dataNames = [
     ...scene.agents.agents.map((agent) => agent.name),
     ...scene.settings.models.map((model) => model.id),
-    ...scene.devices.machines.map((machine) => machine.name),
     ...Object.values(settings?.worker?.runners ?? {}).flatMap((runner) => [runner.model ?? "", runner.fallback_model ?? ""].map((value) => value.split("/").at(-1)?.split(":")[0] ?? "")),
   ];
   const latinData = new Set(dataNames.flatMap((name) => name.match(/[A-Za-z]{2,}/g) ?? []));
@@ -163,80 +138,6 @@ describe("in the default scene", () => {
     expect(BANNED_WORDS.filter((word) => text.includes(word))).toEqual([]);
     const latin = (text.match(/[A-Za-z]{2,}/g) ?? []).filter((word) => !latinData.has(word) && !ALLOWED_LATIN.includes(word));
     expect([...new Set(latin)]).toEqual([]);
-  });
-});
-
-function count(element: Element | null): number {
-  return Number(element?.textContent ?? "0");
-}
-
-function stoppedRows(root: Element | null): number {
-  return root ? root.querySelectorAll("[data-testid=row].is-stopped").length : 0;
-}
-
-
-function rowsIn(root: Element | null): number {
-  return root ? root.querySelectorAll("[data-testid=row]").length : 0;
-}
-
-describe("machines, quota and checks", () => {
-
-  test("a refused restart shows the core's line on the row", async () => {
-    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-    source.restartDevice = async () => ({ ok: false as const, status: 502, detail: "the node refused" });
-    const view = await open("#/status", { wide: true, source });
-    const machine = source.scene.devices.machines[0];
-    fireEvent.click(view.getByRole("button", { name: `${machine.name} 서비스 다시 시작` }));
-    fireEvent.click(view.getByRole("button", { name: "작업 실행기" }));
-    fireEvent.click(view.getByRole("button", { name: "다시 시작" }));
-    await waitFor(() => expect(view.getByTestId("write-error").textContent).toBe("기기가 거절함"));
-    expect(view.queryByRole("dialog")).toBeNull();
-  });
-
-  test("the third panel keeps failing and stale checks open and folds the passing ones", async () => {
-    const view = await open("#/status", { wide: true });
-    const list = view.getByRole("list", { name: "점검" });
-    const rows = [...list.querySelectorAll(".status-check-row")];
-    expect(rows.map((row) => row.querySelector(".row-body")?.getAttribute("aria-label"))).toEqual(["백업 회선 · 응답 없음 · 실패 · 12분 전", "대기 봇 · 연결 끊김 · 갱신 지연 · 3시간 전"]);
-    expect(rows.map((row) => row.querySelector(".check-state")?.textContent)).toEqual(["실패", "갱신 지연"]);
-    expect(rows.map((row) => row.className)).toEqual(["row status-check-row is-failing", "row status-check-row is-stale"]);
-    // `check-row` is the to-do row with a check box: it indents past the box and lets the title size the row, so a
-    // 점검 row must not carry it (the trail would no longer sit at the row's right edge).
-    for (const row of rows) expect(row.classList.contains("check-row")).toBe(false);
-    const fold = list.querySelectorAll(".status-check-fold");
-    expect(fold).toHaveLength(1);
-    expect(fold[0].textContent).toBe("정상 3");
-    expect(view.queryByTestId("checks-empty")).toBeNull();
-  });
-});
-
-describe("every count equals the length of the list it labels", () => {
-  test("an agent's section heads count their rows", async () => {
-    for (const index of [0, 1, 2]) {
-      const view = await open(`#/agents/ag-${index + 1}`, { wide: true });
-      for (const id of ["running", "review", "goals"]) {
-        const head = view.getByTestId(`agent-count-${id}`);
-        const section = view.queryByTestId(`section-${id}`);
-        expect(rowsIn(section) - stoppedRows(section)).toBe(count(head.querySelector(".count")));
-        expect(stoppedRows(section)).toBe(count(head.querySelector("[data-testid=stopped-count]")));
-      }
-      view.unmount();
-    }
-  });
-
-  test("group headers count their rows", async () => {
-    for (const hash of ["#/inbox", "#/due", "#/agents/ag-2"]) {
-      const view = await open(hash, { wide: true });
-      const sections = view.container.querySelectorAll(".list-pane [data-testid^=section-]");
-      expect(sections.length).toBeGreaterThan(0);
-      for (const section of sections) {
-        const head = section.querySelector("[data-testid=count]");
-        if (!head) continue;
-        expect(rowsIn(section) - stoppedRows(section)).toBe(count(head));
-        expect(stoppedRows(section)).toBe(count(section.querySelector("[data-testid=stopped-count]")));
-      }
-      view.unmount();
-    }
   });
 });
 
@@ -296,8 +197,7 @@ describe("freshness", () => {
 describe("phone navigation", () => {
   test("a list's back names the first chat it returns to", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-    const view = await open("#/running", { wide: false, source });
-    expect(view.queryByTestId("screen-running")).toBeNull();
+    const view = await open("#/todos", { wide: false, source });
     expect(view.getByTestId("screen-todos")).toBeTruthy();
     expect(view.getByTestId("screen-title").textContent).toBe("할 일");
     expect(view.getByTestId("back").textContent).toBe(source.scene.agents.agents[0].name);
@@ -305,162 +205,43 @@ describe("phone navigation", () => {
 });
 
 describe("wide split view", () => {
-  test.each(["#/inbox", "#/running", "#/due", "#/done", "#/goals"])("%s with nothing selected folds the detail pane", async (hash) => {
-    const view = await open(hash, { wide: true });
-    expect(view.getByTestId("panes").classList.contains("is-folded")).toBe(true);
-    expect(view.queryByTestId("detail-pane")).toBeNull();
-  });
-
-  test("#/running shows the to-do list with the detail pane folded", async () => {
-    const view = await open("#/running", { wide: true });
-    expect(view.queryByTestId("screen-running")).toBeNull();
+  test("the to-do list with nothing selected folds the detail pane", async () => {
+    const view = await open("#/todos", { wide: true });
     expect(view.getByTestId("screen-todos")).toBeTruthy();
     expect(view.getByTestId("panes").classList.contains("is-folded")).toBe(true);
     expect(view.queryByTestId("detail-pane")).toBeNull();
   });
 });
 
-describe("counts", () => {
-  test("the sidebar, section headings and the agent head draw counts with one component", async () => {
-    const view = await open("#/agents/ag-2", { wide: true });
-    const counts = [...view.container.querySelectorAll("[data-testid=nav-count], [data-testid=count], [data-testid=stopped-count], .agent-counts .count")];
-    expect(counts.length).toBeGreaterThan(0);
-    for (const element of counts) expect(element.closest(".count-pair")).not.toBeNull();
-    expect(view.getByTestId("agent-counts").querySelectorAll(".count-pair .is-stopped-count")).toHaveLength(1);
+describe("the retired addresses (lina-app#285)", () => {
+  describe.each([
+    ["1280", true],
+    ["390", false],
+  ])("at %s", (_width, wide) => {
+    test.each(["#/inbox", "#/today", "#/due", "#/goals", "#/done", "#/done?agent=ag-1", "#/running", "#/home"])("%s opens the to-do view", async (hash) => {
+      const view = await open(hash, { wide });
+      expect(view.getByTestId("screen-todos")).toBeTruthy();
+    });
+
+    test("#/agents/<id> opens that agent's chat", async () => {
+      const view = await open("#/agents/ag-1", { wide });
+      expect(view.getByTestId("agent-talk")).toBeTruthy();
+      expect(view.getByTestId("screen-title").textContent).toBe(new SyntheticSource().scene.agents.agents[0].name);
+    });
+
+    test("#/status opens settings", async () => {
+      const view = await open("#/status", { wide });
+      await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings]")).not.toBeNull());
+    });
+
+    test.each(["#/cards/k-101", "#/group/k-101?agent=ag-1"])("%s opens the item's detail", async (hash) => {
+      const view = await open(hash, { wide });
+      await waitFor(() => expect(view.container.querySelector("article.detail")).not.toBeNull());
+    });
   });
 });
-
-/** The synthetic source with every write recorded; `refuse` makes chosen writes answer 409. */
-class SpySource extends SyntheticSource {
-  calls: string[] = [];
-  refuse = new Set<string>();
-  override async answer(...args: Parameters<SyntheticSource["answer"]>) {
-    this.calls.push(`answer ${JSON.stringify(args)}`);
-    if (this.refuse.has("answer")) return { ok: false as const, status: 409, detail: "refused" };
-    return super.answer(...args);
-  }
-  override async addItem(...args: Parameters<SyntheticSource["addItem"]>) {
-    this.calls.push(`addItem ${JSON.stringify(args)}`);
-    if (this.refuse.has("addItem")) return { ok: false as const, status: 409, detail: "refused" };
-    return super.addItem(...args);
-  }
-}
 
 const TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"] };
-
-/** A 결정 필요 row in 수신함: a link that opens its record in the detail frame (lina-app#142). */
-function decisionButton(view: ReturnType<typeof render>, text: string): HTMLElement {
-  return view.getByRole("link", { name: containsText(text) });
-}
-
-describe("answers", () => {
-  test("a choice hides the row at once and is sent only when the toast ends", async () => {
-    vi.useFakeTimers(TIMERS);
-    try {
-      const source = new SpySource();
-      const view = await open("#/inbox", { wide: true, source });
-      const row = decisionButton(view, "배포를 금요일 오후에 할지 결정 필요");
-      fireEvent.click(row);
-      // The decision opens in the frame at once, with its answers there.
-      await waitFor(() => expect(decisionShown(view.getByTestId("detail-frame"))).toContain("배포를 금요일 오후에 할지 결정 필요"));
-      await waitFor(() => expect(view.getByRole("button", { name: "금요일 오후 · 추천" })).toBeTruthy());
-      expect(view.getByRole("button", { name: "월요일 오전" })).toBeTruthy();
-      fireEvent.click(view.getByRole("button", { name: "금요일 오후 · 추천" }));
-      expect(view.getByTestId("toast").textContent).toBe("답함되돌리기");
-      expect(view.queryByRole("link", { name: /배포를 금요일/ })).toBeNull();
-      expect(view.getByTestId("detail-frame").querySelector("[data-testid=decision]")).toBeNull();
-      await act(async () => {
-        vi.advanceTimersByTime(TOAST_MS - 100);
-      });
-      expect(source.calls).toEqual([]);
-      await act(async () => {
-        vi.advanceTimersByTime(100);
-      });
-      await waitFor(() => expect(source.calls).toEqual(['answer ["T2",{"option":"금요일 오후"}]']));
-      expect(view.queryByTestId("toast")).toBeNull();
-      expect(view.queryByRole("link", { name: /배포를 금요일/ })).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("되돌리기 in the toast brings the row back and sends nothing", async () => {
-    vi.useFakeTimers(TIMERS);
-    try {
-      const source = new SpySource();
-      const view = await open("#/inbox", { wide: true, source });
-      fireEvent.click(decisionButton(view, "자주 쓰는 검색어 열 개"));
-      const field = (await waitFor(() => view.getByRole("textbox", { name: "답 달기" }))) as HTMLInputElement;
-      field.value = "결제, 환불, 배송";
-      fireEvent.input(field);
-      fireEvent.submit(field.form as HTMLFormElement);
-      expect(view.queryByRole("link", { name: /자주 쓰는 검색어/ })).toBeNull();
-      fireEvent.click(view.getByRole("button", { name: "되돌리기" }));
-      expect(view.getByRole("link", { name: /자주 쓰는 검색어/ })).toBeTruthy();
-      expect(decisionShown(view.getByTestId("detail-frame"))).toContain("자주 쓰는 검색어");
-      await act(async () => {
-        vi.advanceTimersByTime(TOAST_MS * 2);
-      });
-      expect(source.calls).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("a card question is answered on the work card route; a refused answer returns with its line", async () => {
-    vi.useFakeTimers(TIMERS);
-    try {
-      const source = new SpySource();
-      const view = await open("#/inbox", { wide: true, source });
-      fireEvent.click(decisionButton(view, "카드 번호를 앞 여섯 자리까지"));
-      const field = (await waitFor(() => view.getByRole("textbox", { name: "답 달기" }))) as HTMLInputElement;
-      field.value = "네";
-      fireEvent.input(field);
-      fireEvent.submit(field.form as HTMLFormElement);
-      await act(async () => {
-        vi.advanceTimersByTime(TOAST_MS);
-      });
-      await waitFor(() => expect(source.calls).toEqual(['answer ["k-102-ask",{"text":"네"}]']));
-      await waitFor(() => expect(view.queryByRole("link", { name: /카드 번호를/ })).toBeNull());
-
-      source.refuse.add("answer");
-      fireEvent.click(decisionButton(view, "복구 연습에 쓸 두 시간"));
-      await waitFor(() => expect(decisionShown(view.getByTestId("detail-frame"))).toContain("복구 연습에 쓸 두 시간"));
-      const act2 = view.getByRole("textbox", { name: "답 달기" }) as HTMLInputElement;
-      act2.value = "목요일 오후";
-      fireEvent.input(act2);
-      fireEvent.submit(act2.form as HTMLFormElement);
-      await act(async () => {
-        vi.advanceTimersByTime(TOAST_MS);
-      });
-      await waitFor(() => expect(view.getByTestId("write-error").textContent).toBe("열린 결정 없음"));
-      expect((view.getByRole("textbox", { name: "답 달기" }) as HTMLInputElement).value).toBe("목요일 오후");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-
-
-describe("lists while a write is in flight", () => {
-
-  test("with no running card, #/running shows the to-do list", async () => {
-    const view = await open("#/running", { wide: true, source: new SyntheticSource({ noRunning: true }) });
-    expect(view.queryByTestId("screen-running")).toBeNull();
-    expect(view.getByTestId("screen-todos")).toBeTruthy();
-  });
-});
-
-describe("today", () => {
-  test("오늘 under 작업 reads the counts of the lists it links to", async () => {
-    const view = await open("#/today", { wide: true });
-    const screen = view.getByTestId("screen-today");
-    expect(within(screen).getByTestId("today-decide").querySelector("a")?.getAttribute("href")).toBe("#/todos");
-    expect(within(screen).getByTestId("today-running").textContent).toBe(`진행 중 ${SCENE_COUNTS.running} · 중단됨 ${SCENE_COUNTS.stopped}`);
-    expect(within(screen).getByTestId("today-decide").textContent).toMatch(/^결정 필요 [1-9]/);
-  });
-});
 
 describe("agent talk", () => {
   function parts(view: ReturnType<typeof render>) {
@@ -1454,288 +1235,35 @@ describe("agent talk", () => {
   });
 });
 
-describe("talk", () => {
-  function talkParts(view: ReturnType<typeof render>) {
-    const box = within(view.getByTestId("talk"));
-    return { box, field: box.getByRole("textbox", { name: "메시지" }) as HTMLInputElement, send: box.getByRole("button", { name: "보내기" }) as HTMLButtonElement };
-  }
-
-  function type(field: HTMLInputElement, text: string) {
-    field.value = text;
-    fireEvent.input(field);
-  }
-
-  test("보내기 under a to-do's 대화 is a dim icon while it is off, and says why in 댓글's words (lina-app#187, #200; lina-app#158)", async () => {
-    let answer: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => (answer = resolve));
-    class Held extends SyntheticSource {
-      override async talk(id: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
-        await gate;
-        return super.talk(id, body, signal);
+describe("an open task's current line in its detail (lina-app#431)", () => {
+  for (const [id, state] of [["k-102", "running"], ["T11", "stuck"]] as const) {
+    test(`a ${state} task's detail reads its line, on its page and in the to-do panel`, async () => {
+      for (const hash of [`#/items/${id}`, `#/todos?detail=${id}`]) {
+        const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+        const task = source.scene.rows.find((row) => row.id === id);
+        if (task?.kind !== "task" || task.state !== state) throw new Error(`${id} is a ${state} task`);
+        task.line = "가짜 목록 셋을 차례로 맞추는 중";
+        const view = await open(hash, { wide: true, source });
+        const detail = await waitFor(() => view.getByTestId("screen-item"), { timeout: 5_000 });
+        await waitFor(() => expect(within(detail).getByTestId("task-line").textContent, hash).toBe("가짜 목록 셋을 차례로 맞추는 중"));
+        view.unmount();
       }
-    }
-    const view = await open("#/goals/G4", { wide: true, source: new Held() });
-    const { box, field, send } = talkParts(view);
-    const why = () => box.queryByTestId("send-why")?.textContent ?? null;
-    expect(field.tagName).toBe("TEXTAREA");
-    expect(send.disabled).toBe(true);
-    // An empty field says nothing in the chat (the owner took 글 입력 대기 out); 댓글 keeps its own line.
-    expect(why()).toBeNull();
-    type(field, "가짜 질문 하나");
-    await waitFor(() => expect(send.disabled).toBe(false));
-    expect(why()).toBeNull();
-    fireEvent.click(send);
-    await waitFor(() => expect(send.disabled).toBe(true));
-    expect(why()).toBe("보내는 중");
-    answer();
-    await waitFor(() => expect(box.getByTestId("talk-live")).toBeTruthy());
-    expect(why()).toBe("답하는 중");
-  });
-
-  // lina-app#32: the field cleared when the reply began, so what the owner typed while the request was out was lost.
-  // Only the sent message leaves the field.
-  test.each([
-    ["replaced", "가짜 다음 질문", "가짜 다음 질문"],
-    ["added to", "가짜 첫 질문\n가짜 덧붙인 줄", "가짜 덧붙인 줄"],
-  ])("text the owner %s while a goal's talk request is held stays in the field once the reply starts (lina-app#32)", async (_how, typed, kept) => {
-    let answer: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => (answer = resolve));
-    class Held extends SyntheticSource {
-      override async talk(id: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
-        await gate;
-        return super.talk(id, body, signal);
-      }
-    }
-    const view = await open("#/goals/G4", { wide: true, source: new Held() });
-    const { box, field, send } = talkParts(view);
-    type(field, "가짜 첫 질문");
-    await waitFor(() => expect(send.disabled).toBe(false));
-    fireEvent.click(send);
-    await waitFor(() => expect(send.disabled).toBe(true));
-    type(field, typed);
-    answer();
-    await waitFor(() => expect(box.getByTestId("talk-live")).toBeTruthy());
-    expect(box.getByTestId("talk-mine").textContent).toBe("가짜 첫 질문");
-    expect(field.value).toBe(kept);
-  });
-
-  test("대화 stands last in a goal's detail; Enter sends, the reply streams with a live mark, then one line says the agent keeps it", async () => {
-    vi.useFakeTimers(TIMERS);
-    try {
-      const source = new SyntheticSource();
-      const agent = source.scene.agents.agents.find((person) => person.id === source.scene.rows.find((row) => row.id === "G4")?.agent)?.name;
-      const view = await open("#/goals/G4", { wide: true, source });
-      const heads = [...view.container.querySelectorAll(".detail .box-head")].map((head) => head.textContent);
-      expect(heads.slice(-1)).toEqual(["대화"]);
-      const { box, field, send } = talkParts(view);
-      expect(send.disabled).toBe(true);
-      type(field, "입력 폼 간격 봐 주세요");
-      fireEvent.keyDown(field, { key: "Enter" });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      expect(box.getByTestId("talk-mine").textContent).toBe("입력 폼 간격 봐 주세요");
-      expect(field.value).toBe("");
-      expect(send.disabled).toBe(true);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 5);
-      });
-      const reply = box.getByTestId("talk-reply");
-      expect(reply.querySelector(".talk-bubble")?.textContent).toBe(`${TALK_REPLY_DELTAS[0]}${TALK_REPLY_DELTAS[1]}`);
-      expect(box.getByTestId("talk-live")).toBeTruthy();
-      expect(reply.closest("[data-testid=talk-group]")?.querySelector(".mark")?.textContent).toBe(Array.from(agent ?? "")[0]);
-      expect(box.queryByTestId("talk-carried")).toBeNull();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 10);
-      });
-      expect(reply.querySelector(".talk-bubble")?.textContent).toBe(TALK_REPLY_DELTAS.join(""));
-      expect(box.queryByTestId("talk-live")).toBeNull();
-      expect(box.getAllByTestId("talk-carried").map((line) => line.textContent)).toEqual([`${agent} 대화에 남음`]);
-      expect(view.queryByTestId("write-error")).toBeNull();
-      type(field, "고마워요");
-      fireEvent.click(send);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      expect(box.queryByTestId("talk-carried")).toBeNull();
-      expect(box.getAllByTestId("talk-mine")).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("an Enter that ends a Hangul composition does not send", async () => {
-    const source = new SyntheticSource();
-    const talk = vi.spyOn(source, "talk");
-    const view = await open("#/goals/G4", { wide: true, source });
-    const { field } = talkParts(view);
-    fireEvent.compositionStart(field);
-    field.value = "안녕";
-    fireEvent.keyDown(field, { key: "Enter", keyCode: 229, isComposing: true });
-    fireEvent.compositionEnd(field, { data: "안녕" });
-    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
-    expect(talk).not.toHaveBeenCalled();
-    expect(field.value).toBe("안녕");
-    fireEvent.keyDown(field, { key: "Enter" });
-    expect(talk).toHaveBeenCalledWith("G4", { message: "안녕", after_this: false, images: [] }, expect.any(AbortSignal));
-  });
-
-  test.each([
-    ["busy", "에이전트가 바쁨"],
-    ["down", "에이전트 연결 안 됨"],
-    ["none", "맡은 에이전트 없음"],
-  ] as const)("a %s refusal shows one line and keeps the message in the field", async (talk, line) => {
-    const view = await open("#/goals/G2", { wide: true, source: new SyntheticSource({ talk }) });
-    const { box, field, send } = talkParts(view);
-    type(field, "오늘 어디까지 했어요?");
-    fireEvent.click(send);
-    await waitFor(() => expect(box.getByTestId("write-error").textContent).toBe(line));
-    expect(field.value).toBe("오늘 어디까지 했어요?");
-    expect(send.disabled).toBe(false);
-    expect(box.queryByTestId("talk-mine")).toBeNull();
-  });
+    });
+  }
 });
 
-describe("live updates", () => {
-  test("a write on another device shows here within 2 s; a resync, a drop and a reconnect keep the open row and the screen", async () => {
-    vi.useFakeTimers(TIMERS);
-    try {
-      const core = new SyntheticSource();
-      const view = await open("#/inbox", { wide: true, source: core });
-      const screen = view.getByTestId("screen-inbox");
-      const row = decisionButton(view, "배포를 금요일 오후에 할지 결정 필요");
-      fireEvent.click(row);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      // The decision is open in the frame and its row is the selected one.
-      expect(row.getAttribute("aria-current")).toBe("page");
-      expect(view.getByTestId("detail-frame").querySelector("[data-testid=screen-card]")).not.toBeNull();
-      const read = vi.spyOn(core, "read");
-
-      const otherDevice = new Store(new SyntheticSource({ scene: core.scene }));
-      expect(await otherDevice.write((source) => source.answer("G3-ask", { text: "네" }))).toMatchObject({ ok: true });
-      expect(view.getByRole("link", { name: /복구 연습에 쓸 두 시간/ })).toBeTruthy();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_000);
-      });
-      expect(view.queryByRole("link", { name: /복구 연습에 쓸 두 시간/ })).toBeNull();
-      expect(view.getByTestId("nav-todos").textContent).toContain(String(SCENE_COUNTS.todos - 1));
-      // Only the routes an answer touches were read, not every snapshot.
-      expect([...new Set(read.mock.calls.map(([name, id]) => (id ? `${name}:${id}` : name)))].sort()).toEqual(["items", "items:final:50"]);
-      read.mockRestore();
-
-      core.resyncStreams();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(STREAM_TICK_MS);
-      });
-      await act(async () => core.dropStreams());
-      // The reconnect mends the drop within the settle time: the line never leaves the open stream's empty state (lina-app#150).
-      expect(view.getByTestId("freshness-line").textContent).toBe("");
-      await otherDevice.write((source) => source.answer("T12", { text: "네" }));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(BACKOFF_MAX_MS);
-      });
-      expect(core.stream.at(-1)).toMatchObject({ first: "missed", missed: 1, open: true });
-      await waitFor(() => expect(view.getByTestId("nav-todos").textContent).toContain(String(SCENE_COUNTS.todos - 2)));
-      expect(view.getByTestId("freshness-line").textContent).toBe("");
-
-      expect(view.getByTestId("screen-inbox")).toBe(screen);
-      expect(decisionButton(view, "배포를 금요일 오후에 할지 결정 필요")).toBe(row);
-      expect(row.getAttribute("aria-current")).toBe("page");
-      expect(decisionShown(view.getByTestId("detail-frame"))).toContain("배포를 금요일 오후에 할지 결정 필요");
-      expect(core.stream.filter((connection) => connection.open)).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-
-describe("work cards", () => {
-  beforeEach(() => setWide(true));
-
-  test("a finished worker run is no row in 완료", async () => {
-    const view = await open("#/done", { wide: true });
-    expect(view.getByTestId("screen-done").querySelectorAll('a[href^="#/runs/"]')).toHaveLength(0);
-    view.unmount();
-    const home = await open("#/running", { wide: true });
-    expect(home.queryByTestId("screen-running")).toBeNull();
-    expect(home.getByTestId("screen-todos")).toBeTruthy();
-    expect(home.container.querySelectorAll('a[href="#/runs/r9"], a[href="#/runs/r10"]')).toHaveLength(0);
-  });
-});
-
-describe("work cards, round 4", () => {
-  beforeEach(() => setWide(true));
-
-  test("an agent's latest activity reads the same on its screen and on its 완료", async () => {
-    const agentScreen = await open("#/agents/ag-2", { wide: true });
-    const onAgent = agentScreen.getByTestId("agent-latest").textContent;
-    agentScreen.unmount();
-    const done = await open("#/done?agent=ag-2", { wide: true });
-    expect(onAgent).toMatch(/^최근 활동 /);
-    expect(done.getByTestId("done-latest").textContent).toBe(onAgent);
-  });
-});
-
-describe("work cards, round 5", () => {
-  beforeEach(() => setWide(true));
-
-  test("#/running shows the to-do list", async () => {
-    const view = await open("#/running", { wide: true });
-    expect(view.queryByTestId("screen-running")).toBeNull();
-    expect(view.getByTestId("screen-todos")).toBeTruthy();
-  });
-});
-
-describe("work cards, round 6", () => {
-  beforeEach(() => setWide(true));
-
-  test("an agent's 완료 · 오늘 line opens 완료 filtered to that agent", async () => {
-    const view = await open("#/agents/ag-1", { wide: true });
-    expect(view.getByTestId("done-today").querySelector("a")?.getAttribute("href")).toBe("#/done?agent=ag-1");
-  });
-});
-
-describe("#13 audit, round 7", () => {
-  beforeEach(() => setWide(true));
-
-  test("a card's detail head names the goal it serves beside its state and reason", async () => {
-    const view = await open("#/cards/k-103", { wide: true });
-    // Its goal's title is a 완료 line on the work tab, so its row leads with its own name and the head reads it, the goal
-    // the line under it (lina-app#153, #242).
-    expect(view.container.querySelector(".detail-head .detail-title")?.textContent).toBe("결제: 오류 문구 바꾸기");
-    expect(view.getByTestId("card-goal").textContent).toContain("결제 화면 개편");
-    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨");
-  });
+test("a planned task's detail reads no current line, as its card page did not", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const task = source.scene.rows.find((row) => row.id === "k-106");
+  if (task?.kind !== "task" || task.state !== "not_started") throw new Error("k-106 is a task not started");
+  task.line = "가짜 목록 셋을 차례로 맞추는 중";
+  const view = await open("#/items/k-106", { wide: true, source });
+  const detail = await waitFor(() => view.getByTestId("screen-item"), { timeout: 5_000 });
+  await waitFor(() => expect(within(detail).getByTestId("state")).toBeTruthy());
+  expect(within(detail).queryByTestId("task-line")).toBeNull();
 });
 
 describe("a stopped run's result in a task's log (lina-app#406)", () => {
-  test("a stopped run with a reason reads its result under its state, with no 이유 없음", async () => {
-    const view = await open("#/cards/k-103", { wide: true });
-    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨");
-    expect(view.getByTestId("stop-reason").textContent).toBe("응답이 없어 멈췄어요");
-    expect(view.container.querySelector(".detail-head")?.textContent).not.toContain("이유 없음");
-  });
-
-  test("a failed stop with a result keeps 실패 before it", async () => {
-    const view = await open("#/cards/T11", { wide: true });
-    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨 · 실패 · 두 색인 구조의 속도를 비교하지 못했어요");
-  });
-
-  test("a stopped run with no cause and no result reads 이유 없음", async () => {
-    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-    const task = source.scene.rows.find((row) => row.id === "k-103");
-    if (task?.kind !== "task") throw new Error("k-103 is a task");
-    task.detail = [];
-    task.line = "";
-    for (const run of task.task.runs) run.cause = "";
-    const view = await open("#/cards/k-103", { wide: true, source });
-    expect(view.container.querySelector(".detail-head [data-testid=state]")?.textContent).toBe("중단됨 · 이유 없음");
-    expect(view.queryByTestId("stop-reason")).toBeNull();
-  });
-
   test("a stopped task's own page reads its result under its state", async () => {
     const view = await open("#/items/k-103", { wide: true });
     expect(view.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent).toBe("중단됨");
@@ -1764,18 +1292,6 @@ describe("a stopped run's result in a task's log (lina-app#406)", () => {
   });
 });
 
-describe("#/running is the to-do list", () => {
-  describe.each([
-    ["1280", true],
-    ["390", false],
-  ])("at %s", (_width, wide) => {
-    test("#/running shows the to-do list", async () => {
-      const view = await open("#/running", { wide });
-      expect(view.queryByTestId("screen-running")).toBeNull();
-      expect(view.getByTestId("screen-todos")).toBeTruthy();
-    });
-  });
-});
 
 describe("test environment teardown", () => {
   test("an effect left pending when the environment is torn down does not throw", async () => {

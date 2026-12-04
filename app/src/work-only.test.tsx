@@ -86,12 +86,11 @@ describe("work-only mode", () => {
     expect(WORK_ONLY).toBe(true);
     expect(LIST_ROUTES).toEqual([["items"], ["items", "final:50"], ["agents"]]);
     expect(SLOW_ROUTES).toEqual([]);
-    expect(AGENT_OPS_ROUTES.has("devices")).toBe(true);
     expect(AGENT_OPS_ROUTES.has("report")).toBe(true);
     expect(AGENT_OPS_ROUTES.has("reports")).toBe(true);
     expect(parse("#/talk")).toEqual({ name: "todos" });
     expect(parse("#/status")).toEqual({ name: "todos" });
-    expect(parse("#/cards/k-101")).toEqual({ name: "todos" });
+    expect(parse("#/cards/k-101")).toEqual({ name: "item", id: "k-101" });
     expect(parse("#/reports/rep_1")).toEqual({ name: "todos" });
     expect(href({ name: "home" })).toBe("#/");
   });
@@ -102,7 +101,6 @@ describe("work-only mode", () => {
     const store = new Store(source, { afterPaint: async () => {} });
     await store.refresh();
     expect(spy.reads).toEqual(["items", "items:final:50", "agents", "approvals"]);
-    expect(spy.reads.some((name) => name === "devices")).toBe(false);
     expect(spy.talks).toEqual([]);
     store.want([["report", "rep_1"], ["reports", "k-101"], ["item", "T2"]]);
     await waitFor(() => expect(store.get("item", "T2")).toBeTruthy());
@@ -123,19 +121,15 @@ describe("work-only mode", () => {
     expect(view.queryByTestId("nav-settings")).toBeNull();
     expect(view.container.querySelector("[data-testid^=nav-agent-]")).toBeNull();
     expect(view.container.querySelector("[data-testid^=nav-talk-]")).toBeNull();
-    expect(view.queryByTestId("nav-inbox")).toBeNull();
-    expect(view.getByTestId("nav-due")).toBeTruthy();
-    expect(view.getByTestId("nav-done")).toBeTruthy();
-    expect(view.getByTestId("nav-goals")).toBeTruthy();
-    expect(view.getByTestId("nav-today")).toBeTruthy();
+    expect(view.getByTestId("nav-todos")).toBeTruthy();
+    for (const retired of ["inbox", "due", "done", "goals", "today"]) expect(view.queryByTestId(`nav-${retired}`), retired).toBeNull();
     expect(view.queryByTestId("retry")).toBeNull();
     expect(view.queryByTestId("screen-status")).toBeNull();
     expect(spy.talks).toEqual([]);
-    expect(spy.reads.some((name) => name === "devices")).toBe(false);
   });
 
-  test("deep links to talk, status, running and cards open the work home", async () => {
-    for (const hash of ["#/talk", "#/talk/ag-1", "#/status", "#/settings", "#/running", "#/cards/k-101", "#/agents/ag-1", "#/reports/rep_1"]) {
+  test("deep links to talk, status, settings, agents and reports open the work home", async () => {
+    for (const hash of ["#/talk", "#/talk/ag-1", "#/status", "#/settings", "#/agents/ag-1", "#/reports/rep_1"]) {
       const { view } = await open(hash);
       expect(view.queryByTestId("tabs"), hash).toBeNull();
       expect(view.queryByTestId("screen-status"), hash).toBeNull();
@@ -143,36 +137,22 @@ describe("work-only mode", () => {
       expect(view.getByTestId("screen-todos"), hash).toBeTruthy();
       expect(view.queryByTestId("screen-running"), hash).toBeNull();
       expect(parse(window.location.hash).name, hash).toBe("todos");
-      expect(hash === "#/running" ? window.location.hash === "#/running" : window.location.hash === "" || window.location.hash === "#/", hash).toBe(true);
+      expect(window.location.hash === "" || window.location.hash === "#/", hash).toBe(true);
       view.unmount();
     }
   });
 
-  test("inbox, due, today, done and goals stay", async () => {
-    const inbox = await open("#/inbox");
-    expect(inbox.view.getByTestId("screen-inbox")).toBeTruthy();
-    inbox.view.unmount();
-
-    const due = await open("#/due");
-    expect(due.view.getByTestId("screen-due")).toBeTruthy();
-    due.view.unmount();
-
-    const today = await open("#/today");
-    expect(today.view.getByTestId("screen-today")).toBeTruthy();
-    expect(today.view.queryByTestId("today-running")).toBeNull();
-    expect(today.view.getByTestId("today-decide")).toBeTruthy();
-    expect(today.view.getByTestId("today-due")).toBeTruthy();
-    expect(today.view.getByTestId("today-done")).toBeTruthy();
-    today.view.unmount();
-
-    const done = await open("#/done");
-    expect(done.view.getByTestId("screen-done")).toBeTruthy();
-    expect(done.view.queryByTestId("done-filter")).toBeNull();
-    done.view.unmount();
-
-    const goals = await open("#/goals");
-    expect(goals.view.getByTestId("screen-goals")).toBeTruthy();
-    goals.view.unmount();
+  test("the retired lists open the to-do view, and a card address opens its item", async () => {
+    for (const hash of ["#/inbox", "#/today", "#/due", "#/goals", "#/done", "#/done?agent=ag-1", "#/running", "#/home"]) {
+      const { view } = await open(hash);
+      expect(view.getByTestId("screen-todos"), hash).toBeTruthy();
+      view.unmount();
+    }
+    for (const hash of ["#/cards/k-101", "#/group/k-101?agent=ag-1"]) {
+      const { view } = await open(hash);
+      await waitFor(() => expect(view.container.querySelector("article.detail"), hash).not.toBeNull());
+      view.unmount();
+    }
   });
 
   test("a restored snapshot does not keep the agent-ops reads", () => {
@@ -183,7 +163,7 @@ describe("work-only mode", () => {
         routes: {
           items: { data: { items: [] } },
           agents: { data: { agents: [] } },
-          devices: { data: { machines: [] } },
+          settings: { data: {} },
         },
       }),
       save() {},
@@ -192,7 +172,7 @@ describe("work-only mode", () => {
     const store = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored, afterPaint: async () => {} });
     expect(store.get("items")).toBeDefined();
     expect(store.get("agents")).toBeDefined();
-    expect(store.get("devices")).toBeUndefined();
+    expect(store.get("settings")).toBeUndefined();
   });
 
   test("an ask, and a reply whose item is gone, open the to-do list and not 수신함", async () => {
@@ -201,23 +181,6 @@ describe("work-only mode", () => {
     const model = buildModel(store.input(), nowSeconds());
     expect(pushHref(model, { kind: "ask", target: "T2", hash: "#/inbox", tag: "ask:T2:1" })).toBe("#/todos");
     expect(pushHref(model, { kind: "reply", target: "gone", hash: "#/items/gone", tag: "reply:gone:1" })).toBe("#/todos");
-  });
-
-  test("a goal's question opens as its item and is answered there, its row leaving the inbox, with no card page in the work install", async () => {
-    const { view } = await open("#/inbox");
-    const link = () => view.queryAllByRole("link").find((each) => each.getAttribute("href") === href({ name: "item", id: "k-102-ask" }));
-    expect(link()).toBeTruthy();
-    expect(view.getAllByRole("link").some((each) => each.getAttribute("href")?.startsWith("#/cards/"))).toBe(false);
-    fireEvent.click(link()!);
-    await waitFor(() => expect(window.location.hash).toBe("#/items/k-102-ask"));
-    const box = await waitFor(() => view.getByTestId("decision-answer"));
-    const choice = box.querySelector<HTMLButtonElement>("button.choice");
-    if (choice) fireEvent.click(choice);
-    else {
-      fireEvent.input(box.querySelector("textarea, input")!, { target: { value: "앞 여섯 자리까지" } });
-      fireEvent.submit(box.querySelector("form")!);
-    }
-    await waitFor(() => expect(link()).toBeUndefined());
   });
 
   test("a goal or a finished row opened from the home list reads its record and not its reports", async () => {

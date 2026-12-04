@@ -22,7 +22,7 @@ The screens follow the core's change stream: what another device, an agent or a 
 - The copy holds only the core's own answers: one per core (the page's origin and the core's base path) and owner, the finished cards cut to the first page, at most 2 M characters. It is removed when the core turns the page's credential away (a read answered 401 or 403, a renewal that brings a new token or none, the refusal after a renewal) and is never written for the synthetic scene. A core that is not reached keeps it. Storage that is full or refused keeps nothing, and the page reads the core as on a first open.
 - When the core restarts with a new session token (its reads answer 401 or 403, or the stream is refused at the upgrade), the page reads its own address (`/app/`) once more, uncached, for the new token, reads every snapshot with it and reconnects at once with its cursor. One renewal per run of refusals: refused again, the line turns red `연결 끊김` and the page asks nothing more until it is shown again or comes back online. The token is never stored. A page signed in by cookie (no token in it) leaves a 401 to its sign-in and renews nothing.
 - When the stream says to resync (the cursor is too old, or a store that was down reads again), the app reads every snapshot once: one refresh, which is the 5 list routes (`board`, `items`, `goals`, `cards`, `inbox`) and the details the open screen shows, never every card's detail (lina-app#100, #118).
-- Nothing reloads the page: the open decision row stays open, the selection stays, and the list keeps its scroll.
+- Nothing reloads the page.
 
 ## Sub-features
 
@@ -47,20 +47,18 @@ Preconditions:
 - `verify.mjs doctor` reports `"healthy": true` for this run.
 - The page is `/app/?source=synthetic`; the synthetic stream runs on the page's own copy of the scene. `&live=drop` drops the first connection 3 s after it opens while another device marks one notice read; `&live=resync` sends one resync 2 s after it opens; `&live=token` restarts the core with a new session token 3 s after it opens, while another device marks one notice read; `&live=talk` has another device send the first agent `배포 순서는 정해졌어요?` 3 s after it opens, its reply kept, and sends the core's `talk` event; `&live=down` refuses every connection. The read marks go out as the core's `notices` event (`{source: "notices", kind: "read", id: <owner>}`), the turns as its `talk` event (`{source: "talk", kind: "message", id: <agent>}`).
 
-- **One socket.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive live`. On `#/inbox`, open 진행 중인 작업, 목표 and 마감일 in turn: `window.__linaStream.connections` holds one open connection, and the line is empty.
+- **One socket.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive live`. On `#/todos`, open `Pesk`, `Mirel` and `설정` in turn: `window.__linaStream.connections` holds one open connection, and the line is empty.
 - **No polling.** Leave the page still for 12 s: `window.__linaStream.reads` does not move.
-- **A change from elsewhere.** On `#/items/T4`, send `폭도 봐 주세요` in `댓글 달기`: the agent's reply is drawn about 5 s later, with no reload.
-- **Drop and resume.** Load `&live=drop` on `#/items/T3` at 1280 (the 내 할 일 row 공지 문구 확인 selected, its detail beside the list) or on `#/inbox` in a 480 px tall window at 390 (the list scrolled to 40), and open the decision `배포를 금요일 오후에 할지 결정 필요`. The line never shows a word (the reconnect lands within the settle time; every word it showed is recorded); the second connection resumed with a cursor and got one missed event; the bell reads `알림 4`; the row is still open, and the selection and its detail (1280) or the scroll (390) did not move.
-- **Resync.** Load `#/inbox` with `&live=resync`: about 2 s in, the page reads one refresh's worth of routes, exactly the 5 lists (수신함 shows no detail), and nothing more; still one connection.
-- **New token.** Load `#/inbox` with `&live=token`: the line never shows a word; `window.__linaStream.renewals` is 1; the last connection resumed with a cursor and got one missed event; the bell reads `알림 4`; nothing in web storage; no reload.
+- **Drop and resume.** Load `#/todos` with `&live=drop`. The line never shows a word (the reconnect lands within the settle time; every word it showed is recorded); the second connection resumed with a cursor and got one missed event; the bell reads `알림 4`; no reload.
+- **Resync.** Load `#/todos` with `&live=resync`: about 2 s in, the page reads one refresh's worth of routes, exactly the 5 lists (the 할 일 view shows no detail), and nothing more; still one connection.
+- **New token.** Load `#/todos` with `&live=token`: the line never shows a word; `window.__linaStream.renewals` is 1; the last connection resumed with a cursor and got one missed event; the bell reads `알림 4`; nothing in web storage; no reload.
 - **Another device's message.** Load `#/talk/ag-1` with `&live=talk`: the window holds one message of the owner, then about 3 s in `배포 순서는 정해졌어요?` shows under it with the reply ending in `알려 드릴게요.`, within 5 s of the other device's write; the agent's row (the sidebar at 1280, the list after back at 390) reads the reply; no reload.
-- **Down.** Load `#/inbox` with `&live=down`: the line reads `연결 중` and never `갱신 지연` (the stream was never open), 결정 필요 still has 4 rows, and 5 s bring 2 to 5 tries, none open.
+- **Down.** Load `#/todos` with `&live=down`: the line reads `연결 중` and never `갱신 지연` (the stream was never open), the 할 일 view still draws, and 5 s bring 2 to 5 tries, none open.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/live/live-1280.{png,aria.yml,json}` and `live-390.{png,aria.yml,json}`.
 
 ## Gotchas
 
 - Every step marks the window and checks the mark at the end; a reload would wipe it.
-- At 390 the drop step needs a short window, or the list has nothing to scroll. At 1280 no pane of the synthetic scene overflows (a window shorter than the list scrolls the page, not the pane), so the wide drive proves the selection, the 390 drive the scroll.
 - The synthetic scene lives in one page: another device's write is played by the synthetic stream itself (`&live=drop`); the unit tests (`src/screens.test.tsx`, `src/data/live.test.ts`) cover two stores on one scene and the 2 s limit under fake timers.
 - No synthetic variant fails its reads, so no drive shows the heal: `src/failed-open.test.tsx` holds it on a fake clock (a core failing its first 15 s, one that keeps failing, a hidden tab, a refused credential), and a core shows it: fail the first 15 s of `/api/` GETs with a Playwright route and the rows appear by themselves after.
 - `src/live-qa10.test.tsx` holds lina-app#176 on a fake clock: a failed board read on a quiet open stream reads `갱신 n초 전` across 작업, 대화 and a goal and turns `갱신 지연` exactly 30 s after it, and a tab hidden for a moment shows no word throughout, or `갱신 지연` exactly the settle time after it is shown when its reconnect does not land.

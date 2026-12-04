@@ -1,5 +1,5 @@
 import type { SceneReport } from "./reports";
-import type { AgentCard, GoalItem, Item, Routes, Run, Settings, SettingsAuditLine, SettingsDevice, SettingsModel, StatusChecks, TaskItem, TodoItem } from "../api/client";
+import type { AgentCard, GoalItem, Item, Routes, Run, Settings, SettingsAuditLine, SettingsDevice, SettingsModel, TaskItem, TodoItem } from "../api/client";
 import type { GoalCounts } from "../model/card";
 import { diffSettings } from "../model/settings";
 
@@ -44,10 +44,6 @@ export interface SceneOptions {
   readonly now: number;
   /** Two rows handed to a fourth agent under another agent's goal, with a namesake goal and a delivered task. */
   readonly delegatedTodos?: boolean;
-  /** The hub's checks did not answer (`&error=checks`): an empty list and a failed source. */
-  readonly checksError?: boolean;
-  /** No task is running, so 진행 중인 작업 holds only the stopped task (`&running=none`). */
-  readonly noRunning?: boolean;
   /**
    * The owner holds 50 more to-dos (`&todos=many`, lina-app#141), as on the hub, and the running task k-102 sits in a goal
    * with a long title: the work tab's first screen and the titles' second line are measured on it.
@@ -114,11 +110,8 @@ export interface Scene {
   /** The work record: every row, open and closed, in the order the core lists them. The synthetic source writes into it. */
   readonly rows: Item[];
   readonly agents: Routes["agents"];
+  /** The machines 설정 lists as joined (lina-app#408). */
   readonly devices: Routes["devices"];
-  /** The models magpie lists. */
-  readonly modelsState: Routes["modelsState"];
-  /** The hub's own checks (lina#233): three passing, one failing and one stale. */
-  readonly checks: StatusChecks;
   readonly settings: SettingsScene;
   /** Reports by id (lina#263): none unless `&reports=demo` adds the synthetic ones (src/fixtures/reports.ts). */
   readonly reports: Record<string, SceneReport>;
@@ -296,7 +289,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     );
   }
 
-  const rows: Item[] = [...goals, ...tasks.filter((task) => !(options.noRunning && task.state === "running")), ...todos];
+  const rows: Item[] = [...goals, ...tasks, ...todos];
 
   if (options.cards) {
     // One goal of each look: before its plan, with a plan, stuck, done with a file; the person's to-do; three questions.
@@ -347,42 +340,12 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       machineRow(filesName, agentId(2), now - 15, 2, 0, ["보관"]),
     ],
   };
-  // The models magpie lists: three models, from two services.
-  const modelsState: Scene["modelsState"] = {
-    version: 1,
-    at: now,
-    enabled: 3,
-    disabled: 0,
-    enabledModels: [
-      { provider: "anthropic", model: "haru" },
-      { provider: "openai", model: "saeol" },
-      { provider: "openai", model: "moru" },
-    ],
-    errors: [],
-  };
-  // The hub's own checks (lina#233), newest `at` first. Only the failing and stale ones draw; the three that pass
-  // fold into one count. Each name and line is invented Korean, with no machine name, person or path.
-  const checks: StatusChecks = options.checksError
-    ? { version: 1, at: now, checks: [] }
-    : {
-        version: 1,
-        at: now,
-        checks: [
-          { name: "도구 버전", ok: true, line: "모두 최신", at: now - 3 * MIN, staleAfter: HOUR, stale: false, state: "ok", file: "tools.json" },
-          { name: "로그인 상태", ok: true, line: "로그인됨", at: now - 4 * MIN, staleAfter: HOUR, stale: false, state: "ok", file: "login.json" },
-          { name: "매일 도구 통일", ok: true, line: "어제와 같음", at: now - 5 * MIN, staleAfter: HOUR, stale: false, state: "ok", file: "daily.json" },
-          { name: "백업 회선", ok: false, line: "응답 없음", at: now - 12 * MIN, staleAfter: HOUR, stale: false, state: "failing", file: "backup.json" },
-          { name: "대기 봇", ok: true, line: "연결 끊김", at: now - 3 * HOUR, staleAfter: HOUR, stale: true, state: "stale", file: "wait.json" },
-        ],
-      };
 
   return {
     now,
+    devices,
     rows,
     agents: { agents },
-    devices,
-    modelsState,
-    checks,
     settings: { ...settingsScene(now, options.settings ?? null), linaAgent: agents[0].id, personName: OWNER.name, personPicture: true },
     reports: {},
   };
@@ -453,15 +416,4 @@ export const SCENE_COUNTS = {
   todos: 6,
   questions: 4,
   mine: 2,
-  running: 3,
-  stopped: 2,
-  due: 5,
-  // k-105 and T10 (G4's goal is a row of its own).
-  done: 3,
-  machines: 4,
-  modelsEnabled: 3,
-  // 점검: three pass and fold into 정상 3; one failing and one stale stay open.
-  checks: 5,
-  checksOk: 3,
-  checksOpen: 2,
 } as const;
