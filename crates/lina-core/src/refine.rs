@@ -2,7 +2,8 @@
 //! next input from the rows in one scoped transaction, works on it with the model while no transaction is open, and
 //! stores what it made in a second. What is due is recomputed from the rows each time, so the loop keeps no queue and
 //! no state, and a killed core repeats at most the one model call that was in flight. It runs once at start and again
-//! each time a turn ends (`Services::refine`); no turn waits for it.
+//! each time a turn ends (`Services::refine`); no turn waits for it. A short conversation that is not quiet yet also
+//! wakes it when that conversation has been quiet for an hour.
 
 pub mod person;
 pub mod summary;
@@ -46,11 +47,19 @@ pub trait Refiner: Send + Sync {
 }
 
 /// A pass at once, then one after each wake. A wake that comes during a pass is kept, so the pass after it sees the
-/// turn that woke it.
+/// turn that woke it. A short conversation that is not quiet yet wakes the loop when its hour ends, unless a turn
+/// ends first. The sleep holds no transaction.
 pub async fn run(services: &Services) {
     loop {
         pass(services).await;
-        services.refine.notified().await;
+        if let Some(wait) = person::quiet_wait(&services.store).await {
+            tokio::select! {
+                () = services.refine.notified() => {}
+                () = tokio::time::sleep(wait) => {}
+            }
+        } else {
+            services.refine.notified().await;
+        }
     }
 }
 

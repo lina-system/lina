@@ -12,6 +12,24 @@ then waits on `Services::refine`. The conversation task wakes it each time a tur
 interrupted. A wake that comes during a pass is kept, so the pass after it sees that turn. No turn waits for the
 loop, and the loop runs no part of a turn.
 
+After a pass, when a conversation has at least 4 and fewer than 1,500 characters of the person's text past its mark
+and is not quiet yet, the loop sleeps until the soonest such conversation becomes quiet, unless a turn ends first.
+Quiet is the same instant as in the person refiner ([brain.md](brain.md#the-person-refiner)). The newest stored
+message is `coalesce(ts, observed_at)` over every message. The conversation is due when that instant is at least 60
+minutes before `now()`, and waiting when the instant is later, so the due check and the wait agree at that boundary.
+The store returns the delay with `extract(epoch FROM ...)`, and the sleep holds no transaction. When nothing is
+waiting, the loop waits only on `Services::refine`. A conversation already due at 1,500 characters is not on this
+timer, so a model call that failed still waits for the next turn. A store error in the wait query is written to the
+core's standard error, and the loop waits for the next turn.
+
+The person refiner writes each line in the language of the person's own words. The extract instruction says so at
+its end, after the JSON shape, and names the text inside `<person>`: the instruction itself is English, and the
+agent's reply may be another language, and neither one chooses the line. The user message puts `<person>` before
+`<agent>`, and ends on that language line, because a long reply from the agent is otherwise the last text the route
+sends. The call uses the agent's model. A line whose letters are not of that script, read the same way as a reply's
+language check, is not stored, and the batch is drawn once more.
+A line of the second draw that still fails is not stored. Lines already written are left as they are.
+
 A pass reads the agents of `work.agents` in `Store::shared`, in id order. For each agent it asks the summary refiner,
 then the person refiner, for inputs until the refiner has none. One input takes three steps:
 
