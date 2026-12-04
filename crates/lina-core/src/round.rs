@@ -216,7 +216,9 @@ impl Round {
         // No call runs once the person steered, so no hook hears it and none asks. A hook takes time, so a message
         // may arrive while it runs: the steer is looked for again before any question opens.
         let asks = !steered() && {
-            hooked(&services.hooks, at, &mut calls).await;
+            let blocked = hooked(&services.hooks, at, &mut calls).await;
+            // A hook answered the call, so it never runs and its card has no failure to clear it.
+            retract(&self.tools, &blocked, frames);
             !steered()
         };
         let (mut replies, todo) = if asks {
@@ -529,19 +531,32 @@ fn refused(verdict: Verdict) -> Option<String> {
 /// A blocked call is answered with the block's message, so it never asks or runs and the model reads why; any other
 /// runs with the arguments its hooks left, which the question and the guard see too. The stored call keeps the
 /// arguments the model sent.
-async fn hooked(hooks: &Hooks, at: &At<'_>, calls: &mut [(Call, Value, Option<String>)]) {
+async fn hooked(
+    hooks: &Hooks,
+    at: &At<'_>,
+    calls: &mut [(Call, Value, Option<String>)],
+) -> Vec<Call> {
     future::join_all(
         calls
             .iter_mut()
             .filter(|(.., answer)| answer.is_none())
             .map(async |(call, arguments, answer)| {
                 match hooks.pre_tool_call(at, call, arguments.clone()).await {
-                    Ok(changed) => *arguments = changed,
-                    Err(message) => *answer = Some(json!({"error": message}).to_string()),
+                    Ok(changed) => {
+                        *arguments = changed;
+                        None
+                    }
+                    Err(message) => {
+                        *answer = Some(json!({"error": message}).to_string());
+                        (call.name == "report").then(|| call.clone())
+                    }
                 }
             }),
     )
-    .await;
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The staged calls of a stopped turn become unknown, and each of `open` among them gets its row: the outcome_unknown

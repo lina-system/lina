@@ -752,7 +752,8 @@ components:
         `report` replaces the card. `message.ref.id` is the report id, and the `assistant.completed` of that message
         is the finished line. The title and the summary then come from GET /reports/{id}, as for any stored report.
         A `tool.failed` for that `call_id` drops the card. The core sends that frame when it discards the call and
-        asks again, before `tool.started`, and when a duplicate `report` call is not run. A turn that ends with
+        asks again, before `tool.started`, when a duplicate `report` call is not run, and when a hook blocks
+        the call. A turn that ends with
         `error` or `run.cancelled` drops
         every card that was not replaced. A failed or stopped turn stores no report.
       properties:

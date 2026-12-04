@@ -11,7 +11,7 @@ fields so far, and empty until each has begun. The first frame goes out once the
 `tool.started`. A later frame with the same `call_id` replaces the title and the line. The body and the summary are
 not on it, and nothing is stored for it. `report_save` still runs only when the call finishes. The pointing
 `message.started` carries the same `call_id` and replaces the card. A call the core discards, and then asks again, sends `tool.failed` for that `call_id` before
-`tool.started`, which drops the card. A duplicate `report` call that is not run sends `tool.failed` for its
+`tool.started`, which drops the card. A duplicate `report` call that is not run, and a call a hook blocks, send `tool.failed` for that
 `call_id` too. A stream that ends first, or a
 turn that fails or is stopped before `report` returns, stores no report.
 
