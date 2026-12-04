@@ -622,13 +622,15 @@ impl Rule {
     }
 
     /// Python's `$` also matches before one final newline; Rust's only at the very end, so a text
-    /// ending in a newline is tried once more without it. `values` is `text` with the declared
-    /// references hidden (see [`hide_declared`]), the same length; only the upload rule reads it.
+    /// ending in a newline is tried once more without it. `values` is the unmasked text with the
+    /// declared references hidden (see [`hide_declared`]); only the upload rule reads it, whose
+    /// `text` is unmasked too, so the two have the same length there. A masked `text` is shorter,
+    /// so each loses its own newline.
     pub(super) fn hits(&self, text: &str, values: &str) -> bool {
         self.hits_exact(text, values)
             || text
                 .strip_suffix('\n')
-                .is_some_and(|t| self.hits_exact(t, &values[..t.len()]))
+                .is_some_and(|t| self.hits_exact(t, values.strip_suffix('\n').unwrap_or(values)))
     }
 
     fn hits_exact(&self, text: &str, values: &str) -> bool {
