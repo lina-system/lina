@@ -133,6 +133,16 @@ async fn a_steer_during_a_report_drops_its_card() {
     let mut first = send(&core, "alpha", "Plan the calendar move.").await;
     let mut first_body = String::new();
     read(&mut first, &mut first_body, Some("event: run.started")).await;
+    // `run.started` is before the model call. A steer that arrives then is taken as the prompt, and the scripted
+    // report call still runs. The request being recorded means the call is in flight, so the steer waits until after it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while magpie.requests().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the model was not called"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 
     let (mut second, mut second_body) = steer(&core, "Stop, do something else.").await;
     gate.send(()).unwrap();
