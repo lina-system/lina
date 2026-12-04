@@ -5,6 +5,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Tools};
+use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::{self, EndedBy, TodoId};
 
@@ -22,6 +23,26 @@ const NOT_KEPT: &str = "no open to-do you keep has that id";
 const WORD: &str = "SELECT message_id FROM memory.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
+
+const SAID: &str = "SELECT content FROM memory.messages WHERE message_id = $1";
+
+async fn persons_words(
+    transaction: &Transaction<'_>,
+    word: Option<i64>,
+    answer: &str,
+) -> Result<(String, Option<String>), StoreError> {
+    let Some(word) = word else {
+        return Ok((answer.to_owned(), None));
+    };
+    let Some(content) = transaction
+        .query_opt(SAID, &[&word])
+        .await?
+        .and_then(|row| row.get::<_, Option<String>>(0))
+    else {
+        return Ok((answer.to_owned(), None));
+    };
+    Ok((turn::words(&content).to_owned(), Some(answer.to_owned())))
+}
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let (store, agent, id) = (
@@ -73,9 +94,17 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 .await?
                                 .map(|row| row.get(0));
                             let ended_by = EndedBy::Agent { word };
+                            let (stored, note) = persons_words(transaction, word, answer).await?;
                             // The close is guarded by state, so of two calls on one to-do only the first closes it.
                             if !kept
-                                || !work::todo_close(transaction, TodoId(todo), answer, ended_by).await?
+                                || !work::todo_close(
+                                    transaction,
+                                    TodoId(todo),
+                                    &stored,
+                                    ended_by,
+                                    note.as_deref(),
+                                )
+                                .await?
                             {
                                 // Read after the close, so an answer that landed first is the one reported.
                                 let ended = transaction

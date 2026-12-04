@@ -8,23 +8,23 @@ name: Merge gates
 # `dev-red-approved`).
 # Judged by hermes_cli/codex_review_gate.py through its entry point scripts/ci/codex_review_gate.py.
 #
-# pull_request_target, not pull_request: the run uses the workflow and the gate script from dev,
-# so a pull request cannot edit the gate that judges it. Nothing from the pull request is
-# checked out or run. Codex edits one summary comment per pull request when it finishes a
-# review without findings, hence issue_comment `edited`. A finished CI run (a dev push, or a
-# pull request's own checks) changes "dev green" for every open pull request, so workflow_run
-# rejudges them all.
+# Not pull_request: that event runs the workflow file from the pull request, so the pull
+# request could replace the gate. Not pull_request_target: GitHub blocks that event on
+# public repositories. A pull request's opened, synchronize, reopened, edited, labeled and
+# unlabeled events start Merge gate signal, which has no token and runs nothing. This
+# workflow runs from the default branch when that signal completes, checks out the gate
+# script from the default branch, and judges that one pull request. A finished CI run (a
+# dev push, or a pull request's own checks) still changes "dev green" for every open pull
+# request, so that workflow_run rejudges them all. Codex edits one summary comment per
+# pull request when it finishes a review without findings, hence issue_comment `edited`.
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
-    branches: [dev]
   pull_request_review:
     types: [submitted]
   issue_comment:
     types: [created, edited]
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, "Merge gate signal"]
     types: [completed]
   # The merge queue waits for every required check on its own merge commit, these three included.
   # The script still checks itself out from dev, so the queued change cannot rewrite the verdict.
@@ -35,7 +35,9 @@ on:
 permissions: {}
 
 concurrency:
-  group: merge-gates-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.event.issue.number || 'all' }}
+  # A signal run queues with its own pull request. A CI run still shares `all`, because it
+  # rejudges every open pull request.
+  group: merge-gates-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.event.issue.number || (github.event.workflow_run.name == 'Merge gate signal' && (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch)) || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -70,6 +72,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          TRIGGER_WORKFLOW: ${{ github.event.workflow_run.name }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          # Empty unless this run was started by Merge gate signal and the event named the pull request.
+          SIGNAL_PR: ${{ github.event.workflow_run.name == 'Merge gate signal' && github.event.workflow_run.pull_requests[0].number || '' }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
           QUEUE_SHA: ${{ github.event.merge_group.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -81,6 +87,21 @@ jobs:
           if [ ! -f scripts/ci/codex_review_gate.py ]; then
             echo "::notice::scripts/ci/codex_review_gate.py is not on dev yet; no statuses posted"
             exit 0
+          fi
+          # Use the pull request number from the event. When that value is missing or not a
+          # number, read it from the signal run. A signal that names no pull request must not
+          # fall through to --all.
+          if [ -z "$PR" ] && [ "$TRIGGER_WORKFLOW" = "Merge gate signal" ]; then
+            case "$SIGNAL_PR" in
+              ''|*[!0-9]*) SIGNAL_PR=$(gh api "repos/${REPO}/actions/runs/${TRIGGER_RUN_ID}" --jq '.pull_requests[0].number // empty') || exit 1 ;;
+            esac
+            case "$SIGNAL_PR" in
+              ''|*[!0-9]*)
+                echo "::notice::merge gate signal ${TRIGGER_RUN_ID} named no pull request; no statuses posted"
+                exit 0
+                ;;
+            esac
+            PR=$SIGNAL_PR
           fi
           if [ -n "$QUEUE_REF" ]; then WHICH=(--merge-group "$QUEUE_REF" --sha "$QUEUE_SHA")
           elif [ -n "$PR" ]; then WHICH=(--pr "$PR"); else WHICH=(--all); fi
