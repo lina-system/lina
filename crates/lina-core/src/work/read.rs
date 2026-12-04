@@ -33,6 +33,7 @@ macro_rules! no_machine {
                       END
                   AND (r.pin IS NULL OR r.pin = able.machine_id
                        OR r.state_at < now() - interval '5 minutes')
+                  AND work.machine_has(able.facts, t.needs->'joined')
             )"
     };
 }

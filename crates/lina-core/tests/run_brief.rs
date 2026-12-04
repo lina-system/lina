@@ -114,6 +114,7 @@ fn task(title: &str, kind: TaskKind, brief: &str, skills: &[&str]) -> NewTask {
         skills: skills.iter().map(|&skill| skill.to_owned()).collect(),
         tool: Some("claude".to_owned()),
         after: Vec::new(),
+        needs: Default::default(),
     }
 }
 
