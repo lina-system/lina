@@ -268,7 +268,7 @@ async fn watch(
 ) -> Option<Report> {
     // What origin had before this run: the head it reports is only a commit it pushed itself.
     let before = match &checkout {
-        Some(checkout) => checkout.pushed().await,
+        Some(checkout) => checkout.pushed(),
         None => None,
     };
     let ending = tokio::select! {
@@ -321,7 +321,6 @@ async fn watch(
         // Read from the clone, so a push that was cut off after origin took it still counts.
         head = checkout
             .pushed()
-            .await
             .filter(|pushed| Some(pushed) != before.as_ref());
     }
     Some(Report {
