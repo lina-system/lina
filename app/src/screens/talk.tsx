@@ -1294,6 +1294,8 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
   const [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false);
+  /** A history read has landed in this window: an empty one is a conversation with no message, not one still unread. */
+  const [loaded, setLoaded] = useState(false);
   const [text, setText] = useState("");
   const [afterThis, setAfterThis] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1359,6 +1361,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
       if (box.turns.some((turn) => unsure(kept, number, turn))) return;
       readApplied.current = token;
       setHistoryError(false);
+      setLoaded(true);
       const flight = historyFlight(result.data);
       const ids = new Set(kept.flatMap((line) => (line.id === undefined ? [] : [line.id])));
       // A kept steer that a history with no turn in flight does not hold was never stored: the core dropped it.
@@ -1772,8 +1775,8 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
   const newest = shown.filter((line) => line.text && !line.asked).at(-1);
   const newestLine = newest ? (newest.mine ? firstLine(newest.text) : plainLine(referencesAsSummaries(newest.text))) : "";
   useLayoutEffect(() => {
-    if (newestLine) keepLastLine(store.source, agent, newestLine, true);
-  }, [agent, newestLine]);
+    if (newestLine || loaded) keepLastLine(store.source, agent, newestLine, true);
+  }, [agent, loaded, newestLine]);
   useEffect(() => {
     if (step.wake === null) return;
     const timer = window.setTimeout(() => redraw((count) => count + 1), step.wake - Date.now());

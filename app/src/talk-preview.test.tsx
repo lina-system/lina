@@ -279,3 +279,22 @@ test("the open window reads its history at once, not behind the rows' reads (lin
   await waitFor(() => expect(view.getByTestId("talk-loading")).toBeTruthy());
   await waitFor(() => expect(source.started.filter((agent) => agent === "ag-9")).toHaveLength(before + 1));
 });
+
+// lina-app#485: a refused first message leaves no bubble, and the open chat's row reads what its window shows: nothing.
+test("a refused first message of an empty conversation leaves its row with no line", async () => {
+  class Refusing extends SyntheticSource {
+    override async agentTalk(_agent: string, _body: { message: string }, _signal?: AbortSignal) {
+      return { ok: false as const, status: 503, code: null };
+    }
+  }
+  const view = open("#/talk/ag-2", true, new Refusing({ now: Math.floor(Date.now() / 1000) }));
+  const talk = within(await waitFor(() => view.getByTestId("agent-talk")));
+  const row = () => view.getAllByTestId(/^nav-talk-/).find((each) => each.querySelector("a")?.getAttribute("href")?.endsWith("/ag-2"))!;
+  const field = (await waitFor(() => talk.getByRole("textbox", { name: "메시지" }))) as HTMLTextAreaElement;
+  field.value = "첫 메시지";
+  fireEvent.input(field);
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(talk.getByTestId("write-error")).toBeTruthy());
+  expect(talk.queryAllByTestId("talk-mine")).toHaveLength(0);
+  expect(row().querySelector("[data-testid=talk-preview]")).toBeNull();
+});
