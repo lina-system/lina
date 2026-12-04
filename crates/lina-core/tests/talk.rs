@@ -52,6 +52,8 @@ mod memory;
 mod parts;
 #[path = "talk/patch.rs"]
 mod patch;
+#[path = "talk/pages.rs"]
+mod pages;
 #[path = "talk/point.rs"]
 mod point;
 #[path = "talk/question_limit.rs"]
