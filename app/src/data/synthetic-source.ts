@@ -143,6 +143,7 @@ function cardMessages(agent: string, at: number): AgentTalkHistory["messages"] {
     { id: `report-${REPORT_IDS.long}`, role: "assistant" as const, content: "읽어만 보시면 돼요.", timestamp: at + 240, ref: { kind: "report" as const, id: REPORT_IDS.long } },
     said("cards-more", "user", "사진첩은 어떻게 돼요?", at + 300),
     said("cards-more-reply", "assistant", "정할 게 몇 가지 있어요.", at + 360),
+    card(CARD_IDS.ended, at + 400),
     ...CARD_IDS.questions.map((id, index) => card(id, at + 420 + index * 10)),
     { id: `point-goal-${agent}`, role: "user" as const, content: `${APP_FIRST_LINE}\n제목을 견적 양식으로 바꿔 주세요`, timestamp: at + 500, ref: { kind: "item" as const, id: CARD_IDS.goals[0] } },
   ];

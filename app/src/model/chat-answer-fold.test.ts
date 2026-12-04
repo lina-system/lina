@@ -31,3 +31,13 @@ test("a to-do answered in the chat folds as its title and the person's own words
   expect(card.title).toBe("점심은 어디로 할까요?");
   expect(card.status).toBe("정원으로 해 주세요.");
 });
+
+// lina-app#438: the agent's close in a turn with no message of the person's stores no answer and its line as the note
+// (lina#1689). That to-do folds as its title alone, struck; the one the person answered folds as before.
+const ended = { ...answered, id: "t2", line: "답은 아직 없음.", todo: { ...answered.todo, answer: null, note: "답은 아직 없음." } } as TodoItem;
+
+test("a to-do the agent ended with no answer folds as its title alone, struck; an answered one as its title and answer", () => {
+  const context = { rows: [answered, ended], names: new Map([["ag", "리나"]]), today: "2026-12-04", ticked: false };
+  expect(cardOf(ended, context)).toMatchObject({ folded: true, struck: true, title: "점심은 어디로 할까요?", status: "" });
+  expect(cardOf(answered, context)).toMatchObject({ folded: true, struck: false, title: "점심은 어디로 할까요?", status: "정원으로 해 주세요." });
+});

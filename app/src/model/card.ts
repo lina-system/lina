@@ -105,10 +105,12 @@ export function cardOf(item: Item, context: CardContext): Card {
   }
   const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
   // An ended to-do folds to its title and the stored answer: the label of a choice, or the person's own words when the
-  // agent recorded their answer from the chat (lina-app#422). The agent's line and note are never the fold.
+  // agent recorded their answer from the chat (lina-app#422). The agent's line and note are never the fold. One ended
+  // with no answer, as the agent's close in a turn with no message of the person's leaves it (lina#1689), folds as its
+  // title alone, struck (lina-app#438).
   if (closed(item)) {
     const answer = item.todo.answer === null ? "" : optionOf(choiceLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
-    return { ...card, folded: true, title: todoTitle(item, goal?.title), status: answer };
+    return { ...card, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
   }
   const asked = goalAsk(item);
   const recommend = item.todo.recommend;
