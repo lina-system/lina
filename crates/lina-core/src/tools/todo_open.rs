@@ -74,7 +74,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 already keep open with the same choices is not opened again until you say which it is. The same what \
                 as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell \
                 the person the recommendation as your own, with its reason, or not at all, never \
-                as something this tool asked for."
+                as something this tool asked for. A decision a goal of yours needs is asked here, \
+                on that goal, as one card the goal session sees, never with clarify."
                 .to_owned(),
             parameters,
             step: Step::TodoList,
