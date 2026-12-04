@@ -5,9 +5,10 @@
 //! Rust's `regex` has no look-around: the few patterns that used it are rewritten to consuming forms
 //! that give the same yes/no answer (only `is_match` is ever asked), or matched by a few lines of code.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 /// Shared pattern pieces, in the Python names.
 const FRAGMENTS: &[(&str, &str)] = &[
@@ -590,6 +591,7 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
 static UPLOAD_LEAD: LazyLock<Regex> = LazyLock::new(|| compile(r"^[\s=]+"));
+static SECRET_VAR: LazyLock<Regex> = LazyLock::new(|| compile("%SECRET_VAR%"));
 
 pub(super) static HARDLINE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| hardline_rules(HARDLINE));
 pub(super) static DANGEROUS_RULES: LazyLock<Vec<Rule>> =
@@ -620,12 +622,16 @@ impl Rule {
     }
 
     /// Python's `$` also matches before one final newline; Rust's only at the very end, so a text
-    /// ending in a newline is tried once more without it.
-    pub(super) fn hits(&self, text: &str) -> bool {
-        self.hits_exact(text) || text.strip_suffix('\n').is_some_and(|t| self.hits_exact(t))
+    /// ending in a newline is tried once more without it. `declared` are the variable names the
+    /// call itself carries; only the upload rule reads them.
+    pub(super) fn hits(&self, text: &str, declared: &[&str]) -> bool {
+        self.hits_exact(text, declared)
+            || text
+                .strip_suffix('\n')
+                .is_some_and(|t| self.hits_exact(t, declared))
     }
 
-    fn hits_exact(&self, text: &str) -> bool {
+    fn hits_exact(&self, text: &str, declared: &[&str]) -> bool {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
             DeleteWithoutWhere => self.regex.find_iter(text).any(|m| {
@@ -634,15 +640,38 @@ impl Rule {
             }),
             // Python: `(?<!\S)FLAG(?:[\s=]+|(?=[@"'$]))VALUE`. The flag's value follows a run of
             // spaces or `=`, or is glued on when it starts like a file, a quote or a variable.
-            UploadSecret => UPLOAD_FLAG_AT.find_iter(text).any(|m| {
-                let rest = &text[m.end()..];
-                match UPLOAD_LEAD.find(rest) {
-                    Some(lead) => self.regex.is_match(&rest[lead.end()..]),
-                    None => rest.starts_with(['@', '"', '\'', '$']) && self.regex.is_match(rest),
-                }
-            }),
+            UploadSecret => {
+                let values = hide_declared(text, declared);
+                UPLOAD_FLAG_AT.find_iter(text).any(|m| {
+                    let rest = &text[m.end()..];
+                    let value = match UPLOAD_LEAD.find(rest) {
+                        Some(lead) => m.end() + lead.end(),
+                        None if rest.starts_with(['@', '"', '\'', '$']) => m.end(),
+                        None => return false,
+                    };
+                    self.regex.is_match(&values[value..])
+                })
+            }
         }
     }
+}
+
+/// `text` with the `$` of each secret-looking reference to a declared name turned into `%`, so
+/// `%SECRET_VAR%` passes it by. Only secret-looking names are touched, so a declared `HOME` still
+/// spells `$home/.netrc` for `%SECRET_FILE%`. Same length, so offsets into `text` hold.
+fn hide_declared<'a>(text: &'a str, declared: &[&str]) -> Cow<'a, str> {
+    if declared.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    SECRET_VAR.replace_all(text, |found: &Captures| {
+        let reference = &found[0];
+        let name = reference[1..].trim_start_matches('{').trim_end_matches('}');
+        if declared.iter().any(|d| d.eq_ignore_ascii_case(name)) {
+            format!("%{}", &reference[1..])
+        } else {
+            reference.to_owned()
+        }
+    })
 }
 
 fn hardline_rules(table: &[(Kind, &'static str, &'static str)]) -> Vec<Rule> {
