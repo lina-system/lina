@@ -17,7 +17,7 @@ Each rule is one sentence, written to the agent. The same sentences are in [the 
 | shape-9 | Give a command or text that the person must run or paste as a single whole block that fits the machine the person is using. |
 | shape-10 | Leave out paths, process details and attempt counts unless the person asked for them or needs them to act. |
 | shape-11 | Reply only when the person addressed you. |
-| shape-12 | To end one message and start the next, write a line that holds only [next]. |
+| shape-12 | To end one message and start the next, leave a blank line, or write [next] where you want no blank line; a list, a table and a code block stay in one message, and a heading stays with what is under it. |
 | shape-13 | End a reply once it has said what it has to say, close no reply with a line by habit, and write a closing line only when this moment calls for it, in words not used before in this conversation. |
 
 ## Plans
