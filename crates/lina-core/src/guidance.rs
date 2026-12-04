@@ -13,6 +13,15 @@ pub(crate) enum Task {
 const ROWS: &[(Option<Task>, &str)] = &[
     (None, "Work only in the folder you start in."),
     (
+        None,
+        "You may search and read the public web without asking anyone. Give every value you take from it with its \
+         source and the day you read it.",
+    ),
+    (
+        None,
+        "When the work needs the web and this machine cannot reach it, stop with `result: blocked` and `needs: web`.",
+    ),
+    (
         Some(Task::Code),
         "Commit your work on the branch you start on. Do not push and open no pull request: the runner pushes the \
          branch.",

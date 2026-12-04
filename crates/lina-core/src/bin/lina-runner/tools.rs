@@ -49,12 +49,20 @@ pub const VERSION: &str = "--version";
 pub const UPDATE: &str = "update";
 
 /// The tools in the order a runner offers them, each an unattended run of the build 3 design. Checked on Linux
-/// (lina#1636) with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and 2026.12.02, and agy 1.5.23.
+/// (lina#1636) with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and 2026.12.02, and agy 1.5.23. Each
+/// tool's own web search and page fetch run unasked (lina#1696): reading the public web sends, buys and changes nothing.
 pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "claude",
         binary: "claude",
-        args: &["-p", "--permission-mode", "acceptEdits"],
+        // -p refuses every tool call that would prompt, WebSearch and WebFetch among them, unless it is allowed.
+        args: &[
+            "-p",
+            "--permission-mode",
+            "acceptEdits",
+            "--allowedTools",
+            "WebSearch,WebFetch",
+        ],
         unconfined: None,
         brief: Brief::Stdin,
         continued: &["--continue"],
@@ -64,9 +72,12 @@ pub const TOOLS: [Tool; 5] = [
         name: "codex",
         binary: "codex",
         // From `codex exec --help` of codex-cli 0.172.0, which no longer takes --full-auto: exec never asks, and the
-        // workspace-write sandbox lets commands write only inside the folder.
+        // workspace-write sandbox lets commands write only inside the folder. Its web search defaults to a cached
+        // index; live reaches the web through the tool's own search and page opening, while commands stay offline.
         args: &[
             "exec",
+            "-c",
+            r#"web_search="live""#,
             "--sandbox",
             "workspace-write",
             "--skip-git-repo-check",
@@ -81,7 +92,9 @@ pub const TOOLS: [Tool; 5] = [
         name: "cursor",
         binary: "cursor-agent",
         // Sandbox mode runs each command in the sandbox, held to the folder, so the run does not hang on the
-        // allowlist of the person's own config, which in print mode refuses every shell command not on it.
+        // allowlist of the person's own config, which in print mode refuses every shell command not on it. Print mode
+        // allows the web search and fetch only with --force, which also lets commands run outside the sandbox, so
+        // only the unconfined run reads the web.
         args: &[
             "-p",
             "--trust",
@@ -91,7 +104,8 @@ pub const TOOLS: [Tool; 5] = [
             "text",
         ],
         unconfined: Some(Unconfined {
-            // --force runs every command the person's rules do not deny, anywhere on the machine.
+            // --force runs every command the person's rules do not deny, anywhere on the machine, and the tool's
+            // web search and fetch.
             args: &[
                 "-p",
                 "--trust",
@@ -111,7 +125,8 @@ pub const TOOLS: [Tool; 5] = [
         name: "antigravity",
         binary: "agy",
         // Auto mode approves edits inside the folder and runs commands in the terminal sandbox. Where that sandbox
-        // cannot start, it says so and goes on in the default mode, which denies every command in print mode.
+        // cannot start, it says so and goes on in the default mode, which denies every command in print mode. Its web
+        // search runs unasked in every mode.
         args: &[
             "-p",
             "--print-timeout",
@@ -122,7 +137,7 @@ pub const TOOLS: [Tool; 5] = [
         ],
         unconfined: Some(Unconfined {
             // always-proceed for this session only, never saved: commands run unasked anywhere on the machine, while
-            // file writes outside the folder are still refused.
+            // file writes outside the folder are still refused, and page reads run unasked.
             args: &[
                 "-p",
                 "--print-timeout",
