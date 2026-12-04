@@ -1,6 +1,6 @@
 //! The vector leg through the talk path (lina#1030): the refine loop embeds a turn's messages by itself, the search
 //! finds a fact by meaning with no word shared, and with the embedding endpoint failing it answers from the words and
-//! says the vector leg is missing.
+//! says the vector leg is missing. An edited brain page gets a new vector.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::{Duration, Instant};
@@ -145,4 +145,56 @@ async fn a_failing_embedding_endpoint_leaves_the_words_and_the_answer_says_so() 
         missing.starts_with("missing: magpie returned HTTP 500"),
         "{found}"
     );
+}
+
+/// Returns the first value of page 7's vector once it has one that satisfies `wanted`.
+async fn page_vector(database: &Database, wanted: impl Fn(f32) -> bool) {
+    let owner = owner(database).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let first: Option<f32> = owner
+            .query_opt(
+                "SELECT (embedding::real[])[1] FROM vec.embeddings WHERE kind = 'page' AND item_id = 7 AND model = $1",
+                &[&MODEL],
+            )
+            .await
+            .unwrap()
+            .map(|row| row.get(0));
+        if first.is_some_and(&wanted) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "page 7's vector: {first:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_edited_page_gets_the_vector_of_its_new_text() {
+    let database = support::database("talk_vectors_page_edit");
+    alpha(&database);
+    let magpie = Magpie::start(vec![said("네."), said("네.")]);
+    magpie.embeddings(concept);
+    owner(&database)
+        .await
+        .batch_execute(
+            "INSERT INTO brain.pages (slug, page_id, path, type, title, compiled_truth, content_sha256)
+             VALUES ('나비', 7, 'concepts/나비.md', 'concept', '나비', '봄에 나는 곤충.', 'x')",
+        )
+        .await
+        .unwrap();
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", "안녕").await;
+    page_vector(&database, |first| first == 0.0).await;
+
+    // As brain.index rewrites a page: the text changes, the file hash does not.
+    owner(&database)
+        .await
+        .batch_execute(
+            "UPDATE brain.pages SET compiled_truth = '우리 고양이 이름.' WHERE page_id = 7",
+        )
+        .await
+        .unwrap();
+    post(&core, "alpha", "고마워").await;
+
+    page_vector(&database, |first| first == 1.0).await;
 }
