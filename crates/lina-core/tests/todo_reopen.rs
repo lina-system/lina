@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process;
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, EndedBy, NewTodo, TodoId};
+use lina_core::work::{self, EndedBy, NewTodo, OpenedBy, TodoId};
 use magpie::Magpie;
 use serde_json::{Value, json};
 use server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args};
@@ -27,6 +27,7 @@ async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
         options: &[],
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Person,
     };
     store
         .shared(async |transaction| {

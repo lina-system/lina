@@ -1,12 +1,12 @@
-//! What the model reads of a command: its output cut to a head and a tail, without terminal escapes, redacted; and
-//! what its exit code usually means.
+//! What the model reads of a command: its output masked for the values of its secrets, cut to a head and a tail,
+//! without terminal escapes, redacted; and what its exit code usually means.
 
 use std::collections::VecDeque;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::redact;
+use crate::redact::{self, Exact};
 
 /// The bytes kept from the start of the output: 40 % of the 50,000 the Python reference keeps.
 const HEAD: usize = 20_000;
@@ -67,16 +67,50 @@ static SEGMENTS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\s*(?:\|\||&&|[|;])\s*").expect("the separator pattern is valid")
 });
 
-/// The output of one command as it arrives: its first HEAD bytes, its last TAIL bytes, and how many there were.
+/// The output of one command as it arrives, masked for the exact values of its secrets before it is cut, so a cut
+/// never leaves half a value.
 #[derive(Default)]
 pub struct Collector {
+    mask: Exact,
+    cut: Cut,
+}
+
+impl Collector {
+    /// A collector that masks each of these values.
+    pub fn masking<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            mask: Exact::new(values),
+            cut: Cut::default(),
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        let masked = self.mask.push(bytes);
+        self.cut.push(&masked);
+    }
+
+    /// What the model reads of the output so far, with the bytes the mask holds back shown as if the output ended
+    /// there.
+    pub fn text(&self) -> String {
+        if self.mask.held().is_empty() {
+            return self.cut.text();
+        }
+        let mut cut = self.cut.clone();
+        cut.push(&self.mask.end());
+        cut.text()
+    }
+}
+
+/// The masked output: its first HEAD bytes, its last TAIL bytes, and how many there were.
+#[derive(Clone, Default)]
+struct Cut {
     head: Vec<u8>,
     tail: VecDeque<u8>,
     total: usize,
 }
 
-impl Collector {
-    pub fn push(&mut self, mut bytes: &[u8]) {
+impl Cut {
+    fn push(&mut self, mut bytes: &[u8]) {
         self.total += bytes.len();
         let room = HEAD - self.head.len();
         let (head, rest) = bytes.split_at(room.min(bytes.len()));
@@ -93,7 +127,7 @@ impl Collector {
 
     /// What the model reads: the head and the tail with a notice between them when bytes were left out, without
     /// terminal escapes, redacted, and without trailing white space.
-    pub fn text(&self) -> String {
+    fn text(&self) -> String {
         let (front, back) = self.tail.as_slices();
         let mut bytes = self.head.clone();
         let omitted = self.total - self.head.len() - self.tail.len();
@@ -135,4 +169,57 @@ pub fn exit_note(command: &str, code: i32) -> Option<String> {
         .iter()
         .find(|(command, exit, _)| *command == name && *exit == code)
         .map(|(.., note)| (*note).to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALUE: &str = "qjxqjxqjx";
+
+    /// A collector that was pushed this output seven bytes at a time.
+    fn collected(output: &str) -> Collector {
+        let mut collector = Collector::masking([VALUE]);
+        for piece in output.as_bytes().chunks(7) {
+            collector.push(piece);
+        }
+        collector
+    }
+
+    fn dots(count: usize) -> String {
+        ".".repeat(count)
+    }
+
+    #[test]
+    fn a_value_across_the_head_boundary_or_the_tail_start_leaves_no_part_of_itself() {
+        // Masked, the value is the sentinel's 19 bytes; the first output puts it across byte 20,000, the second
+        // across the first byte of the last 30,000.
+        for output in [
+            format!("{}{VALUE}{}", dots(19_995), dots(60_000)),
+            format!("{}{VALUE}{}", dots(30_000), dots(29_990)),
+        ] {
+            let text = collected(&output).text();
+            assert!(text.contains("OUTPUT TRUNCATED"));
+            assert!(!text.contains(['q', 'j', 'x']));
+        }
+    }
+
+    #[test]
+    fn the_bytes_held_back_end_the_text_and_count_in_the_notice() {
+        let mut collector = collected(&format!("{}qjx", dots(60_000)));
+
+        let text = collector.text();
+        assert!(text.ends_with("...qjx"), "{text}");
+        assert!(
+            text.contains("10003 bytes omitted out of 60003 total"),
+            "{text}"
+        );
+        collector.push(b"qjxqjx");
+        let text = collector.text();
+        assert!(text.ends_with(&format!("...{}", redact::SECRET)), "{text}");
+        assert!(
+            text.contains("10019 bytes omitted out of 60019 total"),
+            "{text}"
+        );
+    }
 }

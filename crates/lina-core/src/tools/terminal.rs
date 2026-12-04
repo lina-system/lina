@@ -8,6 +8,7 @@ pub(crate) mod env;
 pub(crate) mod group;
 mod output;
 mod sandbox;
+mod secrets;
 
 pub use group::end_recorded;
 
@@ -34,6 +35,7 @@ use super::{Entry, Needs, Sharing, Sofar, Tools};
 use crate::ask::Question;
 use crate::redact;
 use crate::store::{AgentId, Store};
+use crate::work::secrets::Vault;
 use danger::Verdict;
 use output::Collector;
 
@@ -141,6 +143,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         entry(
             needs.services.shells.clone(),
             needs.services.store.clone(),
+            needs.services.secrets.clone(),
             needs.agent.clone(),
             needs.conversation,
             start,
@@ -154,6 +157,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 fn entry(
     shells: Shells,
     store: Store,
+    vault: Option<Arc<Vault>>,
     agent: AgentId,
     conversation: Uuid,
     start: PathBuf,
@@ -161,11 +165,25 @@ fn entry(
 ) -> Entry {
     let asked = scratch.clone();
     Entry {
-        description: "Run a shell command with bash on this machine. The working directory and exported variables carry from one call to the next in this conversation, so cd or export once rather than before every command. Use read_file to read files. A command runs in the foreground, is ended at the time limit, and ends with everything it started, so do not start servers, watchers or other long work here. A command may write only in $TMPDIR, this conversation's scratch folder; work that changes anything else, builds or installs needs a run: hand it to a goal. Large output is cut to its head and its tail. A command that could do damage is shown to the person first and runs only once they approve it.".into(),
+        description: "Run a shell command with bash on this machine. The working directory and exported variables carry from one call to the next in this conversation, so cd or export once rather than before every command. Use read_file to read files. A command runs in the foreground, is ended at the time limit, and ends with everything it started, so do not start servers, watchers or other long work here. A command may write only in $TMPDIR, this conversation's scratch folder; work that changes anything else, builds or installs needs a run: hand it to a goal. Large output is cut to its head and its tail. A command that could do damage is shown to the person first and runs only once they approve it. Each entry of secrets sets a vault item's field as a variable for this one command: it does not carry to the next, and its value is masked in the output.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "The shell command to execute"}
+                "command": {"type": "string", "description": "The shell command to execute"},
+                "secrets": {
+                    "type": "array",
+                    "description": "Vault items this command uses",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "item": {"type": "string", "description": "The item's title"},
+                            "field": {"type": "string", "description": "The field's label"},
+                            "env": {"type": "string", "description": "The variable the value is set as, e.g. SERVICE_TOKEN"}
+                        },
+                        "required": ["item", "field", "env"],
+                        "additionalProperties": false
+                    }
+                }
             },
             "required": ["command"]
         }),
@@ -177,7 +195,10 @@ fn entry(
         budget: Some(100_000),
         ask: Box::new(move |args| {
             let command = args["command"].as_str()?;
-            match danger::verdict(command) {
+            // Entries the body refuses run nothing, so nobody is asked about them.
+            let declared = secrets::declared(args).ok()?;
+            let names: Vec<&str> = declared.iter().map(|entry| entry.env.as_str()).collect();
+            match danger::verdict(command, &names) {
                 Verdict::Asks(hit) => Some(Question::Approval {
                     target: command.to_owned(),
                     summary: hit.why.to_owned(),
@@ -199,6 +220,7 @@ fn entry(
             let shells = shells.clone();
             let call = Call {
                 store: store.clone(),
+                vault: vault.clone(),
                 agent: agent.clone(),
                 conversation,
                 id: call,
@@ -225,6 +247,7 @@ const RECORD: &str = "UPDATE memory.tool_calls SET process_group = $3, group_sta
 
 struct Call {
     store: Store,
+    vault: Option<Arc<Vault>>,
     agent: AgentId,
     conversation: Uuid,
     id: String,
@@ -241,7 +264,12 @@ async fn run(
     let Some(command) = args["command"].as_str() else {
         return json!({"error": "terminal requires a command string."});
     };
-    if let Verdict::Refused(why) = danger::verdict(command) {
+    let declared = match secrets::declared(&args) {
+        Ok(declared) => declared,
+        Err(error) => return json!({"error": error}),
+    };
+    let names: Vec<&str> = declared.iter().map(|entry| entry.env.as_str()).collect();
+    if let Verdict::Refused(why) = danger::verdict(command, &names) {
         return json!({"error": format!(
             "Refused ({why}): the core never runs this command, with or without the person's approval."
         )});
@@ -264,10 +292,19 @@ async fn run(
             return json!({"error": format!("terminal could not prepare its scratch folder: {error}")});
         }
     };
+    let set = if declared.is_empty() {
+        Vec::new()
+    } else {
+        match secrets::read(&call, &declared).await {
+            Ok(set) => set,
+            Err(error) => return json!({"error": error}),
+        }
+    };
     let mut bash = Command::new(&*BASH);
     bash.args(["-c", WRAPPER, "bash", command])
         .env_clear()
         .envs(shell.env.iter().map(|(name, value)| (name, value)))
+        .envs(set.iter().map(|(name, value)| (name, value.open())))
         .env("TMPDIR", &scratch)
         .current_dir(&shell.cwd)
         .process_group(0)
@@ -310,7 +347,9 @@ async fn run(
         .await;
         return json!({"error": format!("terminal could not record its process group: {error}")});
     }
-    let collector = Arc::new(Mutex::new(Collector::default()));
+    let collector = Arc::new(Mutex::new(Collector::masking(
+        set.iter().map(|(_, value)| value.open()),
+    )));
     let kept = collector.clone();
     *lock(&sofar) = Some(Box::new(move || json!({"output": lock(&kept).text()})));
     // The shell's state, while it fits STATE_CAP.
@@ -333,7 +372,8 @@ async fn run(
         Ok(status) => status,
         Err(error) => return json!({"error": format!("terminal lost the shell: {error}")}),
     };
-    if let Some(next) = state.as_deref().and_then(parsed) {
+    if let Some(mut next) = state.as_deref().and_then(parsed) {
+        secrets::forget(&mut next.env, &set);
         shells.map().insert(call.conversation, next);
     }
     let code = status
