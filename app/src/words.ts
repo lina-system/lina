@@ -124,6 +124,7 @@ export const W = {
   agents: "에이전트",
   goals: "목표",
   sidebar: "메뉴",
+  wordmark: "LINA",
 
   ask: "질문",
   act: "승인",

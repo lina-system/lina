@@ -208,6 +208,9 @@ function AppSidebar({ current }: { current?: Route }) {
   const is = (name: Route["name"]) => current?.name === name;
   return (
     <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
+      <a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark">
+        {W.wordmark}
+      </a>
       <div class="sidebar-scroll">
         <ul class="nav-group">
           <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={is("todos")} testid="nav-todos" />
