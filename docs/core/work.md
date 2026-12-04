@@ -169,7 +169,7 @@ Migration `0117_todo_note.sql` adds `work.todos.note` (lina#1662), null for the 
 stores the person's words as `answer` and the agent's line as `note` when the turn holds a message of theirs. The
 item read shows them apart, as `todo.answer` and `todo.note`.
 
-Migration `0125_task_needs.sql` adds `work.tasks.needs` (lina#1602), `{}` for the rows that were there, which needs
+Migration `0126_task_needs.sql` adds `work.tasks.needs` (lina#1602), `{}` for the rows that were there, which needs
 nothing. A task planned with it holds `own`, the planning agent's needs, and `joined`, the needs the match reads. No
 other source is joined yet, so `joined` is `own`. The migration also adds `work.machine_has(facts, needs)`, the one
 match: `os` equal, `memory` at least the need, every permission in `facts.permissions`, and `steady` and `fast_link`
