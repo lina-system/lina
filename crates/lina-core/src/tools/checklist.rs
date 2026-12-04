@@ -72,7 +72,7 @@ fn entry(list: Checklist) -> Entry {
             },
             "required": []
         }),
-        step: Step::TodoList,
+        step: Step::Other,
         preview: Box::new(|args| match args["items"].as_array().map(Vec::len) {
             None => "read".to_owned(),
             Some(1) => "1 item".to_owned(),

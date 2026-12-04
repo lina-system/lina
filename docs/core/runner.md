@@ -80,16 +80,16 @@ outside the task's folder.
 
 The claim's answer also carries `secrets`: for each entry of the task's `secrets` ([work.md](work.md#a-tasks-secrets)),
 in its order, its `item`, `env`, `file` and the value in base64, and an empty list for a task that names none. The core
-reads the values from the vault after the claim's commit, so a slow backend holds no lock. The read has 20 seconds,
-under the runner's 30 second request timeout, and a read that takes longer counts as the backend away. Then, under the
-claim, the core renews the run's lease and writes one row of the record for each value in one commit
-([work.md](work.md#the-record-of-secret-uses)). A claim that no longer holds the run, cancelled or lost during the
-read, gets nothing: the poll hands out no run and writes no row. When an entry cannot be read, the poll hands out no
-run either. With secrets off or the backend away, the same run goes back to `queued`, not before 5 minutes later, with
-cause `secrets: ...`. It is no new attempt, and a later poll tries it again. A missing item, two items of one title, a
-missing field, or a value shorter than 8 characters ends the run `unverified` with cause `secrets: ...`, and it waits
-for the goal's agent. The cause names the item, as `secrets: no item titled "<title>"` or
-`secrets: 2 items are titled "<title>"`. An older core sends no `secrets`, which the runner reads as an empty list.
+reads the values from the vault after the claim's commit, so a slow backend holds no lock. The read has 20 seconds, well
+under the runner's 5 minute wait for a poll's answer, and a read that takes longer counts as the backend away. Then,
+under the claim, the core renews the run's lease and writes one row of the record for each value in one commit
+([work.md](work.md#the-record-of-secret-uses)). A claim that no longer holds the run, cancelled or lost during the read,
+gets nothing: the poll hands out no run and writes no row. When an entry cannot be read, the poll hands out no run
+either. With secrets off or the backend away, the same run goes back to `queued`, not before 5 minutes later, with cause
+`secrets: ...`. It is no new attempt, and a later poll tries it again. A missing item, two items of one title, a missing
+field, or a value shorter than 8 characters ends the run `unverified` with cause `secrets: ...`, and it waits for the
+goal's agent. The cause names the item, as `secrets: no item titled "<title>"` or `secrets: 2 items are titled
+"<title>"`. An older core sends no `secrets`, which the runner reads as an empty list.
 
 The runner hands a run its secrets (lina#1672, `crates/lina-core/src/bin/lina-runner/secrets.rs`). It sets each `env`
 on the tool's process, on top of its own environment. For a `file` entry it writes the value to
@@ -119,6 +119,23 @@ runs stops the tool at once. The end report then carries `leak`, the item's titl
 <first 12 hex digits of its id>` for a commit, or `a file name in <folder>` (`a file name` for the top folder) for a
 tree. Its `result` and `limit_until` are null, and `log.txt` gets `the value of "<title>" was in <file>; nothing more of
 the run leaves the machine`.
+
+A run starts with the files of the tasks its task comes after (lina#1759). The claim's answer carries `after`: each file
+of the last proven or accepted run of each task in the task's `after`, with that task's number, its name and its bytes.
+A large file comes as its pointer ([verify.md](verify.md#files)), which the run fetches with `lina-runner fetch` as
+below. The core reads the rows in the claim's transaction and the bytes after it commits, from the forge or from staging
+as the app's read does; a staged copy the forge pass dropped in between is read from the commit its row names now. A
+file it cannot read ends the run `unverified` with cause `after: the file <name> of task <n> was not read: ...`, and
+reads that take more than 2 minutes end it with `after: the files were not read within 120 s`; either way the poll hands
+out no run. The files are read before the secrets, so a run they end gets no secret and no row of a use. Once they are read, the core
+checks the claim again in a short transaction, with secrets or without, and hands out no run whose claim no longer holds,
+as one whose goal was stopped during the read. The runner
+waits 5 minutes for a poll's answer, 30 seconds for any other call. The brief names each file and the task it came from
+([goal.md](goal.md)). The runner writes each file to `work/after/<task>/<name>` with mode 0444, in a folder that holds
+its `.lina-runner` marker and a `.gitignore` of `*`, so git never sees the folder while a checkout's own `after/` stays
+in view. Before each run it removes `work/after/` only when the folder holds that marker and the checkout tracks nothing
+in it. Any other `work/after/` is left as it is, and a run that has files for it fails its set-up with `the checkout
+already holds after/`. A task handed to another agent, and the plain subagent's run, have no such files.
 
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
 A `running` run whose lease ran out is silent. Its row does not change, and its claim holds: the machine's next poll

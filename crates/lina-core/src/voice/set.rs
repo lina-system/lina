@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::VoiceError;
-use super::checks::Check;
+use super::checks::{Check, ConversationCheck};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +60,9 @@ pub struct Situation {
 pub struct Long {
     pub context_window: i32,
     pub turns: Vec<String>,
+    /// The checks on the conversation's replies taken together.
+    #[serde(default)]
+    pub checks: Vec<ConversationCheck>,
 }
 
 /// An id of `a-z`, `0-9` and `-`. The ids are the only words of a set that reach the output, so a slug cannot carry
