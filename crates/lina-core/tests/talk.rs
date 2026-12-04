@@ -86,6 +86,8 @@ mod todo_close;
 mod turn;
 #[path = "talk/web.rs"]
 mod web;
+#[path = "talk/work_list.rs"]
+mod work_list;
 #[path = "talk/write_file.rs"]
 mod write_file;
 
