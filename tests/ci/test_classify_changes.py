@@ -73,8 +73,10 @@ CASES = {
     "crate data file → nothing": (["crates/lina-core/fixtures/frame.json"], _lanes()),
     "rust outside crates → nothing": (["tools/native/src/lib.rs", "tools/native/Cargo.toml", "deny.toml"], _lanes()),
     "rust + python → python": (["crates/lina-core/src/lib.rs", "agent/x.py"], _lanes("python", "scan")),
-    # Python tests are the only check of several store migrations.
-    "store migration → python": (["services/store/migrations/0001_memory_messages.sql"], _lanes("python")),
+    # The store is the Rust core's: its tests check the migrations.
+    "store migration → nothing": (["services/store/migrations/0001_memory_messages.sql"], _lanes()),
+    "store + python → python": (
+        ["services/store/migrations/0001_memory_messages.sql", "agent/x.py"], _lanes("python", "scan")),
     # Unknown top-level file keeps Python on rather than risk a silent skip.
     "unknown toplevel → python": (["Makefile"], _lanes("python")),
     "mixed docs+python → python": (["README.md", "agent/x.py"], _lanes("python", "scan")),
@@ -117,9 +119,10 @@ def _main_output(monkeypatch, capsys, paths: list[str]) -> list[str]:
 
 @pytest.mark.parametrize("paths,python,macos_python,ci_scripts", [
     (["crates/lina-core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false", "false", "false"),
+    (["services/store/migrations/0004_work.sql", "services/store/compose.yaml"], "false", "false", "false"),
     ([".github/workflows/lcm-x.yml"], "false", "false", "true"),
     ([".github/workflows/ci.yml"], "true", "true", "true"),
-], ids=["rust-only", "other-workflow", "ci-yml"])
+], ids=["rust-only", "store-only", "other-workflow", "ci-yml"])
 def test_main_starts_each_suite_for_its_own_files(monkeypatch, capsys, paths, python, macos_python, ci_scripts):
     out = _main_output(monkeypatch, capsys, paths)
     assert f"python={python}" in out
