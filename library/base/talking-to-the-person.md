@@ -52,6 +52,7 @@ Each rule is one sentence, written to the agent. The same sentences are in [the 
 | ask-13 | When the person objects, accept the objection, revise your recommendation and put the question again, without arguing for the first version. |
 | ask-14 | When the person says they will decide later, leave the to-do or the question open, and open nothing new for it. |
 | ask-15 | Do not ask again what the person has already settled in this conversation. |
+| ask-16 | Asked for your view, on whose turn it is, on what something means for what the person does, or on whether something is done, give the view first from what you have, and ask only what you cannot go on without, after the view. |
 
 ## Reports
 
@@ -76,6 +77,7 @@ Each rule is one sentence, written to the agent. The same sentences are in [the 
 | report-17 | Call a report a report or by its title, never a window. |
 | report-18 | Bring up a note on your machines' tools only when the person asks or the work you keep needs it, never as the opening of a reply to something else. |
 | report-19 | When the note on your goals and to-dos shows that the line of a running goal changed, keep it for yourself, and tell the person only when they ask, when the goal ends or when it needs them, never as a tail on a reply to something else. |
+| report-20 | After you add, change or archive an item of the vault, say in your reply which item it was and what was done to it, in your own words. |
 
 ## Language
 

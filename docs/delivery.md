@@ -18,9 +18,10 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
    | Check | Green when |
    | --- | --- |
    | Lint | `ruff check .` passes |
-   | Rust turn host | `Rust tests (Linux)` passed: format, Clippy and `cargo test --workspace` on Linux, on every run |
-   | Python tests (Linux) | every test slice passed, or the change has no Python-tree file (a Rust-only change never starts the slices) |
-   | Python tests (macOS) | `Rust tests (macOS)` passed where it runs and the macOS-marked Python tests passed where they run. `Rust tests (macOS)` runs on `dev` pushes, manual runs, and a pull request or queue entry for a change under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, a test file with a `platforms()` call that runs on macOS and not on Linux, or the `dev-red-fix` label. The macOS-marked Python tests run for the same reasons over Python-tree paths only, and by hand; never on a `dev` push. Skipped (green) otherwise |
+   | Python tests (Linux) | every test slice passed, or the change has no Python-tree file (a change to the Rust core or to `services/store/` never starts the slices). Required until the conductor's ruleset step that follows #1763 |
+   | Rust tests (Linux) | format, Clippy and `cargo test --workspace` passed on Linux, on every run |
+   | Rust tests (macOS) | passed on a push to `dev`, a manual run, or a pull request or queue entry for a change under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, a test file with a `platforms()` call that runs on macOS and not on Linux, or the `dev-red-fix` label, or when `detect` failed. Skipped (green) otherwise |
+   | CI script tests | `tests/ci` passed when `tests/ci/`, `scripts/ci/`, `hermes_cli/codex_review_gate.py` or `.github/` changed, on every push to `dev` and every manual run, or when `detect` failed. Skipped (green) otherwise |
    | LINA Helper (macOS) | Swift and native checks passed; skipped (green) when `helper/` did not change |
    | Codex review | Codex's newest review of this head left no P0/P1 finding; a clean second review of the same head (`@codex review`) clears an earlier one's findings |
    | Linked issue | the body closes an open issue of this repository (the branch number among them), or `no-issue` |
@@ -28,7 +29,7 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
 
    Merge gates posts those three statuses on `pull_request_review` (submitted), `issue_comment` (created, edited), `workflow_run` of CI, `workflow_run` of Merge gate signal (pull request types `opened`, `synchronize`, `reopened`, `edited`, `labeled`, `unlabeled`, base `dev`), and `merge_group`. Details: [ci.md](ci.md). Codex follows `## Code Review Rules` in [AGENTS.md](../AGENTS.md).
 
-   After #1717 the ruleset is to require `Rust tests (Linux)`, `Rust tests (macOS)` and `CI script tests` (`tests/ci`, run when `tests/ci/`, `scripts/ci/`, `hermes_cli/codex_review_gate.py` or `.github/` changed) in place of `Python tests (macOS)` and `Rust turn host`; #1746 then removes those two. `Python tests (Linux)` stays required until #1763. Every Python suite runs by itself only when its own files change, and can be started by hand ([ci.md](ci.md)).
+   A push of `ci.yml` to `dev` took 53 min 48 s before #1715 (run 47276642274, 2026-12-04T05:49:04Z to 2026-12-04T06:42:52Z) and 14 min 2 s as of run 47324609078 (2026-12-04T11:22:17Z to 2026-12-04T11:36:19Z). `Python tests (Linux)` stays required until the conductor's ruleset step that follows #1763; its job is removed after that step. Every Python suite runs by itself only when its own files change, and can be started by hand; the store's migration rules are checked by the core's Rust tests. No slice builds a Rust binary: `Parity tests`, which is not a required check, builds the turn host, the store reader and the `lina` entry once and runs the Python tests that need one, for a change to those three crates or to the Python files those tests run on ([ci.md](ci.md)).
 
    LCM-X (`lcm-x.yml`) and Honcho (`honcho.yml`) are not required checks. Each runs by itself only on a pull request that changes its own files, never because the Rust core, the store's migrations, the runner or the app contract changed; anyone can start it by hand ([ci.md](ci.md)).
 

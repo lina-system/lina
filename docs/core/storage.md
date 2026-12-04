@@ -43,7 +43,8 @@ It prints, in this order:
 - `head <repo> <commit> <time>` for each repository, or `head <repo> -` for an empty one;
 - `rows whose commit the forge lacks`, then a line `<run> <name> <repo> <commit>` for each row of `work.artifacts`
   whose commit no ref of its repository reaches, and `<run> <name> - -` for each row with no commit whose file is
-  neither staged nor, for a large file, an object of the first bucket;
+  neither staged nor, for a large file, an object of the first bucket, unless its run was rejected or cancelled (the
+  removal pass removes that file on purpose);
 - `pointers whose object the store lacks`, then `<repo> <path> <commit>` for each pointer in the default branch's
   history whose bucket has no object of its sha256 and size, at the first path and commit that hold it;
 - `objects no pointer names`, then `<bucket> <key> <size> <upload time> <runs>`, with `files` or `brain`, and the runs

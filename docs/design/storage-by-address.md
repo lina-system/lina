@@ -460,7 +460,8 @@ snapshot was restored. Then it prints three lists:
 
 1. **Rows that point at a commit the forge does not have.** Each row of `work.artifacts` whose `repo` and `commit` the
    forge lacks. Also each row with no commit whose file is in neither staging nor the store. Staging is not backed up,
-   so a run that was proven and not yet committed at the DB's point has lost its small files.
+   so a run that was proven and not yet committed at the DB's point has lost its small files. A row of a rejected or
+   cancelled run with no commit is left out: the removal pass removes its file on purpose.
 2. **Pointers whose object the store does not have.** Each with its repository, path and first commit.
 3. **Objects no pointer names.** Each with its bucket, size and upload time, and the run when a row still names it.
    The uploads of runs that are not committed yet are expected here.

@@ -27,8 +27,10 @@ const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL
 const NEWEST: &str =
     "SELECT greatest((SELECT max(at) FROM memory.events), (SELECT max(state_at) FROM work.runs))";
 
-const ROWS: &str = "SELECT run_id, name, repo, commit, sha256, bytes, large FROM work.artifacts
-    ORDER BY run_id, name";
+const ROWS: &str = "SELECT a.run_id, a.name, a.repo, a.commit, a.sha256, a.bytes, a.large,
+        r.state IN ('rejected', 'cancelled')
+    FROM work.artifacts a JOIN work.runs r USING (run_id)
+    ORDER BY a.run_id, a.name";
 
 struct Flags<'a> {
     forge: &'a str,
@@ -71,6 +73,8 @@ struct Row {
     sha256: Vec<u8>,
     bytes: i64,
     large: bool,
+    /// Its run was rejected or cancelled, so the removal pass removes its file while it has no commit.
+    ended: bool,
 }
 
 /// What the check reads of the DB.
@@ -100,6 +104,7 @@ async fn read_db(dsn: &str) -> Result<Db, Error> {
                 sha256: row.get(4),
                 bytes: row.get(5),
                 large: row.get(6),
+                ended: row.get(7),
             })
             .collect(),
     })
@@ -351,7 +356,8 @@ fn epoch(seconds: i64) -> String {
 }
 
 /// The rows whose commit the forge lacks, and the rows with no commit whose file is neither staged nor, for a large
-/// file, in the store. Staging is not backed up, so a restore can lose it.
+/// file, in the store. Staging is not backed up, so a restore can lose it. A rejected or cancelled run's file with no
+/// commit is left out: the removal pass removes it on purpose.
 fn lost_rows(rows: &[Row], repos: &[Repo], held: &Held, home: &Path) -> Result<Vec<String>, Error> {
     let files = held.keys(Bucket::Files);
     let mut lost = Vec::new();
@@ -360,6 +366,7 @@ fn lost_rows(rows: &[Row], repos: &[Repo], held: &Held, home: &Path) -> Result<V
             Some((repo, commit)) => repos
                 .iter()
                 .any(|had| had.name == *repo && had.commits.contains(commit)),
+            None if row.ended => true,
             None if row.large => {
                 files.contains(&(hex(&row.sha256).as_str(), row.bytes.cast_unsigned()))
             }
