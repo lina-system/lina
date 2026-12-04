@@ -428,3 +428,40 @@ async fn a_report_that_never_finishes_is_not_stored() {
     let listed: Value = response.json().await.unwrap();
     assert_eq!(listed["reports"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn a_discarded_report_call_drops_its_card() {
+    let database = support::database("talk_report_discarded");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Said(
+            vec![],
+            vec![("call_bad".into(), "report".into(), "{".into())],
+        ),
+        Reply::Stream(vec!["No report.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Plan the calendar move.").await;
+
+    assert!(!data(&frames, "report.card").is_empty());
+    let failed = data(&frames, "tool.failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["call_id"], "call_bad");
+    assert!(data(&frames, "error").is_empty());
+    assert!(
+        data(&frames, "message.started")
+            .iter()
+            .all(|started| started["message"].get("ref").is_none())
+    );
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let response = client()
+        .get(format!("{base}/reports"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let listed: Value = response.json().await.unwrap();
+    assert_eq!(listed["reports"].as_array().unwrap().len(), 0);
+}

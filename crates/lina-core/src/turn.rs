@@ -23,7 +23,7 @@ use crate::ask::{Questions, todo};
 use crate::compress::compress;
 use crate::events;
 use crate::failure::{Cause, Failure};
-use crate::frames::Frame;
+use crate::frames::{Frame, ToolCall};
 use crate::goal;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
@@ -1134,7 +1134,11 @@ async fn answer(
                 .take(services, &at, turn, &mut reply, frames, open)
                 .await?
             {
-                Outcome::Dropped => continue,
+                Outcome::Dropped => {
+                    // The call never ran, so the card already sent has no later failure to clear it.
+                    retract(&round.tools, &reply.calls, frames);
+                    continue;
+                }
                 Outcome::Stored => None,
                 Outcome::Halted(text) => Some(text),
                 Outcome::Asked => {
@@ -1391,6 +1395,26 @@ async fn call(
         calls: completion.calls,
         usage: completion.usage,
     })
+}
+
+fn retract(tools: &Tools, calls: &[Call], frames: &UnboundedSender<Frame>) {
+    for call in calls
+        .iter()
+        .filter(|call| call.name == "report" && !call.id.is_empty())
+    {
+        send(
+            frames,
+            Frame::ToolEnded {
+                call: ToolCall {
+                    call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    preview: String::new(),
+                    step: tools.step(&call.name),
+                },
+                failed: true,
+            },
+        );
+    }
 }
 
 fn message(row: &Row) -> Message {

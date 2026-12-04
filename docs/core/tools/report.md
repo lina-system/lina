@@ -10,8 +10,9 @@ While the call's arguments are still arriving, the turn's stream sends `report.c
 fields so far, and empty until each has begun. The first frame goes out once the call's id and name are known, before
 `tool.started`. A later frame with the same `call_id` replaces the title and the line. The body and the summary are
 not on it, and nothing is stored for it. `report_save` still runs only when the call finishes. The pointing
-`message.started` carries the same `call_id` and replaces the card. A stream that ends first, or a turn that fails or
-is stopped before `report` returns, stores no report.
+`message.started` carries the same `call_id` and replaces the card. A call the core discards, and then asks again,
+sends `tool.failed` for that `call_id` before `tool.started`, which drops the card. A stream that ends first, or a
+turn that fails or is stopped before `report` returns, stores no report.
 
 A goal's session has it too: it is how the session writes its finish report in its own words
 ([goal.md](../goal.md#what-the-person-sees)). A report written in a goal's conversation belongs to that goal, read in
