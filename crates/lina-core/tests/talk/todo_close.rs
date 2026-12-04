@@ -40,17 +40,17 @@ async fn a_to_do_closed_in_the_chat_keeps_the_persons_words() {
             work::todo_close(
                 transaction,
                 own,
-                "Shipped the notes.",
-                EndedBy::Agent { word: None },
                 None,
+                EndedBy::Agent { word: None },
+                Some("Shipped the notes."),
             )
             .await
         })
         .await
         .unwrap();
     let shipped = item(&core, &own.0.to_string()).await;
-    assert_eq!(shipped["todo"]["answer"], "Shipped the notes.");
-    assert_eq!(shipped["todo"]["note"], Value::Null);
+    assert_eq!(shipped["todo"]["answer"], Value::Null);
+    assert_eq!(shipped["todo"]["note"], "Shipped the notes.");
 }
 
 async fn open(store: &Store, agent: &AgentId, what: &str) -> lina_core::work::TodoId {

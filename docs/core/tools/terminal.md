@@ -1,6 +1,7 @@
 # `terminal`
 
-`terminal` runs one shell command with `bash -c` on the machine the core runs on, Linux or macOS, in the foreground.
+`terminal` runs one shell command with `bash -c` on the machine the core runs on, which is none of the work machines.
+The host is Linux or macOS, and the command runs in the foreground.
 It is for short work, reading above all; anything meant to outlive the turn, or to change the machine, is handed to a
 goal (`goal_open`) and its run.
 The first command of a conversation starts in the agent's `workdir`, or in the home folder when the agent has none.
