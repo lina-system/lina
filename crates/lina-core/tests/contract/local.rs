@@ -190,7 +190,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
                 tool: None,
             };
             work::run_queue(transaction, first, new).await?;
-            work::run_claim(transaction, box_machine, &["codex".to_owned()], lease).await
+            work::run_claim(transaction, box_machine, &["codex".to_owned()], &[], lease).await
         })
         .await
         .unwrap()
@@ -348,4 +348,73 @@ async fn the_push_key_view_holds_the_public_key_of_the_key_in_the_environment_an
             "{key:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_devices_read_shows_each_gpu_busy_while_a_batch_run_holds_it() {
+    let database = support::database("contract_devices_gpus");
+    agents(&database);
+    let store = store(&database).await;
+    let lease = Duration::from_secs(60);
+    let machine = store
+        .shared(async |transaction| {
+            let alpha = AgentId::new("alpha");
+            let machine = work::machine_invite(transaction, "box", &alpha, "code-1", lease).await?;
+            work::machine_join(transaction, "code-1", "token-1").await?;
+            let facts = work::Facts {
+                os: work::Os::Linux,
+                arch: "x86_64".to_owned(),
+                cpus: 32,
+                memory: 128_000,
+                gpus: [(0, 24_000), (1, 8_000)]
+                    .map(|(index, memory)| work::Gpu { index, memory })
+                    .to_vec(),
+                permissions: work::Permissions::default(),
+                unconfined: Vec::new(),
+                user_setup: Vec::new(),
+                slots: 2,
+                gpu_slots: 1,
+                steady: true,
+                fast_link: true,
+            };
+            work::machine_seen(transaction, machine, &["codex".to_owned()], &facts).await?;
+            Ok(machine)
+        })
+        .await
+        .unwrap();
+    let (goal, _) = open_goal(&store, "alpha", "Transcribe it").await;
+    let batch = work::NewTask {
+        needs: work::Needs {
+            gpu_memory: Some(16_000),
+            ..Default::default()
+        },
+        ..task("Transcribe", None)
+    };
+    let [first] = plan(&store, goal, &[batch]).await.try_into().unwrap();
+    let claimed = store
+        .shared(async |transaction| {
+            let new = NewRun {
+                brief: "go",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            work::run_queue(transaction, first, new).await?;
+            work::run_claim(transaction, machine, &["codex".to_owned()], &[0, 1], lease).await
+        })
+        .await
+        .unwrap()
+        .expect("the machine takes the batch run");
+    assert_eq!(claimed.gpu, Some(0));
+    let core = core(&database, &home("devices-gpus"), &[]);
+
+    let read = get(&core, "board", "GET /devices", "/devices").await;
+
+    assert_eq!(read.status, 200);
+    assert_eq!(
+        read.json()["machines"][0]["gpus"],
+        json!([
+            {"index": 0, "memory": 24_000, "busy": true},
+            {"index": 1, "memory": 8_000, "busy": false},
+        ])
+    );
 }
