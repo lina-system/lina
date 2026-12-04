@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use lina_core::store::{AgentId, CoreLock, Store, StoreError, Transaction};
 use lina_core::work::{
     self, Answer, Answered, Check, End, EndedBy, GoalId, MachineId, NewRun, NewTask, NewTodo,
-    Reading, RunId, StartedBy, TaskId, TaskKind, Verdict,
+    OpenedBy, Reading, RunId, StartedBy, TaskId, TaskKind, Verdict,
 };
 use serde_json::{Value, json};
 use support::Database;
@@ -194,6 +194,7 @@ fn todo(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewTodo<'_> {
         options: &[],
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Person,
     }
 }
 
