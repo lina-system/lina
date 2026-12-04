@@ -200,6 +200,7 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
             .await?;
             let task = NewTask {
                 title: "Book the release".to_owned(),
+                purpose: "Book the release".to_owned(),
                 done_when: "The release is booked".to_owned(),
                 kind: TaskKind::Other { doer: None },
                 brief: "Book the release on the date.".to_owned(),
@@ -676,6 +677,7 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
             .shared(async |transaction| {
                 let task = NewTask {
                     title: "Announce the release".to_owned(),
+                    purpose: "Announce the release".to_owned(),
                     done_when: "The release is announced".to_owned(),
                     kind: TaskKind::Other { doer: None },
                     brief: "Announce the release on the date.".to_owned(),
