@@ -513,3 +513,36 @@ async fn a_duplicate_report_call_drops_the_card_that_does_not_run() {
     let listed: Value = response.json().await.unwrap();
     assert_eq!(listed["reports"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_report_call_kept_with_invalid_json_drops_its_card() {
+    let database = support::database("talk_report_invalid");
+    alpha(&database);
+    let broken = |id: &str| Reply::Said(vec![], vec![(id.into(), "report".into(), "{".into())]);
+    let magpie = Magpie::start(vec![
+        broken("call_1"),
+        broken("call_2"),
+        broken("call_3"),
+        Reply::Stream(vec!["Done.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Plan the calendar move.").await;
+
+    let failed: Vec<_> = data(&frames, "tool.failed")
+        .iter()
+        .filter_map(|frame| frame["call_id"].as_str())
+        .collect();
+    assert!(failed.contains(&"call_3"), "{failed:?}");
+    assert!(data(&frames, "error").is_empty());
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let response = client()
+        .get(format!("{base}/reports"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let listed: Value = response.json().await.unwrap();
+    assert_eq!(listed["reports"].as_array().unwrap().len(), 0);
+}
