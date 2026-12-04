@@ -366,6 +366,21 @@ button:disabled {
   min-height: 0;
 }
 
+/* The product's name at the sidebar's top (lina-app#466). */
+.wordmark {
+  flex: none;
+  align-self: flex-start;
+  padding: 0 10px 12px;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--label);
+}
+
+.stack .wordmark {
+  padding: 4px calc(var(--inset) + 12px) 14px;
+}
+
 .sidebar-scroll {
   flex: 1;
   min-height: 0;
