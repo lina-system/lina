@@ -153,6 +153,7 @@ async fn a_session_that_closes_its_own_question_leaves_no_answer_and_asks_again_
                 tool: Some("claude".to_owned()),
                 after: Vec::new(),
                 purpose: "Collect vendors".to_owned(),
+                needs: Default::default(),
                 secrets: Vec::new(),
             };
             work::plan_change(transaction, goal, &[task], &[]).await?;

@@ -272,6 +272,7 @@ async fn queued(store: &Store, secrets: Vec<secrets::Entry>) -> RunId {
                 skills: Vec::new(),
                 tool: None,
                 after: Vec::new(),
+                needs: Default::default(),
                 secrets,
             };
             let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];

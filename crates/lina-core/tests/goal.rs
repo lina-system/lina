@@ -133,6 +133,7 @@ fn task(title: &str, kind: TaskKind) -> NewTask {
         skills: Vec::new(),
         tool: Some("claude".to_owned()),
         after: Vec::new(),
+        needs: Default::default(),
         secrets: Vec::new(),
     }
 }
