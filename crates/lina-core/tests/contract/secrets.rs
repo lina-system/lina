@@ -5,10 +5,10 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use super::server::{Core, GOAL_DRIVER_ON};
-use super::{Duration, Magpie, Reply, agents, goal, item, store, support};
+use super::{Duration, Magpie, Reply, agents, get, goal, item, store, support};
 
 /// The result of the call `id` as the model read it, once a request carried it.
-fn result(magpie: &Magpie, id: &str) -> Option<Value> {
+pub(super) fn result(magpie: &Magpie, id: &str) -> Option<Value> {
     let requests = magpie.requests();
     let messages = requests.iter().flat_map(|request| {
         request.body["messages"]
@@ -80,4 +80,21 @@ async fn a_write_in_a_goal_session_is_a_tier_2_decision_of_the_agent_that_holds_
         json!([{"sentence": null, "data": data, "origin": "agent", "tier": 2}])
     );
     assert_eq!(read["goal"]["decided"], json!([]));
+    // The same write is the agent's notice, about the goal; its sentence is the agent's to write, never the core's.
+    let notices = get(&core, "work", "GET /notices", "/notices").await.json();
+    let notice = &notices["notices"][0];
+    assert_eq!(
+        (
+            &notice["kind"],
+            &notice["agent"],
+            &notice["data"],
+            &notice["item_id"]
+        ),
+        (
+            &json!("secret_write"),
+            &json!("alpha"),
+            &data,
+            &json!(goal.0)
+        )
+    );
 }

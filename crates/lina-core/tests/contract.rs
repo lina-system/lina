@@ -11,6 +11,8 @@ mod no_machine;
 use lina_mock_magpie as magpie;
 #[path = "contract/magpie.rs"]
 mod magpie_reads;
+#[path = "contract/notices.rs"]
+mod notices;
 #[path = "contract/secrets.rs"]
 mod secrets;
 mod server;
