@@ -85,8 +85,8 @@ mod tests {
     #[test]
     fn names_the_model_the_effort_and_the_person() {
         assert_eq!(
-            setup("claude/opus-5-5", "high", Some("Jun")),
-            "Model: claude/opus-5-5. Reasoning effort: high. The person: Jun."
+            setup("claude/opus-5-5", "high", Some("Mira")),
+            "Model: claude/opus-5-5. Reasoning effort: high. The person: Mira."
         );
         assert_eq!(
             setup("claude/opus-5-5", "high", None),

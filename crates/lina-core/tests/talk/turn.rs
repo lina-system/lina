@@ -321,7 +321,7 @@ async fn a_new_conversation_starts_with_the_base_texts() {
 async fn two_requests_on_one_day_send_the_same_system_message_with_the_agents_setup() {
     let database = support::database("talk_same_day");
     alpha(&database);
-    database.lina_core(&["person", "set", "--name", "Jun"]);
+    database.lina_core(&["person", "set", "--name", "Mira"]);
     let magpie = Magpie::start(vec![
         Reply::Stream(vec!["Hi.".into()], None),
         Reply::Stream(vec!["Again.".into()], None),
@@ -341,7 +341,7 @@ async fn two_requests_on_one_day_send_the_same_system_message_with_the_agents_se
     let effort = requests[0].body["reasoning_effort"].as_str().unwrap();
     assert!(
         calendar.ends_with(&format!(
-            "\nModel: test-model. Reasoning effort: {effort}. The person: Jun."
+            "\nModel: test-model. Reasoning effort: {effort}. The person: Mira."
         )),
         "{calendar:?}"
     );
