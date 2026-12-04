@@ -174,6 +174,8 @@ export type TalkEvent = Talk["schemas"]["TalkEvent"];
 export type TalkError = Talk["schemas"]["Error"];
 /** The owner's own window on one agent (lina#482): its turns stream like a to-do's, with no item and nothing carried. */
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"];
+/** What a running tool is, from a closed set on the core's tool frame (lina#1731). */
+export type ToolStep = Talk["schemas"]["ToolStep"];
 /** A frame of a turn on an item: the relay streams TalkEvent, the core AgentTalkEvent. */
 export type ItemTalkEvent = TalkEvent | AgentTalkEvent;
 /** The earlier turns of that window, oldest first; `session_id` is null before the first turn. */
