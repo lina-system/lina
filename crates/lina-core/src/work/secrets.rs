@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 mod op;
 
 pub use op::Op;
@@ -37,6 +39,17 @@ pub struct Account {
 pub struct Used {
     pub item: String,
     pub value: Secret,
+}
+
+/// One item a task's run needs: the item's title, the field's label, and the variable the tool reads it from, which
+/// with `file` holds the path of a file that holds the value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub item: String,
+    pub field: String,
+    pub env: String,
+    #[serde(default)]
+    pub file: bool,
 }
 
 /// One field of an item as a write gives it. A concealed field holds a password or a key, a plain one a user name or
@@ -240,9 +253,30 @@ mod stand_in {
     pub struct StandIn {
         items: Mutex<BTreeMap<String, Item>>,
         adds: AtomicUsize,
+        /// The line `list` and `use` answer while the backend is away.
+        away: Mutex<Option<String>>,
+        /// Every `use` takes it first, so a test that holds it holds the read open.
+        open: tokio::sync::Mutex<()>,
     }
 
     impl StandIn {
+        /// Sets the backend away with the line it answers, or with None back.
+        pub fn away(&self, line: Option<&str>) {
+            *self.away.lock().unwrap() = line.map(str::to_owned);
+        }
+
+        /// Holds every `use` until the guard is dropped.
+        pub async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
+            self.open.lock().await
+        }
+
+        fn answers(&self) -> Result<(), SecretsError> {
+            match &*self.away.lock().unwrap() {
+                Some(line) => Err(SecretsError::Away(line.clone())),
+                None => Ok(()),
+            }
+        }
+
         /// The items of a JSON file `{"<title>": {"<label>": "<value>"}}`, every field concealed, so a test can start
         /// the real binary with known items. The labels of an item come in the order of their names.
         pub fn read(path: &Path) -> io::Result<StandIn> {
@@ -294,6 +328,7 @@ mod stand_in {
 
     impl Secrets for StandIn {
         async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
+            self.answers()?;
             match title {
                 Some(title) => self.with(title, |item| {
                     Ok(item
@@ -311,6 +346,8 @@ mod stand_in {
         }
 
         async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
+            drop(self.open.lock().await);
+            self.answers()?;
             pairs
                 .iter()
                 .map(|&(title, label)| {

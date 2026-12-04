@@ -36,6 +36,7 @@ fn task(title: &str) -> NewTask {
         after: Vec::new(),
         purpose: title.to_owned(),
         needs: Default::default(),
+        secrets: Vec::new(),
     }
 }
 

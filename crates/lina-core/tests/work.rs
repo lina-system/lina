@@ -181,6 +181,7 @@ fn task(title: &str, after: &[i32]) -> NewTask {
         tool: None,
         after: after.to_vec(),
         needs: Default::default(),
+        secrets: Vec::new(),
     }
 }
 
