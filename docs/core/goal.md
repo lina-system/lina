@@ -192,10 +192,10 @@ goal, never by id.
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
-| `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
+| `todo_open` | `what`, `why`, `recommend` (optional: only with real ground for it), `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
 | `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent; on a goal the answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
 
-A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused. `judgement`,
+A to-do needs `what` and `why`; `recommend` may be left out, and one given outside non-empty `options` is refused. `judgement`,
 false unless set, marks a decision on the person's ground ([work.md](work.md)). With options, a call opens nothing while the
 agent keeps an open to-do with the same set of choices, and answers with those to-dos instead; the agent calls again with
 `same_as` set to the one that is this decision, or `different: true`. A merged call makes no card ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it
