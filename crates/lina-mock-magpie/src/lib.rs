@@ -21,6 +21,10 @@ pub enum Reply {
     Stream(Vec<String>, Option<Value>),
     /// HTTP 503 with `Retry-After` in seconds and a JSON error body.
     Busy(u64),
+    /// HTTP 429 with `Retry-After` in seconds and a JSON error body whose message names a model and a status.
+    Limited(u64),
+    /// Each chunk streamed as its own delta, then the reply ends without a finish or `[DONE]`.
+    Broken(Vec<String>),
     /// A stream that carries only reasoning, then ends without a finish or `[DONE]`.
     Cut,
     /// Each chunk streamed as its own delta, then the reply stays open with no end.
@@ -262,6 +266,17 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             extra = format!("Retry-After: {seconds}\r\n");
             let body = json!({"error": {"message": "magpie is busy"}});
             (503, "application/json", vec![body.to_string()])
+        }
+        Reply::Limited(seconds) => {
+            extra = format!("Retry-After: {seconds}\r\n");
+            let body = json!({"error": {"message": "model gpt-x is out of quota (HTTP 429)"}});
+            (429, "application/json", vec![body.to_string()])
+        }
+        Reply::Broken(chunks) => {
+            // `stream` ends with `[DONE]`, and the event before it is the finish: both are left off.
+            let mut parts = stream(text(&chunks, None));
+            parts.truncate(chunks.len());
+            (200, "text/event-stream", parts)
         }
         Reply::Cut => {
             let event =
