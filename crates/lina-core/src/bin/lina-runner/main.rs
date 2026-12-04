@@ -40,7 +40,7 @@ use protocol::{CallError, Core, Failing, Given, Held, Report};
 use upkeep::{Every, Kept, Note};
 
 const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
-                        [--unsteady] [--slow-link] [--folder <path>]
+                        [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
        lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>] [--update-every <seconds>]
                         [--retry-every <seconds>] [--disk <GiB>]
        lina-runner fetch [--disk <GiB>] <pointer path | sha256>";
@@ -94,6 +94,9 @@ struct State {
     steady: bool,
     #[serde(default = "yes")]
     fast_link: bool,
+    /// A tool whose sandbox the machine cannot start runs without it. Absent reads as false.
+    #[serde(default)]
+    unconfined: bool,
     #[serde(flatten)]
     offer: Offer,
 }
@@ -137,6 +140,8 @@ struct Runner {
     offered: Option<Vec<u32>>,
     limits: Limits,
     every: Every,
+    /// From state.json: a tool whose sandbox the machine cannot start is proved and run without it.
+    unconfined: bool,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
     /// The folder was over the disk limit at the last measure.
@@ -179,7 +184,7 @@ impl Runner {
     /// The tools that take runs, and the ones that fail their proof. The poll sends both, and a change in either ends
     /// the wait for the next round.
     fn standing(&self) -> (Vec<&'static str>, Vec<Failing>) {
-        let takes = self.tools.iter().filter(|kept| kept.takes_runs());
+        let takes = self.tools.iter().filter(|kept| kept.mode().is_some());
         (
             takes.map(|kept| kept.tool.name).collect(),
             self.tools.iter().filter_map(Kept::failing).collect(),
@@ -228,6 +233,12 @@ impl Runner {
     /// before the next.
     async fn poll(&mut self) -> Duration {
         self.facts.permissions = permissions::read().await;
+        self.facts.unconfined = self
+            .tools
+            .iter()
+            .filter(|kept| kept.unconfined())
+            .map(|kept| kept.tool.name.to_owned())
+            .collect();
         self.facts.gpus = gpus::read(self.offered.as_deref(), self.facts.memory).await;
         let mut room = self
             .facts
@@ -274,8 +285,8 @@ impl Runner {
         let tool = self
             .tools
             .iter()
-            .find(|kept| kept.takes_runs() && given.tool.as_deref() == Some(kept.tool.name))
-            .map(|kept| (kept.tool, kept.binary.clone()));
+            .filter(|kept| given.tool.as_deref() == Some(kept.tool.name))
+            .find_map(|kept| Some((kept.tool, kept.binary.clone(), kept.mode()?)));
         let held = Held {
             run,
             claim: given.claim,
@@ -326,6 +337,7 @@ impl Runner {
                 &busy,
                 &self.folder,
                 self.every,
+                self.unconfined,
                 &self.notes,
             );
             let standing = self.standing();
@@ -365,12 +377,9 @@ fn seconds(text: &str) -> Option<Duration> {
 
 enum Command {
     Join {
-        core: String,
         code: String,
-        room: u32,
-        steady: bool,
-        fast_link: bool,
-        offer: Offer,
+        /// What the join sets, with no token yet.
+        state: State,
         /// None for .lina-runner in the home directory.
         folder: Option<PathBuf>,
     },
@@ -408,7 +417,7 @@ fn parse(args: &[String]) -> Option<Command> {
     match args {
         [command, core, code, flags @ ..] if command == "join" => {
             let (mut room, mut folder) = (DEFAULT_ROOM, None);
-            let (mut steady, mut fast_link) = (true, true);
+            let (mut steady, mut fast_link, mut unconfined) = (true, true, false);
             let (mut gpus, mut gpu_slots) = (None, None);
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
@@ -418,6 +427,7 @@ fn parse(args: &[String]) -> Option<Command> {
                     "--gpu-slots" => gpu_slots = Some(flags.next()?.parse().ok()?),
                     "--unsteady" => steady = false,
                     "--slow-link" => fast_link = false,
+                    "--unconfined" => unconfined = true,
                     "--folder" => folder = Some(PathBuf::from(flags.next()?)),
                     _ => return None,
                 }
@@ -431,12 +441,16 @@ fn parse(args: &[String]) -> Option<Command> {
                 gpu_slots: gpu_slots.unwrap_or_else(one),
             };
             Some(Command::Join {
-                core: core.clone(),
                 code: code.clone(),
-                room,
-                steady,
-                fast_link,
-                offer,
+                state: State {
+                    core: core.clone(),
+                    token: String::new(),
+                    room,
+                    steady,
+                    fast_link,
+                    unconfined,
+                    offer,
+                },
                 folder,
             })
         }
@@ -497,29 +511,14 @@ fn state_file(folder: &Path) -> Result<File, Error> {
 }
 
 /// Joins the core with the code, keeps what it gave in the folder, and runs there in the foreground.
-async fn join(
-    core: String,
-    code: &str,
-    room: u32,
-    steady: bool,
-    fast_link: bool,
-    offer: Offer,
-    folder: Option<PathBuf>,
-) -> Result<(), Error> {
+async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(), Error> {
     let folder = match folder {
         Some(folder) => folder,
         None => env::home_dir().ok_or(Error::NoHome)?.join(".lina-runner"),
     };
     let mut file = state_file(&folder)?;
-    let joined = protocol::join(&core, code).await?;
-    let state = State {
-        core,
-        token: joined.token,
-        room,
-        steady,
-        fast_link,
-        offer,
-    };
+    let joined = protocol::join(&state.core, code).await?;
+    state.token = joined.token;
     let bytes = serde_json::to_vec(&state)?;
     file.set_len(0)
         .and_then(|()| file.write_all(&bytes))
@@ -556,6 +555,7 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
         offered: state.offer.gpus,
         limits,
         every,
+        unconfined: state.unconfined,
         tools,
         held: HashMap::new(),
         full: false,
@@ -575,14 +575,10 @@ async fn main() -> ExitCode {
         .collect();
     let result = match args.as_deref().and_then(parse) {
         Some(Command::Join {
-            core,
             code,
-            room,
-            steady,
-            fast_link,
-            offer,
+            state,
             folder,
-        }) => join(core, &code, room, steady, fast_link, offer, folder).await,
+        }) => join(&code, state, folder).await,
         Some(Command::Run {
             folder,
             limits,
