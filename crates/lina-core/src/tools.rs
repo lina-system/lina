@@ -667,6 +667,7 @@ mod tests {
             ("todo_close", "todo_list"),
             ("todo_open", "todo_list"),
             ("verify", "goal"),
+            ("work_list", "other"),
             ("write_file", "writing_a_file"),
         ]
         .into_iter()
