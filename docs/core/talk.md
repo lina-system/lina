@@ -58,7 +58,8 @@ when the turn fails, so the next request carries it. A reply splits into message
 `[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
 `GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)), and never a row the
-core wrote for the model alone, a goal's digest or a note (`native.note`, [goal.md](goal.md)). It also shows each
+core wrote for the model alone, a goal's digest, a note (`native.note`, [goal.md](goal.md)) or the first message of
+the turn a goal's end queues (`native.ended`, [goal.md](goal.md#telling-the-end)). It also shows each
 question a call put to the person, with its answer, after the message that carries the call
 ([questions.md](questions.md#in-the-history)). Each of the owner's messages carries `state`, the state of the turn it
 opened or steered, so a client that reads the history again draws a turn that waits, runs or was stopped as it drew
@@ -123,7 +124,9 @@ that dies forgets the messages no turn has taken. Their streams break with no `d
 the message was not stored.
 
 No part of the core sends a message from another agent or from a run yet. A routine's turn is queued, as before,
-and so is a wake of a goal's session ([goal.md](goal.md#the-driver)).
+and so is a wake of a goal's session ([goal.md](goal.md#the-driver)). A goal's end queues a turn in the app
+conversation of the agent that keeps it, whose first message the history hides
+([goal.md](goal.md#telling-the-end)).
 
 ## Images with a message
 
