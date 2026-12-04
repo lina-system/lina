@@ -134,6 +134,14 @@ and agy 1.5.20 document no such switch, and no version of aside was present to c
 named in `facts.user_setup` once its proof passes. The devices read shows that list as `userSetup`. The core still
 hands the tool a run, because the tool has no switch that keeps its sign-in, and the list is what the person sees.
 
+A run does its work in the foreground of the one process the runner started (lina#1783). claude 2.1.332 also starts
+with `--settings {"ultracode":false}` (`claude --help`: `--settings` loads settings for this run; `ultracode` is
+standing workflow orchestration). `--safe-mode` leaves that key on when the machine user's settings have it, and a
+workflow starts background agents that print mode stops after ten minutes, so the run ends with nothing written.
+codex-cli 0.172.0 `exec`, cursor-agent 2026.12.02 `-p` and agy 1.5.20 `-p` already run as that one process; their help
+at those versions shows no further switch, and no version of aside was present to check. Every run's rules say to do
+the work in this process and start no background helper.
+
 A run reads the public web with its tool's own search and page fetch, and nothing asks the person for it (lina#1696,
 checked with the versions above): claude runs with `--allowedTools WebSearch,WebFetch`, codex with
 `-c web_search="live"`, whose commands stay offline in the sandbox, and agy's search runs unasked in every mode. cursor-agent's
@@ -144,7 +152,10 @@ the day it was read, and that a run which needs the web on a machine that cannot
 blocked` and `needs: web`. The run's cause then ends `the run says it is blocked, needs web`.
 
 Each run delivers its own end report
-beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
+beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. The report's `line` is the tool's last
+non-empty line. When the core cannot read a result from a run of another kind than code, the cause carries what the
+runner saw, as data: how the tool ended, its exit code when it had one, and that line, then why the result could not
+be read. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
 429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
 when one is given, else the time "reset", "try again" or "retry" in or after a number of seconds, minutes or hours,

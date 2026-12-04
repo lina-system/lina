@@ -1,6 +1,6 @@
 //! Drives one run: prepares its task folder, starts the tool there in its own process group, pushes the task's branch
-//! while the tool runs, and says how it ended. The wall time is the only bound; the tool's output is read only when it
-//! failed, for a usage limit, which the run waits out (crate::limit).
+//! while the tool runs, and says how it ended. The wall time is the only bound. The tool's last line goes with the end,
+//! and the end of a failed run's output is read for a usage limit, which the run waits out (crate::limit).
 
 use std::convert::Infallible;
 use std::fs::{self, File};
@@ -189,6 +189,17 @@ async fn upload(core: &Core, held: Held, folder: &Folder, text: &str) {
     }
 }
 
+/// The tool's last non-empty line in `text`, without a NUL the store's text cannot hold.
+fn last_line(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())?
+        .trim()
+        .replace('\0', "");
+    if line.is_empty() { None } else { Some(line) }
+}
+
 /// The last LOG_TAIL bytes of what log.txt got from `from` on.
 fn appended(folder: &Folder, from: u64) -> io::Result<String> {
     let mut log = File::open(folder.log_path())?;
@@ -207,6 +218,7 @@ fn failed(cause: Cause) -> Report {
         result: None,
         head: None,
         limit_until: None,
+        line: None,
     }
 }
 
@@ -265,23 +277,34 @@ async fn watch(
         _ = &mut *stop => Ending::Stop,
         never = pushes(checkout.as_ref(), &folder.log, limits.push_every) => match never {},
     };
-    let (cause, exit_code, limit_until) = match ending {
+    let (cause, exit_code, limit_until, line) = match ending {
         Ending::Exit(exit_code) => {
             // What the tool left running ends with it, before the last push and the task's next run.
             tool.stop().await;
             // Read before the last push writes there: a tool that failed may say it hit its usage limit.
+            let added = appended(folder, tool.log_from).ok();
             let limit_until = match exit_code {
                 Some(0) => None,
-                _ => appended(folder, tool.log_from)
-                    .ok()
-                    .and_then(|text| limit::reset(&text, SystemTime::now())),
+                _ => added
+                    .as_deref()
+                    .and_then(|text| limit::reset(text, SystemTime::now())),
             };
-            (Cause::Exit, exit_code, limit_until)
+            (
+                Cause::Exit,
+                exit_code,
+                limit_until,
+                added.as_deref().and_then(last_line),
+            )
         }
         Ending::Wall => {
-            note(&folder.log, "the tool reached the wall time; stopping it");
             tool.stop().await;
-            (Cause::Timeout, None, None)
+            // Before the note below, so the line is the tool's and not the runner's.
+            let line = appended(folder, tool.log_from)
+                .ok()
+                .as_deref()
+                .and_then(last_line);
+            note(&folder.log, "the tool reached the wall time; stopping it");
+            (Cause::Timeout, None, None, line)
         }
         Ending::Stop => {
             tool.stop().await;
@@ -307,6 +330,7 @@ async fn watch(
         result: run_result(folder),
         head,
         limit_until,
+        line,
     })
 }
 

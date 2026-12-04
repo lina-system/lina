@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::large_files::{FileBody, pointer_as_file};
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
+use crate::run_result::RunResult;
 use crate::run_skills::{self, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
@@ -308,6 +309,40 @@ struct Report {
     /// When the tool's usage limit resets, in epoch seconds: the run hit it, and waits for the reset to run again.
     #[serde(default)]
     limit_until: Option<i64>,
+    /// The tool's last non-empty line. An older runner sends none.
+    #[serde(default)]
+    line: Option<String>,
+}
+
+const KIND: &str =
+    "SELECT t.kind FROM work.runs r JOIN work.tasks t USING (task_id) WHERE r.run_id = $1";
+
+/// What a run stores as its cause. A task of another kind than code whose result the core cannot read carries what
+/// the runner saw, as data: how the tool ended, its exit code when it had one, and its last line. Anything else keeps
+/// the end's own word.
+fn recorded_cause(kind: &str, report: &Report) -> String {
+    let readable = report
+        .result
+        .as_deref()
+        .and_then(RunResult::parse)
+        .is_some();
+    let line = report
+        .line
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .replace('\0', "");
+    if kind == "code" || readable || line.is_empty() {
+        return report.cause.as_str().to_owned();
+    }
+    let mut cause = report.cause.as_str().to_owned();
+    if let Some(code) = report.exit_code {
+        cause.push(' ');
+        cause.push_str(&code.to_string());
+    }
+    cause.push_str(": ");
+    cause.push_str(&line);
+    cause
 }
 
 /// How often the lapsed leases are looked for, and the plain subagent's queued runs started.
@@ -463,8 +498,14 @@ async fn end(
                     work::run_waits(transaction, run, claim, until, "usage limit").await?,
                 ));
             }
+            let kind = transaction
+                .query_opt(KIND, &[&run.0])
+                .await?
+                .map(|row| row.get::<_, String>(0))
+                .unwrap_or_default();
+            let stored = recorded_cause(&kind, &report);
             let end = End {
-                cause: report.cause.as_str(),
+                cause: &stored,
                 exit_code: report.exit_code,
                 result: report.result.as_deref(),
                 head: report.head.as_deref(),
