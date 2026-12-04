@@ -20,5 +20,6 @@ turn's conversation ([goal.md](goal.md#what-the-person-sees)); the `todo_open` t
 to-do's card in the agent's app conversation. No task gets a card, and nothing else writes one. Only the
 [`report` tool](tools/report.md) calls `report_save`: the core writes no report of its own. A tool's pointing message
 in the turn's own conversation streams once its commit is done, as one more `message.started` with `ref` and its
-`assistant.completed` with no delta; a to-do card that `todo_open` writes from a goal's turn lands in the app
-conversation, not the turn's, and arrives there by its `talk` event.
+`assistant.completed` with no delta. The `message.started` of a report also carries `call_id` beside `message`, the
+id of the `report` call, the same id as the `report.card` frames that previewed it. A to-do card that `todo_open`
+writes from a goal's turn lands in the app conversation, not the turn's, and arrives there by its `talk` event.

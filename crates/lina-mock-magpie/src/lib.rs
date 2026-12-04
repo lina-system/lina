@@ -46,6 +46,8 @@ pub enum Reply {
     Said(Vec<String>, Vec<(String, String, String)>),
     /// Nothing until the test sends on (or drops) the gate's sender, then the calls as `Calls`.
     GatedCalls(Vec<(String, String, Value)>, Receiver<()>),
+    /// One content delta, then the tool-call deltas of `Calls` with no finish and no `[DONE]`, so the stream ends early.
+    BrokenCalls(Vec<(String, String, Value)>),
 }
 
 #[derive(Clone, Debug)]
@@ -291,6 +293,18 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             (200, "text/event-stream", stream(events))
         }
         Reply::Said(chunks, calls) => (200, "text/event-stream", stream(said(chunks, calls))),
+        Reply::BrokenCalls(calls) => {
+            let mut events =
+                vec![json!({"choices": [{"index": 0, "delta": {"content": "Writing."}}]})];
+            let mut tool = asked(calls);
+            tool.pop();
+            events.extend(tool);
+            let parts = events
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect();
+            (200, "text/event-stream", parts)
+        }
     };
     let length: usize = parts.iter().map(String::len).sum();
     write!(

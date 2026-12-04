@@ -27,7 +27,7 @@ use crate::frames::Frame;
 use crate::goal;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
-use crate::model::{Call, Magpie, Message, Model, ModelError, Part, Request, with_images};
+use crate::model::{Call, Magpie, Message, Model, ModelError, Out, Part, Request, with_images};
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -327,7 +327,11 @@ impl Running {
                     uid: id.clone(),
                     content: String::new(),
                 });
-                Frame::MessageStarted { id, pointer: None }
+                Frame::MessageStarted {
+                    id,
+                    pointer: None,
+                    call_id: None,
+                }
             }
             Piece::Text(delta) => {
                 let message = said
@@ -472,12 +476,19 @@ pub fn send(frames: &UnboundedSender<Frame>, frame: Frame) {
 
 /// A pointing message a tool stored in the turn's conversation: it is whole once its commit is done, so it streams
 /// at once with no delta.
-pub fn pointed(frames: &UnboundedSender<Frame>, message: String, pointer: Pointer, content: &str) {
+pub fn pointed(
+    frames: &UnboundedSender<Frame>,
+    message: String,
+    pointer: Pointer,
+    content: &str,
+    call_id: Option<String>,
+) {
     send(
         frames,
         Frame::MessageStarted {
             id: message.clone(),
             pointer: Some(pointer),
+            call_id,
         },
     );
     send(
@@ -1349,9 +1360,25 @@ async fn call(
         }
     };
     let (completion, ()) = tokio::join!(attempts, async {
-        while let Some(delta) = deltas.recv().await {
-            for piece in splitter.push(&delta) {
-                send(frames, running.apply(turn.conversation, piece, &turn.agent));
+        while let Some(item) = deltas.recv().await {
+            match item {
+                Out::Text(delta) => {
+                    for piece in splitter.push(&delta) {
+                        send(frames, running.apply(turn.conversation, piece, &turn.agent));
+                    }
+                }
+                Out::Report {
+                    call_id,
+                    title,
+                    line,
+                } => send(
+                    frames,
+                    Frame::ReportCard {
+                        call_id,
+                        title,
+                        line,
+                    },
+                ),
             }
         }
     });
