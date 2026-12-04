@@ -87,7 +87,7 @@ macro_rules! item_select {
                         WHERE r.task_id = t.task_id), '[]'))
                     FROM work.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT json_build_object('options', w.options, 'recommend', w.recommend, 'reason', w.why,
-                          'material', w.material, 'answer', w.answer,
+                          'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'judgement', w.judgement)
                       FROM work.todos w WHERE w.todo_id = i.item_id)
             END)
