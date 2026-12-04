@@ -36,8 +36,12 @@ to the mark `index` of `memory.refine_marks`, it does nothing. Otherwise it fetc
 file ending in `.md` (in any case), and hands the pages to `brain.index`, which in one transaction:
 
 1. deletes every page with a file that is no longer there, with its lines;
-2. adds each new page as shared, and updates a page whose file's sha256, path or title changed. `compiled_at` moves
-   only with the sha256: a file that moved, or whose name changed only its case, keeps it;
+2. adds each new page as shared, and updates a page whose file's sha256, path, title or person mark changed.
+   `compiled_at` moves only with the sha256: a file that moved, whose name changed only its case, or whose mark
+   alone changed, keeps it. The mark is `marked_person`, taken from the front matter key `person` when that value
+   is a non-empty string, and cleared when the key is absent, blank or not a string. Deleting the file deletes the
+   page, and the mark with it. The person card finds file pages by `marked_person`. Several files may name one
+   person, and a file with no mark is not among them;
 3. deletes a line of a file whose text left the file and adds a line for a text that has none. A line whose text
    stays keeps its row, and with it its id and sources, and takes the date and the grade its file gives it now. Lines
    the refiners added are never touched;
@@ -55,8 +59,9 @@ indexed from a local folder leaves the index with its lines when the repository 
 A page file is read as the Python import reads it (`crates/lina-core/src/brain/page.rs`), so a slug and a line's text
 equal the rows the import wrote. A file in a hidden folder or with a hidden name, a metafile (`index.md`,
 `readme.md`, `schema.md`, `resolver.md`), and bytes that are not UTF-8 or hold a NUL are skipped; so is a symbolic
-link. The frontmatter gives the type (one of the nine page types, else `concept` for a new page) and the title (else
-the file name). The compiled truth is the text between the frontmatter and the timeline's divider, a `---` line
+link. The frontmatter gives the type (one of the nine page types, else `concept` for a new page), the title (else
+the file name) and the person the file is marked for (`person`, recorded as `marked_person`). The compiled truth
+is the text between the frontmatter and the timeline's divider, a `---` line
 whose next line with text is the heading `timeline` or `타임라인`. Each bullet under it, with the lines that follow it,
 is one line, dated by the date it starts with (else the day it is indexed). A line written as
 `- YYYY-MM-DD | <grade> | <ref> | <text>` has that grade; any other line was written by hand, the person's own, and
@@ -101,7 +106,8 @@ mark `('person', <conversation>, <the batch's last turn>)`.
 Migration `0077_brain_lines.sql` adds to `brain.pages` `agent_id` (default `'*'`), `person` (NULL for a page of the
 wiki) and `compiled_at` (when the page's text was last written), with one page for each owner and person. A file page
 imported by Python keeps its id; a new page takes one from the sequence `brain.page_ids`. A page has a file (`path`)
-only when it is shared.
+only when it is shared. `person` is the rows-only page (`brain.person_page`). Migration `0136_page_marked_person.sql`
+adds `marked_person`, the file's mark, which is not unique, and clears the index mark so the next pass fills it.
 
 | Table | What it holds |
 | --- | --- |
