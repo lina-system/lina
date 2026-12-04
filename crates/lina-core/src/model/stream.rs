@@ -115,7 +115,8 @@ struct FunctionDelta {
 /// Reads magpie's server-sent events, sending the visible, redacted text on `channel` as it comes.
 /// Tool call fragments are not text: they are gathered into the completion's calls. A `report` call also sends its
 /// title and line so far, and those frames are not part of the reply's text.
-/// Whether any text was sent decides if a failure may be retried; a reply of tool calls alone is an answer.
+/// A failure may be retried only when nothing reached the client. A report card already did, so that failure is
+/// final: a retry would leave the card with nothing to clear it. A reply of tool calls alone is an answer.
 /// The order of what the chunks held is logged under `label` once the stream ends, as [`Order`] shows it.
 pub(super) async fn read(
     response: Response,
@@ -124,8 +125,9 @@ pub(super) async fn read(
     label: &str,
 ) -> Result<Completion, ModelError> {
     let mut sent = String::new();
+    let mut card = false;
     let mut order = Order::default();
-    let result = events(response, channel, key, &mut order, &mut sent).await;
+    let result = events(response, channel, key, &mut order, &mut sent, &mut card).await;
     if !order.runs.is_empty() {
         eprintln!("lina-core: stream {label}: {order}");
     }
@@ -140,7 +142,7 @@ pub(super) async fn read(
             cause: Cause::EndedEarly,
             message: "the model answered with no text".into(),
         }),
-        Err(Failure { cause, text }) if sent.is_empty() => Err(ModelError::Retry {
+        Err(Failure { cause, text }) if sent.is_empty() && !card => Err(ModelError::Retry {
             after: None,
             cause,
             message: text,
@@ -158,6 +160,7 @@ async fn events(
     key: &str,
     order: &mut Order,
     sent: &mut String,
+    card: &mut bool,
 ) -> Result<(Option<Value>, Vec<Call>), Failure> {
     let mut events = response.bytes_stream().eventsource();
     let mut redactor = Redactor::default();
@@ -225,6 +228,7 @@ async fn events(
                 }
             }
             if let Some(out) = note_report(&calls, &mut scans, &mut shown, index) {
+                *card = true;
                 channel
                     .send(out)
                     .await
