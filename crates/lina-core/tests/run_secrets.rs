@@ -355,6 +355,35 @@ async fn a_hook_the_tool_left_does_not_run_when_the_runner_pushes() {
     assert!(!log.contains(PASSWORD), "{log}");
 }
 
+/// Commits, and tags the commit with the value as the tag's message, in a checkout set to push such tags along.
+const TAGGED: &str = r#"git config push.followTags true
+echo work > work.txt; git add work.txt; git commit -qm work
+git tag -a -m "$MAIL_PASSWORD" v1
+"#;
+
+#[tokio::test]
+async fn a_tag_the_tool_made_does_not_go_with_the_runner_s_push() {
+    let (database, store) = store("run_secrets_tag").await;
+    let scratch = Scratch::new("secrets-tag");
+    let origin = lina_runner::origin(&scratch.0);
+    let code = TaskKind::Code {
+        repo: origin.to_str().unwrap().to_owned(),
+        base: None,
+    };
+    let (task, run) = queued(&store, code, TAGGED).await;
+    let token = machine(&store).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = core("run_secrets_tag", &database, &magpie).await;
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner = Runner::start_at(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
+
+    // The run's last push is over when its end report is in.
+    reaches(&store, run, "checking").await;
+    let branch = format!("lina/{}", task.0);
+    assert!(lina_runner::tip(&origin, &branch).is_some());
+    assert_eq!(lina_runner::git(&origin, &["tag", "--list"]), "");
+}
+
 #[tokio::test]
 async fn a_runner_that_starts_removes_the_secrets_an_earlier_one_left() {
     let scratch = Scratch::new("secrets-left");

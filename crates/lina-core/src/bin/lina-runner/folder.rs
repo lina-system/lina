@@ -454,8 +454,9 @@ impl Checkout {
 
     /// Pushes the branch when it has commits origin does not have. With secrets, the branch is first fixed to one
     /// commit, and only that commit is pushed, once no object it has and origin does not holds one of their values; a
-    /// value found is the leak, and a check that cannot run pushes nothing. A refused push is logged, and the run goes
-    /// on.
+    /// value found is the leak, and a check that cannot run pushes nothing. No tag goes with that push: the tool can
+    /// set the checkout to push the tags of a commit along, and the check reads no tag. A refused push is logged, and
+    /// the run goes on.
     pub async fn push(&self, log: &File, secrets: &[Handed]) -> Option<Leak> {
         let local = format!("refs/heads/{}", self.branch);
         let ahead = read(
@@ -466,12 +467,12 @@ impl Checkout {
         if ahead.is_none_or(|count| count == "0") {
             return None;
         }
-        let pushed = if secrets.is_empty() {
-            self.branch.clone()
+        let (pushed, tags) = if secrets.is_empty() {
+            (self.branch.clone(), None)
         } else {
             match self.checked(&local, secrets).await {
                 Ok((_, Some(leak))) => return Some(leak),
-                Ok((commit, None)) => format!("{commit}:{local}"),
+                Ok((commit, None)) => (format!("{commit}:{local}"), Some("--no-follow-tags")),
                 Err(error) => {
                     note(
                         log,
@@ -483,7 +484,8 @@ impl Checkout {
                 }
             }
         };
-        if let Err(error) = git(&self.work, log, "push", &["origin", &pushed]).await {
+        let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
+        if let Err(error) = git(&self.work, log, "push", &args).await {
             note(log, error);
         }
         None
