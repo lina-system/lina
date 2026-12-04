@@ -428,7 +428,7 @@ async fn answer_todo(
                     None => turn::app_conversation(transaction, keeper, row).await?,
                 };
                 let words = format!(
-                    "My answer to \"{}\": {}\n\nThat answer ended the to-do; it needs no closing.",
+                    "My answer to \"{}\": {}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
                     told.what, told.answer
                 );
                 turns.push(

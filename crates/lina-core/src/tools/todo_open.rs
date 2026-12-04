@@ -1,8 +1,10 @@
 //! todo_open: a to-do on the person, kept by this agent and recorded only with its reason and a recommendation. In a
 //! goal's conversation it names the goal, and the task when one is given. Its card goes to the person's chat either
-//! way, in the same commit, and streams with the turn when the turn is in that chat. A decision the agent already left
-//! open on the person is not opened again: the call is answered with that to-do's id. A goal's call makes a to-do of
-//! no goal the goal's, on its task, and a judgement call makes it a judgement.
+//! way, in the same commit, and streams with the turn when the turn is in that chat. An agent that already keeps an open
+//! to-do with the same choices opens nothing until the call says which it is: `same_as` that to-do, or `different`.
+//! The same decision is one card for a goal and its agent: a goal's call makes a to-do of no goal the goal's, on its
+//! task, and a judgement call makes it a judgement. Named from another goal or task, it is a row of its own whose
+//! answer ends both.
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -14,9 +16,9 @@ use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Kind};
-use crate::work::{self, NewTodo};
+use crate::work::{self, Held, NewTodo, Same, TodoId};
 
-/// Every result is a to-do id or one short refusal.
+/// Every result is a to-do id, the to-dos held, or one short refusal.
 const BUDGET: usize = 1_000;
 
 #[derive(Deserialize)]
@@ -32,6 +34,9 @@ struct Arguments {
     task: Option<i32>,
     #[serde(default)]
     judgement: bool,
+    same_as: Option<String>,
+    #[serde(default)]
+    different: bool,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -50,7 +55,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
             "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
             "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"},
-            "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"}
+            "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"},
+            "same_as": {"type": "string", "description": "The id of an open to-do you already keep that is this same decision, when the call told you of it"},
+            "different": {"type": "boolean", "description": "True when you already keep an open to-do with these choices and this one is another decision"}
         },
         "required": ["what", "why", "recommend"]
     });
@@ -62,7 +69,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Entry {
             description: "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
                 only way to ask the person something that outlives this turn. Always give the reason and your \
-                recommendation. Tell the person the recommendation as your own, with its reason, or not at all, never \
+                recommendation. A decision you already keep open with the same choices is not opened again until you say \
+                which it is. Tell the person the recommendation as your own, with its reason, or not at all, never \
                 as something this tool asked for."
                 .to_owned(),
             parameters,
@@ -146,6 +154,15 @@ async fn open(
         },
         _ => None,
     };
+    let same_as = match arguments
+        .same_as
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+    {
+        Ok(same_as) => same_as.map(TodoId),
+        Err(_) => return Ok((json!({"error": "same_as is not a to-do id"}), None)),
+    };
     let new = NewTodo {
         goal: goal.as_ref().map(|goal| goal.id),
         task,
@@ -158,12 +175,27 @@ async fn open(
         due,
         judgement: arguments.judgement,
     };
-    if let Some(twin) = work::todo_twin(transaction, agent, new).await? {
-        return Ok((json!({"todo": twin.0}), None));
-    }
-    let todo = work::todo_open(transaction, agent, new)
-        .await?
-        .expect("a to-do with no once key always opens");
+    let todo = match same_as {
+        Some(same_as) => match work::todo_same(transaction, agent, same_as, new).await? {
+            Same::Merged(todo) => return Ok((json!({"todo": todo.0}), None)),
+            Same::Opened(todo) => todo,
+            Same::NotHeld => {
+                let refusal = "same_as is not an open to-do you keep with these choices";
+                return Ok((json!({"error": refusal}), None));
+            }
+        },
+        None => {
+            if !arguments.different {
+                let held = work::todo_held(transaction, agent, &arguments.options).await?;
+                if !held.is_empty() {
+                    return Ok((held_refusal(&held), None));
+                }
+            }
+            work::todo_open(transaction, agent, new)
+                .await?
+                .expect("a to-do with no once key always opens")
+        }
+    };
     let card = point::card(transaction, chat, todo.0).await?;
     // Only a card in the turn's own conversation is the turn's to stream.
     let streamed = card.filter(|_| chat == conversation).map(|card| {
@@ -174,4 +206,25 @@ async fn open(
         (card, pointer)
     });
     Ok((json!({"todo": todo.0}), streamed))
+}
+
+/// The to-dos the agent keeps with these choices, and what to say next.
+fn held_refusal(held: &[Held]) -> Value {
+    let held: Vec<Value> = held
+        .iter()
+        .map(|held| {
+            let place = match (&held.goal, held.task) {
+                (None, _) => "your conversation".to_owned(),
+                (Some((goal, title)), None) => format!("goal \"{title}\" ({})", goal.0),
+                (Some((goal, title)), Some(n)) => {
+                    format!("goal \"{title}\" ({}), task {n}", goal.0)
+                }
+            };
+            json!({"todo": held.todo.0, "what": held.what, "where": place})
+        })
+        .collect();
+    json!({
+        "held": held,
+        "error": "No to-do opened: you already keep an open to-do with these choices. Call again with same_as set to its id if it is the same decision, or with different: true if it is not."
+    })
 }
