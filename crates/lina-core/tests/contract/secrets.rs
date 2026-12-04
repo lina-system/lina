@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use super::server::{Core, GOAL_DRIVER_ON};
 use super::{Duration, Magpie, Reply, agents, goal, item, store, support};
 
-/// The result of the call `id` as the model read it.
-fn result(magpie: &Magpie, id: &str) -> Value {
+/// The result of the call `id` as the model read it, once a request carried it.
+fn result(magpie: &Magpie, id: &str) -> Option<Value> {
     let requests = magpie.requests();
     let messages = requests.iter().flat_map(|request| {
         request.body["messages"]
@@ -16,9 +16,8 @@ fn result(magpie: &Magpie, id: &str) -> Value {
     });
     let content = messages
         .into_iter()
-        .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
-        .unwrap_or_else(|| panic!("no result for {id}"));
-    serde_json::from_str(content["content"].as_str().unwrap()).unwrap()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)?;
+    Some(serde_json::from_str(content["content"].as_str().unwrap()).unwrap())
 }
 
 #[tokio::test]
@@ -51,21 +50,26 @@ async fn a_write_in_a_goal_session_is_a_tier_2_decision_of_the_agent_that_holds_
         &args,
     );
 
+    // The tool writes the decision in its own transaction, before the round stores its result and sends it on, so
+    // the wait is for both.
     let deadline = Instant::now() + Duration::from_secs(40);
-    let read = loop {
+    let (read, added) = loop {
         let read = item(&core, goal.0).await;
-        if read["goal"]["decisions"]
+        let decided = read["goal"]["decisions"]
             .as_array()
-            .is_some_and(|decisions| !decisions.is_empty())
-        {
-            break read;
+            .is_some_and(|decisions| !decisions.is_empty());
+        if let (true, Some(added)) = (decided, result(&magpie, "call_add")) {
+            break (read, added);
         }
-        assert!(Instant::now() < deadline, "the session wrote no decision");
+        assert!(
+            Instant::now() < deadline,
+            "the session wrote no decision or sent no result for call_add"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
 
     let data = json!({"action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"});
-    assert_eq!(result(&magpie, "call_add"), data);
+    assert_eq!(added, data);
     assert_eq!(
         read["goal"]["decisions"],
         json!([{"sentence": null, "data": data, "origin": "agent", "tier": 2}])
