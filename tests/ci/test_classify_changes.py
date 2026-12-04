@@ -28,7 +28,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("python", "scan", "deps", "uv_lock", "helper", "macos", "macos_python", "ci_scripts")
+LANES = ("python", "scan", "deps", "uv_lock", "helper", "macos", "macos_python", "ci_scripts", "parity")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -128,6 +128,18 @@ def test_main_starts_each_suite_for_its_own_files(monkeypatch, capsys, paths, py
     assert f"python={python}" in out
     assert f"macos_python={macos_python}" in out
     assert f"ci_scripts={ci_scripts}" in out
+
+
+@pytest.mark.parametrize("paths,parity", [
+    (["crates/lina-store-reader/src/main.rs"], "true"),
+    (["tui_gateway/server.py"], "true"),
+    (["cron/jobs.py"], "false"),
+    (["crates/lina-core/src/lib.rs", "services/store/migrations/0004_work.sql", "docs/api/runner.yaml"], "false"),
+    ([".github/workflows/ci.yml", "scripts/run_tests.sh", "pyproject.toml"], "false"),
+], ids=["its-crate", "selects-its-tests", "selects-none-of-its-tests", "core-store-runner", "full-suite-paths"])
+def test_main_starts_the_parity_tests_for_their_crates_and_for_a_diff_that_selects_them(
+        monkeypatch, capsys, paths, parity):
+    assert f"parity={parity}" in _main_output(monkeypatch, capsys, paths)
 
 
 def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
