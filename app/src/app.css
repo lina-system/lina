@@ -1095,6 +1095,11 @@ button:disabled {
   margin: 0;
 }
 
+/* A blank line in a chat bubble is a gap between its paragraphs (lina-app#469). */
+.talk-bubble .md > p + p {
+  margin-top: 10px;
+}
+
 .md ul,
 .md ol {
   padding-left: 1.3em;
