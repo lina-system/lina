@@ -200,6 +200,8 @@ export interface components {
         AgentCard: {
             /** @description The agent's id, the one its paths take. */
             id: string;
+            /** @description Unix epoch seconds of the newest message in the person's conversation with this agent, the person's or the agent's, a message the agent sent by itself included. Absent when that conversation has no such message. */
+            last_message_at?: number;
             /** @description Its display name, else its id. */
             name: string;
             /** @description What it is for, in the person's words; empty when unset. */

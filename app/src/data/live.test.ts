@@ -121,8 +121,8 @@ describe("the change stream", () => {
     await step(STREAM_TICK_MS);
     expect(store.talkChanges(first)).toBe(before.first + 1);
     expect(store.talkChanges(second)).toBe(before.second);
-    // A talk turn changes no list: no snapshot route is read for it.
-    expect(source.reads).toBe(before.reads);
+    // A talk turn changes one list: the agents, whose newest message orders the sidebar (lina-app#468).
+    expect(source.reads).toBe(before.reads + 1);
     const history = await source.agentTalkHistory(first);
     expect(history.kind === "data" && history.data.messages.at(-2)?.content).toBe("[LINA app]\n배포 순서는 정해졌어요?");
     stop();
@@ -269,10 +269,10 @@ describe("what a change touches", () => {
     expect(routesFor([{ source: "settings", kind: "revised", id: "r4", at: 1 }], store)).toEqual([["settings"], ["settingsHistory", "5"], ["settingsHistory", "500"], ["settingsModels"]]);
   });
 
-  test("a notices event and a talk event name no snapshot route", () => {
+  test("a notices event names no snapshot route; a talk event reads the agents again (lina-app#468)", () => {
     const store = { readIds: () => [] };
     expect(routesFor([{ source: "notices", kind: "read", id: "owner", at: 1 }], store)).toEqual([]);
-    expect(routesFor([{ source: "talk", kind: "message", id: "alpha", at: 1 }], store)).toEqual([]);
+    expect(routesFor([{ source: "talk", kind: "message", id: "alpha", at: 1 }], store)).toEqual([["agents"]]);
   });
 
   test("a reports event reads the report again and every card's report list a screen read (lina-app#50)", () => {

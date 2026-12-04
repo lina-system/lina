@@ -111,7 +111,7 @@ function item(id: string, kind: "goal" | "todo", title: string, parent: string |
 
 
 function realModel(rows: readonly RealRow[] = cards) {
-  const record = { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] } } as unknown as RecordView;
+  const record = { items, goals: { goals: [] }, cards: { cards: [...rows] }, inbox: { blocked: [], questions: [] }, lastMessageAt: new Map() } as unknown as RecordView;
   return buildModel({ record, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
 }
 

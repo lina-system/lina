@@ -50,6 +50,10 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
       case "settings":
         routes.push(...SETTINGS_REVISED);
         break;
+      // A message moves its agent in the sidebar: its `last_message_at` is in the agents read (lina-app#468).
+      case "talk":
+        routes.push(["agents"]);
+        break;
       case "reports":
         routes.push(
           ["report", event.id],
