@@ -99,6 +99,7 @@ fn percent_decoded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frames::Step;
     use crate::tools::{Sharing, Sofar};
 
     #[test]
@@ -130,6 +131,7 @@ mod tests {
         let entry = Entry {
             description: String::new(),
             parameters: json!({"type": "object"}),
+            step: Step::Other,
             preview: Box::new(|_| String::new()),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),

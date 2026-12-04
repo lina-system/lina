@@ -5,7 +5,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::turn;
 
 /// Every result is a goal title or a refusal that lists the agent's goals.
@@ -47,6 +47,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["goal"]
             }),
+            step: Step::Goal,
             preview: Box::new(|args| args["goal"].as_str().unwrap_or_default().to_owned()),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),

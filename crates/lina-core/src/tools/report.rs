@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::frames::Frame;
 use crate::goal;
 use crate::point::{self, NewReport, Pointer, PointerKind};
@@ -51,6 +51,7 @@ fn entry(
             },
             "required": ["title", "summary", "body", "line"]
         }),
+        step: Step::Report,
         preview: Box::new(|args| one_line(&args["title"])),
         // It touches no path, and it has an effect: a stop while it runs tells the model it may have written.
         sharing: Box::new(|_| Sharing {

@@ -32,7 +32,7 @@ use tokio::process::{Child, Command};
 use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Sofar, Tools};
+use super::{Entry, Needs, Sharing, Sofar, Step, Tools};
 use crate::ask::Question;
 use crate::redact;
 use crate::store::{AgentId, Store};
@@ -188,6 +188,7 @@ fn entry(
             },
             "required": ["command"]
         }),
+        step: Step::RunningACommand,
         preview: Box::new(|args| args["command"].as_str().map(preview).unwrap_or_default()),
         sharing: Box::new(|_| Sharing {
             paths: vec![PathBuf::from("/")],

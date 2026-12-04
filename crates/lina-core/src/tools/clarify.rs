@@ -5,7 +5,7 @@ use std::future;
 
 use serde_json::{Value, json};
 
-use super::{Entry, Sharing, Tools};
+use super::{Entry, Sharing, Step, Tools};
 use crate::ask::Question;
 
 const MAX_CHOICES: usize = 4;
@@ -31,6 +31,7 @@ fn entry() -> Entry {
             },
             "required": ["question"]
         }),
+        step: Step::AskingThePerson,
         preview: Box::new(preview),
         sharing: Box::new(|_| Sharing {
             paths: Vec::new(),

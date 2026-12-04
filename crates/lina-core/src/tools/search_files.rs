@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{ChildStderr, Command};
 
 use super::file_policy;
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::redact;
 
 /// A search that runs longer is stopped and keeps what it read.
@@ -65,6 +65,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, time: Duration) -> Entry {
             },
             "required": ["pattern"]
         }),
+        step: Step::ReadingAFile,
         preview: Box::new(|args| {
             redact::file_content(args["pattern"].as_str().unwrap_or_default(), false)
         }),
