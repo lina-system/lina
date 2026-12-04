@@ -420,10 +420,10 @@ async fn the_first_request_lists_the_skills_and_a_skill_added_later_is_told_once
 }
 
 #[tokio::test]
-async fn a_failing_tool_on_a_kept_machine_is_told_to_the_model_once() {
+async fn a_persons_turn_holds_only_their_message_when_a_kept_machine_has_a_failing_tool() {
     let database = support::database("talk_machines_note");
     alpha(&database);
-    let magpie = Magpie::start(vec![answers("One."), answers("Two.")]);
+    let magpie = Magpie::start(vec![answers("One.")]);
     let core = Core::start(&database, &magpie);
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     store
@@ -445,27 +445,24 @@ async fn a_failing_tool_on_a_kept_machine_is_told_to_the_model_once() {
         .unwrap();
 
     post(&core, "alpha", "Hello.").await;
-    post(&core, "alpha", "Again.").await;
 
     let sent = magpie.requests();
-    let told: Vec<&str> = sent[1].body["messages"]
-        .as_array()
-        .unwrap()
+    assert_eq!(sent.len(), 1);
+    let messages = sent[0].body["messages"].as_array().unwrap();
+    let person: Vec<&str> = messages
         .iter()
+        .filter(|message| message["role"] == "user")
         .filter_map(|message| message["content"].as_str())
-        .filter(|content| content.starts_with("[LINA machines]"))
         .collect();
-    assert_eq!(told.len(), 1, "{told:?}");
-    let line = "- claude on box: no_token, exit 1, since 2";
+    assert_eq!(person.len(), 1, "{messages:?}");
+    assert!(person[0].contains("Hello."), "{person:?}");
     assert!(
-        told[0]
-            .lines()
-            .any(|said| said.starts_with(line) && said.ends_with('Z')),
-        "{told:?}"
-    );
-    let history = history(&core, "alpha").await;
-    assert!(
-        !history.to_string().contains("[LINA machines]"),
-        "{history}"
+        messages.iter().all(|message| {
+            !message["content"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("[LINA machines]")
+        }),
+        "{messages:?}"
     );
 }
