@@ -1,11 +1,91 @@
-//! Redaction of text read from a file before the model sees it. Every mask is a sentinel that
-//! holds no character of the secret, so a model that writes it back cannot store half a key.
+//! Redaction of text before the model sees it: text read from a file, and the exact values of secrets the core holds.
+//! Every mask is a sentinel that holds no character of the secret, so a model that writes it back cannot store half a
+//! key.
 
+use std::cmp::Reverse;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex, bytes};
 
-const SECRET: &str = "«redacted-secret»";
+/// What a secret's value becomes.
+pub const SECRET: &str = "«redacted-secret»";
+
+/// `text` with every occurrence of each of `values`, in the order given, as [`SECRET`]; an empty value masks nothing.
+pub fn exact(values: &[String], text: &str) -> String {
+    let (masked, _) = masked(values, text.as_bytes(), true);
+    String::from_utf8(masked).expect("whole UTF-8 values replaced in UTF-8 text leave UTF-8")
+}
+
+/// The exact mask for output that arrives in pieces, split at any byte.
+#[derive(Default)]
+pub struct Exact {
+    /// Longest first, so a value that holds another is masked whole.
+    values: Vec<Vec<u8>>,
+    held: Vec<u8>,
+}
+
+impl Exact {
+    /// A mask for each of these values; an empty one masks nothing.
+    pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut values: Vec<Vec<u8>> = values
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .map(|value| value.as_bytes().to_vec())
+            .collect();
+        values.sort_by_key(|value| Reverse(value.len()));
+        Self {
+            values,
+            held: Vec::new(),
+        }
+    }
+
+    /// The next bytes of the output. Returns what is safe to read: masked, and without a trailing run that may be the
+    /// start of a value.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.held.extend_from_slice(bytes);
+        let (masked, read) = masked(&self.values, &self.held, false);
+        self.held.drain(..read);
+        masked
+    }
+
+    /// The bytes held back: the start of a value the output has not finished, or text that only looks like one.
+    pub fn held(&self) -> &[u8] {
+        &self.held
+    }
+
+    /// The held bytes as they read if the output ended here. They may hold a whole shorter value, so they are masked.
+    pub fn end(&self) -> Vec<u8> {
+        masked(&self.values, &self.held, true).0
+    }
+}
+
+/// `text` with each place where a value starts, the first of `values` that does, as [`SECRET`], and how many bytes of
+/// it were read. Unless `end`, more text may follow, so the scan stops where a value may start but the text ends first.
+fn masked(values: &[impl AsRef<[u8]>], text: &[u8], end: bool) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    'scan: while at < text.len() {
+        let rest = &text[at..];
+        for value in values
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|value| !value.is_empty())
+        {
+            if rest.starts_with(value) {
+                out.extend_from_slice(SECRET.as_bytes());
+                at += value.len();
+                continue 'scan;
+            }
+            // A value before the one that matches here may still match once more text comes.
+            if !end && value.starts_with(rest) {
+                break 'scan;
+            }
+        }
+        out.push(text[at]);
+        at += 1;
+    }
+    (out, at)
+}
 
 /// What every line a private key block touches shows after its `N|` gutter.
 pub const KEY_MASK: &str = "[REDACTED PRIVATE KEY]";
@@ -296,4 +376,58 @@ fn assigned(name: &str, value: &str) -> String {
         return value.to_owned();
     }
     format!("{quote}{SECRET}{rest}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_masks_every_occurrence_of_each_value() {
+        let secrets = vec!["Bearer abc".to_owned(), "abc".to_owned()];
+
+        assert_eq!(
+            exact(&secrets, "sent Bearer abc and abc"),
+            format!("sent {SECRET} and {SECRET}")
+        );
+        assert_eq!(exact(&[], "abc"), "abc");
+        assert_eq!(exact(&[String::new()], "abc"), "abc");
+    }
+
+    #[test]
+    fn a_value_split_between_two_pushes_is_masked_at_every_split() {
+        let output = "id: pässwörd-7 ok".as_bytes();
+
+        for split in 0..=output.len() {
+            let mut mask = Exact::new(["pässwörd-7"]);
+            let mut read = mask.push(&output[..split]);
+            read.extend(mask.push(&output[split..]));
+            read.extend(mask.end());
+            assert_eq!(
+                read,
+                format!("id: {SECRET} ok").as_bytes(),
+                "split at {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_that_holds_another_is_masked_whole() {
+        let mut mask = Exact::new(["qjx", "token-qjx-long"]);
+
+        assert_eq!(mask.push(b"id token-qjx"), b"id ");
+        assert_eq!(mask.held(), b"token-qjx");
+        assert_eq!(mask.end(), format!("token-{SECRET}").as_bytes());
+        assert_eq!(
+            mask.push(b"-long and qjx"),
+            format!("{SECRET} and {SECRET}").as_bytes()
+        );
+        assert_eq!(
+            exact(
+                &["token-qjx-long".to_owned(), "qjx".to_owned()],
+                "id token-qjx-long and qjx"
+            ),
+            format!("id {SECRET} and {SECRET}")
+        );
+    }
 }
