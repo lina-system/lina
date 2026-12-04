@@ -5,6 +5,7 @@
 //! starts from the branch it pushed, a code task starts from its base and its next run continues in its folder, a run
 //! past its wall time times out, and a stopped run ends its tool.
 
+#[expect(dead_code, reason = "no machine of this test is joined unconfined")]
 mod lina_runner;
 use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "this test starts its core with arguments only")]

@@ -552,7 +552,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
 async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     let (database, store) = store("goal_w1").await;
     let (gate, held) = mpsc::channel();
-    let add = |title: &str, done_when: &str| json!({"title": title, "done_when": done_when, "kind": "other", "brief": format!("{title}."), "tool": "claude"});
+    let add = |title: &str, done_when: &str| json!({"title": title, "done_when": done_when, "kind": "other", "brief": format!("{title}.")});
     let plan = json!({"add": [
         add("Collect vendors", "RESULT.md names vendors.md, which lists five vendors"),
         add("Collect prices", "RESULT.md names prices.md, which gives each vendor's price"),
@@ -1579,7 +1579,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     let digest = messages(&asked(&magpie, "goal")[0]);
     let first = content(&digest[0]);
     assert!(
-        first.contains("- Pick a budget -> 500 euros (person)"),
+        first.contains("- Pick a budget -> The budget is 500 euros. (person)"),
         "{first}"
     );
     assert!(
@@ -1976,7 +1976,7 @@ async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
     let words = "Only vendors that deliver to Berlin.";
     let (gate, held) = mpsc::channel();
     let plan = json!({"add": [{"title": "Collect vendors", "done_when": "RESULT.md names notes.md",
-                               "kind": "other", "brief": "Collect vendors.", "tool": "claude"}]});
+                               "kind": "other", "brief": "Collect vendors."}]});
     let magpie = Magpie::keyed(
         session,
         vec![

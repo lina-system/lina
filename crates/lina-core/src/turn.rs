@@ -34,7 +34,7 @@ use crate::split::{Piece, Splitter};
 use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::{Needs, Shells, Tools};
-use crate::work::{self, EndedBy};
+use crate::work::{self, EndedBy, TodoId};
 
 /// An agent the core serves: a row with a model that is not deleted.
 const AGENT: &str =
@@ -110,8 +110,8 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// turn, which is a message that points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply
 /// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
 /// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
-/// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
-/// the model only and stay out.
+/// count. A turn's notes, its skills note (crate::skills::note), its machines note (crate::work) and what its hooks told
+/// the model (hook_note), are for the model only and stay out.
 /// The messages the history shows, and each question a call put to the person (crate::round), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
@@ -129,7 +129,7 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                          0) AS place
             FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
             WHERE messages.agent_id = $1 AND messages.session_id = $2
-                AND (messages.native ?| array['skills', 'hook']) IS NOT TRUE) AS said
+                AND (messages.native ?| array['skills', 'machines', 'hook']) IS NOT TRUE) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
         UNION ALL
@@ -195,7 +195,7 @@ const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at
 /// The turn's last message as the history shows it, so never a note or a goal turn's digest; a goal session's wake may
 /// have none.
 const LAST: &str = "SELECT uid FROM memory.messages
-    WHERE turn_id = $1 AND (native ?| array['skills', 'hook', 'note']) IS NOT TRUE
+    WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note']) IS NOT TRUE
         AND (role = 'user' OR (role = 'assistant' AND content <> ''))
     ORDER BY message_id DESC LIMIT 1";
 
@@ -530,6 +530,19 @@ impl Opener {
     }
 }
 
+/// The native members of a message that points at `item` and, when the message answers a to-do, names it.
+pub(crate) fn marked(item: Option<Uuid>, answered: Option<TodoId>) -> Option<Value> {
+    let mut native = pointing(item);
+    let Some(todo) = answered else {
+        return native;
+    };
+    let value = native.get_or_insert_with(|| json!({}));
+    if let Value::Object(map) = value {
+        map.insert("answers".to_owned(), json!(todo.0));
+    }
+    native
+}
+
 /// The native members of a message that points at `item`.
 pub(crate) fn pointing(item: Option<Uuid>) -> Option<Value> {
     item.map(|item| {
@@ -647,6 +660,13 @@ pub async fn insert_message(
     Ok(content)
 }
 
+/// The words under the first line [`insert_message`] writes.
+pub(crate) fn words(content: &str) -> &str {
+    content
+        .split_once("\n\n")
+        .map_or(content, |(_, words)| words)
+}
+
 /// Stores a note of `turn`: a user row for the model only, which every later request carries as stored and whose
 /// `native` marker keeps it out of the history and of the turn's last message.
 pub(crate) async fn insert_note(
@@ -682,10 +702,94 @@ async fn hook_note(
     insert_note(transaction, turn, &content, json!({"hook": true})).await
 }
 
+/// The calls of a conversation's last completed turn, in the order the agent made them, each with its result.
+const LAST_CALLS: &str = "SELECT c.call -> 'function' ->> 'name',
+        c.call -> 'function' ->> 'arguments', results.content
+    FROM memory.messages m
+    CROSS JOIN LATERAL jsonb_array_elements(m.tool_calls) WITH ORDINALITY AS c (call, ordinality)
+    LEFT JOIN memory.messages results
+        ON results.turn_id = m.turn_id AND results.role = 'tool'
+        AND results.tool_call_id = c.call ->> 'id'
+    WHERE m.turn_id = (SELECT turn_id FROM memory.turns
+        WHERE conversation_id = $1 AND state = 'complete' ORDER BY seq DESC LIMIT 1)
+        AND m.role = 'assistant' AND m.tool_calls IS NOT NULL
+    ORDER BY m.message_id, c.ordinality";
+
+const OPEN_PLAIN: &str = "SELECT todo_id FROM work.todos
+    WHERE todo_id = $1 AND state = 'open' AND cardinality(options) = 0";
+
+/// The to-do the person's next message answers. The last call of the conversation's last completed turn opened one
+/// to-do with no choices, and that turn opened no other like it. The to-do is still open.
+async fn plain_opened(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+) -> Result<Option<TodoId>, StoreError> {
+    let rows = transaction.query(LAST_CALLS, &[&conversation]).await?;
+    let calls: Vec<(String, String, Option<String>)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.get::<_, Option<String>>(0).unwrap_or_default(),
+                row.get::<_, Option<String>>(1).unwrap_or_default(),
+                row.get(2),
+            )
+        })
+        .collect();
+    let Some(todo) = one_plain_open(&calls) else {
+        return Ok(None);
+    };
+    Ok(transaction
+        .query_opt(OPEN_PLAIN, &[&todo])
+        .await?
+        .map(|row| TodoId(row.get(0))))
+}
+
+/// One to-do, when the last call opened it with no choices and no other call of the turn did.
+fn one_plain_open(calls: &[(String, String, Option<String>)]) -> Option<Uuid> {
+    let (name, arguments, result) = calls.last()?;
+    if name != "todo_open" || has_choices(arguments) {
+        return None;
+    }
+    let mut opened = Vec::new();
+    for (call, call_arguments, call_result) in calls {
+        if call == "todo_open"
+            && !has_choices(call_arguments)
+            && let Some(todo) = opened_todo(call_result.as_deref())
+            && !opened.contains(&todo)
+        {
+            opened.push(todo);
+        }
+    }
+    if opened.len() == 1 && opened_todo(result.as_deref()) == Some(opened[0]) {
+        Some(opened[0])
+    } else {
+        None
+    }
+}
+
+fn has_choices(arguments: &str) -> bool {
+    serde_json::from_str::<Value>(arguments)
+        .ok()
+        .and_then(|value| value.get("options").cloned())
+        .is_some_and(|options| {
+            options
+                .as_array()
+                .is_some_and(|options| !options.is_empty())
+        })
+}
+
+fn opened_todo(result: Option<&str>) -> Option<Uuid> {
+    let value: Value = serde_json::from_str(result?).ok()?;
+    if value.get("error").is_some() {
+        return None;
+    }
+    Uuid::parse_str(value.get("todo")?.as_str()?).ok()
+}
+
 /// Admits a turn of the owner's under `id` in the target's conversation of the agent, its message with the images sent
 /// with it, as data URLs, pointing at the target's item. Their words answer each question of the conversation that
-/// became their to-do, and the turn carries them. In a goal's conversation the turn opens with its digest
-/// (crate::goal).
+/// became their to-do, and the one plain to-do the last turn opened when that open was its last call. The turn carries
+/// them. In a goal's conversation the turn opens with its digest (crate::goal).
 pub async fn admit(
     store: &Store,
     agent: &AgentId,
@@ -705,12 +809,26 @@ pub async fn admit(
             };
             // Before the conversation's row lock: a work change takes the events lock first.
             for raised in work::todos_raised(transaction, &todo::prefix(conversation)).await? {
-                work::todo_close(transaction, raised, words, EndedBy::Person).await?;
+                work::todo_close(transaction, raised, words, EndedBy::Person, None).await?;
             }
-            if let Some(goal) = goal::of_conversation(transaction, conversation).await? {
-                let turn =
-                    goal::admit_words(transaction, &goal, &row, id, words, images, target.item)
-                        .await?;
+            let goal = goal::of_conversation(transaction, conversation).await?;
+            let mut answered = None;
+            if let Some(todo) = plain_opened(transaction, conversation).await?
+                && work::todo_close(transaction, todo, words, EndedBy::Person, None).await?
+            {
+                answered = Some(todo);
+            }
+            if let Some(goal) = goal {
+                let turn = goal::admit_words(
+                    transaction,
+                    &goal,
+                    &row,
+                    id,
+                    words,
+                    images,
+                    marked(target.item, answered),
+                )
+                .await?;
                 return Ok(Admission::Admitted(turn));
             }
             let mut turn = queue_turn(transaction, agent, &row, conversation, id).await?;
@@ -722,7 +840,7 @@ pub async fn admit(
                 Opener::Owner,
                 words,
                 images,
-                pointing(target.item),
+                marked(target.item, answered),
             )
             .await?;
             Ok(Admission::Admitted(turn))
@@ -856,6 +974,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
             // tell it to load them with skill_view, which it is not offered.
             if kind == Kind::App {
                 skills::note(transaction, &services.home, turn, &role).await?;
+                work::machines_note(transaction, turn).await?;
             }
             Ok(Context {
                 model: row.get(0),

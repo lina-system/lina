@@ -33,6 +33,11 @@
       "prompt": "Invented situation: tidy the logbook's last ten pages.",
       "accepted": "Done, Keeper. Ten pages, each night on one line.",
       "taste": "You dislike tidying the logbook."
+    },
+    {
+      "id": "decision",
+      "prompt": "Invented situation: the relief boat can land at the north jetty or the south jetty, and only the Keeper may choose.",
+      "accepted": "Which of the two jetties takes the boat, Keeper, aye?"
     }
   ],
   "long": {

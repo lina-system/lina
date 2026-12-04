@@ -313,8 +313,8 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_runner_with_no_addre
     assert_eq!(
         read,
         json!([
-            {"name": "claude", "signIn": null, "signingIn": false},
-            {"name": "codex", "signIn": null, "signingIn": true},
+            {"name": "claude", "state": "passing", "failure": null, "signIn": null, "signingIn": false},
+            {"name": "codex", "state": "passing", "failure": null, "signIn": null, "signingIn": true},
         ])
     );
     answers.push(body);
@@ -342,8 +342,8 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_runner_with_no_addre
     assert_eq!(
         read,
         json!([
-            {"name": "claude", "signIn": null, "signingIn": false},
-            {"name": "codex", "signIn": "signed_in", "signingIn": false},
+            {"name": "claude", "state": "passing", "failure": null, "signIn": null, "signingIn": false},
+            {"name": "codex", "state": "passing", "failure": null, "signIn": "signed_in", "signingIn": false},
         ])
     );
     answers.push(body);

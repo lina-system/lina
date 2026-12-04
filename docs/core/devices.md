@@ -18,8 +18,8 @@ devices read follows it.
 
 - `machine_ask(transaction, name, ask)` records `Ask::Restart { service }` or `Ask::SignIn { runner }` for the
   machine named `name`. It answers `NoMachine` when no machine of that name is left unremoved, `RunActive` for a
-  restart while a run of the machine is `running`, `NoRunner` for a sign-in of a runner that is not a key of the
-  machine's `tools`, `Open` when the same ask is open already (no row, no event), and `Started` when it added the
+  restart while a run of the machine is `running`, `NoRunner` for a sign-in of a runner that is a key of neither
+  the machine's `tools` nor its `failing`, `Open` when the same ask is open already (no row, no event), and `Started` when it added the
   row.
 - `machine_ask_end(transaction, name, ask, state)` ends the open ask with `state`, one word such as `done`,
   `signed_in`, `failed` or `needs_person`. It answers false, and changes nothing, when no such ask is open or `state`
@@ -42,12 +42,14 @@ devices read follows it.
 A reply, the core's output and the event carry only the machine's name or id and one word, never a sign-in address,
 code or token.
 
-`GET /api/lina/devices` shows, for each runner of a machine (each key of its `tools`, sorted by name),
-`{name, signIn, signingIn}`: `signingIn` is true while a sign-in ask for it is open, and `signIn` is the state the
+`GET /api/lina/devices` shows, for each runner of a machine (each key of its `tools` and of its `failing`, sorted by
+name), `{name, state, failure, signIn, signingIn}`: `state` is `passing` or `failing`; `failure` is null for a passing
+runner, else `{kind, exitCode, tail, since}` from the machine's last poll ([runner.md](runner.md)); `signingIn` is true while a sign-in ask for it is open, and `signIn` is the state the
 newest ended sign-in ask for it ended with, or null.
 
 The same read shows `os`, `arch`, `cpus`, `memory` (MiB), `steady` and `fastLink` from the machine's last poll
-(lina#1601). Each is null before that poll. `cap` stays `slots` from the same poll, 0 before it.
+(lina#1601). Each is null before that poll. `cap` stays `slots` from the same poll, 0 before it. `unconfined` lists
+the runners the machine runs without their sandbox (lina#1636), empty when none and before the first poll.
 
 ## The runner side
 
