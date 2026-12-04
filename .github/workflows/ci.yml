@@ -326,13 +326,12 @@ jobs:
             cargo test --locked --package lina-core
 
   macos:
-    # Required check. macOS-marked Python tests (upstream tests-os.yml) on manual runs, and on a pull
-    # request or merge-queue entry when the macos lane is on. A push to dev and every other pull
-    # request and queue entry skip it, which passes the check (#1715). The Rust tests it ran are in
-    # Rust tests (macOS).
+    # Required check. macOS-marked Python tests (upstream tests-os.yml) on pushes to dev and manual runs.
+    # A pull request or merge-queue entry runs it when the macos lane is on. Other pull requests
+    # and queue entries skip it, which passes the check. The Rust tests it ran are in Rust tests (macOS).
     name: Python tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.detect.outputs.macos == 'true')) }}
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
