@@ -4,6 +4,46 @@
  */
 
 export interface paths {
+    "/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The newest 100 notices, newest first, read and unread together, and how many are unread.
+         * @description A notice is one line an agent tells the person (lina#1655). The agent's own word holds its sentence from the start; a core event's notice holds its data at once and the agent's sentence when it comes. It takes the session token and does not pass the owner-device gate.
+         */
+        get: operations["listNotices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notices/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The person marks one notice read.
+         * @description The mark is one `work` event of kind `notice`. A notice read already is answered the same, and nothing is written. It takes the session token and does not pass the owner-device gate.
+         */
+        post: operations["markNoticeRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/reports": {
         parameters: {
             query?: never;
@@ -502,6 +542,36 @@ export interface components {
             /** @description The goal's new title. Trimmed, and not empty. The earlier title stays. */
             title: string;
         };
+        /** @description One line an agent tells the person; never a to-do and never a card. */
+        Notice: {
+            /** @description The agent that tells it. */
+            agent: string;
+            /** @description When it was written. */
+            at: number;
+            /** @description Null for `word`. For `secret_write`, the write as the goal's decision holds it: `{action, title, vault}` with `fields` (the labels written) for `add` and `change`, or `restorable` for `archive`. For `tool_failing`, `{machine, tools}`: the machine's name and each tool that began to fail, `{tool, kind, exit_code}`, by tool name, where `kind` is how its proof failed (as a runner's failure on GET /devices) and `exit_code` an integer or null. */
+            data: Record<string, unknown> | null;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: uuid
+             * @description The item the notice is about (the goal of its session), or null.
+             */
+            item_id: string | null;
+            /**
+             * @description `word`: the agent's own line, from its goal's session. `secret_write`: the agent wrote a secret in a goal's session. `tool_failing`: tools began to fail their proof on a machine the agent keeps.
+             * @enum {string}
+             */
+            kind: "word" | "secret_write" | "tool_failing";
+            /** @description Whether the person marked it read. */
+            read: boolean;
+            /** @description The agent's sentence, in the person's language. "" while a core event's sentence has not come, and when it never came; the app then shows the notice from its `kind` and `data`. */
+            sentence: string;
+        };
+        NoticeList: {
+            notices: components["schemas"]["Notice"][];
+            /** @description How many notices are unread, of all of them, not only of the 100 read. */
+            unread: number;
+        };
         /** @description A card detail's checked lines: the `PlainLines` of its list row and its step record. */
         PlainDetailLines: {
             /** @description The card's earlier steps, newest first; empty or absent when none was recorded. */
@@ -900,6 +970,93 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listNotices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The notices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoticeList"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be read; never an empty list. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    markNoticeRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The notice, read. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Notice"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_notice`: the id is not a uuid, or no notice has it. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     listReports: {
         parameters: {
             query?: {

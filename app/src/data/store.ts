@@ -176,7 +176,8 @@ export class Store {
     // it would not read that list until some event named it. Without every list there is no copy.
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
-    for (const [name, id] of [...this.lists(), ...SLOW_ROUTES, ...this.wanted]) {
+    // The bell's notices are kept too: a page opened from the copy shows its list and dot before any notice event.
+    for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
       // The settings' writes need the ETag of the read that is on screen, which a kept copy does not hold.
       if (name === "settings" || name === "settingsHistory") continue;
       const key = this.key(name, id);
@@ -408,8 +409,10 @@ export class Store {
       this.firstPaint();
       if (!this.catchingUp) return;
       this.catchingUp = false;
+      // A copy written before the notices were kept holds none: they are read once, as a first refresh does.
+      const unread: Want = this.entries.has("notices") ? [] : [["notices"]];
       const slow = this.slowDue();
-      const changes = await Promise.all(slow.map(([name, id]) => this.load(name, id)));
+      const changes = await Promise.all([...slow, ...unread].map(([name, id]) => this.load(name, id)));
       if (changes.some(Boolean)) this.changed();
       else this.notify();
     });
@@ -421,7 +424,7 @@ export class Store {
    */
   healable(): boolean {
     if (this.refused || this.denied) return false;
-    return [...this.lists(), ["approvals"] as const].some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
+    return [...this.lists(), ["approvals"] as const, ["notices"] as const].some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
   }
 
   /** A route read once with ensure (a stopped card's comments) whose last read failed: nothing else reads it again (lina-app#209). */
@@ -491,7 +494,7 @@ export class Store {
     const slow = this.slowDue();
     const reading = ([name, id]: Want[number]) => this.entries.get(this.key(name, id))?.status === "pending";
     const drawn = ([name, id]: Want[number]) => this.wanted.some(([wanted, wantedId]) => wanted === name && wantedId === id);
-    const withLists: Want = WORK_ONLY ? [["approvals"]] : [["settings"], ["approvals"]];
+    const withLists: Want = WORK_ONLY ? [["approvals"], ["notices"]] : [["settings"], ["approvals"], ["notices"]];
     const firstWave = await Promise.all([...this.lists().map(([name, id]) => this.load(name, id)), ...withLists.map(([name, id]) => this.load(name, id)), ...slow.filter((route) => drawn(route) && !reading(route)).map(([name, id]) => this.load(name, id))]);
     const listed = firstWave.some(Boolean) || this.version === 0;
     if (listed) this.changed();

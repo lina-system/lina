@@ -14,7 +14,6 @@ export type ApprovalResolved = Json<ApprovalPaths["/approvals/{request_id}"]["po
 export type WorkState = Board["schemas"]["WorkState"];
 export type BoardSnapshot = Board["schemas"]["BoardSnapshot"];
 export type RunCard = Board["schemas"]["RunCard"];
-export type Notice = Board["schemas"]["Notice"];
 export type SourceError = Board["schemas"]["SourceError"];
 export type Person = Board["schemas"]["Person"];
 export type ItemList = Board["schemas"]["ItemList"];
@@ -45,6 +44,8 @@ export type TaskItem = Work["schemas"]["TaskItem"];
 export type TodoItem = Work["schemas"]["TodoItem"];
 export type Run = Work["schemas"]["Run"];
 export type NewItem = Work["schemas"]["NewItem"];
+/** One line an agent tells the person (lina#1655): the bell lists them. */
+export type Notice = Work["schemas"]["Notice"];
 export type NewTitle = Work["schemas"]["NewTitle"];
 /** POST /work/items/{id}/answer: exactly one of an option, the person's words, or the rest as recommended. */
 export type Answer = Work["schemas"]["Answer"];
@@ -112,6 +113,8 @@ export type Routes = {
   report: Json<WorkPaths["/reports/{id}"]["get"]>;
   /** Every folder and file of the inbox and of each area's repositories, at their heads. */
   desk: Json<DeskPaths["/desk/tree"]["get"]>;
+  /** The newest 100 notices, newest first, and how many of all are unread. */
+  notices: Json<WorkPaths["/notices"]["get"]>;
 };
 
 export type DeskTree = Desk["schemas"]["DeskTree"];
@@ -143,6 +146,11 @@ export function conversationItems(id: string): string {
 
 /** The items' own address: GET lists them, POST adds one (NewItem, answers 201 Item). */
 export const ITEMS_PATH = `${BOARD_BASE}/work/items`;
+
+/** POST marks one notice read (answers the Notice). */
+export function noticeReadPath(id: string): string {
+  return `${BOARD_BASE}/notices/${encodeURIComponent(id)}/read`;
+}
 
 /** POST one answer to a wait (Answer, answers Items). */
 export function answerPath(id: string): string {
@@ -270,6 +278,8 @@ export function routePath(name: RouteName, id?: string): string {
     }
     case "desk":
       return `${BOARD_BASE}/desk/tree`;
+    case "notices":
+      return `${BOARD_BASE}/notices`;
   }
 }
 

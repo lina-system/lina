@@ -24,6 +24,8 @@ import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { PushCtx, PushRow, usePushFor } from "./ui/push-row";
 import { WORK_ONLY } from "./mode";
+import { noticeLine } from "./model/notice";
+import { clockAt } from "./time";
 import { todoTitle } from "./model/todos";
 import { APP_VERSION } from "./version";
 import { TokenEntry } from "./token-entry";
@@ -298,7 +300,7 @@ export function Freshness() {
   else line = { text: W.fresh(Math.max(0, Math.floor(now - since))), tone: "" };
   const failed = !store.offline && model.errors.length > 0;
   // With 다시 시도 the sources' words alone give way at a narrow width; the button is never cut off (lina-app#199).
-  const again = failed && (unread || store.ensuredFailed());
+  const again = failed && (unread || store.ensuredFailed() || store.status("notices") === "failed");
   // Nothing to say: the phone's strip that holds this line draws nothing and takes no height (lina-app#187).
   return (
     <span class="freshness" data-testid="freshness" data-quiet={line.text || failed ? undefined : ""} style={again ? { display: "flex", alignItems: "baseline", justifyContent: wide ? "flex-start" : "center", minWidth: 0 } : undefined}>
@@ -365,10 +367,16 @@ export function InstallLabel() {
   );
 }
 
-/** The bell: its dialog holds this device's push switch. The core serves no notices and no read marks. */
+/**
+ * The bell: the notices, newest first, and this device's push switch. A dot shows while one is unread; opening the
+ * list marks them read on the core, and the rows unread when it opened keep their dot until it closes.
+ */
 export function Bell() {
+  const { store, now } = useApp();
   const [open, setOpen] = useState(false);
+  const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
+  const list = store.get("notices");
   useLayoutEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
@@ -381,10 +389,17 @@ export function Bell() {
       document.removeEventListener("keydown", close);
     };
   }, [open]);
+  const toggle = () => {
+    const unread = open ? [] : (list?.notices ?? []).filter((notice) => !notice.read).map((notice) => notice.id);
+    setFresh(new Set(unread));
+    setOpen(!open);
+    for (const id of unread) void store.source.markNoticeRead(id);
+  };
   return (
     <div class="bell" ref={ref}>
-      <button type="button" class="tool" aria-label={W.bell} aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)} data-testid="bell">
+      <button type="button" class="tool" aria-label={W.bell} aria-expanded={open} aria-haspopup="dialog" onClick={toggle} data-testid="bell">
         <BellIcon />
+        {list?.unread ? <span class="bell-dot" aria-hidden="true" data-testid="bell-dot" /> : null}
       </button>
       {open ? <div class="sheet-scrim" aria-hidden="true" onClick={() => setOpen(false)} /> : null}
       {open ? (
@@ -397,6 +412,21 @@ export function Bell() {
               </button>
             </div>
           </div>
+          {list?.notices.length ? (
+            <ul class="rows" aria-label={W.bell}>
+              {list.notices.map((notice) => (
+                <li key={notice.id} class="row notice-row" data-testid="notice">
+                  <div class="row-body">
+                    <span class={fresh.has(notice.id) ? "notice-dot is-unread" : "notice-dot"} aria-hidden="true" />
+                    <span class="lines">
+                      <span class="title" data-testid="notice-line">{noticeLine(notice)}</span>
+                      <span class="time">{clockAt(notice.at, now)}</span>
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <PushRow />
         </div>
       ) : null}
@@ -809,6 +839,8 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const push = usePushFor(store.source, host, store.painted, (request) => {
     navigate(pushHref(latest.current, request));
   });
+  const notices = store.get("notices")?.notices;
+  useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null));
   const entry = store.source instanceof HttpSource && (kept === null || store.denied);
 

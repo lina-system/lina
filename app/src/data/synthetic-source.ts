@@ -1,4 +1,4 @@
-import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type Notice, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
@@ -45,6 +45,8 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
       return { reports: Object.values(scene.reports).filter((report) => report.summary.item_id === id).map(summaryOf) };
     case "desk":
       return DESK;
+    case "notices":
+      return { notices: scene.notices, unread: scene.notices.filter((notice) => !notice.read).length };
   }
 }
 
@@ -780,6 +782,22 @@ export class SyntheticSource implements Source {
       this.changed(work("goal", row.id));
     }
     return { ok: true, data: structuredClone(row) };
+  }
+
+  async markNoticeRead(id: string): Promise<WriteResult<Notice>> {
+    const notice = this.scene.notices.find((each) => each.id === id);
+    if (!notice) return fail(404, "unknown_notice");
+    if (!notice.read) {
+      notice.read = true;
+      this.changed(work("notice", id));
+    }
+    return { ok: true, data: structuredClone(notice) };
+  }
+
+  /** An agent tells the person one line (lina#1655): a new unread notice, newest first. */
+  noticeArrives(notice: Omit<Notice, "read">): void {
+    this.scene.notices.unshift({ ...notice, read: false });
+    this.changed(work("notice", notice.id));
   }
 
   answerClarify(requestId: string, answer: string): Promise<WriteResult<{ readonly request_id: string; readonly resolved: 1 }>> {
