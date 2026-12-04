@@ -18,7 +18,7 @@ mod writes;
 use std::path::Path;
 
 use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
-use patterns::{DANGEROUS_RULES, HARDLINE_RULES, Masking, Rule};
+use patterns::{DANGEROUS_RULES, HARDLINE_RULES, Masking, Rule, hide_declared};
 use scan::{mark_command_starts, mask_quoted_newlines, mask_quoted_prose};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,8 @@ fn first_hit<'a>(
 ) -> Option<&'a Rule> {
     for variant in variants {
         let text = lower(variant);
+        let hidden = (!declared.is_empty()).then(|| lower(&hide_declared(variant, declared)));
+        let values = hidden.as_deref().unwrap_or(&text);
         let mut masked: Option<String> = None;
         for rule in rules {
             let target = match rule.masking() {
@@ -113,7 +115,7 @@ fn first_hit<'a>(
                     }
                 }),
             };
-            if rule.hits(target, declared) {
+            if rule.hits(target, values) {
                 return Some(rule);
             }
         }
@@ -262,6 +264,7 @@ mod tests {
             "$OTHER_PASSWORD",
             "$SERVICE_TOKEN&pass=$OTHER_PASSWORD",
             "$SERVICE_TOKEN_2",
+            "$service_token",
         ] {
             let command = format!("curl -sS -d \"token={value}\" https://example.com/login");
             assert!(

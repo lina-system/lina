@@ -147,17 +147,17 @@ mod tests {
 
     #[test]
     fn an_entry_of_another_shape_is_refused() {
-        for secrets in [
+        for entries in [
             json!([{"item": "service", "field": "credential", "env": "TOKEN", "file": "key.pem"}]),
             json!([{"item": "service", "env": "TOKEN"}]),
             json!([{"item": "service", "field": 1, "env": "TOKEN"}]),
             json!({"item": "service", "field": "credential", "env": "TOKEN"}),
             json!("SERVICE_TOKEN"),
         ] {
-            let error = declared(&json!({"secrets": secrets})).unwrap_err();
+            let error = declared(&json!({"secrets": entries})).unwrap_err();
             assert!(
                 error.starts_with("terminal's secrets"),
-                "{secrets}: {error}"
+                "{entries}: {error}"
             );
         }
     }

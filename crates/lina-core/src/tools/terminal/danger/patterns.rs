@@ -622,16 +622,16 @@ impl Rule {
     }
 
     /// Python's `$` also matches before one final newline; Rust's only at the very end, so a text
-    /// ending in a newline is tried once more without it. `declared` are the variable names the
-    /// call itself carries; only the upload rule reads them.
-    pub(super) fn hits(&self, text: &str, declared: &[&str]) -> bool {
-        self.hits_exact(text, declared)
+    /// ending in a newline is tried once more without it. `values` is `text` with the declared
+    /// references hidden (see [`hide_declared`]), the same length; only the upload rule reads it.
+    pub(super) fn hits(&self, text: &str, values: &str) -> bool {
+        self.hits_exact(text, values)
             || text
                 .strip_suffix('\n')
-                .is_some_and(|t| self.hits_exact(t, declared))
+                .is_some_and(|t| self.hits_exact(t, &values[..t.len()]))
     }
 
-    fn hits_exact(&self, text: &str, declared: &[&str]) -> bool {
+    fn hits_exact(&self, text: &str, values: &str) -> bool {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
             DeleteWithoutWhere => self.regex.find_iter(text).any(|m| {
@@ -640,33 +640,29 @@ impl Rule {
             }),
             // Python: `(?<!\S)FLAG(?:[\s=]+|(?=[@"'$]))VALUE`. The flag's value follows a run of
             // spaces or `=`, or is glued on when it starts like a file, a quote or a variable.
-            UploadSecret => {
-                let values = hide_declared(text, declared);
-                UPLOAD_FLAG_AT.find_iter(text).any(|m| {
-                    let rest = &text[m.end()..];
-                    let value = match UPLOAD_LEAD.find(rest) {
-                        Some(lead) => m.end() + lead.end(),
-                        None if rest.starts_with(['@', '"', '\'', '$']) => m.end(),
-                        None => return false,
-                    };
-                    self.regex.is_match(&values[value..])
-                })
-            }
+            UploadSecret => UPLOAD_FLAG_AT.find_iter(text).any(|m| {
+                let rest = &text[m.end()..];
+                let value = match UPLOAD_LEAD.find(rest) {
+                    Some(lead) => m.end() + lead.end(),
+                    None if rest.starts_with(['@', '"', '\'', '$']) => m.end(),
+                    None => return false,
+                };
+                self.regex.is_match(&values[value..])
+            }),
         }
     }
 }
 
 /// `text` with the `$` of each secret-looking reference to a declared name turned into `%`, so
 /// `%SECRET_VAR%` passes it by. Only secret-looking names are touched, so a declared `HOME` still
-/// spells `$home/.netrc` for `%SECRET_FILE%`. Same length, so offsets into `text` hold.
-fn hide_declared<'a>(text: &'a str, declared: &[&str]) -> Cow<'a, str> {
-    if declared.is_empty() {
-        return Cow::Borrowed(text);
-    }
+/// spells `$home/.netrc` for `%SECRET_FILE%`. The shell's names are case-sensitive, so this reads
+/// the command before it is lower-cased. One byte for one byte, so offsets into `text` hold, and
+/// still hold once both are lower-cased.
+pub(super) fn hide_declared<'a>(text: &'a str, declared: &[&str]) -> Cow<'a, str> {
     SECRET_VAR.replace_all(text, |found: &Captures| {
         let reference = &found[0];
         let name = reference[1..].trim_start_matches('{').trim_end_matches('}');
-        if declared.iter().any(|d| d.eq_ignore_ascii_case(name)) {
+        if declared.contains(&name) {
             format!("%{}", &reference[1..])
         } else {
             reference.to_owned()
