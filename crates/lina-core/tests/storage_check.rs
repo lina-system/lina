@@ -174,6 +174,7 @@ async fn run_in_films(database: &Database) -> RunId {
             .await?;
             let task = NewTask {
                 title: "film".to_owned(),
+                purpose: "film".to_owned(),
                 done_when: "it is filmed".to_owned(),
                 kind: TaskKind::Other { doer: None },
                 brief: "film".to_owned(),
