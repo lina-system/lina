@@ -7,7 +7,7 @@
 //! the last turn of the batch. The refiner never writes a page file.
 
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -77,8 +77,10 @@ fn said_sql() -> String {
     )
 }
 
-/// The seconds until the soonest short conversation is quiet, or null when none is waiting. A conversation already
-/// due on size is left out, so a failed model call still waits for the next turn.
+/// The seconds until the soonest short conversation that was not quiet at `$4` (the start of the pass, or `now()`
+/// when the clock could not be read) becomes quiet, or null when none is waiting. Comparing against that instant,
+/// not against `now()`, keeps a conversation whose hour elapses during the pass. A conversation already quiet then,
+/// and one already due on size, is left out, so a failed model call still waits for the next turn.
 fn wait_sql() -> String {
     format!(
         "SELECT extract(epoch FROM min(heard) + ($1::bigint * interval '1 second') - now())::float8
@@ -91,7 +93,7 @@ fn wait_sql() -> String {
                 GROUP BY t.conversation_id
             ) AS t
             WHERE t.past >= $2 AND t.past < $3
-                AND {HEARD} > now() - ($1::bigint * interval '1 second')
+                AND {HEARD} > coalesce($4::timestamptz, now()) - ($1::bigint * interval '1 second')
         ) AS waiting"
     )
 }
@@ -240,23 +242,14 @@ impl Refiner for Person {
     /// A failed call leaves the batch for the next wake; an answer it cannot read gives no conclusion. A line whose
     /// letters are not of the person's script is not kept, and that batch is drawn once more.
     async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Vec<Conclusion>> {
-        let person = batch
-            .said
-            .iter()
-            .map(|said| said.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
         let mut conclusions = drawn(model, batch).await?;
-        if conclusions
-            .iter()
-            .any(|line| !crate::voice::checks::keeps(&person, &line.text))
-        {
+        if conclusions.iter().any(|line| !in_script(batch, line)) {
             conclusions = drawn(model, batch).await?;
         }
         Some(
             conclusions
                 .into_iter()
-                .filter(|line| crate::voice::checks::keeps(&person, &line.text))
+                .filter(|line| in_script(batch, line))
                 .collect(),
         )
     }
@@ -293,7 +286,7 @@ impl Refiner for Person {
 /// How long the loop should sleep before the soonest short conversation is quiet, or none when nothing is waiting.
 /// The caller sleeps with no transaction open. A store error is reported and gives none, so the loop waits for the
 /// next turn.
-pub(super) async fn quiet_wait(store: &Store) -> Option<Duration> {
+pub(super) async fn quiet_wait(store: &Store, opened: Option<SystemTime>) -> Option<Duration> {
     let agents = match store
         .shared(async |transaction| served(transaction).await)
         .await
@@ -307,7 +300,9 @@ pub(super) async fn quiet_wait(store: &Store) -> Option<Duration> {
     let mut soonest: Option<f64> = None;
     for agent in &agents {
         match store
-            .scoped(agent, async |transaction| seconds(transaction).await)
+            .scoped(agent, async |transaction| {
+                seconds(transaction, opened).await
+            })
             .await
         {
             Ok(Some(seconds)) => {
@@ -332,14 +327,30 @@ async fn served(transaction: &Transaction<'_>) -> Result<Vec<AgentId>, StoreErro
         .collect())
 }
 
-async fn seconds(transaction: &Transaction<'_>) -> Result<Option<f64>, StoreError> {
+async fn seconds(
+    transaction: &Transaction<'_>,
+    opened: Option<SystemTime>,
+) -> Result<Option<f64>, StoreError> {
     let least = i64::try_from(LEAST).unwrap_or(i64::MAX);
     let due = i64::try_from(DUE).unwrap_or(i64::MAX);
     let wait = wait_sql();
     let row = transaction
-        .query_one(&wait, &[&QUIET, &least, &due])
+        .query_one(&wait, &[&QUIET, &least, &due, &opened])
         .await?;
     Ok(row.try_get(0)?)
+}
+
+/// The line's letters are of the script of the messages it cites. A conclusion that cites none is held against the
+/// whole batch. One Korean message does not make an English message's line the wrong script.
+fn in_script(batch: &Batch, line: &Conclusion) -> bool {
+    let reference = batch
+        .said
+        .iter()
+        .filter(|said| line.sources.contains(&said.id))
+        .map(|said| said.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::voice::checks::keeps(&reference, &line.text)
 }
 
 /// A delay that has already elapsed runs the next pass at once.

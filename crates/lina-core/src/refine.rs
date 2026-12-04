@@ -8,10 +8,12 @@
 pub mod person;
 pub mod summary;
 
+use std::time::SystemTime;
+
 use tokio::sync::mpsc;
 
 use crate::model::{Message, Model, ModelError, Request};
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Services};
 
 const AGENTS: &str = "SELECT id FROM work.agents ORDER BY id";
@@ -51,8 +53,12 @@ pub trait Refiner: Send + Sync {
 /// ends first. The sleep holds no transaction.
 pub async fn run(services: &Services) {
     loop {
+        // The clock at the start of the pass. A short conversation that becomes quiet during the pass was not due
+        // when `next` looked, so the wait below still owes it a pass. One that was already quiet is left out, and a
+        // failed model call waits for the next turn.
+        let opened = opened(&services.store).await;
         pass(services).await;
-        if let Some(wait) = person::quiet_wait(&services.store).await {
+        if let Some(wait) = person::quiet_wait(&services.store, opened).await {
             tokio::select! {
                 () = services.refine.notified() => {}
                 () = tokio::time::sleep(wait) => {}
@@ -61,6 +67,14 @@ pub async fn run(services: &Services) {
             services.refine.notified().await;
         }
     }
+}
+
+/// The database clock as the pass opens, or none when the store cannot say.
+async fn opened(store: &Store) -> Option<SystemTime> {
+    store
+        .shared(async |transaction| Ok(transaction.query_one("SELECT now()", &[]).await?.get(0)))
+        .await
+        .ok()
 }
 
 /// Every refiner of every agent the core serves, until none has an input.

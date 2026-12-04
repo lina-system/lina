@@ -616,3 +616,127 @@ async fn an_english_line_from_korean_messages_is_not_stored_and_the_batch_is_dra
     };
     assert_eq!(text, KOREAN);
 }
+
+#[tokio::test]
+async fn an_english_line_cited_to_an_english_message_is_kept_beside_a_korean_one() {
+    const ENGLISH: &str = "I swim in the river every Wednesday.";
+    const KOREAN: &str = "저는 서울에 살아요.";
+    const KEPT: &str = "The person swims in the river every Wednesday.";
+    const DROPPED: &str = "The person lives in Seoul.";
+    let database = support::database("talk_brain_script_mixed");
+    database.lina_core(&["agent", "set", "a", "--model", "test-model"]);
+    let both = json!({"conclusions": [
+        {"text": KEPT, "messages": [1], "about": "person"},
+        {"text": DROPPED, "messages": [2], "about": "person"}
+    ]});
+    let kept = json!({"conclusions": [
+        {"text": KEPT, "messages": [1], "about": "person"}
+    ]});
+    let magpie = Magpie::start(vec![
+        said("Noted."),
+        said("알겠어요."),
+        said(&both.to_string()),
+        said(r#"{"supported": [1, 2]}"#),
+        said(&kept.to_string()),
+        said(r#"{"supported": [1]}"#),
+    ]);
+    let core = Core::start(&database, &magpie);
+    post(
+        &core,
+        "a",
+        &told_in(ENGLISH, " I will write the rest of the day slowly.", 800),
+    )
+    .await;
+    post(
+        &core,
+        "a",
+        &told_in(KOREAN, " 오늘 있었던 일을 천천히 적어 볼게요.", 800),
+    )
+    .await;
+    refined(&database).await;
+    drop(core);
+
+    let extracts: Vec<_> = magpie.requests().into_iter().filter(is_extract).collect();
+    assert_eq!(extracts.len(), 2, "{extracts:?}");
+    let stored = lines(&database).await;
+    let [(_, _, _, text, _)] = &stored[..] else {
+        panic!("{stored:?}");
+    };
+    assert_eq!(text, KEPT);
+}
+
+/// `fact`, then `more`, to at least `size` characters.
+fn told_in(fact: &str, more: &str, size: usize) -> String {
+    let mut text = fact.to_owned();
+    while text.chars().count() < size {
+        text.push_str(more);
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_conversation_that_becomes_quiet_during_a_pass_is_read_without_a_later_turn() {
+    const QUIET_FACT: &str = "오후에는 산책을 했어요.";
+    const LONG: &str = "오늘은 아주 긴 이야기를 했어요.";
+    let database = support::database("talk_brain_quiet_during_pass");
+    for agent in ["a", "b"] {
+        database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    let magpie = Magpie::start(vec![said("잘 걸으셨겠어요."), said("길게 들었어요.")]);
+    let core = Core::start(&database, &magpie);
+    post(&core, "a", QUIET_FACT).await;
+    post(&core, "b", &told(LONG, 1_600)).await;
+    drop(core);
+
+    // 20 seconds of quiet left, so the pass finds it not quiet yet. The other agent's model call is held longer
+    // than that, and the hour elapses before the pass asks what to wait for.
+    owner(&database)
+        .await
+        .execute(
+            "UPDATE memory.messages
+             SET ts = now() - interval '60 minutes' + interval '20 seconds',
+                 observed_at = now() - interval '60 minutes' + interval '20 seconds'
+             WHERE agent_id = 'a'",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let (release, held) = std::sync::mpsc::channel();
+    let magpie = Magpie::start(vec![
+        Reply::Gated(vec![r#"{"conclusions": []}"#.into()], held),
+        said(r#"{"conclusions": []}"#),
+    ]);
+    let core = Core::start(&database, &magpie);
+    until_requests(&magpie, 1).await;
+    let first = magpie.requests();
+    assert!(
+        user_text(&first[0]).contains(LONG),
+        "the held call should be the long conversation, not the one still waiting: {}",
+        user_text(&first[0])
+    );
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    drop(release);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let sent = loop {
+        let sent = magpie.requests();
+        if sent
+            .iter()
+            .any(|request| user_text(request).contains(QUIET_FACT))
+        {
+            break sent;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the conversation that became quiet during the pass was not read"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    drop(core);
+    assert!(
+        sent.iter()
+            .filter(|request| user_text(request).contains(QUIET_FACT))
+            .all(is_extract)
+    );
+}
