@@ -120,7 +120,7 @@ pub async fn ask(
                         None if !content.is_empty() => said.push(content),
                         None => {}
                     },
-                    Frame::Error { message } => ended = Err(message),
+                    Frame::Error(failure) => ended = Err(failure.text),
                     Frame::ApprovalRequest(approval) => {
                         asked_text.get_or_insert_with(|| approval.seen());
                         let _ = services.questions.decide(

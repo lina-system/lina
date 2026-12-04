@@ -19,6 +19,8 @@ pub struct RunResult {
     pub next: String,
     /// The names of the files the run says it produced.
     pub artifacts: Vec<String>,
+    /// What a blocked run lacked on its machine, such as `web`; empty when it does not say.
+    pub needs: String,
     pub body: String,
 }
 
@@ -37,6 +39,7 @@ impl RunResult {
             stands: String::new(),
             next: String::new(),
             artifacts: Vec::new(),
+            needs: String::new(),
             body: body.trim().to_owned(),
         };
         let mut result = None;
@@ -56,6 +59,7 @@ impl RunResult {
                 "title" => run_result.title = value.to_owned(),
                 "stands" => run_result.stands = value.to_owned(),
                 "next" => run_result.next = value.to_owned(),
+                "needs" => run_result.needs = value.to_owned(),
                 "artifacts" => {
                     run_result.artifacts = value
                         .split(',')
@@ -92,6 +96,7 @@ mod tests {
                 stands: "Three options found.".into(),
                 next: "Pick one.".into(),
                 artifacts: vec!["flights.md".into(), "prices.csv".into()],
+                needs: String::new(),
                 body: "The cheapest leaves at 7.\n\nSee the file.".into(),
             }
         );
