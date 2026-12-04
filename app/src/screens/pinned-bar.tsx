@@ -11,6 +11,7 @@ function scrollerOf(element: Element): HTMLElement {
 }
 
 function jumpTo(from: HTMLElement, id: string): void {
+  from.closest("details")?.removeAttribute("open");
   const chat = from.closest(".agent-talk");
   if (!chat) return;
   const card = chat.querySelector(`[data-item="${CSS.escape(id)}"]`);

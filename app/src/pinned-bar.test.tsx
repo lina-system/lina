@@ -62,6 +62,7 @@ test("a chat whose agent waits on the person for two to-dos shows both, folds, j
   fireEvent.click(within(bar).getByRole("button", { name: FIRST }));
   expect(scroll.top).toBe(620);
   expect(card.classList.contains("is-marked")).toBe(true);
+  expect(bar.hasAttribute("open")).toBe(false);
 
   await source.answer("T3", { text: "확인" });
   await waitFor(() => {
