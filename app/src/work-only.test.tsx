@@ -190,7 +190,7 @@ describe("work-only mode", () => {
     const { view } = await open("#/", source);
     const openRow = async (row: Element) => {
       const id = row.getAttribute("data-id");
-      fireEvent.click(row.querySelector("button")!);
+      fireEvent.click(row.querySelector(".row-button")!);
       await waitFor(() => expect(spy.reads).toContain(`item:${id}`));
       expect(spy.reads.some((name) => name.startsWith("reports:"))).toBe(false);
       const panel = view.getByTestId("todo-panel");

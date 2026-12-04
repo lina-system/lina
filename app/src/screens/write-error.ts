@@ -1,7 +1,7 @@
 import type { WriteResult } from "../data/source";
 import { W } from "../words";
 
-export type WriteKind = "comment" | "answer";
+export type WriteKind = "comment" | "answer" | "reopen";
 
 /**
  * A text the writing guide refuses (lina-app#183). `lina work` ends that refusal with `Guide: <path> · work fields
@@ -42,7 +42,9 @@ export const REFUSALS: readonly (readonly [RegExp, string | ((detail: string) =>
   [/는 열린 항목이 아니다|is not an open item|는 내린 항목이다|is a dropped item/, W.errClosed],
   [/^text is required$|^댓글 글이 비었다$|^Comment text is empty$/, W.errNoText],
   [/^too many writes/, W.errTooMany],
-  [/^no goal or to-do /, W.notFound],
+  [/^the to-do is open, or an answer or the core ended it$/, W.errNotReopenable],
+  [/written only from the owner's devices/, W.settingsReadOnly],
+  [/^no goal or to-do |^no to-do has this id$/, W.notFound],
 ];
 
 /** A 409 the core words in a way this table does not know yet still reads by the action that got it. */

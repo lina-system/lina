@@ -171,6 +171,21 @@ export class Actions {
     this.notify();
   }
 
+  /** A tap on the mark of a to-do the person ended: sent at once; a refusal is the card's one-line error and the row stays. */
+  async reopen(id: string): Promise<void> {
+    const key = cardKey(id);
+    if (this.busyKeys.has(key)) return;
+    this.busyKeys.add(key);
+    this.errors.delete(key);
+    this.notify();
+    const result = await this.store.write((source) => source.reopen(id));
+    this.busyKeys.delete(key);
+    if (!result.ok) this.errors.set(key, { line: writeError("reopen", result) });
+    // The detail's answer to it stood in for the box until now; it is open again, so its controls come back.
+    else this.hiddenKeys.delete(`decide:${id}`);
+    this.notify();
+  }
+
   /** A tile's option or the rest control on a card: sent at once; a refusal is the card's one-line error. */
   async choose(id: string, body: Answer): Promise<void> {
     const key = cardKey(id);
