@@ -26,6 +26,9 @@ pub struct Op {
     token: Secret,
     path: OsString,
     home: OsString,
+    /// Held for the whole of a write: a `change` reads the item and sends it back whole, and an `add` checks the
+    /// titles and then creates, so two at once could lose a field or make two items of one title.
+    writing: tokio::sync::Mutex<()>,
 }
 
 /// Why a call of `op` gave no answer.
@@ -67,6 +70,12 @@ impl Failed {
 struct Listed {
     id: String,
     title: String,
+}
+
+/// An item as `op item create` answers it.
+#[derive(Deserialize)]
+struct Made {
+    id: String,
 }
 
 /// An item as `op item get` gives it.
@@ -123,6 +132,7 @@ impl Op {
             token: account.token,
             path,
             home,
+            writing: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -282,6 +292,7 @@ impl Secrets for Op {
     }
 
     async fn add(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
+        let _writing = self.writing.lock().await;
         if self
             .items(true)
             .await?
@@ -292,12 +303,24 @@ impl Secrets for Op {
         }
         let fields: Vec<Value> = fields.iter().map(field_json).collect();
         let item = json!({"title": title, "category": "LOGIN", "fields": fields});
-        let args = ["item", "create", "--vault", &self.vault, "-"];
-        self.write(title, &args, Some(&item)).await?;
-        Ok(title.to_owned())
+        let args = [
+            "item",
+            "create",
+            "--vault",
+            &self.vault,
+            "--format",
+            "json",
+            "-",
+        ];
+        let answer = self.write(title, &args, Some(&item)).await?;
+        // The item may have been made, so an answer with no id is no answer, not a write that was refused.
+        serde_json::from_slice::<Made>(&answer)
+            .map(|made| made.id)
+            .map_err(|_| SecretsError::Unanswered(title.to_owned()))
     }
 
     async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
+        let _writing = self.writing.lock().await;
         let id = self.id(title).await?;
         let mut item: Value = self.get(&id).await?;
         let fields = item
@@ -311,17 +334,19 @@ impl Secrets for Op {
         }
         let args = ["item", "edit", &id, "--vault", &self.vault];
         self.write(title, &args, Some(&item)).await?;
-        Ok(title.to_owned())
+        Ok(id)
     }
 
     async fn archive(&self, title: &str) -> Result<String, SecretsError> {
+        let _writing = self.writing.lock().await;
         let id = self.id(title).await?;
         let args = ["item", "delete", &id, "--vault", &self.vault, "--archive"];
         self.write(title, &args, None).await?;
-        Ok(title.to_owned())
+        Ok(id)
     }
 
     async fn delete(&self, title: &str) -> Result<String, SecretsError> {
+        let _writing = self.writing.lock().await;
         let id = self.id(title).await?;
         let args = ["item", "delete", &id, "--vault", &self.vault];
         self.write(title, &args, None).await?;
@@ -593,11 +618,12 @@ mod tests {
             field("password", "first-password-value", true),
         ];
 
-        assert_eq!(op.add("site", fields).await.unwrap(), "site");
+        // The script names a new item after the number of calls it has had, the create's own included.
+        assert_eq!(op.add("site", fields).await.unwrap(), "created2");
         let changed = field("password", "second-password-value", true);
-        assert_eq!(op.change("site", changed).await.unwrap(), "site");
+        assert_eq!(op.change("site", changed).await.unwrap(), "created2");
         let added = field("api key", "an-api-key-value", true);
-        assert_eq!(op.change("site", added).await.unwrap(), "site");
+        assert_eq!(op.change("site", added).await.unwrap(), "created2");
 
         let calls = fake.calls().join("\n");
         for value in [
@@ -624,6 +650,25 @@ mod tests {
                 "an-api-key-value",
                 "person@example.com"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn two_changes_of_one_item_at_once_keep_both_fields() {
+        let fake = Fake::new(&[login("mailid1", "mail")]);
+        let op = fake.op(TOKEN);
+
+        let (username, password) = tokio::join!(
+            op.change("mail", field("username", "new@example.com", false)),
+            op.change("mail", field("password", "new-mail-password", true)),
+        );
+        username.unwrap();
+        password.unwrap();
+
+        let used = op.r#use(&[("mail", "username"), ("mail", "password")]);
+        assert_eq!(
+            values(used.await.unwrap()),
+            ["new@example.com", "new-mail-password"]
         );
     }
 
@@ -667,7 +712,7 @@ mod tests {
         let fake = Fake::new(&[login("mailid1", "mail"), login("bankid1", "bank")]);
         let op = fake.op(TOKEN);
 
-        assert_eq!(op.archive("bank").await.unwrap(), "bank");
+        assert_eq!(op.archive("bank").await.unwrap(), "bankid1");
         assert_eq!(op.list(None).await.unwrap(), ["mail"]);
         assert_eq!(
             error(

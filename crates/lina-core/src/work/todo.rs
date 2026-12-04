@@ -4,7 +4,9 @@
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use super::{Decision, GoalId, Kind, Origin, TaskId, TodoId, decision_add, event, lock, touch};
+use super::{
+    Content, Decision, GoalId, Kind, Origin, TaskId, TodoId, decision_add, event, lock, touch,
+};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// A to-do on a task belongs to the task's goal, whatever goal the caller named; the conflict on todos_once refuses a
@@ -450,7 +452,7 @@ pub async fn todo_close(
             };
             let sentence = format!("{} -> {said}", row.get::<_, &str>(1));
             let decision = Decision {
-                sentence: &sentence,
+                content: Content::Sentence(&sentence),
                 origin,
                 tier: row.get::<_, bool>(2).then_some(3),
                 todo: Some(todo),

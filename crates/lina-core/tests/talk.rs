@@ -10,6 +10,8 @@ mod support;
 // The parts load by #[path]: a bare `mod x;` would load tests/x.rs, also a test binary of its own.
 #[path = "talk/brain.rs"]
 mod brain;
+#[path = "talk/briefing.rs"]
+mod briefing;
 #[path = "talk/checklist.rs"]
 mod checklist;
 #[path = "talk/clarify.rs"]
@@ -68,6 +70,8 @@ mod roles;
 mod round;
 #[path = "talk/search_files.rs"]
 mod search_files;
+#[path = "talk/secrets.rs"]
+mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
 #[path = "talk/steer.rs"]

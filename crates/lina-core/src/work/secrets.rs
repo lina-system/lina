@@ -93,7 +93,7 @@ pub enum SecretsError {
 }
 
 /// The operations on the vault. Each names one item; none takes a list of titles, a pattern or "all", and only `use`
-/// returns values.
+/// returns values. A write returns the backend's id of the item, which the record needs and only the backend knows.
 pub trait Secrets: Sync {
     /// The titles of the vault's items, or with a title the field labels of that one item.
     fn list(
@@ -107,21 +107,21 @@ pub trait Secrets: Sync {
         pairs: &[(&str, &str)],
     ) -> impl Future<Output = Result<Vec<Used>, SecretsError>> + Send;
 
-    /// Makes one item; returns its title.
+    /// Makes one item; returns its id.
     fn add(
         &self,
         title: &str,
         fields: Vec<Field>,
     ) -> impl Future<Output = Result<String, SecretsError>> + Send;
 
-    /// Sets one field of the item, made when the item has none of that label; returns the title.
+    /// Sets one field of the item, made when the item has none of that label; returns the item's id.
     fn change(
         &self,
         title: &str,
         field: Field,
     ) -> impl Future<Output = Result<String, SecretsError>> + Send;
 
-    /// Moves the item to the backend's archive; returns the title.
+    /// Moves the item to the backend's archive; returns its id.
     fn archive(&self, title: &str) -> impl Future<Output = Result<String, SecretsError>> + Send;
 
     /// Deletes the item; returns the title. Its caller asks the person first.
@@ -296,20 +296,21 @@ mod stand_in {
             Ok(stand_in)
         }
 
-        /// Makes one item, with an id counting adds from 1.
+        /// Makes one item, with an id counting adds from 1; returns the id.
         fn put(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
             let mut items = self.items.lock().unwrap();
             if items.contains_key(title) {
                 return Err(SecretsError::Taken(title.to_owned()));
             }
             let n = self.adds.fetch_add(1, Ordering::Relaxed) + 1;
+            let id = format!("stand-in-{n}");
             let item = Item {
-                id: format!("stand-in-{n}"),
+                id: id.clone(),
                 fields,
                 archived: false,
             };
             items.insert(title.to_owned(), item);
-            Ok(title.to_owned())
+            Ok(id)
         }
 
         /// Runs `then` on the live item titled `title`.
@@ -374,14 +375,14 @@ mod stand_in {
             self.with(title, |item| {
                 item.fields.retain(|kept| kept.label != field.label);
                 item.fields.push(field);
-                Ok(title.to_owned())
+                Ok(item.id.clone())
             })
         }
 
         async fn archive(&self, title: &str) -> Result<String, SecretsError> {
             self.with(title, |item| {
                 item.archived = true;
-                Ok(title.to_owned())
+                Ok(item.id.clone())
             })
         }
 
@@ -432,7 +433,8 @@ mod tests {
             field("username", "person@example.com", false),
             field("password", "first-password-value", true),
         ];
-        assert_eq!(vault.add("mail", fields).await.unwrap(), "mail");
+        let id = vault.add("mail", fields).await.unwrap();
+        assert!(!id.is_empty());
         assert!(matches!(
             vault.add("mail", Vec::new()).await,
             Err(SecretsError::Taken(title)) if title == "mail"
@@ -444,7 +446,7 @@ mod tests {
         );
 
         let changed = field("password", "second-password-value", true);
-        assert_eq!(vault.change("mail", changed).await.unwrap(), "mail");
+        assert_eq!(vault.change("mail", changed).await.unwrap(), id);
         let used = vault.r#use(&[("mail", "password"), ("mail", "username")]);
         assert_eq!(
             values(used.await.unwrap()),
@@ -463,7 +465,7 @@ mod tests {
             .share("mail", &friend, Duration::from_secs(3600))
             .await;
         assert!(link.unwrap().contains("mail"));
-        assert_eq!(vault.archive("mail").await.unwrap(), "mail");
+        assert_eq!(vault.archive("mail").await.unwrap(), id);
         assert!(vault.list(None).await.unwrap().is_empty());
         assert!(matches!(
             vault.r#use(&[("mail", "password")]).await,
