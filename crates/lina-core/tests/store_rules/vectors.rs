@@ -37,7 +37,7 @@ async fn message(owner: &Client, uid: &str, agent: Option<&str>, scope: &str) ->
 }
 
 #[tokio::test]
-async fn a_deleted_message_summary_and_line_each_lose_their_vector() {
+async fn a_deleted_or_changed_message_summary_and_line_each_lose_their_vector() {
     let database = support::database("vectors_deleted_rows");
     database.lina_core(&["agent", "set", "a", "--model", "test-model"]);
     let owner = connect(&database.owner_dsn()).await;
@@ -94,6 +94,46 @@ async fn a_deleted_message_summary_and_line_each_lose_their_vector() {
         stored(&owner).await,
         [("msg".to_owned(), kept, "a".to_owned())]
     );
+
+    // A changed text drops the vector; an update that leaves the text keeps it.
+    owner
+        .batch_execute(&format!(
+            "UPDATE memory.messages SET grade = grade WHERE message_id = {kept}"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(stored(&owner).await.len(), 1);
+    let line: i64 = a
+        .query_one(
+            "SELECT brain.add_line(NULL, '미나', current_date, 'the parcel is at the neighbour', ARRAY[$1::bigint])",
+            &[&kept],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let summary: i64 = owner
+        .query_one(
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+             SELECT 'a', conversation_id, 0, 2, 2, 'the parcel is at the neighbour' FROM memory.conversations
+             RETURNING summary_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    for (kind, item) in [("sum", summary), ("line", line)] {
+        a.execute(PUT, &[&kind, &item]).await.unwrap();
+    }
+    assert_eq!(stored(&owner).await.len(), 3);
+    owner
+        .batch_execute(&format!(
+            "UPDATE memory.messages SET content = 'the parcel is back' WHERE message_id = {kept};
+             UPDATE memory.summaries SET text = 'the parcel is back' WHERE summary_id = {summary};
+             UPDATE brain.lines SET text = 'the parcel is back' WHERE line_id = {line};"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(stored(&owner).await, []);
 }
 
 #[tokio::test]

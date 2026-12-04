@@ -4,7 +4,8 @@
 -- row reads its vector. It is written only through vec.put or as the agent's own row, and goes with its row.
 -- memory.search fuses the lexical hits with the vectors nearest to the embedded query by reciprocal rank. A chunk
 -- vector that stands for one whole message becomes that message's msg vector; the other old kinds stay unread.
--- Rollback: DROP FUNCTION memory.search(text[], vector, text, integer); recreate memory.search as in
+-- Rollback: DROP FUNCTION memory.search(text[], vector, text, integer); DROP TRIGGER messages_drop_changed_vector,
+-- summaries_drop_changed_vector, lines_drop_changed_vector on their tables; recreate memory.search as in
 -- 0154_search_work_record.sql with REVOKE ALL FROM PUBLIC and GRANT EXECUTE TO lina_app; DROP TRIGGER
 -- messages_drop_vector, messages_forgotten_drop_vector ON memory.messages; DROP TRIGGER summaries_drop_vector ON
 -- memory.summaries; DROP TRIGGER lines_drop_vector ON brain.lines; DROP TRIGGER pages_drop_changed_vector ON
@@ -108,6 +109,15 @@ CREATE TRIGGER summaries_drop_vector AFTER DELETE ON memory.summaries
     FOR EACH ROW EXECUTE FUNCTION vec.drop_vector('sum');
 CREATE TRIGGER lines_drop_vector AFTER DELETE ON brain.lines
     FOR EACH ROW EXECUTE FUNCTION vec.drop_vector('line');
+-- No writer changes a message's content, a summary's text or a line's text today, but the store allows it (lina_app
+-- updates its own messages and summaries, the owner any row), and a vector of text the row no longer holds would never
+-- mend. So a change drops it, and the embed refiner writes a new one.
+CREATE TRIGGER messages_drop_changed_vector AFTER UPDATE OF content ON memory.messages
+    FOR EACH ROW WHEN (OLD.content IS DISTINCT FROM NEW.content) EXECUTE FUNCTION vec.drop_vector('msg');
+CREATE TRIGGER summaries_drop_changed_vector AFTER UPDATE OF text ON memory.summaries
+    FOR EACH ROW WHEN (OLD.text IS DISTINCT FROM NEW.text) EXECUTE FUNCTION vec.drop_vector('sum');
+CREATE TRIGGER lines_drop_changed_vector AFTER UPDATE OF text ON brain.lines
+    FOR EACH ROW WHEN (OLD.text IS DISTINCT FROM NEW.text) EXECUTE FUNCTION vec.drop_vector('line');
 -- A page's vector is of its title and compiled truth. brain.index rewrites the title with no new file hash, and a page
 -- with no file has no hash at all, so 0014's pages_drop_stale_vector misses both: either text changing drops the
 -- vector, and the embed refiner writes a new one.
