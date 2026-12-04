@@ -81,6 +81,8 @@ enum Error {
         effort: String,
         levels: String,
     },
+    #[error("the gateway does not list the model {0}")]
+    Unlisted(String),
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -137,7 +139,7 @@ fn magpie() -> Result<Magpie, Error> {
     Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))
 }
 
-/// The reasoning efforts the gateway lists for each model; none when it cannot be read, so every effort is taken.
+/// The gateway's model list, when it can be read. Unread, `agent set` refuses nothing about the model or its effort.
 async fn levels() -> agent::Levels {
     let Ok(magpie) = magpie() else {
         return agent::Levels::default();

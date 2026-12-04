@@ -118,11 +118,6 @@ fn agent_set_takes_any_effort_when_the_gateway_names_no_levels_or_cannot_be_read
             "max",
         ],
     ));
-    succeeds(&lina_core(
-        &database,
-        &base,
-        &["agent", "set", "b", "--model", "unlisted"],
-    ));
     let closed = {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}/v1", listener.local_addr().unwrap())
@@ -135,7 +130,7 @@ fn agent_set_takes_any_effort_when_the_gateway_names_no_levels_or_cannot_be_read
     let list = succeeds(&lina_core(&database, &base, &["agent", "list"]));
     assert_eq!(
         list,
-        "a\tplain\tmax\nb\tunlisted\tmedium\n\
+        "a\tplain\tmax\n\
          c\tpicky\tmedium\tnot taken by its model, which takes low, high, xhigh\n"
     );
 }
@@ -153,7 +148,10 @@ fn agent_set_refuses_a_model_the_gateway_does_not_list_and_list_marks_one_alread
         refused(&refused_set),
         "lina-core: the gateway does not list the model unlisted\n"
     );
-    assert_eq!(succeeds(&lina_core(&database, &base, &["agent", "list"])), "");
+    assert_eq!(
+        succeeds(&lina_core(&database, &base, &["agent", "list"])),
+        ""
+    );
     succeeds(&lina_core(
         &database,
         &base,
