@@ -447,6 +447,14 @@ components:
             whose state.json sets `unconfined` (`lina-runner join --unconfined`) runs a tool so. Absent means none.
           items:
             type: string
+        user_setup:
+          type: array
+          description: >
+            The tools that passed their proof and still read the machine user's own instruction files, memory or
+            settings, because the tool's row has no switch that leaves those out and keeps the sign-in. The core still
+            hands such a tool a run. Absent means none.
+          items:
+            type: string
         gpus:
           type: array
           description: >

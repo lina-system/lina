@@ -32,6 +32,7 @@ async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no
         gpus: Vec::new(),
         permissions: work::Permissions::default(),
         unconfined: Vec::new(),
+        user_setup: Vec::new(),
         slots: 1,
         gpu_slots: 0,
         steady: true,
