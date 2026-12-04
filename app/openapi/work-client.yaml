@@ -1556,7 +1556,7 @@ components:
               description: Where the goal is headed, as the person set it.
             decided:
               type: array
-              description: The sentences of `decisions`, kept until the app reads `decisions`.
+              description: The sentences of `decisions`, kept until the app reads `decisions`. A row that holds data has none.
               items:
                 type: string
             decisions:
@@ -1565,11 +1565,36 @@ components:
               items:
                 type: object
                 additionalProperties: false
-                required: [sentence, origin, tier]
+                required: [sentence, data, origin, tier]
                 properties:
                   sentence:
                     type: string
-                    description: What was decided, in one sentence.
+                    nullable: true
+                    description: What was decided, in one sentence; null when the row holds data.
+                  data:
+                    type: object
+                    nullable: true
+                    description: The data of a write the core made; null when the row holds a sentence.
+                    required: [action, title, vault]
+                    properties:
+                      action:
+                        type: string
+                        enum: [add, change, archive]
+                        description: What the write did to the item.
+                      title:
+                        type: string
+                        description: The item's title.
+                      fields:
+                        type: array
+                        description: The labels of the fields an add made, or of the one field a change set.
+                        items:
+                          type: string
+                      vault:
+                        type: string
+                        description: The install's vault.
+                      restorable:
+                        type: boolean
+                        description: True on an archive, which the person can bring back in the vault's own app.
                   origin:
                     type: string
                     enum: [person, agent, default]

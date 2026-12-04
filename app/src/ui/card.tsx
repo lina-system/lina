@@ -1,7 +1,7 @@
 import { useEffect } from "preact/hooks";
 import type { Approval, ApprovalDecision, Item } from "../api/client";
 import { cardOf, type Card } from "../model/card";
-import { approvalLabel, approvalTitle } from "../model/todos";
+import { approvalData, approvalLabel, approvalTitle } from "../model/todos";
 import { navigate, openTodoPanel, parse } from "../router";
 import { SEP, W } from "../words";
 import { useActions } from "./actions";
@@ -126,16 +126,17 @@ export function ItemCard({ id }: { id: string }) {
 export function ApprovalCard({ approval, onDecide }: { approval: Approval; onDecide: (decision: ApprovalDecision["decision"]) => void }) {
   const { model } = useApp();
   const label = approvalLabel(approval);
+  const data = approvalData(approval);
   return (
     <div class="item-card is-question is-approval" data-testid="approval-card" data-item={approval.request_id}>
       <div class="item-card-row">
         <span class="item-card-mark is-question" aria-hidden="true" />
         <span class="item-card-text">
           <span class="item-card-title">{label ?? approval.target}</span>
-          {label ? <span class="item-card-command">{approval.target}</span> : null}
+          {label ? <span class="item-card-command">{data.title ?? approval.target}</span> : null}
           <span class="item-card-status">
             <AgentMark id={approval.agent} />
-            <span class="one-line">{agentName(model, approval.agent) || approval.agent}</span>
+            <span class={data.beside.length ? undefined : "one-line"}>{[agentName(model, approval.agent) || approval.agent, ...data.beside].join(SEP)}</span>
           </span>
         </span>
       </div>

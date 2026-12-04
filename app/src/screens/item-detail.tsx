@@ -55,7 +55,7 @@ export function StoryBoxes({ id }: { id: string }) {
   const conversation = item.conversation_id ? (store.get("items", conversationItems(item.conversation_id))?.items ?? []) : [];
   const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? []), ...conversation];
   // A row in both lists counts once.
-  const { follows, check, history, ...told } = story(item, [...new Map(rows.map((row) => [row.id, row])).values()]);
+  const { follows, check, history, decided, ...told } = story(item, [...new Map(rows.map((row) => [row.id, row])).values()]);
   const why = whyBlocks(told.why, item.kind !== "todo");
   return (
     <>
@@ -74,6 +74,17 @@ export function StoryBoxes({ id }: { id: string }) {
               </p>
             ),
           )}
+        </Box>
+      ) : null}
+      {decided.length ? (
+        <Box title={W.decided} testid="item-decided">
+          <ul class="box-text box-list">
+            {decided.map((line, index) => (
+              <li key={index} data-testid="decision-row">
+                {line}
+              </li>
+            ))}
+          </ul>
         </Box>
       ) : null}
       {follows ? (
