@@ -89,7 +89,6 @@ Who is told of the person's answer, by the kind of to-do:
 | a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `That answer ended the to-do; it needs no closing.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
 | one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, a recommendation | the keeper: the same turn, in the keeper's conversation with the person |
 | one the person added | no goal, no `once_key`, no recommendation | nobody |
-| a machine tool's failed proof run | `once_key` starts with `tool:` | nobody; the core ends it when the tool passes |
 
 A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
 

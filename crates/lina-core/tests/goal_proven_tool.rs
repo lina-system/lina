@@ -88,11 +88,14 @@ async fn machine(store: &Store) {
             };
             work::machine_seen(transaction, machine, &passing, &facts).await?;
             let failing = [FailingTool {
-                tool: "codex",
-                why: "codex is not signed in",
-                recommend: "sign codex in on box",
+                tool: "codex".to_owned(),
+                failure: work::Failure {
+                    kind: work::FailureKind::NoToken,
+                    exit_code: Some(1),
+                    tail: "not signed in".to_owned(),
+                },
             }];
-            work::machine_tools(transaction, machine, &passing, &failing).await
+            work::machine_tools(transaction, machine, &failing).await
         })
         .await
         .unwrap();

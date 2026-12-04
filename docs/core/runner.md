@@ -29,6 +29,16 @@ the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`,
 object, null before the first poll; it does not show `permissions` or `gpus` yet. Its `cap` and the `no_machine` rule
 read `slots` there, 0 before the first poll.
 
+Each poll also names in `failing` the tools that failed their proof run, each with `kind`, `exit_code` and `tail`
+([`runner.yaml`](../api/runner.yaml)). The core rebuilds `work.machines.failing` from that list:
+`{"<tool>": {"kind", "exit_code", "tail", "since"}}`, `since` in epoch seconds. A tool keeps its `since` while it stays
+failing, of any kind. It leaves the object when it passes or the poll no longer names it. When the object changes, the
+core appends one `work` event of kind `machine`. The devices read shows each failing tool with this data
+([devices.md](devices.md)). A failing tool opens no to-do. A tool whose binary is gone, or whose `--version` ends with 126 or 127 (the
+shell's codes for a command it cannot run, as a shim left on the `PATH` gives once its tool is removed: 127 on Linux,
+126 from the bash of macOS), is not on the
+machine: the poll names it in neither list.
+
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim. A
   renewal moves no state and appends no event.
