@@ -8,7 +8,7 @@ import { approvalLabel } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { ReportCard, reportLinkClick } from "../report/viewer";
 import { href, linkClick } from "../router";
-import { clock } from "../time";
+import { clock, clockAt } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
 import { AgentMark, agentName, ErrorLine, useApp } from "../ui/parts";
 import { SEP, STATE_WORD, W } from "../words";
@@ -167,6 +167,12 @@ function deliveryOf(event: TalkEvent | AgentTalkEvent): TalkDelivery | undefined
   if (event.event !== "talk.started" || !("delivery" in event.data)) return undefined;
   const delivery = event.data.delivery;
   return delivery === "steered" || delivery === "queued" || delivery === "answered" ? delivery : undefined;
+}
+
+/** The one line a failed turn shows for its `error` frame's cause; a cause the app does not know reads as the general line. */
+export function failedLine(frame: { readonly cause: string; readonly resets_at?: number }): string {
+  if (frame.cause === "limit" && frame.resets_at !== undefined) return W.talkLimitUntil(clockAt(frame.resets_at, Date.now() / 1000));
+  return W.talkFailedCause[frame.cause] ?? W.talkFailed;
 }
 
 /**
@@ -895,7 +901,7 @@ const RUNNING_READ_MS = 300;
 export interface Sent {
   readonly key: string;
   readonly message: string;
-  /** The core's own words for how the turn failed (its `error` frame's message); none until it fails that way. */
+  /** The line for how the turn failed, from its `error` frame's cause (`failedLine`); none until it fails that way. */
   error?: string;
   /** The agent's messages, in arrival order. Empty until the send is answered; then one bubble, more when the core opens them. */
   bubbles: readonly TalkBubble[];
@@ -947,7 +953,7 @@ export interface Sent {
 /** The window open on an agent now: it redraws a streaming turn, says so when a reply broke off, and shows a refusal. */
 interface TalkWindow {
   redraw(): void;
-  /** The turn broke off: `line` is the core's own words for it, when it sent any. */
+  /** The turn broke off: `line` says why, when its `error` frame named a cause. */
   failed(line?: string): void;
   /** Reads the history again, from now. */
   reread(): void;
@@ -1503,7 +1509,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
           }
           case "error":
             failed = true;
-            turn.error = event.data.message || turn.error;
+            turn.error = failedLine(event.data);
             break;
           case "run.failed":
             failed = true;
