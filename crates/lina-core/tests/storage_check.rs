@@ -335,3 +335,57 @@ async fn what_has_nothing_behind_it_is_listed_and_the_check_exits_1() {
         ]
     );
 }
+
+/// Puts the run in `state`, judged by alpha when the state is a judgment.
+async fn set_state(database: &Database, run: RunId, state: &str) {
+    let (client, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .execute(
+            "UPDATE work.runs SET state = $2,
+                 verified_by = CASE WHEN $2 IN ('proven', 'accepted', 'rejected') THEN 'alpha' END
+             WHERE run_id = $1",
+            &[&run.0, &state],
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_file_the_removal_pass_removed_is_not_lost() {
+    let database = support::database("storage_check_removed");
+    let rejected = run_in_films(&database).await;
+    let cancelled = run_in_films(&database).await;
+    let proven = run_in_films(&database).await;
+    set_state(&database, rejected, "rejected").await;
+    set_state(&database, cancelled, "cancelled").await;
+    set_state(&database, proven, "proven").await;
+    let scratch = Scratch::new("removed");
+    scratch.repo("inbox");
+    scratch.repo("films");
+    row(&database, rejected, "draft.md", b"draft", None, false).await;
+    row(&database, rejected, "draft.mp4", b"draft film", None, true).await;
+    row(&database, cancelled, "half.md", b"half", None, false).await;
+    row(&database, proven, "done.md", b"done", None, false).await;
+    let store = fake_store(Vec::new()).await;
+
+    let output = scratch.check(&database, &store).await;
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let said = lines(&output);
+    let from = said
+        .iter()
+        .position(|line| *line == "rows whose commit the forge lacks")
+        .unwrap();
+    assert_eq!(
+        said[from..],
+        [
+            "rows whose commit the forge lacks".to_owned(),
+            format!("{}\tdone.md\t-\t-", proven.0),
+            "pointers whose object the store lacks".to_owned(),
+            "objects no pointer names".to_owned(),
+        ]
+    );
+}

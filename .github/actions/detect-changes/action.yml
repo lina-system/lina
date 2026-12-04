@@ -35,6 +35,9 @@ outputs:
   ci_scripts:
     description: Run CI's own script tests (tests/ci).
     value: ${{ steps.classify.outputs.ci_scripts }}
+  parity:
+    description: Run the parity tests against the built Rust binaries.
+    value: ${{ steps.classify.outputs.parity }}
   head_diff:
     description: Changed paths when a pull request head runs only the Linux tests they select; empty for the full suite.
     value: ${{ steps.classify.outputs.head_diff }}

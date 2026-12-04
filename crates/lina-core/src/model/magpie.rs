@@ -8,7 +8,7 @@ use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::Sender;
 
-use super::{Completion, Message, Model, ModelError, Request, stream};
+use super::{Completion, Message, Model, ModelError, Out, Request, stream};
 use crate::failure::Cause;
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
@@ -206,7 +206,7 @@ impl Model for Magpie {
     async fn complete(
         &self,
         request: Request<'_>,
-        text: Sender<String>,
+        text: Sender<Out>,
     ) -> Result<Completion, ModelError> {
         let response = self.send(&request).await?;
         let label = format!(

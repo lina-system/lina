@@ -17,7 +17,7 @@ use crate::skills;
 use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::turn;
 use crate::work::secrets::{self, Secrets, SecretsError, Vault};
-use crate::work::{self, Decision, NewTask, Origin, TaskId, TaskKind};
+use crate::work::{self, Content, Decision, NewTask, Origin, TaskId, TaskKind};
 
 /// Every result is the added tasks' numbers, titles and linked goals, or one short refusal.
 const BUDGET: usize = 4_000;
@@ -332,7 +332,7 @@ async fn unproven(
 /// A decision of the goal's session or of the agent that hands it a part.
 fn chosen(sentence: &str, tier: Option<i16>) -> Decision<'_> {
     Decision {
-        sentence,
+        content: Content::Sentence(sentence),
         origin: Origin::Agent,
         tier,
         todo: None,

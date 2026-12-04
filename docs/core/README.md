@@ -74,7 +74,10 @@ the backend at start. Without one the core starts and says which in one line on 
 `Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.` The interface
 is the `Secrets` trait in `crates/lina-core/src/work/secrets.rs`, with the `Secret` type, which cannot be printed,
 compared, serialised or logged. Its backend runs the command-line program `op` as a child process, and
-`lina-core secrets check --secrets <vault>` proves the token against the vault ([secrets.md](secrets.md)).
+`lina-core secrets check --secrets <vault>` proves the token against the vault ([secrets.md](secrets.md)). With both,
+the core reaches the vault through that backend (`terminal`, [`secrets`](tools/secrets.md), the `plan` tool and the
+claim); a build with the `test-tools` feature reaches the stand-in that keeps its items in memory in its place only when `LINA_CORE_STAND_IN`
+names a file of its items, as the integration tests do.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
 `--cors-origin <origin>` answers CORS for that one origin on the talk route, `POST /api/lina/events/ticket` and the
