@@ -465,3 +465,51 @@ async fn a_discarded_report_call_drops_its_card() {
     let listed: Value = response.json().await.unwrap();
     assert_eq!(listed["reports"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn a_duplicate_report_call_drops_the_card_that_does_not_run() {
+    let database = support::database("talk_report_duplicate");
+    alpha(&database);
+    let plan = r#"{"title":"Plan","summary":"Short.","body":"Hi.","line":"Read it."}"#;
+    let magpie = Magpie::start(vec![
+        Reply::Said(
+            vec![],
+            vec![
+                ("call_a".into(), "report".into(), plan.into()),
+                ("call_b".into(), "report".into(), plan.into()),
+            ],
+        ),
+        Reply::Stream(vec!["Read it.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Plan the calendar move.").await;
+
+    let cards: Vec<_> = data(&frames, "report.card")
+        .iter()
+        .filter_map(|card| card["call_id"].as_str())
+        .collect();
+    assert!(
+        cards.contains(&"call_a") && cards.contains(&"call_b"),
+        "{cards:?}"
+    );
+    let failed = data(&frames, "tool.failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["call_id"], "call_b");
+    let pointed: Vec<_> = data(&frames, "message.started")
+        .iter()
+        .filter_map(|started| started["call_id"].as_str())
+        .collect();
+    assert_eq!(pointed, ["call_a"]);
+
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let response = client()
+        .get(format!("{base}/reports"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let listed: Value = response.json().await.unwrap();
+    assert_eq!(listed["reports"].as_array().unwrap().len(), 1);
+}
