@@ -482,7 +482,8 @@ def main(argv: list[str] | None = None) -> int:
             pull, statuses, facts = judge(args.repo, number, dev)
             if statuses is not None:
                 labels, checks, approved = facts
-                statuses[DEV_CONTEXT] = fresh_dev_green(args.repo, labels, checks, approved)
+                # A failed read posts nothing. The write below reads dev again.
+                fresh_dev_green(args.repo, labels, checks, approved)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             missed.append(number)
             continue
@@ -491,6 +492,13 @@ def main(argv: list[str] | None = None) -> int:
             continue
         target_sha = args.sha if args.merge_group else pull["head"]["sha"]
         for context, status in statuses.items():
+            if context == DEV_CONTEXT:
+                try:
+                    # The posts above can outlast the preflight reading.
+                    status = fresh_dev_green(args.repo, labels, checks, approved)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    missed.append(number)
+                    break
             print(f"#{number} {context} @ {target_sha[:7]}: {status.state} - {status.description}")
             if not args.dry_run:
                 post_status(args.repo, target_sha, context, status,
