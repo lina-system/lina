@@ -499,6 +499,20 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     return () => document.removeEventListener("scroll", scrolled, true);
   }, []);
 
+  // The field's bar grows (the line above the field, lina-app#467) and the window shrinks, or on a phone the bar covers
+  // more of it: at its end, the window stays there.
+  useEffect(() => {
+    const scroller = list.current && scrollerOf(list.current);
+    if (!scroller || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => {
+      if (atEnd.current) scroller.scrollTop = scroller.scrollHeight;
+    });
+    observer.observe(scroller);
+    const bar = list.current?.closest(".agent-talk")?.querySelector(".agent-talk-form");
+    if (bar) observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
+
   const last = lines.at(-1);
   // The owner's newest message sent from this window, wherever it stands: a send adds it together with the agent's empty
   // reply after it. A history line is not one: when a read confirms the send the line changes key (`t…-mine` to `h…`)
@@ -532,6 +546,12 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     if (!card) return;
     marked.current = mark;
     card.scrollIntoView?.({ block: "center" });
+    // Brought into view, the window is no longer at its end, so a later change of size leaves the card where it is.
+    const scroller = list.current && scrollerOf(list.current);
+    if (scroller) {
+      atEnd.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX;
+      setAway(!atEnd.current);
+    }
     card.classList.remove("is-marked");
     void card.offsetWidth;
     card.classList.add("is-marked");
