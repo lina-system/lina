@@ -278,13 +278,14 @@ export class Live {
   private receive(message: ChangeMessage, fromTail: boolean, opened: boolean): void {
     this.cursor = message.cursor;
     // The first tail has no events; anything written between the first snapshot and it is read once more, and so is
-    // the open conversation (a turn another device completed after its history was read; lina-app#209). A resync may
-    // have missed talk turns too: every conversation on screen is read again.
+    // the open conversation (a turn another device completed after its history was read; lina-app#209). A connection
+    // that opens again reads the open conversation too: its read may have failed while the core was away (lina-app#340).
+    // A resync may have missed talk turns too: every conversation on screen is read again.
     if ("resync" in message) {
       this.store.talkChanged();
       this.store.reportsChanged();
     }
-    else if (fromTail) this.store.talkTailed();
+    else if (fromTail || opened) this.store.talkTailed();
     if ("resync" in message || fromTail) void this.store.refresh();
     else {
       // Pending approvals are in no change event of their own: they are read when the stream opens again, and, while one

@@ -461,7 +461,7 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
   const { model, now, store } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
-  const seen = useRef<{ count: number; lastMine: string | null; question: string | null; approvals: readonly string[] }>({ count: 0, lastMine: null, question: null, approvals: [] });
+  const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null; question: string | null; approvals: readonly string[] }>({ lines: [], lastMine: null, question: null, approvals: [] });
   const [away, setAway] = useState(false);
   const [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "";
@@ -502,11 +502,14 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     const before = seen.current;
     const questionArrived = questionKey !== null && questionKey !== before.question;
     const approvalsArrived = approvalIds.filter((id) => !before.approvals.includes(id)).length;
-    seen.current = { count: lines.length, lastMine, question: questionKey, approvals: approvalIds };
+    seen.current = { lines, lastMine, question: questionKey, approvals: approvalIds };
     if (!lines.length && !approvalIds.length) return;
-    if (inPage && before.count === 0 && lastMine === null) atEnd.current = false;
-    else if (atEnd.current || before.count === 0 || (lastMine !== null && lastMine !== before.lastMine)) toEnd();
-    else if (lines.length > before.count || questionArrived || approvalsArrived) setUnseen((count) => count + Math.max(0, lines.length - before.count) + (questionArrived ? 1 : 0) + approvalsArrived);
+    if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
+    else if (atEnd.current || before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine)) toEnd();
+    else {
+      const arrived = arrivedAfter(before.lines, lines) + (questionArrived ? 1 : 0) + approvalsArrived;
+      if (arrived) setUnseen((count) => count + arrived);
+    }
   }, [lines.length, last?.key, last?.text, lastMine, questionKey, approvalKey]);
 
   // After the move to the end above: the card the window opens at, once, when its message is drawn.
@@ -596,6 +599,21 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
       ) : null}
     </>
   );
+}
+
+/**
+ * How many of `lines` came after the newest line of `before` that they still hold: by its key, else its history id,
+ * else its sender and words (a read that confirms a sent turn gives it a new key). Earlier turns a read draws above
+ * are not new, and a read that holds none of `before` brings nothing new (lina-app#340).
+ */
+function arrivedAfter(before: readonly ThreadLine[], lines: readonly ThreadLine[]): number {
+  const same: ((line: ThreadLine, old: ThreadLine) => boolean)[] = [(line, old) => line.key === old.key, (line, old) => old.id !== undefined && line.id === old.id, (line, old) => line.mine === old.mine && line.text === old.text];
+  for (let back = before.length - 1; back >= 0; back -= 1) {
+    for (const match of same) {
+      for (let at = lines.length - 1; at >= 0; at -= 1) if (match(lines[at], before[back])) return lines.length - 1 - at;
+    }
+  }
+  return 0;
 }
 
 /**
@@ -1213,6 +1231,7 @@ export function AgentTalk({ agent, card, children, field = true }: { agent: stri
       // turn started when the core took it is (`Sent.from`).
       if (box.turns.some((turn) => unsure(kept, number, turn))) return;
       readApplied.current = token;
+      setHistoryError(false);
       const flight = historyFlight(result.data);
       const ids = new Set(kept.flatMap((line) => (line.id === undefined ? [] : [line.id])));
       // A kept steer that a history with no turn in flight does not hold was never stored: the core dropped it.
