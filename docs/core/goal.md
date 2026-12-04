@@ -23,7 +23,7 @@ A request of a goal turn is the system prompt and the rows of that turn only, so
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the goal's decisions in order, each once with
 who made it and the tier of a choice that has one; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
-one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the open to-dos with their ids, then the agent's other open to-dos and what the person answered of them since the session's last turn; the runs and wakes used; the last
+one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the proven tools of each joined machine, with `reads the web` on a tool that reads it there; the open to-dos with their ids, then the agent's other open to-dos and what the person answered of them since the session's last turn; the runs and wakes used; the last
 eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
@@ -140,9 +140,10 @@ session says so in its reply. With no machine joined a queued run waits, and its
 the person about it and does not plan again because of it.
 
 Workers read the public web on their own, and the session never asks the person to allow it. A run whose cause ends
-`needs web` could not reach the web with its tool on its machine ([runner.md](runner.md)): the session drops that task
-and adds it again with a tool that reads the web. When no joined machine offers one, it stops the goal with that as
-`why`.
+`needs web` could not reach the web with its tool on its machine ([runner.md](runner.md)). A task that needs the web
+names a tool that reads it. The digest says which proven tool reads the web on which joined machine, and says nothing
+for a tool that does not. The session drops that task and adds it again with a tool that reads the web. When no
+joined machine offers one, it stops the goal with that as `why`.
 
 ## A handed part
 

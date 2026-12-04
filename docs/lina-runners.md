@@ -49,7 +49,7 @@ checks pass but whose probe failed is `not ready: probe failed` in
 | `cursor-agent` | the tarball `https://cursor.com/install` downloads | sha256 recorded by LINA (the source publishes none) | `CURSOR_API_KEY` |
 | `agy` | the tarball `https://antigravity.google/cli/install.sh` reads from its release manifest | the manifest's sha512 | `agy` (`~/.gemini/antigravity-cli/antigravity-oauth-token` exists) |
 
-The Rust runner's tool table (`crates/lina-core/src/bin/lina-runner/tools.rs`,
+The Rust runner's tool table (`crates/lina-core/src/runner_tools.rs`,
 [core/runner.md](core/runner.md)) was checked on Linux with claude 2.1.332,
 codex-cli 0.172.0, cursor-agent 2026.11.30 and 2026.12.02, and agy 1.5.23
 (lina#1636).
