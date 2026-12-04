@@ -164,6 +164,7 @@ async fn prove(
             skills: Vec::new(),
             tool: None,
             after: Vec::new(),
+            secrets: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[new], &[]).await?[0];
         let new = NewRun {

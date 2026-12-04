@@ -16,6 +16,7 @@ use crate::point;
 use crate::skills;
 use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::turn;
+use crate::work::secrets::{self, Vault};
 use crate::work::{self, Decision, NewTask, Origin, TaskId, TaskKind};
 
 /// Every result is the added tasks' numbers, titles and linked goals, or one short refusal.
@@ -58,6 +59,8 @@ struct Add {
     skills: Vec<String>,
     #[serde(default)]
     after: Vec<i32>,
+    #[serde(default)]
+    secrets: Vec<secrets::Entry>,
 }
 
 #[derive(Deserialize)]
@@ -81,12 +84,13 @@ struct Decided {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let (store, agent, conversation, home, role) = (
+    let (store, agent, conversation, home, role, vault) = (
         needs.services.store.clone(),
         needs.agent.clone(),
         needs.conversation,
         needs.services.home.clone(),
         needs.role.to_owned(),
+        needs.services.secrets.clone(),
     );
     tools.register(
         "plan",
@@ -95,7 +99,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage \
                 when you are woken with nothing pending. A task starts by itself once every task in its `after` is \
                 done. Name a task's skills from skills_list; a name that is not in that index is refused, and no run \
-                is made. A subagent task names no skills. Give at least one of add, drop, decided or line."
+                is made. A subagent task names no skills. A task whose run needs a credential names the vault \
+                item in `secrets`, never its value. Give at least one of add, drop, decided or line."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -115,7 +120,21 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from skills_list. A subagent task names none. A name that is not in that index is refused, and no run is made"},
                                 "tool": {"type": "string", "description": "The coding tool that must run it, one a joined machine offers as proven, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
                                 "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
-                                "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"}
+                                "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
+                                "secrets": {
+                                    "type": "array",
+                                    "description": "The vault items the run needs, by name; its tool reads each value from a variable. Not on a subagent task or a part handed to an agent",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "item": {"type": "string", "description": "The item's title in the vault"},
+                                            "field": {"type": "string", "description": "The field's label in the item, e.g. 'password'"},
+                                            "env": {"type": "string", "description": "The variable the tool reads the value from, in capital letters, digits and _, e.g. 'SERVICE_TOKEN'"},
+                                            "file": {"type": "boolean", "description": "true when the program wants a key file: the variable then holds the path of a file that holds the value"}
+                                        },
+                                        "required": ["item", "field", "env"]
+                                    }
+                                }
                             },
                             "required": ["title", "done_when", "kind", "brief"]
                         }
@@ -158,8 +177,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             budget: Some(BUDGET),
             ask: Box::new(|_| None),
             body: Box::new(move |args, _, _, _| {
-                let (store, agent, home, role) =
-                    (store.clone(), agent.clone(), home.clone(), role.clone());
+                let (store, agent, home, role, vault) = (
+                    store.clone(),
+                    agent.clone(),
+                    home.clone(),
+                    role.clone(),
+                    vault.clone(),
+                );
                 Box::pin(async move {
                     let arguments = match serde_json::from_value::<Arguments>(args) {
                         Ok(arguments) => arguments,
@@ -177,6 +201,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     }
                     if let Some(name) = unindexed(&home, &role, &add) {
                         return json!({"error": format!("the skill {name} is not in the index")});
+                    }
+                    if let Some(refusal) = unlisted(&vault, &add).await {
+                        return json!({"error": refusal});
                     }
                     store
                         .scoped(&agent, async |transaction| {
@@ -395,6 +422,20 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
                         .to_owned());
                 }
             }
+            if !task.secrets.is_empty()
+                && (task.agent.is_some() || task.tool.as_deref() == Some("subagent"))
+            {
+                return Err(format!(
+                    "the task '{}' is a subagent or a handed part and takes no secrets",
+                    task.title
+                ));
+            }
+            if let Some(entry) = task.secrets.iter().find(|entry| !variable(&entry.env)) {
+                return Err(format!(
+                    "a secret's env is a variable name of capital letters, digits and _, and '{}' is not",
+                    entry.env
+                ));
+            }
             let kind = match (&task.kind, &task.repo) {
                 (AddKind::Code, Some(repo)) => TaskKind::Code {
                     repo: repo.clone(),
@@ -415,9 +456,34 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
                 skills: task.skills.clone(),
                 tool: task.tool.clone(),
                 after: task.after.clone(),
+                secrets: task.secrets.clone(),
             })
         })
         .collect()
+}
+
+/// Whether an entry's env may be `name`, which becomes a variable name and a file name on the work machine.
+fn variable(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// The refusal of the first title the vault does not answer for, in the vault's own words. The claim reads each title
+/// again, since the vault may change before then.
+async fn unlisted(vault: &Vault, add: &[NewTask]) -> Option<String> {
+    let mut asked: Vec<&str> = Vec::new();
+    for entry in add.iter().flat_map(|task| &task.secrets) {
+        if asked.contains(&entry.item.as_str()) {
+            continue;
+        }
+        asked.push(&entry.item);
+        if let Err(error) = vault.list(Some(&entry.item)).await {
+            return Some(error.to_string());
+        }
+    }
+    None
 }
 
 /// The first skill name the worker is not given. The list is the one `skills_list` shows a goal turn, so a name the

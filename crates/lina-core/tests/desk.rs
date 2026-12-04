@@ -177,6 +177,7 @@ async fn ran(store: &Store, goal: GoalId, repo: &str, commit: &str) -> (TaskId, 
                 skills: Vec::new(),
                 tool: None,
                 after: Vec::new(),
+                secrets: Vec::new(),
             };
             let task = work::plan_change(transaction, goal, &[new], &[]).await?[0];
             let new = NewRun {

@@ -5,7 +5,7 @@
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -22,7 +22,8 @@ use crate::run_skills::{self, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
-use crate::work::{self, Claim, Claimed, End, NewRun, RunId, StartedBy};
+use crate::work::secrets::{SecretsError, Vault};
+use crate::work::{self, Claim, Claimed, End, NewRun, RunId, SecretBy, StartedBy};
 use crate::{guidance, subagent, verify};
 
 #[derive(Deserialize)]
@@ -78,7 +79,22 @@ struct Given {
     base: Option<String>,
     /// The files of the task's skills; None for a task that names none.
     skills: Option<Skills>,
+    /// The vault items the task names, each with its value; empty for a task that names none.
+    secrets: Vec<Handed>,
 }
+
+/// One vault item of a run, as the runner sets it on the tool's process.
+#[derive(Serialize)]
+struct Handed {
+    item: String,
+    env: String,
+    file: bool,
+    /// The value in base64.
+    value: String,
+}
+
+/// How long a run waits for a vault that did not answer its claim before a poll tries it again.
+const SECRETS_WAIT: Duration = Duration::from_secs(5 * 60);
 
 const AGENT: &str = "SELECT goals.agent FROM work.runs AS runs
     JOIN work.tasks USING (task_id)
@@ -106,6 +122,7 @@ async fn agent_role(transaction: &Transaction<'_>, run: Uuid) -> Result<String, 
 async fn give(
     transaction: &Transaction<'_>,
     home: &FsPath,
+    vault: &Vault,
     claimed: Claimed,
 ) -> Result<Option<Given>, StoreError> {
     let skills = if claimed.skills.is_empty() {
@@ -123,6 +140,32 @@ async fn give(
             }
         }
     };
+    let secrets = if claimed.secrets.is_empty() {
+        Vec::new()
+    } else {
+        let pairs: Vec<(&str, &str)> = claimed
+            .secrets
+            .iter()
+            .map(|entry| (entry.item.as_str(), entry.field.as_str()))
+            .collect();
+        let by = SecretBy::Run(claimed.run);
+        let values = match vault.r#use(transaction, by, &pairs).await? {
+            Ok(values) => values,
+            Err(error) => {
+                unread(transaction, &claimed, error).await?;
+                return Ok(None);
+            }
+        };
+        let handed = claimed.secrets.iter().zip(values);
+        handed
+            .map(|(entry, value)| Handed {
+                item: entry.item.clone(),
+                env: entry.env.clone(),
+                file: entry.file,
+                value: value.base64(),
+            })
+            .collect()
+    };
     let task = if claimed.repo.is_some() {
         guidance::Task::Code
     } else {
@@ -137,7 +180,39 @@ async fn give(
         repo: claimed.repo,
         base: claimed.base,
         skills,
+        secrets,
     }))
+}
+
+/// A run whose secrets the vault did not give. Secrets off and a backend away may pass, so the same row waits in the
+/// queue, as a run at its tool's usage limit does; anything else waits for the goal's agent.
+async fn unread(
+    transaction: &Transaction<'_>,
+    claimed: &Claimed,
+    error: SecretsError,
+) -> Result<(), StoreError> {
+    let (run, claim) = (claimed.run, claimed.claim);
+    let until = SystemTime::now() + SECRETS_WAIT;
+    match error {
+        SecretsError::Away(line) => {
+            let cause = format!("secrets: {line}");
+            work::run_waits(transaction, run, claim, until, &cause).await?;
+        }
+        error @ SecretsError::Off => {
+            let cause = format!("secrets: {error}");
+            work::run_waits(transaction, run, claim, until, &cause).await?;
+        }
+        SecretsError::Missing(title) => {
+            let cause = format!("secrets: no item titled \"{title}\"");
+            work::run_unstarted(transaction, run, claim, &cause).await?;
+        }
+        error
+        @ (SecretsError::NoField { .. } | SecretsError::Taken(_) | SecretsError::Short(_)) => {
+            let cause = format!("secrets: {error}");
+            work::run_unstarted(transaction, run, claim, &cause).await?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -280,7 +355,10 @@ async fn poll(
                 }
             }
             let run = match claimed {
-                Some(claimed) => give(transaction, &app.services.home, claimed).await?,
+                Some(claimed) => {
+                    let services = &app.services;
+                    give(transaction, &services.home, &services.secrets, claimed).await?
+                }
                 None => None,
             };
             Ok(Some((stop, run)))
@@ -314,7 +392,7 @@ async fn end(
                 // A reset in the past lets the run go again at once.
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
                 return Ok(Some(
-                    work::run_limited(transaction, run, claim, until).await?,
+                    work::run_waits(transaction, run, claim, until, "usage limit").await?,
                 ));
             }
             let end = End {

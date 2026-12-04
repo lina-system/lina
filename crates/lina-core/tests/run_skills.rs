@@ -90,6 +90,7 @@ async fn queued_task(store: &Store, kind: TaskKind, skills: &[&str]) -> (TaskId,
             skills: skills.iter().map(|&skill| skill.to_owned()).collect(),
             tool: None,
             after: Vec::new(),
+            secrets: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
         let new = NewRun {

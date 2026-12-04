@@ -90,6 +90,7 @@ fn task(title: &str) -> NewTask {
         skills: Vec::new(),
         tool: Some("claude".to_owned()),
         after: Vec::new(),
+        secrets: Vec::new(),
     }
 }
 

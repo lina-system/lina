@@ -55,6 +55,7 @@ async fn queued_run(store: &Store) {
             skills: Vec::new(),
             tool: None,
             after: Vec::new(),
+            secrets: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
         let new = NewRun {

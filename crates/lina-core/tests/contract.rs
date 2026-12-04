@@ -392,6 +392,7 @@ fn task(title: &str, doer: Option<&str>) -> NewTask {
         skills: Vec::new(),
         tool: None,
         after: Vec::new(),
+        secrets: Vec::new(),
     }
 }
 

@@ -55,7 +55,11 @@ paths:
       summary: Renews the leases of the runs the runner holds and hands out at most one new run; it answers at once.
       description: >
         A new run carries the files of its task's skills. When the core cannot give them, as when a named or called
-        skill is missing, the run ends unverified with cause `skills: ...` and this poll hands out no run.
+        skill is missing, the run ends unverified with cause `skills: ...` and this poll hands out no run. A new run
+        also carries the values of the vault items its task names. When the core cannot read them, this poll hands out
+        no run either: with secrets off or the secrets backend away, the same run goes back to the queue for 5 minutes
+        with cause `secrets: ...`, as no new attempt; for anything else, as a missing item or a value too short to use,
+        it ends unverified with cause `secrets: ...`.
       requestBody:
         required: true
         content:
@@ -493,7 +497,7 @@ components:
           description: The core's lease in seconds, which paces the runner's polls.
     Given:
       type: object
-      required: [run, claim, task, tool, brief, repo, base, skills]
+      required: [run, claim, task, tool, brief, repo, base, skills, secrets]
       properties:
         run:
           type: string
@@ -523,6 +527,30 @@ components:
           description: The skills of the run's task; null when the task names none.
           allOf:
             - $ref: "#/components/schemas/Skills"
+        secrets:
+          type: array
+          description: >
+            The vault items the run's task names, in its order, each with its value; empty when the task names none.
+            The core recorded each use before it answered and keeps no value after.
+          items:
+            type: object
+            required: [item, env, file, value]
+            properties:
+              item:
+                type: string
+                description: The item's title.
+              env:
+                type: string
+                description: The variable the tool reads, in capital letters, digits and `_`.
+              file:
+                type: boolean
+                description: >
+                  Whether the variable holds the path of a file that holds the value, for a program that wants a key
+                  file.
+              value:
+                type: string
+                format: byte
+                description: The value in base64.
     Skills:
       type: object
       required: [version, skills]
