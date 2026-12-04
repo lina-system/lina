@@ -384,6 +384,46 @@ async fn a_tag_the_tool_made_does_not_go_with_the_runner_s_push() {
     assert_eq!(lina_runner::git(&origin, &["tag", "--list"]), "");
 }
 
+/// Commits the value in a file, then has the checkout's git read a clean file in its place. A push sends the file as
+/// it was committed.
+const REPLACED: &str = r#"echo "$MAIL_PASSWORD" > mail.txt; git add mail.txt; git commit -qm work
+git replace "$(git rev-parse HEAD:mail.txt)" "$(echo clean | git hash-object -w --stdin)"
+"#;
+
+/// Commits the value in a file, removes the file in a second commit, then has the checkout's git read that commit as
+/// one that follows origin's, so the first is out of its sight.
+const GRAFTED: &str = r#"echo "$MAIL_PASSWORD" > mail.txt; git add mail.txt; git commit -qm work
+git rm -q mail.txt; git commit -qm clean
+echo "$(git rev-parse HEAD) $(git rev-parse HEAD~2)" > .git/info/grafts
+"#;
+
+#[tokio::test]
+async fn a_value_the_checkout_s_git_is_told_not_to_show_is_still_found_before_the_push() {
+    let (database, store) = store("run_secrets_replace").await;
+    let scratch = Scratch::new("secrets-replace");
+    let origin = lina_runner::origin(&scratch.0);
+    let code = || TaskKind::Code {
+        repo: origin.to_str().unwrap().to_owned(),
+        base: None,
+    };
+    let (replaced_task, replaced) = queued(&store, code(), REPLACED).await;
+    let (grafted_task, grafted) = queued(&store, code(), GRAFTED).await;
+    let token = machine(&store).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = core("run_secrets_replace", &database, &magpie).await;
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner = Runner::start_at(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
+
+    let cause = "secrets: the value of \"mail\" was in mail.txt".to_owned();
+    for (task, run) in [(replaced_task, replaced), (grafted_task, grafted)] {
+        assert_eq!(
+            reaches(&store, run, "unverified").await,
+            (cause.clone(), None)
+        );
+        assert_eq!(lina_runner::tip(&origin, &format!("lina/{}", task.0)), None);
+    }
+}
+
 /// Writes the value into log.txt itself, past the mask of the tool's output, as the last line there, and leaves no
 /// result. The wait lets what the tool printed before reach log.txt first.
 const PAST_THE_MASK: &str = r#"sleep 1
