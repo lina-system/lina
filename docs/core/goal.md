@@ -124,6 +124,13 @@ hold them, and the plain subagent reads its own in its system prompt. `plan` ref
 refuses skills on a subagent task, which does not load them. A silent machine's run is held, and a run that is taken or
 cancelled is followed by the next attempt there ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
+An approval is for an act on the person's ground, and the session asks with `todo_open` only then. A tool the machine's
+settings refused is not one: `verify` with `retry` and a brief that does not need it. A retry keeps the task's tool.
+No call runs that same task on another tool. If the work cannot be done without it, `verify` with `reject`, then
+`goal_set` with `stopped` and `why` set to what stopped it, and the session says so in its reply. With no machine
+joined a queued run waits, and its line says so. The session does not ask the person about it and does not plan again
+because of it.
+
 ## A handed part
 
 One agent hands a part of its goal to another agent as a linked goal (lina#1321). The part is a task of the first goal,
@@ -193,7 +200,7 @@ goal, never by id.
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
 | `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
-| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent; on a goal the answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
+| `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent. When the turn holds a message of the person, their words are the stored answer and `answer` is the note; otherwise the stored answer is `answer` and there is no note. On a goal the stored answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
 
 A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused. `judgement`,
 false unless set, marks a decision on the person's ground ([work.md](work.md)). With options, a call opens nothing while the
