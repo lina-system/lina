@@ -124,10 +124,12 @@ hold them, and the plain subagent reads its own in its system prompt. `plan` ref
 refuses skills on a subagent task, which does not load them. A silent machine's run is held, and a run that is taken or
 cancelled is followed by the next attempt there ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
-An approval is an act on the person's ground, and the session asks with `todo_open` only then. A tool the machine's
-settings refused is not one: `verify` with `retry` and a brief that does not need it, or `verify` with `reject` and
-`line` set to what stopped the goal. A retry keeps the task's tool. No call runs that same task on another tool. With
-no machine joined the run's line already says so, and the session asks nothing.
+An approval is for an act on the person's ground, and the session asks with `todo_open` only then. A tool the machine's
+settings refused is not one: `verify` with `retry` and a brief that does not need it. A retry keeps the task's tool.
+No call runs that same task on another tool. If the work cannot be done without it, `verify` with `reject`, then
+`goal_set` with `stopped` and `why` set to what stopped it, and the session says so in its reply. With no machine
+joined a queued run waits, and its line says so. The session does not ask the person about it and does not plan again
+because of it.
 
 ## A handed part
 
