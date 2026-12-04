@@ -73,9 +73,10 @@ the backend at start. Without one the core starts and says which in one line on 
 `lina-core: no LINA_SECRETS_TOKEN: every secrets operation answers secrets_off`. The answer then is
 `Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.` The interface
 is the `Secrets` trait in `crates/lina-core/src/work/secrets.rs`, with the `Secret` type, which cannot be printed,
-compared, serialised or logged. Its one backend so far is the stand-in that keeps its items in memory for tests; no
-backend reaches a real vault yet, so a core built without the `test-tools` feature answers the off sentence also with
-both.
+compared, serialised or logged. Its backend runs the command-line program `op` as a child process, and
+`lina-core secrets check --secrets <vault>` proves the token against the vault ([secrets.md](secrets.md)). A turn does
+not reach that backend yet: only a test build gives a turn a vault, the stand-in that keeps its items in memory, so a
+core built without the `test-tools` feature answers the off sentence also with both.
 Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
 `401 unauthorized`.
 `--cors-origin <origin>` answers CORS for that one origin on the talk route, `POST /api/lina/events/ticket` and the
@@ -106,6 +107,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold and the lost-run rule
 - [routines.md](routines.md): `lina-core routine set` and the routines' tick
+- [secrets.md](secrets.md): the secrets interface, the `op` backend and `lina-core secrets check`
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
 - [storage.md](storage.md): `lina-core storage backup` and `lina-core storage check` after a restore
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path

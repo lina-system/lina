@@ -3,6 +3,7 @@ mod machine_invite;
 mod migrate;
 mod person;
 mod routine_set;
+mod secrets_check;
 mod storage_backup;
 mod storage_check;
 
@@ -21,7 +22,7 @@ use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::work::secrets::{Account, Secret};
+use lina_core::work::secrets::{Account, Secret, SecretsError};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -34,6 +35,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
+       lina-core secrets check --secrets <vault>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
                        [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
@@ -85,6 +87,8 @@ enum Error {
     Store(#[from] StoreError),
     #[error(transparent)]
     Routine(#[from] RoutineError),
+    #[error(transparent)]
+    Secrets(#[from] SecretsError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]
@@ -406,6 +410,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             person::set(&mut owner_client().await?, &set).await
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
+        ["secrets", "check", flags @ ..] => secrets_check::run(flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,

@@ -4,18 +4,13 @@
 
 use std::time::Duration;
 
+mod op;
+
+pub use op::Op;
+
 /// A value of the vault. It has no `Debug`, `Display`, `Clone`, `PartialEq` or `Serialize`, so no log line, message,
 /// row or model request can hold it by accident.
-pub struct Secret(
-    #[cfg_attr(
-        not(any(test, feature = "test-tools")),
-        expect(
-            dead_code,
-            reason = "opened only by the claim's answer and a command's environment, which come in later builds"
-        )
-    )]
-    String,
-);
+pub struct Secret(String);
 
 impl From<String> for Secret {
     fn from(value: String) -> Self {
@@ -50,6 +45,17 @@ pub enum SecretsError {
     /// An `add` never replaces, and an archived item keeps its title.
     #[error("An item is already titled \"{0}\" in this install's vault.")]
     Taken(String),
+    /// The backend tells items apart by id, and the core never chooses between two of one title.
+    #[error("{count} items are titled \"{title}\"")]
+    Doubled { count: usize, title: String },
+    /// The backend did not start, did not end in time, or failed: its own line, masked.
+    #[error("The secrets backend did not answer: {0}. Nothing was read.")]
+    Away(String),
+    /// A write was sent and no answer came; the core never sends it again.
+    #[error(
+        "The secrets backend did not answer. \"{0}\" may or may not have been changed. List the vault to see."
+    )]
+    Unanswered(String),
 }
 
 /// The operations on the vault. Each names one item; none takes a list of titles, a pattern or "all", and only `use`
