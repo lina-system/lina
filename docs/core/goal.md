@@ -124,6 +124,11 @@ hold them, and the plain subagent reads its own in its system prompt. `plan` ref
 refuses skills on a subagent task, which does not load them. A silent machine's run is held, and a run that is taken or
 cancelled is followed by the next attempt there ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
+An approval is an act on the person's ground, and the session asks with `todo_open` only then. A tool the machine's
+settings refused is not one: `verify` with `retry` and a brief that does not need it, or `verify` with `reject` and
+`line` set to what stopped the goal. A retry keeps the task's tool. No call runs that same task on another tool. With
+no machine joined the run's line already says so, and the session asks nothing.
+
 ## A handed part
 
 One agent hands a part of its goal to another agent as a linked goal (lina#1321). The part is a task of the first goal,
@@ -195,7 +200,7 @@ goal, never by id.
 | `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
 | `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent; on a goal the answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
 
-A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused. A call that asks the person to edit a file or a setting on a machine is refused. A worker that lacks a permission is the keeper's to mend. A call that asks the person to turn a work machine on and connect it is refused. A queued run no joined machine can take already says so on its line. `judgement`,
+A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused. `judgement`,
 false unless set, marks a decision on the person's ground ([work.md](work.md)). With options, a call opens nothing while the
 agent keeps an open to-do with the same set of choices, and answers with those to-dos instead; the agent calls again with
 `same_as` set to the one that is this decision, or `different: true`. A merged call makes no card ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it

@@ -4,9 +4,7 @@
 //! to-do with the same choices opens nothing until the call says which it is: `same_as` that to-do, or `different`.
 //! The same decision is one card for a goal and its agent: a goal's call makes a to-do of no goal the goal's, on its
 //! task, and a judgement call makes it a judgement. Named from another goal or task, it is a row of its own whose
-//! answer ends both. A to-do that asks the person to edit a file or a setting on a machine is refused: a worker
-//! that lacks a permission is the keeper's to mend. A to-do that asks the person to turn a work machine on and
-//! connect it is refused: a queued run no joined machine can take already says so on its line.
+//! answer ends both.
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -73,9 +71,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 only way to ask the person something that outlives this turn. Always give the reason and your \
                 recommendation. A decision you already keep open with the same choices is not opened again until you say \
                 which it is. Tell the person the recommendation as your own, with its reason, or not at all, never \
-                as something this tool asked for. Never ask the person to edit a file or a setting on a machine. A \
-                worker that lacks a permission is yours to mend. Never ask the person to turn a work machine on and \
-                connect it: a queued run no joined machine can take already says so on its line."
+                as something this tool asked for."
                 .to_owned(),
             parameters,
             preview: Box::new(|args| args["what"].as_str().unwrap_or_default().to_owned()),
@@ -115,50 +111,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
-/// What `todo_open` answers when the to-do would ask the person to edit a file or a setting on a machine.
-const MACHINE_EDIT: &str = concat!(
-    "a to-do never asks the person to edit a file or a setting on a machine, ",
-    "and a worker that lacks a permission is yours to mend"
-);
-
-/// What `todo_open` answers when the to-do would ask the person to turn a work machine on and connect it.
-const MACHINE_ON: &str = concat!(
-    "a to-do never asks the person to turn a work machine on and connect it, ",
-    "and the run's line already says no machine can take it"
-);
-
-/// Verbs that ask the person to change a file or a setting.
-const EDIT: &[&str] = &[
-    "edit", "paste", "put", "add", "save", "change", "넣어", "수정", "고쳐", "바꿔",
-];
-
-/// A file or a setting on a machine, named as the thing to change.
-const SETTING: &[&str] = &[
-    "settings file",
-    "설정 파일",
-    "config file",
-    "configuration file",
-    "settings.json",
-    "cli-config",
-    "permissions entry",
-    "permissions 항목",
-];
-
-/// A machine, and a file or a setting, when the to-do does not name one of [`SETTING`].
-const MACHINE: &[&str] = &["machine", "기계"];
-
-/// Asking the person to bring a machine online.
-const POWER: &[&str] = &["turn on", "power on", "switch on", "connect", "켜", "연결"];
-const TARGET: &[&str] = &[
-    "file",
-    "파일",
-    "setting",
-    "설정",
-    "permission",
-    "permissions",
-    "권한",
-];
-
 /// The due date, or the refusal of arguments the record would not take.
 fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
     if [&arguments.what, &arguments.why, &arguments.recommend]
@@ -169,12 +121,6 @@ fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
             "a to-do needs what, why and recommend: it is recorded only with its reason and your recommendation"
                 .to_owned(),
         );
-    }
-    if asks_machine_edit(arguments) {
-        return Err(MACHINE_EDIT.to_owned());
-    }
-    if asks_machine_on(arguments) {
-        return Err(MACHINE_ON.to_owned());
     }
     if !arguments.options.is_empty() && !arguments.options.contains(&arguments.recommend) {
         return Err("recommend must be one of the options".to_owned());
@@ -187,59 +133,6 @@ fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
                 .map_err(|_| format!("due '{due}' is not a date of the form YYYY-MM-DD"))
         })
         .transpose()
-}
-
-/// Whether the to-do asks the person to edit a file or a setting on a machine.
-fn asks_machine_edit(arguments: &Arguments) -> bool {
-    let text = words(arguments);
-    let named = holds_any(&text, EDIT) && holds_any(&text, SETTING);
-    let on_machine =
-        holds_any(&text, EDIT) && holds_any(&text, MACHINE) && holds_any(&text, TARGET);
-    named || on_machine
-}
-
-/// Whether the to-do asks the person to turn a work machine on and connect it.
-fn asks_machine_on(arguments: &Arguments) -> bool {
-    let text = words(arguments);
-    holds_any(&text, POWER) && holds_any(&text, MACHINE)
-}
-
-fn words(arguments: &Arguments) -> String {
-    let mut text = format!(
-        "{}\n{}\n{}\n{}",
-        arguments.what, arguments.why, arguments.recommend, arguments.material
-    );
-    for option in &arguments.options {
-        text.push('\n');
-        text.push_str(option);
-    }
-    text.to_lowercase()
-}
-
-fn holds_any(text: &str, words: &[&str]) -> bool {
-    words.iter().any(|word| holds(text, word))
-}
-
-/// `word` occurs as its own word, so `put` does not match inside `output`. A Hangul syllable after the word is a
-/// particle stuck to it (`설정 파일에서`, `기계의`), which still ends the word.
-fn holds(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(at, _)| {
-        let before = at == 0
-            || !text[..at]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric);
-        let next = at + word.len();
-        before && boundary_after(&text[next..])
-    })
-}
-
-fn boundary_after(rest: &str) -> bool {
-    match rest.chars().next() {
-        None => true,
-        Some(next) if !next.is_alphanumeric() => true,
-        Some(next) => ('가'..='힣').contains(&next),
-    }
 }
 
 /// The result, and the card with its pointer when the turn streams it.

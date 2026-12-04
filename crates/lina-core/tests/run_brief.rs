@@ -56,17 +56,6 @@ fn digest(magpie: &Magpie, wake: usize) -> String {
         .to_owned()
 }
 
-/// The tool results the goal session read on that wake.
-fn tool_results(magpie: &Magpie, wake: usize) -> Vec<Value> {
-    asked(magpie, "goal")[wake].body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "tool")
-        .map(|message| serde_json::from_str(message["content"].as_str().unwrap()).unwrap())
-        .collect()
-}
-
 /// One call of the tool, under an id no other call of the test binary has.
 fn call(name: &str, arguments: Value) -> Reply {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -744,90 +733,5 @@ async fn a_runs_line_in_the_item_read_is_its_state_and_its_line_in_the_persons_l
             assert!(!read.contains(word), "{word}: {read}");
         }
     }
-    drop(core);
-}
-
-/// A worker that was not given a tool is the keeper's to mend. The session may try to ask the person to edit the
-/// tool's settings file, and that to-do does not open (lina#1650).
-#[tokio::test]
-async fn a_run_that_fails_on_a_missing_permission_opens_no_todo_that_asks_for_a_file_or_setting_edit()
- {
-    let (database, store) = store("brief_missing_permission").await;
-    let token = machine(&store).await;
-    let (_, conversation, task) = one_task(&store).await;
-    let ask = |what: &str| {
-        json!({
-            "task": 1,
-            "what": what,
-            "why": "The worker was not given web search or web page reading",
-            "recommend": "Grant those two tools",
-            "material": ""
-        })
-    };
-    let magpie = Magpie::keyed(
-        session,
-        vec![
-            (
-                "goal",
-                call(
-                    "todo_open",
-                    ask("작업 기계의 설정 파일에서 permissions 항목에 아래 내용을 넣어 주세요"),
-                ),
-            ),
-            (
-                "goal",
-                call(
-                    "todo_open",
-                    ask("Change the permission setting on the work machine"),
-                ),
-            ),
-            (
-                "goal",
-                call(
-                    "todo_open",
-                    ask("Add WebSearch to the permissions on the work machine"),
-                ),
-            ),
-            (
-                "goal",
-                call(
-                    "verify",
-                    json!({"task": 1, "verdict": "reject", "note": "The worker lacks web search."}),
-                ),
-            ),
-            (
-                "goal",
-                text("The worker lacks web search and page reading."),
-            ),
-        ],
-    );
-    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
-    let runner = Runner::new(&core, &token);
-    let result = "result: blocked\nstands: Nothing was read.\nnext: The worker needs web search and web page \
-                  reading.\n\nThe worker was not given web search or web page reading.";
-
-    let given = runner.take().await;
-    runner.exit(&given, result).await;
-    let cause = reaches(&store, task, given.run, "unverified").await;
-    assert_eq!(cause, "exit: the run says it is blocked");
-
-    answered(&magpie, &store, conversation, 5).await;
-    let refused = json!({
-        "error": "a to-do never asks the person to edit a file or a setting on a machine, and a worker that lacks a permission is yours to mend"
-    });
-    assert_eq!(
-        tool_results(&magpie, 3),
-        vec![refused.clone(), refused.clone(), refused]
-    );
-    let todos: i64 = store
-        .shared(async |transaction| {
-            Ok(transaction
-                .query_one("SELECT count(*) FROM work.todos", &[])
-                .await?
-                .get(0))
-        })
-        .await
-        .unwrap();
-    assert_eq!(todos, 0);
     drop(core);
 }
