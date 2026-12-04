@@ -662,11 +662,11 @@ async fn only_an_owner_turn_of_the_calling_agents_session_records_a_standing_rul
             .map(|row| row.get::<_, i32>(0))
     };
 
-    for uid in ["agent", note.as_str(), "outside", "lower"] {
+    for turn in ["agent", note.as_str(), "outside", "lower"] {
         assert_eq!(
-            refusal(record(uid).await),
+            refusal(record(turn).await),
             SqlState::CHECK_VIOLATION,
-            "{uid}"
+            "{turn}"
         );
     }
     assert_eq!(record("owner").await.unwrap(), 1);

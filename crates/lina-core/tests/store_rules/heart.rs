@@ -1156,14 +1156,14 @@ async fn only_a_journal_row_citing_the_agents_own_owner_turns_is_offered_once_pe
     .await;
     let app = app(&database, "alpha").await;
 
-    for uid in [
+    for row in [
         "unknown",
         "invented",
         "other",
         "foreign-evidence",
         "external-evidence",
     ] {
-        assert_eq!(make_offer(&app, None, Some(uid)).await, None, "{uid}");
+        assert_eq!(make_offer(&app, None, Some(row)).await, None, "{row}");
     }
     let (first, question) = make_offer(&app, None, Some("newer")).await.unwrap();
     assert!(question.contains(STATEMENT), "{question}");
