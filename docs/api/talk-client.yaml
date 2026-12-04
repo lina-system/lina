@@ -160,7 +160,7 @@ paths:
             `assistant.completed` per message follows in order, then `run.completed` naming the last message, then
             `done`; a failed turn ends with `error`, which names its cause, and `done`. A turn the owner stopped
             (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it
-            waited, or while its references were still being fetched, has no `run.started`. A message the core writes during the turn that points at an item or a report
+            waited, or while its references were still being fetched, has no `run.started`. While a `report` call's arguments arrive, the core sends `report.card` (`call_id`, the title so far, the line so far) before `tool.started`. The card is not stored. The pointing `message.started` of a finished report carries the same `call_id` and replaces it. A message the core writes during the turn that points at an item or a report
             is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it
             is stored when it is written, so it stays when the turn fails or is stopped.
           content:
@@ -365,6 +365,7 @@ components:
         - $ref: "#/components/schemas/AssistantCompletedEvent"
         - $ref: "#/components/schemas/RunEndedEvent"
         - $ref: "#/components/schemas/ToolEvent"
+        - $ref: "#/components/schemas/ReportCardEvent"
         - $ref: "#/components/schemas/RelayToolEvent"
         - $ref: "#/components/schemas/ProgressEvent"
         - $ref: "#/components/schemas/ClarifyRequestEvent"
@@ -443,9 +444,17 @@ components:
               code:
                 type: string
                 description: >
-                  On an `approval` entry, the code of the terminal danger rule that asked. The codes are the `code`
-                  enum of `Approval` in `docs/api/approval-client.yaml`. Absent when no danger rule matched, on every
-                  other role, and on an approval kept before this field was stored.
+                  On an `approval` entry, the code of the terminal danger rule that asked, or `secret_delete` or
+                  `secret_share`. The codes are the `code` enum of `Approval` in `docs/api/approval-client.yaml`.
+                  Absent on an approval with no code, on every other role, and on an approval kept before this field
+                  was stored.
+              data:
+                type: object
+                additionalProperties: true
+                description: >
+                  On an `approval` entry whose `code` is `secret_delete` or `secret_share`, the named values the open
+                  approval carried (`data` of `Approval` in `docs/api/approval-client.yaml`). Absent on every other
+                  entry.
               timestamp:
                 type: number
                 nullable: true
@@ -629,6 +638,12 @@ components:
                       enum: [assistant]
                     ref:
                       $ref: "#/components/schemas/MessageRef"
+                call_id:
+                  type: string
+                  description: >
+                    The core only, and only on the pointing message a finished `report` call just stored.
+                    It is the `call_id` of the `report.card` frames that previewed this report. Absent on
+                    every other message.
     AssistantDeltaEvent:
       type: object
       required: [event, data]
@@ -731,6 +746,43 @@ components:
                   type: string
                 step:
                   $ref: "#/components/schemas/ToolStep"
+    ReportCardEvent:
+      type: object
+      required: [event, data]
+      description: >
+        The core only. While a `report` call's arguments are still arriving, the core sends `report.card` for that
+        call. The first frame is sent once the call's id and name are known, before `tool.started`, even when `title`
+        and `line` are empty. A later frame with the same `call_id` replaces `title` and `line` with the decoded text
+        so far. Empty means that field has not begun. The body and the summary are not on this frame. Nothing is
+        stored. The frame is not a message, it is absent from the history and from `reply`, and GET /reports does not
+        show it. The app draws one card per `call_id` from the latest frame and does not GET a report yet, because
+        there is no report id. A `message.started` whose `call_id` equals that card and whose `message.ref.kind` is
+        `report` replaces the card. `message.ref.id` is the report id, and the `assistant.completed` of that message
+        is the finished line. The title and the summary then come from GET /reports/{id}, as for any stored report.
+        A `tool.failed` for that `call_id` drops the card. The core sends that frame when it discards the call and
+        asks again, before `tool.started`, when a duplicate `report` call is not run, when a hook blocks the
+        call, when the core answers the call without running it, and when a steer keeps the call from
+        starting. A turn that ends with
+        `error` or `run.cancelled` drops
+        every card that was not replaced. A failed or stopped turn stores no report.
+      properties:
+        event:
+          type: string
+          enum: [report.card]
+        data:
+          allOf:
+            - $ref: "#/components/schemas/GatewayFrame"
+            - type: object
+              required: [call_id, title, line]
+              properties:
+                call_id:
+                  type: string
+                title:
+                  type: string
+                  description: The title so far. Empty until the call has produced one.
+                line:
+                  type: string
+                  description: The line so far, what the person must do with the report. Empty until the call has produced one.
     RelayToolEvent:
       type: object
       required: [event, data]
@@ -766,7 +818,8 @@ components:
         The relay's tool frame is a `RelayToolEvent`.
         When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus
         the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`,
-        `code`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched.
+        `code`, `data`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule
+        matched and on the two approvals of the `secrets` tool, and `data` on those two only.
         The frame comes before the `tool.started` of the call that asked. A rejected call sends no tool frame.
       properties:
         event:

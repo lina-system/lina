@@ -1,12 +1,13 @@
-//! A decision of a goal: one sentence, who made it and, for a choice, its tier. A row never changes.
+//! A decision of a goal: one sentence or the data of a write the core made, who made it and, for a choice, its tier. A
+//! row never changes.
 
 use super::{GoalId, Kind, TodoId, event, lock, touch};
 use crate::store::{StoreError, Transaction};
 
 /// The row's agent is the goal's.
 const ADD: &str =
-    "INSERT INTO work.decisions (goal_id, agent, sentence, origin, tier, todo_id, message_id)
-    SELECT goal_id, agent, $2, $3, $4, $5, $6 FROM work.goals WHERE goal_id = $1";
+    "INSERT INTO work.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id)
+    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7 FROM work.goals WHERE goal_id = $1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -23,9 +24,16 @@ impl Origin {
     }
 }
 
+/// What a decision holds: the sentence of the model or the person, or the data of a write the core made.
+#[derive(Clone, Copy, Debug)]
+pub enum Content<'a> {
+    Sentence(&'a str),
+    Data(&'a serde_json::Value),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Decision<'a> {
-    pub sentence: &'a str,
+    pub content: Content<'a>,
     pub origin: Origin,
     /// 1, 2 or 3 of a choice.
     pub tier: Option<i16>,
@@ -41,13 +49,18 @@ pub async fn decision_add(
     goal: GoalId,
     decision: Decision<'_>,
 ) -> Result<(), StoreError> {
+    let (sentence, data) = match decision.content {
+        Content::Sentence(sentence) => (Some(sentence), None),
+        Content::Data(data) => (None, Some(data)),
+    };
     lock(transaction).await?;
     transaction
         .execute(
             ADD,
             &[
                 &goal.0,
-                &decision.sentence,
+                &sentence,
+                &data,
                 &decision.origin.as_str(),
                 &decision.tier,
                 &decision.todo.map(|todo| todo.0),

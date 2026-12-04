@@ -157,7 +157,9 @@ components:
         action_summary: {type: string}
         code:
           type: string
-          description: The code of the terminal danger rule that matched. Absent when no danger rule matched.
+          description: >
+            The code of the terminal danger rule that matched, or `secret_delete` or `secret_share`, the two approvals
+            of the `secrets` tool. Absent on every other approval.
           enum:
             - delete_in_root
             - recursive_delete
@@ -202,6 +204,16 @@ components:
             - chmod_execute
             - sudo_privilege
             - package_uninstall
+            - secret_delete
+            - secret_share
+        data:
+          type: object
+          additionalProperties: true
+          description: >
+            Named values the app lays out beside the agent that asks. Present for `secret_delete` and `secret_share`
+            only. `secret_delete` carries `title` and `vault`. `secret_share` carries `title`, `vault`, `addresses`,
+            `expires_in` in seconds and `once`. It never carries a field's label or a value. For these two codes
+            `target` is the item's title and `action_summary` is the code.
         content_version:
           $ref: "#/components/schemas/ContentVersion"
         expires_at:

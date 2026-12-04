@@ -13,6 +13,7 @@ mod large;
 mod limit;
 mod permissions;
 mod protocol;
+mod seal;
 mod secrets;
 mod skills;
 mod upkeep;

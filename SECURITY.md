@@ -220,6 +220,16 @@ authorization model, but the rules below apply uniformly.
    `--host 0.0.0.0` or equivalent makes public-exposure hardening
    (§4) the operator's responsibility.
 
+### 2.7 The runner's git on a task checkout
+
+A tool on a work machine can write the checkout's `.git`. After it has, the runner's `fetch`, `merge`,
+`rev-list`, `push` and `ls-files` do not use that directory as their repository. They run in a git
+directory the runner creates for the command, with the checkout's objects and refs and without its
+config, hooks, grafts or replacement refs. Hooks are off and replacement objects are not applied. The
+repository URL is the one the task was given. A machine joined `--unconfined` is held to the same rule.
+A hook or a program the checkout names, including a setting Git adds later, does not run: Git reads it
+from config and hooks this directory does not have.
+
 ---
 
 ## 3. Scope

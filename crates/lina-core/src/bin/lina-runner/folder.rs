@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::disk;
 use crate::fetch;
 use crate::protocol::{Given, Handed, Leak};
+use crate::seal::{self, Seal};
 use crate::secrets;
 use crate::skills;
 use lina_core::runner_tools::Tool;
@@ -53,6 +54,8 @@ pub struct Folder {
 pub struct Checkout {
     work: PathBuf,
     branch: String,
+    /// The task's repository URL, from the core. A URL in the checkout's config is the tool's to rewrite.
+    repo: String,
 }
 
 pub struct Prepared {
@@ -99,15 +102,15 @@ impl Drop for Group {
 }
 
 /// git in `dir`, in a process group of its own. It never asks on the terminal: a credential it lacks fails the
-/// command at once, where a prompt nobody answers would hold the run until its wall time. It runs no hook: the tool can
-/// write the checkout's hooks, and a hook of the runner's git would run outside the tool's sandbox, and at a push after
-/// the search for the run's secrets. It reads every object as it is stored and every commit with its own parents: the
-/// tool can write replace refs and a grafts file, a push sends the stored objects whatever a replace ref says, and the
-/// search for the run's secrets and the push must walk the same history.
+/// command at once, where a prompt nobody answers would hold the run until its wall time. Hooks are off, which
+/// covers a hook Git adds later, and replacement objects are not applied. After the tool has had the checkout,
+/// `dir` is a [`Seal`], so the checkout's config is not the config these commands read. Every object is read as it is
+/// stored and every commit with its own parents: a push sends the stored objects whatever a replace ref or a grafts
+/// file says, and the search for a run's secrets and the push must walk the same history.
 fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
-        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(["--no-replace-objects", "-c", "core.hooksPath=/dev/null"])
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
@@ -356,6 +359,7 @@ impl Folder {
                 let checkout = Checkout {
                     work: self.work.clone(),
                     branch: format!("lina/{}", given.task),
+                    repo: repo.clone(),
                 };
                 if continued && !checkout.follows(&self.log).await? {
                     note(
@@ -376,7 +380,7 @@ impl Folder {
                         _ => {}
                     }
                     checkout
-                        .make(&partial, repo, given.base.as_deref(), &self.log)
+                        .make(&partial, given.base.as_deref(), &self.log)
                         .await?;
                     fs::rename(&partial, &self.work)?;
                 }
@@ -414,15 +418,15 @@ impl Checkout {
     /// Clones the repository into `into` and checks the branch out from origin's copy of it when origin has one,
     /// which is how a new attempt on another machine starts from what the last one pushed; else from origin's base
     /// branch, or from the clone's default head with no base.
-    async fn make(
-        &self,
-        into: &Path,
-        repo: &str,
-        base: Option<&str>,
-        log: &File,
-    ) -> Result<(), SetUp> {
+    async fn make(&self, into: &Path, base: Option<&str>, log: &File) -> Result<(), SetUp> {
         fs::create_dir(into)?;
-        git(into, log, "clone", &["--origin", "origin", "--", repo, "."]).await?;
+        git(
+            into,
+            log,
+            "clone",
+            &["--origin", "origin", "--", &self.repo, "."],
+        )
+        .await?;
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         let start = if read(into, &["rev-parse", "--verify", "--quiet", &pushed])
             .await
@@ -445,26 +449,42 @@ impl Checkout {
 
     /// Brings the clone an earlier run left up to origin's branch of the task, which a run on another machine may
     /// have pushed to since. False when the clone cannot be fast-forwarded there: it holds commits or changes that
-    /// origin's line does not, and every push from it would be refused.
+    /// origin's line does not, and every push from it would be refused. Fetch and the merge run in a seal.
     async fn follows(&self, log: &File) -> Result<bool, SetUp> {
-        git(&self.work, log, "fetch", &["origin"]).await?;
-        if self.pushed().await.is_none() {
+        let seal = sealed(&self.work, &self.repo, log).await?;
+        git(seal.dir(), log, "fetch", &["origin"]).await?;
+        let remote = format!("refs/remotes/origin/{}", self.branch);
+        seal.land_fetch(&self.work)?;
+        if seal::sha(&seal.git_dir(), &remote).is_none() {
             return Ok(true);
         }
-        let pushed = format!("refs/remotes/origin/{}", self.branch);
-        let merged = git(&self.work, log, "merge", &["--ff-only", &pushed]).await;
-        Ok(merged.is_ok())
+        if merge_into(seal.dir(), &self.work, log, &remote)
+            .await
+            .is_err()
+        {
+            return Ok(false);
+        }
+        seal.land_branch(&self.work)?;
+        Ok(true)
     }
 
-    /// Pushes the branch when it has commits origin does not have. With secrets, the branch is first fixed to one
-    /// commit, and only that commit is pushed, once no object it has and origin does not holds one of their values; a
-    /// value found is the leak, and a check that cannot run pushes nothing. No tag goes with that push: the tool can
-    /// set the checkout to push the tags of a commit along, and the check reads no tag. A refused push is logged, and
-    /// the run goes on.
+    /// Pushes the branch when it has commits origin does not have. A refused push is logged, and the run goes on.
+    /// The push runs in a seal, at the task's repository URL, so a hook or a program the checkout names does not.
+    /// With secrets, the branch is first fixed to one commit, and only that commit is pushed, once no object it has
+    /// and origin does not holds one of their values; a value found is the leak, and a check that cannot run pushes
+    /// nothing. The check reads the seal the push is made from, so it reads the objects that are sent. No tag goes
+    /// with that push: git may be set to push the tags of a commit along, and the check reads no tag.
     pub async fn push(&self, log: &File, secrets: &[Handed]) -> Option<Leak> {
+        let seal = match sealed(&self.work, &self.repo, log).await {
+            Ok(seal) => seal,
+            Err(error) => {
+                note(log, error);
+                return None;
+            }
+        };
         let local = format!("refs/heads/{}", self.branch);
         let ahead = read(
-            &self.work,
+            seal.dir(),
             &["rev-list", "--count", &local, "--not", "--remotes=origin"],
         )
         .await;
@@ -474,7 +494,7 @@ impl Checkout {
         let (pushed, tags) = if secrets.is_empty() {
             (self.branch.clone(), None)
         } else {
-            match self.checked(&local, secrets).await {
+            match checked(seal.dir(), &local, secrets).await {
                 Ok((_, Some(leak))) => return Some(leak),
                 Ok((commit, None)) => (format!("{commit}:{local}"), Some("--no-follow-tags")),
                 Err(error) => {
@@ -489,33 +509,84 @@ impl Checkout {
             }
         };
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
-        if let Err(error) = git(&self.work, log, "push", &args).await {
+        if let Err(error) = git(seal.dir(), log, "push", &args).await {
+            note(log, error);
+            return None;
+        }
+        let remote = format!("refs/remotes/origin/{}", self.branch);
+        if let Err(error) = seal.land_ref(&self.work, &remote) {
             note(log, error);
         }
         None
     }
 
-    /// The commit `local` is at, and the first value of `secrets` in an object of it that origin does not have.
-    async fn checked(&self, local: &str, secrets: &[Handed]) -> io::Result<(String, Option<Leak>)> {
-        let commit = read(
-            &self.work,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{local}^{{commit}}"),
-            ],
+    /// The commit this clone last saw origin's branch of the task at, if origin has the branch. Read from the ref
+    /// file, so a replacement ref the checkout carries is not what is reported.
+    pub fn pushed(&self) -> Option<String> {
+        seal::sha(
+            &self.work.join(".git"),
+            &format!("refs/remotes/origin/{}", self.branch),
         )
-        .await
-        .ok_or_else(|| io::Error::other("git rev-parse failed"))?;
-        let leak = scan(&self.work, &commit, secrets).await?;
-        Ok((commit, leak))
     }
+}
 
-    /// The commit this clone last saw origin's branch of the task at, if origin has the branch.
-    pub async fn pushed(&self) -> Option<String> {
-        let pushed = format!("refs/remotes/origin/{}", self.branch);
-        read(&self.work, &["rev-parse", "--verify", "--quiet", &pushed]).await
+/// The commit `local` is at in the git of `dir`, and the first value of `secrets` in an object of it that origin does
+/// not have.
+async fn checked(
+    dir: &Path,
+    local: &str,
+    secrets: &[Handed],
+) -> io::Result<(String, Option<Leak>)> {
+    let commit = read(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{local}^{{commit}}"),
+        ],
+    )
+    .await
+    .ok_or_else(|| io::Error::other("git rev-parse failed"))?;
+    let leak = scan(dir, &commit, secrets).await?;
+    Ok((commit, leak))
+}
+
+/// A seal of `work` whose origin is the task's repository URL.
+async fn sealed(work: &Path, repo: &str, log: &File) -> Result<Seal, SetUp> {
+    let seal = Seal::create(work)?;
+    let format = seal::object_format(&work.join(".git"));
+    git(
+        seal.dir(),
+        log,
+        "init",
+        &["-q", &format!("--object-format={format}")],
+    )
+    .await?;
+    seal.take(work)?;
+    git(seal.dir(), log, "remote", &["add", "origin", repo]).await?;
+    Ok(seal)
+}
+
+/// Fast-forwards `work` to `rev` using the seal's git. A failure, including a dirty tree the merge will not
+/// take, leaves the worktree as it was. `--work-tree` is resolved from the seal's directory, so a relative
+/// checkout path would leave it.
+async fn merge_into(seal: &Path, work: &Path, log: &File, rev: &str) -> Result<(), SetUp> {
+    let work = fs::canonicalize(work)?;
+    let mut child = command(seal)
+        .arg("--work-tree")
+        .arg(work)
+        .args(["merge", "--ff-only", rev])
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .spawn()?;
+    let mut group = Group::of(&child);
+    let status = child.wait().await?;
+    group.ended();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(SetUp::Git("merge".to_owned()))
     }
 }
 
@@ -650,6 +721,115 @@ mod tests {
         assert!(work.join("after/2/new.md").is_file());
         write_after(&work, &[], false, &log).unwrap();
         assert!(!work.join("after").exists());
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    fn git_at(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Stand-in")
+            .env("GIT_AUTHOR_EMAIL", "stand-in@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Stand-in")
+            .env("GIT_COMMITTER_EMAIL", "stand-in@example.invalid")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// A path to `abs` from the process's current directory, which is not absolute.
+    fn from_here(abs: &Path) -> PathBuf {
+        let abs = fs::canonicalize(abs).unwrap();
+        let cwd = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let mut prefix = 0;
+        let abs_parts: Vec<_> = abs.components().collect();
+        let cwd_parts: Vec<_> = cwd.components().collect();
+        while prefix < abs_parts.len()
+            && prefix < cwd_parts.len()
+            && abs_parts[prefix] == cwd_parts[prefix]
+        {
+            prefix += 1;
+        }
+        let mut rel = PathBuf::new();
+        for _ in prefix..cwd_parts.len() {
+            rel.push("..");
+        }
+        for part in &abs_parts[prefix..] {
+            rel.push(part);
+        }
+        rel
+    }
+
+    /// `--work-tree` is resolved from the seal. A relative checkout path must still fast-forward that checkout.
+    #[tokio::test]
+    async fn a_relative_checkout_fast_forwards() {
+        let abs = std::env::temp_dir().join(format!("lina-rel-{}", uuid::Uuid::new_v4()));
+        let _ = fs::remove_dir_all(&abs);
+        fs::create_dir_all(&abs).unwrap();
+        let rel = from_here(&abs);
+        assert!(rel.is_relative());
+        let origin = rel.join("origin");
+        let work = rel.join("work");
+        fs::create_dir_all(&origin).unwrap();
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        fs::write(origin.join("README.md"), "one\n").unwrap();
+        git_at(&origin, &["add", "README.md"]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        git_at(
+            &std::env::current_dir().unwrap(),
+            &[
+                "clone",
+                "-q",
+                abs.join("origin").to_str().unwrap(),
+                work.to_str().unwrap(),
+            ],
+        );
+        fs::write(origin.join("README.md"), "two\n").unwrap();
+        git_at(&origin, &["commit", "-am", "two"]);
+        git_at(&work, &["fetch", "-q", "origin"]);
+        let log = File::create(rel.join("log.txt")).unwrap();
+        let seal = sealed(&work, origin.to_str().unwrap(), &log).await.unwrap();
+        merge_into(seal.dir(), &work, &log, "refs/remotes/origin/main")
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(work.join("README.md")).unwrap(), "two\n");
+        drop(seal);
+        fs::remove_dir_all(&abs).unwrap();
+    }
+
+    fn committed(work: &std::path::Path, args: &[&str]) {
+        fs::create_dir_all(work).unwrap();
+        git_at(work, args);
+        fs::write(work.join("README.md"), "one\n").unwrap();
+        git_at(work, &["add", "README.md"]);
+        git_at(work, &["commit", "-qm", "one"]);
+    }
+
+    #[test]
+    fn a_split_index_is_still_tracked() {
+        let work = std::env::temp_dir().join(format!("lina-split-{}", uuid::Uuid::new_v4()));
+        let _ = fs::remove_dir_all(&work);
+        committed(&work, &["init", "-q", "-b", "main"]);
+        git_at(&work, &["update-index", "--split-index"]);
+        assert!(crate::seal::tracks(&work, std::path::Path::new("README.md")).unwrap());
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn a_sha256_checkout_is_still_tracked() {
+        let work = std::env::temp_dir().join(format!("lina-sha256-{}", uuid::Uuid::new_v4()));
+        let _ = fs::remove_dir_all(&work);
+        committed(
+            &work,
+            &["init", "-q", "-b", "main", "--object-format=sha256"],
+        );
+        assert!(crate::seal::tracks(&work, std::path::Path::new("README.md")).unwrap());
         fs::remove_dir_all(&work).unwrap();
     }
 }
