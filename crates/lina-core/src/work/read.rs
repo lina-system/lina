@@ -86,9 +86,11 @@ macro_rules! item_select {
                         FROM work.runs r LEFT JOIN work.machines m USING (machine_id)
                         WHERE r.task_id = t.task_id), '[]'))
                     FROM work.tasks t WHERE t.task_id = i.item_id)
-                ELSE (SELECT json_build_object('options', w.options, 'recommend', w.recommend, 'reason', w.why,
+                ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer,
-                          'answered_by', w.ended_by, 'judgement', w.judgement)
+                          'answered_by', w.ended_by, 'opened_by', w.opened_by, 'judgement', w.judgement)
+                          || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
+                                  ELSE '{}'::jsonb END)::json
                       FROM work.todos w WHERE w.todo_id = i.item_id)
             END)
         FROM work.items i"
@@ -163,9 +165,9 @@ const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
 
 const PERSON: &str = "SELECT lina_agent, name FROM work.person";
 
-/// Only `todo_open` writes a to-do with no goal, no once_key and a recommendation: the person's own has none.
+/// The to-dos the core raised (a once_key), and those an agent opened with no goal; the person's own tells nobody.
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, '') FROM work.todos
-    WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND recommend <> ''))";
+    WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
 
 const KEEPER: &str = "SELECT keeper FROM work.todos WHERE todo_id = $1";
 

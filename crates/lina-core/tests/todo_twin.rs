@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, NewTodo, Reading, Same, TaskId, TaskKind};
+use lina_core::work::{self, GoalId, NewTask, NewTodo, OpenedBy, Reading, Same, TaskId, TaskKind};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -219,6 +219,7 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
                 options: if held == WHAT { &options } else { &[] },
                 due: None,
                 judgement: false,
+                opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &agent, new).await?;
             Ok((goal, conversation, task))
@@ -575,6 +576,7 @@ async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
                 options: &options,
                 due: None,
                 judgement: false,
+                opened_by: OpenedBy::Agent,
             };
             let first = work::todo_open(transaction, &agent, new(goals[0], WHAT))
                 .await?
@@ -693,6 +695,7 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
                     options: &[],
                     due: None,
                     judgement: false,
+                    opened_by: OpenedBy::Agent,
                 };
                 work::todo_open(transaction, &agent, new).await?;
                 Ok(task)
@@ -793,4 +796,67 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
         .await;
         assert_eq!(state, "done");
     }
+}
+
+/// The to-do the item read gives for `todo`.
+async fn read(core: &Core, todo: Uuid) -> Value {
+    let api = core.agents.strip_suffix("/agents").unwrap();
+    let response = reqwest::Client::new()
+        .get(format!("{api}/work/items/{todo}"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
+}
+
+/// An agent that has no ground to recommend a choice leaves `recommend` out. The to-do opens, reads as the agent's with
+/// no recommendation, still holds a second open with its choices, and its answer is still told to the agent.
+#[tokio::test]
+async fn an_agents_to_do_with_choices_and_no_recommendation_opens_holds_its_twin_and_is_told_when_answered()
+ {
+    let (database, store) = store("todo_twin_no_recommendation").await;
+    let open =
+        json!({"what": WHAT, "why": "The release plan waits on it.", "options": [EARLIER, LATER]});
+    let mut replies = VecDeque::from([
+        call("todo_open", open.clone()),
+        call("todo_open", open),
+        text("I left the date to you."),
+    ]);
+    let magpie = Magpie::answering(move |_| replies.pop_front().unwrap_or_else(|| text("Noted.")));
+    let core = Core::start(&database, &magpie);
+
+    talk(&core, "Leave the release date to me.").await;
+
+    let (todo, ..) = decision_row(&store).await;
+    assert_eq!(todos(&store).await.len(), 1);
+    assert_eq!(
+        result_of(&magpie, "app", 2)["held"],
+        json!([{"todo": todo, "what": WHAT, "where": "your conversation"}])
+    );
+    let read = read(&core, todo).await;
+    assert_eq!(read["todo"]["opened_by"], "agent");
+    assert!(read["todo"].get("recommend").is_none(), "{read}");
+    assert_eq!(read["todo"]["options"], json!([EARLIER, LATER]));
+
+    answer(&core, todo, json!({"option": LATER})).await;
+    until("the keeper was not told", async || {
+        asked(&magpie, "app") == 4
+    })
+    .await;
+    let requests = magpie.requests();
+    let words = format!("My answer to \"{WHAT}\": {LATER}");
+    let messages = requests.last().unwrap().body["messages"]
+        .as_array()
+        .unwrap();
+    assert!(
+        messages.iter().any(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains(&words))
+        }),
+        "{messages:?}"
+    );
 }

@@ -4,7 +4,7 @@
 mod support;
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, NewTodo, TaskId, TaskKind};
+use lina_core::work::{self, GoalId, NewTask, NewTodo, OpenedBy, TaskId, TaskKind};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -164,6 +164,7 @@ async fn open_todo(store: &Store, agent: &AgentId, goal: GoalId, what: &str) {
         options: &[],
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Agent,
     };
     store
         .shared(async |transaction| work::todo_open(transaction, agent, new).await)
