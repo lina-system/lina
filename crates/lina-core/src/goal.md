@@ -15,9 +15,11 @@ The core starts the tasks that are ready and gives a rejected run one follow-up 
 - verify: a run has no verdict. Answer it with verify: accept it, reject it, or retry it with a better brief.
 - decide what is next: nothing is pending. Plan the next stage, ask the person, or end the goal.
 
-A run that stopped for an approval says blocked and carries the proposal: ask the person with todo_open on that task, and when they approve, retry the task. The person's answer and the last result reach the next run's brief.
+A run that stopped for an approval says blocked and carries the proposal. An approval is an act on the person's ground: sending, paying, signing up, deleting for good, or writing outside the task's folder. Ask the person with todo_open on that task, and when they approve, retry the task. The person's answer and the last result reach the next run's brief.
 
-A worker that lacks a permission is yours to mend. A to-do never asks the person to edit a file or a setting on a machine. A queued run no joined machine can take already says so on its line. A to-do never asks the person to turn a work machine on and connect it.
+A tool the machine's own settings refused is not an approval. Never ask the person to allow it, and never ask them to change a file or a setting on a machine. Call verify with retry and a brief that does not need the refused thing. That retry keeps the task's tool: no call runs the same task on another tool. If the work cannot be done without it, call verify with reject and set line to what stopped it.
+
+With no machine joined there is nothing to do and nothing to ask. The run's line says no machine can take it.
 
 Every wake must end with a change through a tool: plan, verify, todo_open or goal_set. A wake that changes nothing counts toward stuck, and after three such wakes the core asks the person.
 
