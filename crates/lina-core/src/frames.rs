@@ -6,6 +6,7 @@ use axum::response::sse::Event;
 use serde_json::{Value, json};
 
 use crate::ask::Approval;
+use crate::failure::Failure;
 use crate::point::Pointer;
 
 /// The call a tool frame names: the fields of the Python gateway's tool frames.
@@ -71,9 +72,8 @@ pub enum Frame {
         choices: Vec<String>,
         recommend: Option<String>,
     },
-    Error {
-        message: String,
-    },
+    /// The client is told the cause alone, never the failure's text.
+    Error(Failure),
     Done,
 }
 
@@ -92,7 +92,7 @@ impl Frame {
             Self::ToolEnded { failed: true, .. } => "tool.failed",
             Self::ApprovalRequest(_) => "approval.request",
             Self::ClarifyRequest { .. } => "clarify.request",
-            Self::Error { .. } => "error",
+            Self::Error(_) => "error",
             Self::Done => "done",
         }
     }
@@ -165,7 +165,14 @@ impl Frame {
                 }
                 data
             }
-            Self::Error { message } => json!({"message": message}),
+            Self::Error(failure) => {
+                let mut data = json!({"cause": failure.cause.name()});
+                if let Some(resets) = failure.cause.resets() {
+                    let since = resets.duration_since(UNIX_EPOCH).unwrap_or_default();
+                    data["resets_at"] = json!(since.as_secs());
+                }
+                data
+            }
             Self::Done => json!({}),
         }
     }

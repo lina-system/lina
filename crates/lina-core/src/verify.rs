@@ -48,13 +48,14 @@ pub fn check(
     uploaded: &[String],
 ) -> Option<Found> {
     let run_result = text.and_then(RunResult::parse);
-    if run_result
+    if let Some(run_result) = run_result
         .as_ref()
-        .is_some_and(|run_result| run_result.result == Outcome::Blocked)
+        .filter(|run_result| run_result.result == Outcome::Blocked)
     {
-        return Some(Found::Unverified(format!(
-            "{ended}: the run says it is blocked"
-        )));
+        return Some(Found::Unverified(match run_result.needs.as_str() {
+            "" => format!("{ended}: the run says it is blocked"),
+            needs => format!("{ended}: the run says it is blocked, needs {needs}"),
+        }));
     }
     if matches!(kind, TaskKind::Code { .. }) {
         return None;

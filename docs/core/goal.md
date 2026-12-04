@@ -129,10 +129,15 @@ cancelled is followed by the next attempt there ([runner.md](runner.md)), not he
 
 An approval is for an act on the person's ground, and the session asks with `todo_open` only then. A tool the machine's
 settings refused is not one: `verify` with `retry` and a brief that does not need it. A retry keeps the task's tool.
-No call runs that same task on another tool. If the work cannot be done without it, `verify` with `reject`, then
-`goal_set` with `stopped` and `why` set to what stopped it, and the session says so in its reply. With no machine
-joined a queued run waits, and its line says so. The session does not ask the person about it and does not plan again
-because of it.
+To run the work with another tool, the session drops the task and adds it again with that tool. If the work cannot be
+done without it, `verify` with `reject`, then `goal_set` with `stopped` and `why` set to what stopped it, and the
+session says so in its reply. With no machine joined a queued run waits, and its line says so. The session does not ask
+the person about it and does not plan again because of it.
+
+Workers read the public web on their own, and the session never asks the person to allow it. A run whose cause ends
+`needs web` could not reach the web with its tool on its machine ([runner.md](runner.md)): the session drops that task
+and adds it again with a tool that reads the web. When no joined machine offers one, it stops the goal with that as
+`why`.
 
 A task `plan` adds may carry `needs`, what the machine that runs it must have: `os` (`linux` or `macos`), `memory`, the
 least in MiB, `permissions` (`screen_recording`, `accessibility`), `steady` and `fast_link`

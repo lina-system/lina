@@ -618,8 +618,8 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     assert_eq!(
         starts,
         [
-            "args: -p --permission-mode acceptEdits",
-            "args: -p --permission-mode acceptEdits --continue"
+            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch",
+            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --continue"
         ]
     );
 }
