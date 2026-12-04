@@ -1,6 +1,7 @@
-//! A decision a goal needs is asked once (lina#1757). The keeper asks with `todo_open`, one card and
-//! no question card, and the goal session sees that to-do. A `goal_tell` that carries a decision the
-//! person already made is recorded by the session and opens no to-do.
+//! A decision a goal needs is asked once (lina#1757). From the person's conversation the keeper asks
+//! with `todo_open` and names the goal: one card, no question card, and the goal session sees that
+//! to-do among the goal's own. A `goal_tell` that carries a decision the person already made is
+//! recorded by the session and opens no to-do.
 
 use lina_mock_magpie as magpie;
 mod server;
@@ -160,6 +161,42 @@ async fn settled(store: &Store, conversation: Uuid) -> bool {
         .unwrap()
 }
 
+/// Leaves the queued run unverified. That is the agent's move, so the session is woken and reads the
+/// goal's own to-dos. Opening the to-do does not wake a goal that is waiting, and this wake is not
+/// `goal_tell`.
+async fn leave_unverified(store: &Store, goal: GoalId) {
+    let marked = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .execute(
+                    "UPDATE work.runs r SET state = 'unverified'
+                     FROM work.tasks t
+                     WHERE r.task_id = t.task_id AND t.goal_id = $1 AND r.state = 'queued'",
+                    &[&goal.0],
+                )
+                .await?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(marked, 1, "the queued run was not left unverified");
+}
+
+/// The goal a to-do belongs to.
+async fn goal_of(store: &Store, todo: Uuid) -> Option<Uuid> {
+    store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT goal_id FROM work.todos WHERE todo_id = $1",
+                    &[&todo],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap()
+}
+
 /// The open to-dos, oldest first: id and what.
 async fn todos(store: &Store) -> Vec<(Uuid, String)> {
     store
@@ -231,6 +268,17 @@ fn digest_of(magpie: &Magpie) -> String {
     content(&messages(&requests[0])[0]).to_owned()
 }
 
+/// Tool results the conversation's model was given.
+fn tool_results(magpie: &Magpie) -> String {
+    asked(magpie, "app")
+        .into_iter()
+        .flat_map(|request| messages(&request))
+        .filter(|message| message["role"] == "tool")
+        .map(|message| content(&message).to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[tokio::test]
 async fn a_goals_decision_asked_by_its_keeper_is_one_todo_and_no_question_card() {
     let (database, store) = store("goal_decision_ask").await;
@@ -246,16 +294,20 @@ async fn a_goals_decision_asked_by_its_keeper_is_one_todo_and_no_question_card()
                         "what": WOOD,
                         "why": "The build waits on the wood.",
                         "recommend": "Oak",
-                        "options": ["Oak", "Walnut"]
+                        "options": ["Oak", "Walnut"],
+                        "goal": goal.0.to_string()
                     }),
                 ),
             ),
             ("app", text("Asked on the goal.")),
+            ("app", text("The goal stopped.")),
             (
-                "app",
-                call("goal_tell", json!({"goal": goal.0.to_string()})),
+                "goal",
+                call(
+                    "goal_set",
+                    json!({"state": "stopped", "why": "The wood is the ask."}),
+                ),
             ),
-            ("app", text("The goal can see it.")),
             ("goal", text("The to-do is the ask.")),
         ],
     );
@@ -266,27 +318,84 @@ async fn a_goals_decision_asked_by_its_keeper_is_one_todo_and_no_question_card()
     let open = todos(&store).await;
     let [(todo, what)] = <[_; 1]>::try_from(open).unwrap();
     assert_eq!(what, WOOD);
+    assert_eq!(goal_of(&store, todo).await, Some(goal.0));
     assert_eq!(cards(&store, todo).await, 1);
 
-    talk(&core, "Still waiting on the wood.").await;
+    leave_unverified(&store, goal).await;
     until("the goal session was not woken", async || {
-        asked(&magpie, "goal").len() == 1
+        asked(&magpie, "goal").len() == 2
     })
     .await;
     let digest = digest_of(&magpie);
     assert!(
-        digest.contains("Your other open to-dos:\n") && digest.contains(WOOD),
+        digest.contains("Open to-dos:\n") && digest.contains(WOOD),
         "{digest}"
     );
+    assert!(!digest.contains("Your other open to-dos:"), "{digest}");
     until("the goal turn did not end", async || {
         settled(&store, conversation).await
     })
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(asked(&magpie, "goal").len(), 1);
+    assert_eq!(asked(&magpie, "goal").len(), 2);
     let still = todos(&store).await;
     assert_eq!(still.len(), 1, "{still:?}");
     assert_eq!(cards(&store, todo).await, 1);
+}
+
+#[tokio::test]
+async fn a_goal_the_keeper_does_not_keep_or_a_done_goal_is_refused() {
+    let (database, store) = store("goal_decision_refused").await;
+    let (goal, _) = goal(&store).await;
+    store
+        .shared(async |transaction| {
+            transaction
+                .execute(
+                    "UPDATE work.goals SET state = 'done', state_why = 'person' WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                call(
+                    "todo_open",
+                    json!({
+                        "what": WOOD,
+                        "why": "The build waits on the wood.",
+                        "goal": Uuid::new_v4().to_string()
+                    }),
+                ),
+            ),
+            (
+                "app",
+                call(
+                    "todo_open",
+                    json!({
+                        "what": WOOD,
+                        "why": "The build waits on the wood.",
+                        "goal": goal.0.to_string()
+                    }),
+                ),
+            ),
+            ("app", text("Neither opened.")),
+        ],
+    );
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    talk(&core, "The desk needs a wood.").await;
+    assert!(todos(&store).await.is_empty());
+    let results = tool_results(&magpie);
+    assert!(
+        results.contains("no goal of yours has that id"),
+        "{results}"
+    );
+    assert!(results.contains("that goal is done"), "{results}");
 }
 
 #[tokio::test]
