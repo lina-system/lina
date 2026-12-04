@@ -1,4 +1,4 @@
-import { agentTalkPath, agentTalkStopPath, answerPath, deskFilePath, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
+import { agentTalkPath, agentTalkStopPath, answerPath, reopenPath, deskFilePath, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
 import { nowSeconds, type DeskFile, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
 import { pointerSize } from "../model/desk";
@@ -256,6 +256,10 @@ export class HttpSource implements Source {
 
   answer(id: string, body: Answer): Promise<WriteResult<Items>> {
     return this.post(answerPath(id), body);
+  }
+
+  reopen(id: string): Promise<WriteResult<Item>> {
+    return this.post(reopenPath(id), {});
   }
 
   /** POST, not EventSource: the reply is read off the fetch body as it streams. */

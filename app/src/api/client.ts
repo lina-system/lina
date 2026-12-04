@@ -144,6 +144,11 @@ export function answerPath(id: string): string {
   return `${ITEMS_PATH}/${encodeURIComponent(id)}/answer`;
 }
 
+/** POST to open again a to-do the person ended (answers the Item). */
+export function reopenPath(id: string): string {
+  return `${ITEMS_PATH}/${encodeURIComponent(id)}/reopen`;
+}
+
 /** The settings' own address: GET reads them with their ETag, PATCH changes them with it as If-Match. */
 export const SETTINGS_PATH = `${BOARD_BASE}/work/settings`;
 export const SETTINGS_ROLLBACK_PATH = `${BOARD_BASE}/work/settings/rollback`;

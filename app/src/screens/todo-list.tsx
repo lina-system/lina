@@ -207,6 +207,7 @@ function FinishedFold({ cardFor }: { cardFor: (item: Item) => Card }) {
 
 /** A finished row: its card's mark, done or dropped, the day it closed and whose it was; it opens its detail. */
 function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
+  const actions = useActions();
   return (
     <li class="row todo-row" data-testid="finished-row" data-id={row.id}>
       <div class="todo-line">
@@ -219,6 +220,7 @@ function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
           <AgentMark id={row.keeper} />
         </button>
       </div>
+      <ErrorLine line={actions.cardError(row.id)} />
     </li>
   );
 }

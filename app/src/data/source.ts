@@ -39,6 +39,8 @@ export interface Source {
   read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>>;
   /** Answers one wait on the person (`id` is the wait's id); the core answers the open items. */
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
+  /** Opens again a to-do the person ended; the core refuses any other (409). */
+  reopen(id: string): Promise<WriteResult<Item>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   /** One turn with the agent that owns the item, in that agent's app conversation; `signal` stops reading the reply. */
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult<ItemTalkEvent>>;

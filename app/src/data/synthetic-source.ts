@@ -741,6 +741,19 @@ export class SyntheticSource implements Source {
     })();
   }
 
+  async reopen(id: string): Promise<WriteResult<Item>> {
+    const row = this.scene.rows.find((each) => each.id === id);
+    if (!row || row.kind !== "todo") return fail(404, "no to-do has this id");
+    if (row.state !== "done" || row.todo.answered_by !== "person") return fail(409, "the to-do is open, or an answer or the core ended it");
+    row.state = "waiting";
+    row.on_person = true;
+    row.since = Math.floor(nowSeconds());
+    row.todo.answer = null;
+    row.todo.answered_by = null;
+    this.changed(work("todo", row.id));
+    return { ok: true, data: structuredClone(row) };
+  }
+
   answerClarify(requestId: string, answer: string): Promise<WriteResult<{ readonly request_id: string; readonly resolved: 1 }>> {
     void answer;
     return Promise.resolve({ ok: true, data: { request_id: requestId, resolved: 1 } });
