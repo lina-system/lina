@@ -9,6 +9,7 @@ mod decision;
 mod goal;
 mod line;
 mod machine;
+mod notice;
 mod plan;
 mod push;
 mod read;
@@ -42,6 +43,9 @@ pub use machine::{
     Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Grant, Os, Permissions, machine_ask,
     machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
     machine_tools,
+};
+pub use notice::{
+    Notice, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say, notices_owed,
 };
 pub use plan::{Needs, NewTask, TaskKind, plan_change};
 pub use push::{
@@ -86,6 +90,9 @@ pub struct MachineId(pub Uuid);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoutineId(pub Uuid);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticeId(pub Uuid);
+
 /// The token of one claim of a run; only its holder may end the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Claim(pub Uuid);
@@ -99,6 +106,7 @@ enum Kind {
     Todo,
     Machine,
     Routine,
+    Notice,
 }
 
 impl Kind {
@@ -110,6 +118,7 @@ impl Kind {
             Kind::Todo => "todo",
             Kind::Machine => "machine",
             Kind::Routine => "routine",
+            Kind::Notice => "notice",
         }
     }
 }
