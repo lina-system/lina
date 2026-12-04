@@ -6,7 +6,7 @@ use crate::server::Core;
 use crate::support::{self, Database};
 use serde_json::{Value, json};
 
-use super::{alpha, owner, post, results, states};
+use super::{NO_EMBEDDINGS, alpha, owner, post, results, states};
 
 const FACT: &str = "제가 제일 좋아하는 간식은 복숭아통조림이에요.";
 
@@ -83,7 +83,10 @@ async fn a_fact_is_found_by_two_characters_of_a_word_and_again_after_a_restart()
 
     assert_eq!(
         parsed(&magpie.requests()[2].body),
-        [("call_find".into(), json!({"hits": [hit]}))]
+        [(
+            "call_find".into(),
+            json!({"hits": [hit], "vector_leg": NO_EMBEDDINGS})
+        )]
     );
 
     drop(core);
@@ -97,7 +100,10 @@ async fn a_fact_is_found_by_two_characters_of_a_word_and_again_after_a_restart()
     // The history carries the first search's result too.
     assert_eq!(
         parsed(&magpie.requests()[1].body).pop(),
-        Some(("call_again".into(), json!({"hits": [hit]})))
+        Some((
+            "call_again".into(),
+            json!({"hits": [hit], "vector_leg": NO_EMBEDDINGS})
+        ))
     );
 }
 
@@ -171,7 +177,7 @@ async fn another_agents_private_message_is_neither_found_nor_opened() {
     let [(_, found), (_, opened)] = &results[..] else {
         panic!("{results:?}");
     };
-    assert_eq!(*found, json!({"hits": []}));
+    assert_eq!(*found, json!({"hits": [], "vector_leg": NO_EMBEDDINGS}));
     assert!(
         opened["error"].as_str().unwrap().contains("not readable"),
         "{opened}"

@@ -28,7 +28,9 @@ use crate::frames::{Frame, ToolCall};
 use crate::goal;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
-use crate::model::{Call, Magpie, Message, Model, ModelError, Out, Part, Request, with_images};
+use crate::model::{
+    Call, Embedding, Magpie, Message, Model, ModelError, Out, Part, Request, with_images,
+};
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
@@ -237,6 +239,8 @@ pub enum AppTools {
 pub struct Services {
     /// Which tools an app turn offers.
     pub app_tools: AppTools,
+    /// Embeds what the search and the embed refiner read.
+    pub embed: Embedding,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     /// The shell hooks of the home, run at points of each turn.

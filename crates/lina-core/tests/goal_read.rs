@@ -261,7 +261,11 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     let hits = by_id("call_find");
     assert_eq!(hits["hits"][0]["ref"], format!("msg:{alpha}"));
     assert!(hits["hits"][0]["excerpt"].as_str().unwrap().contains(ALPHA));
-    assert_eq!(by_id("call_hide"), json!({"hits": []}));
+    assert_eq!(
+        by_id("call_hide"),
+        // The mock was given no embedder.
+        json!({"hits": [], "vector_leg": "missing: magpie returned HTTP 404: no embeddings"})
+    );
     assert!(by_id("call_read")["text"].as_str().unwrap().contains(ALPHA));
     let shut = by_id("call_shut");
     assert!(

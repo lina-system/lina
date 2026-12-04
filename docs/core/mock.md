@@ -25,6 +25,8 @@ A script file is a JSON array of steps. Each step is an object with one key:
 
 A script author needs these rules:
 
+- A request for embeddings, `POST <base>/embeddings`, takes no step: the binary answers it 404, and a test of the
+  library sets what embeds with `Magpie::embeddings`.
 - Only chat requests take steps, in order. Any other request, such as the `GET <base>/models` of the app's model
   reads, gets a 404 and takes no step.
 - A `call` step needs a step after it. Once the calls run, or the person declines them, the core sends the results in

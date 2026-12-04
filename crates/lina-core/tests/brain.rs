@@ -60,7 +60,7 @@ async fn seen(store: &Store, agent: &AgentId) -> Seen {
                     .get(0),
                 found: sorted(
                     transaction,
-                    "SELECT ref FROM memory.search(ARRAY['복숭아', 'owner'], 50)",
+                    "SELECT ref FROM memory.search(ARRAY['복숭아', 'owner'], NULL, NULL, 50)",
                 )
                 .await?,
                 pages: sorted(transaction, "SELECT slug FROM brain.pages").await?,
@@ -172,6 +172,11 @@ async fn the_reshape_moves_the_timeline_into_lines_and_gives_a_line_citing_a_sto
  {
     let database = support::database("brain_reshape");
     let owner = owner(&database).await;
+    // The newest memory.search reads brain.lines, so it goes before the table does.
+    owner
+        .batch_execute("DROP FUNCTION memory.search(text[], vector, text, integer)")
+        .await
+        .unwrap();
     let search = &SUMMARIES[SUMMARIES
         .find("CREATE OR REPLACE FUNCTION memory.search")
         .unwrap()..];
