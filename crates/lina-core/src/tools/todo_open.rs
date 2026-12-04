@@ -69,8 +69,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "todo_open",
         Entry {
             description: "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
-                only way to ask the person something that outlives this turn. Always give the reason. Set \
-                `recommend` when you have real ground for it, and leave it out when you do not. A decision you \
+                only way to ask the person something that outlives this turn. Always give the reason. Give \
+                your recommendation when you have real ground for one, and leave `recommend` out when you do not. A decision you \
                 already keep open with the same choices is not opened again until you say which it is. The same what \
                 as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell \
                 the person the recommendation as your own, with its reason, or not at all, never \
