@@ -103,9 +103,11 @@ the agent's (`ended_by` agent), its `answer` stays null and the agent's line is 
 `todo.answered_by` agent, `todo.note` and a null `todo.answer`, and a run's brief lists no answer for it. On a goal
 the note is the agent's decision. A session that still needs the person's answer asks again in place: `todo_open`
 with no `same_as`, no `different` and the `what` of a to-do the agent keeps open, or ended with no answer, with a
-recommendation and no `once_key`, of the same goal or both of none, opens no row. That to-do takes the call's `what`,
-`why`, `recommend`, `material` and options, is open with no answer and no note, and keeps its id and its card. The
-call answers with its id.
+recommendation and no `once_key`, opens no row when that to-do's goal and task each agree with the call's: none on
+either side, or the same. That to-do takes the call's `what`, `why`, `recommend`, `material` and options, and its goal
+and task when it had none; a judgement call makes it a judgement. It is open with no answer and no note, and keeps its
+id and its card. The call answers with its id. A to-do of the same `what` on another goal or task leaves the call to
+open a row of its own.
 
 A keeper the core no longer serves hears nothing: the answer ends the to-do and starts no turn.
 
