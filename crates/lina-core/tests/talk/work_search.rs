@@ -46,7 +46,7 @@ async fn work_search_from_another_agent_finds_the_goal_the_todo_and_the_decision
         Reply::Calls(vec![call(
             "call_goal",
             "goal_open",
-            json!({"title": TOKEN, "direction": "hold it"}),
+            json!({"title": TOKEN, "purpose": "the bed should last", "direction": "hold it"}),
         )]),
         Reply::Calls(vec![call(
             "call_todo",
