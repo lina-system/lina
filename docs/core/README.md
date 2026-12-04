@@ -9,6 +9,35 @@ on a `lina_app` connection that sets `lina.agent_id` for that transaction only.
 The work functions run in `Store::shared`: one transaction on a `lina_app` connection with no `lina.agent_id` set.
 It commits and rolls back as `Store::scoped` does; every table with the agent policy shows no row in it.
 
+## Storage
+
+Storage is three addresses, so no single machine's disk limits LINA.
+
+- **The DB.** `LINA_STORE_DSN` (`lina_app` role for `lina-core serve` and `lina-core storage check`;
+  `LINA_STORE_OWNER_DSN` for `lina-core migrate` and `lina-core storage backup`).
+- **The forge.** `--forge <git url with {repo}>` holds the Desk repositories (each area, `inbox`, and `brain` when the
+  forge has it) and every file of 8 MiB or less, or up to 64 MiB on a core with no large-file store
+  ([verify.md](verify.md#files), [desk.md](desk.md)).
+- **The large-file store.** `--large-files <S3 endpoint url>/<bucket>` is an S3 endpoint holding every file over
+  8 MiB under its sha256 across two buckets (`<bucket>` for runs, areas, and `inbox`; `<bucket>-brain` for `brain`),
+  while the forge holds a three-line pointer in its place ([verify.md](verify.md#files), [desk.md](desk.md)). Only the
+  core holds `LINA_LARGE_FILES_KEY_ID` and `LINA_LARGE_FILES_SECRET`. Work machines and the app use one-hour signed
+  addresses from the core.
+
+Everything under `LINA_HOME` is staging (`artifacts/`, up to 4 GiB), cache (`desk/inbox/`, `status/`), scratch
+(`forge/`, emptied at start; `tool-results/` and `scratch/`, entries removed 30 days after their last write), or
+set-up (`hooks.json`, `mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/`). None of it is an original of a
+file.
+
+A work machine's local copy keeps its task folders (`tasks/`) and one shared folder of fetched large files
+(`files/<sha256>`, linked read-only into `work/large/` by `lina-runner fetch`) inside its runner folder, bounded
+together by `lina-runner run --disk <GiB>` (50 GiB by default), with unused fetched files dropped after 30 days
+([runner.md](runner.md)).
+
+The running core takes no backup. `lina-core storage backup` writes a DB dump and forge bundles, and
+`lina-core storage check` checks the DB, forge, and large-file store against each other after a restore
+([storage.md](storage.md)).
+
 ## `lina-core serve`
 
 `lina-core serve --listen <addr>` serves these, nothing else:
@@ -36,6 +65,7 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
   [`docs/api/runner.yaml`](../api/runner.yaml), with a machine token ([runner.md](runner.md), [verify.md](verify.md))
 - `GET /api/lina/runs/{run}/artifacts/{name}` of [`docs/api/work-client.yaml`](../api/work-client.yaml)
   ([verify.md](verify.md))
+- `POST /api/lina/runs/{run}/cancel` of [`docs/api/work-client.yaml`](../api/work-client.yaml) ([runner.md](runner.md))
 - `GET /api/lina/notices` and `POST /api/lina/notices/{id}/read` of
   [`docs/api/work-client.yaml`](../api/work-client.yaml) ([notices.md](notices.md))
 - `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `POST /api/lina/desk/large-file`,
@@ -54,19 +84,21 @@ stay staged and every Desk path but the lookup answers `502 forge_error`. Each f
 own under `LINA_HOME/forge/`, and the core empties that folder when it starts, since a crash can leave a clone behind.
 Once a day the core removes from the buckets and from staging what nothing names, and from `tool-results/` and
 `scratch/` each entry 30 days after its last write ([verify.md](verify.md#files)).
-The flag `--large-files <S3 endpoint url>/<bucket>` names the large-file store, where each file over 8 MiB of a run
-goes under its sha256 instead of through the core ([verify.md](verify.md#files)); a url with no bucket prints the
-usage. The bucket of that name with `-brain` added is the second bucket, for the objects of the `brain` repository; a
-run's file goes to the first. The operator makes both buckets, and the core makes none. `--large-files-region <name>`
-is the region S3 signing needs, `us-east-1` by default. `--large-files-app <url>/<bucket>` is the same bucket as the app
-reaches it: every address handed to the app is signed for it, and without it the app is given the first address.
-With `--large-files`, a missing or empty `LINA_LARGE_FILES_KEY_ID` or `LINA_LARGE_FILES_SECRET` stops the core with a
-message that names the variable, and the terminal tool removes both from every command it runs. The core does not call the store at start: a store it cannot
+The flag `--large-files <S3 endpoint url>/<bucket>` names the large-file store, where each file over 8 MiB of a run or
+a Desk save goes under its sha256 instead of through the core ([verify.md](verify.md#files), [desk.md](desk.md)); a url
+with no bucket prints the usage. The bucket of that name with `-brain` added is the second bucket, for the objects of
+the `brain` repository; a run's file, an area's file, or an inbox file goes to the first. The operator makes both
+buckets, and the core makes none. `--large-files-region <name>` is the region S3 signing needs, `us-east-1` by default.
+`--large-files-app <url>/<bucket>` is the same bucket as the app reaches it. Every address handed to the app is signed
+for it, and without it the app is given the first address. With `--large-files`, a missing or empty
+`LINA_LARGE_FILES_KEY_ID` or `LINA_LARGE_FILES_SECRET` stops the core with a message that names the variable, and the
+terminal tool removes both from every command it runs. The core does not call the store at start. A store it cannot
 reach shows as `502 large_files_error` on the first request that needs it. Without `--large-files` every path of the
 store answers `503 large_files_off`, and a file of up to 64 MiB goes through the core into git, as before. A core
 started without one of the two flags says so in one line on standard error:
 `lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error`, and
-`lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`.
+`lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`. `--hold <seconds>`
+(1,800 by default) sets the shortest hold for a silent work machine's run ([runner.md](runner.md)).
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
 `--secrets <vault>` names the install's one vault and `LINA_SECRETS_TOKEN` the token that reaches it, read once when
 the core starts ([the secrets design](../design/secrets.md)). Secrets are on only with both, and the core does not call
@@ -109,7 +141,8 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [compress.md](compress.md): when a turn compresses its conversation, and what a compression writes
 - [refine.md](refine.md): the refine loop off the turn path, the summary refiner and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
-- [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold and the lost-run rule
+- [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold, the lost-run rule, and a work
+  machine's local copy
 - [routines.md](routines.md): `lina-core routine set` and the routines' tick
 - [secrets.md](secrets.md): the secrets interface, the `op` backend and `lina-core secrets check`
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
