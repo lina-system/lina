@@ -136,21 +136,27 @@ async fn agent_role(transaction: &Transaction<'_>, run: Uuid) -> Result<String, 
     Ok(role)
 }
 
+/// What the poll's read of the skills folder found before the match.
+enum Read {
+    /// No queued run names a skill, so the folder was not read.
+    Needless,
+    /// The folder, read once: every queued run's task is joined at its version.
+    Folder(Folder),
+    /// The folder could not be read, so no task's needs could be joined; the claim leaves out runs that name skills.
+    Unread,
+}
+
 /// Joins again, before the match reads them, the needs of each queued run's task that was joined at another version of
 /// the skills folder than the one read now (docs/design/work-machines.md#what-a-task-needs). A refused join, or skills
-/// the run could not be given, end the run `unverified` with cause `skills: ...`. Returns the folder it read, so the run
-/// the claim gives gets the files its needs were joined at; None when no queued run names a skill or the folder was not
-/// read, which the claim's own read then meets.
-async fn rejoin(
-    transaction: &Transaction<'_>,
-    home: &FsPath,
-) -> Result<Option<Folder>, StoreError> {
+/// the run could not be given, end the run `unverified` with cause `skills: ...`. The folder it read is the one the
+/// claimed run is given, so a run is given only the files its needs were joined at.
+async fn rejoin(transaction: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError> {
     let waiting = work::runs_with_skills(transaction).await?;
     if waiting.is_empty() {
-        return Ok(None);
+        return Ok(Read::Needless);
     }
     let Ok(folder) = Folder::read(&home.join("skills")) else {
-        return Ok(None);
+        return Ok(Read::Unread);
     };
     let stale = waiting
         .into_iter()
@@ -168,7 +174,7 @@ async fn rejoin(
             }
         }
     }
-    Ok(Some(folder))
+    Ok(Read::Folder(folder))
 }
 
 /// The claim's answer with no values yet, and the entries of the task's secrets, which [`handed`] reads after the
@@ -636,8 +642,17 @@ async fn poll(
             let mut claimed = None;
             let mut folder = None;
             if poll.room > 0 && !poll.tools.is_empty() {
-                folder = rejoin(transaction, &app.services.home).await?;
-                claimed = work::run_claim(transaction, machine, &poll.tools, app.lease).await?;
+                let (tools, lease) = (&poll.tools, app.lease);
+                claimed = match rejoin(transaction, &app.services.home).await? {
+                    Read::Needless => work::run_claim(transaction, machine, tools, lease).await?,
+                    Read::Folder(read) => {
+                        folder = Some(read);
+                        work::run_claim(transaction, machine, tools, lease).await?
+                    }
+                    Read::Unread => {
+                        work::run_claim_without_skills(transaction, machine, tools, lease).await?
+                    }
+                };
                 // The leases ran on while the core was down, so no run is taken before every runner had a whole lease
                 // to poll again.
                 if claimed.is_none() && app.started.elapsed() >= app.lease {

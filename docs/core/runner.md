@@ -86,7 +86,8 @@ and holds another version, or none, it joins the task's needs again from `own` a
 writes them on the task, with a `task` work event when `joined` changed, so a client reads `no_machine` again. The run
 it claims is given the skills of that same read of the folder. When the join is refused, or the skills cannot be given,
 the queued run ends `unverified` with cause `skills: ...` and waits for the goal's agent. A refused join's cause names
-the skill. A task that names no skills keeps no version and is never joined again.
+the skill. A task that names no skills keeps no version and is never joined again. When the folder cannot be read, as
+while a file of it is replaced, the poll claims no run whose task names skills, and a later poll reads it again.
 
 The claim's answer also carries `secrets`: for each entry of the task's `secrets` ([work.md](work.md#a-tasks-secrets)),
 in its order, its `item`, `env`, `file` and the value in base64, and an empty list for a task that names none. The core

@@ -476,3 +476,46 @@ async fn a_skill_that_gains_a_need_while_a_run_waits_is_joined_again_before_the_
     assert!(cause.starts_with("skills:"), "{cause}");
     assert!(cause.contains("screen"), "{cause}");
 }
+
+#[tokio::test]
+async fn a_run_that_names_skills_waits_while_the_skills_folder_cannot_be_read() {
+    let (database, store, magpie) = core_and_store("skills_unread").await;
+    let scratch = Scratch::new("skills-unread");
+    let home = scratch.0.join("core");
+    skill_file(&home, "screen/SKILL.md", "---\nname: screen\n---\n");
+    let (_, run) = queued_task(&store, TaskKind::Other { doer: None }, &["screen"]).await;
+    let token = machine(&store, "only").await;
+    let core = core(&database, &magpie, &home);
+    let client = reqwest::Client::new();
+    let poll = async |os: &str| -> Value {
+        let url = format!("{}/api/lina/runner/poll", lina_runner::base(&core));
+        let mut facts = facts();
+        facts["os"] = json!(os);
+        let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
+        let response = client.post(url).bearer_auth(&token).json(&body);
+        let mut answer: Value = response.send().await.unwrap().json().await.unwrap();
+        answer["run"].take()
+    };
+    // The skill gains a need while a file of it cannot be read, as during an update of the folder.
+    skill_file(
+        &home,
+        "screen/SKILL.md",
+        "---\nname: screen\nneeds:\n  os: macos\n---\n",
+    );
+    skill_file(&home, "screen/notes.md", "notes\n");
+    let notes = home.join("skills/screen/notes.md");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o000)).unwrap();
+
+    assert_eq!(poll("linux").await, Value::Null);
+    let state: String = shared(&store, async |transaction| {
+        let sql = "SELECT state FROM work.runs WHERE run_id = $1";
+        Ok(transaction.query_one(sql, &[&run.0]).await?.get(0))
+    })
+    .await;
+    assert_eq!(state, "queued");
+
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(poll("linux").await, Value::Null);
+    assert_ne!(poll("macos").await, Value::Null);
+    reaches(&store, run, "running").await;
+}
