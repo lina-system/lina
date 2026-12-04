@@ -44,6 +44,7 @@ export function CardMark({ card }: { card: Card }) {
       </svg>
     );
   }
+  if (mark.kind === "agent") return <span class="item-card-mark is-agent"><AgentMark id={card.agent} /></span>;
   return <span class={`item-card-mark is-${mark.kind === "task" ? `task is-${mark.step}` : mark.kind}`} aria-hidden="true" />;
 }
 

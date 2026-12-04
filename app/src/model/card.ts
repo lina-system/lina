@@ -47,6 +47,8 @@ export type Mark =
   /** `part`: tasks_verified out of tasks_planned, 0 while either is null. */
   | { readonly kind: "ring"; readonly part: number }
   | { readonly kind: "done" }
+  /** A to-do its agent ended with no words of the person's from that turn: the agent's face. */
+  | { readonly kind: "agent" }
   | { readonly kind: "task"; readonly step: "not_started" | "going" | "passed" };
 
 export interface CardOption {
@@ -111,10 +113,13 @@ export function cardOf(item: Item, context: CardContext): Card {
   }
   const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
   // An ended to-do folds to its title and the stored answer: the label of a choice, or the person's own words when the
-  // agent recorded their answer from the chat (lina-app#422). The agent's line and note are never the fold. One ended
-  // with no answer, as the agent's close in a turn with no message of the person's leaves it (lina#1689), folds as its
-  // title alone, struck (lina-app#438).
+  // agent recorded their answer from that turn's message (lina-app#422). One the agent ended on the person's earlier
+  // word or on evidence (lina#1756) folds as the agent's face and its line (lina-app#477). Any other with no answer
+  // folds as its title alone, struck (lina-app#438).
   if (closed(item)) {
+    if (item.todo.answered_by === "agent" && item.todo.answer_source !== "this_turn") {
+      return { ...card, mark: { kind: "agent" }, folded: true, title: todoTitle(item, goal?.title), status: (item.todo.note ?? item.line).replace(/\s+/g, " ").trim() };
+    }
     const answer = item.todo.answer === null ? "" : optionOf(choiceLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
     return { ...card, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
   }
