@@ -1,7 +1,8 @@
 //! The goal driver's rules (build 3 design on lina#1306). [`pass`] reads the rows and applies an ordered rule table to
 //! each goal that is open or stopped; every action is guarded by state, so running it again changes nothing, and no
 //! rule calls the model. It admits the goal session's turns, which the caller runs. The sentence of a to-do from the
-//! stuck rule or the limits rule is not a turn: [`phrase`] makes one request after that to-do has committed.
+//! stuck rule or the limits rule is not a turn: [`phrase`] makes one request after that to-do has committed. Nor is the
+//! sentence of a core event's notice: [`owed`] claims the notices owed one, and [`tell`] makes one request for each.
 
 use tokio_postgres::Row;
 
@@ -495,84 +496,196 @@ async fn ask(
     }))
 }
 
-/// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened. The agent is asked to
-/// write in the language of the goal's title. The reply is kept only when it is one line and one sentence and
-/// [`crate::voice::checks::keeps`] says it is in the title's language, the same reading as a reply's language check.
-/// Anything else, or a failed request, leaves the line empty. The caller does not ask again: the to-do's key is
+/// The system prompt of an agent from its row's name, specialty and persona (crate::prompt).
+type Prompt = fn(&str, &str, &str, &str, &Briefing) -> String;
+
+const TODO_SENTENCE: &str = "Write one sentence for the person about this goal, in the language of the goal's title. \
+                             Reply with that sentence alone.";
+
+const NOTICE_SENTENCE: &str = "Write one sentence for the person about what the data says happened, in the language \
+                               of the goal's title, or of the person's last words when there is no goal. Reply with \
+                               that sentence alone.";
+
+/// The owed notices' agents. The claim runs in each agent's own transaction, the only one that sees its turns and
+/// messages.
+const OWED: &str = "SELECT DISTINCT agent FROM work.notices WHERE sentence IS NULL ORDER BY agent";
+
+/// One request in an agent's voice, with no tools, for one sentence for the person.
+struct Sentence<'a> {
+    agent: &'a AgentId,
+    /// What the sentence is for and its id: the log names both, and the id is the request's conversation.
+    what: &'static str,
+    id: uuid::Uuid,
+    prompt: Prompt,
+    instruction: &'static str,
+    /// The one message, data only.
+    content: String,
+    /// The text whose language the sentence must be in.
+    reference: &'a str,
+}
+
+impl Sentence<'_> {
+    /// The reply, kept only when it is one line and one sentence and [`crate::voice::checks::keeps`] says it is in
+    /// the reference's language, the same reading as a reply's language check. None for an agent the core does not
+    /// serve, a failed request or any other reply.
+    async fn ask(self, services: &turn::Services) -> Option<String> {
+        let loaded = services
+            .store
+            .scoped(self.agent, async |transaction| {
+                turn::agent(transaction, self.agent).await
+            })
+            .await;
+        let row = match loaded {
+            Ok(row) => row?,
+            Err(error) => {
+                turn::report(&error);
+                return None;
+            }
+        };
+        let model: String = row.get("model");
+        let effort: String = row.get("reasoning_effort");
+        let display_name: String = row.get("display_name");
+        let specialty: String = row.get("specialty");
+        let persona: String = row.get("persona");
+        let system = format!(
+            "{}\n\n{}",
+            (self.prompt)(
+                self.agent.as_str(),
+                &display_name,
+                &specialty,
+                &persona,
+                &Briefing::default()
+            ),
+            self.instruction
+        );
+        let messages = [model::Message::User {
+            content: self.content,
+            parts: Vec::new(),
+        }];
+        let conversation = self.id.to_string();
+        let request = model::Request {
+            model: &model,
+            effort: &effort,
+            conversation: &conversation,
+            system: &system,
+            messages: &messages,
+            tools: &[],
+        };
+        let (sender, mut deltas) = tokio::sync::mpsc::channel(32);
+        let (completion, ()) = tokio::join!(services.model.complete(request, sender), async {
+            while deltas.recv().await.is_some() {}
+        });
+        let text = match completion {
+            Ok(completion) => completion.text,
+            Err(error) => {
+                eprintln!(
+                    "lina-core: {} {} keeps no sentence: {}",
+                    self.what,
+                    self.id,
+                    error.into_message()
+                );
+                return None;
+            }
+        };
+        let sentence = text.trim();
+        (crate::voice::checks::sole_sentence(sentence)
+            && crate::voice::checks::keeps(self.reference, sentence))
+        .then(|| sentence.to_owned())
+    }
+}
+
+/// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened, in the language of the
+/// goal's title. Anything but a kept sentence leaves the line empty. The caller does not ask again: the to-do's key is
 /// already held.
 pub(crate) async fn phrase(services: &turn::Services, say: Say) {
-    let loaded = services
-        .store
-        .scoped(&say.agent, async |transaction| {
-            turn::agent(transaction, &say.agent).await
-        })
-        .await;
-    let row = match loaded {
-        Ok(Some(row)) => row,
-        Ok(None) => return,
-        Err(error) => {
-            turn::report(&error);
-            return;
-        }
+    let asked = Sentence {
+        agent: &say.agent,
+        what: "to-do",
+        id: say.todo.0,
+        prompt: crate::prompt::goal_system,
+        instruction: TODO_SENTENCE,
+        content: format!(
+            "goal: {}\nstate: {}\ncause: {}\nrecommend: {}",
+            say.title, say.state, say.cause, say.recommend
+        ),
+        reference: &say.title,
     };
-    let model: String = row.get("model");
-    let effort: String = row.get("reasoning_effort");
-    let display_name: String = row.get("display_name");
-    let specialty: String = row.get("specialty");
-    let persona: String = row.get("persona");
-    let system = format!(
-        "{}\n\nWrite one sentence for the person about this goal, in the language of the goal's title. \
-         Reply with that sentence alone.",
-        crate::prompt::goal_system(
-            say.agent.as_str(),
-            &display_name,
-            &specialty,
-            &persona,
-            &Briefing::default()
-        )
-    );
-    let content = format!(
-        "goal: {}\nstate: {}\ncause: {}\nrecommend: {}",
-        say.title, say.state, say.cause, say.recommend
-    );
-    let messages = [model::Message::User {
-        content,
-        parts: Vec::new(),
-    }];
-    let conversation = say.todo.0.to_string();
-    let request = model::Request {
-        model: &model,
-        effort: &effort,
-        conversation: &conversation,
-        system: &system,
-        messages: &messages,
-        tools: &[],
-    };
-    let (sender, mut deltas) = tokio::sync::mpsc::channel(32);
-    let (completion, ()) = tokio::join!(services.model.complete(request, sender), async {
-        while deltas.recv().await.is_some() {}
-    });
-    let text = match completion {
-        Ok(completion) => completion.text,
-        Err(error) => {
-            eprintln!(
-                "lina-core: to-do {} keeps no sentence: {}",
-                say.todo.0,
-                error.into_message()
-            );
-            return;
-        }
-    };
-    let sentence = text.trim();
-    if !crate::voice::checks::sole_sentence(sentence)
-        || !crate::voice::checks::keeps(&say.title, sentence)
-    {
+    let Some(sentence) = asked.ask(services).await else {
         return;
-    }
+    };
     if let Err(error) = services
         .store
         .scoped(&say.agent, async |transaction| {
-            work::todo_line(transaction, say.todo, sentence).await
+            work::todo_line(transaction, say.todo, &sentence).await
+        })
+        .await
+    {
+        turn::report(&error);
+    }
+}
+
+/// Claims every owed notice, agent by agent; each is asked for once. An error in one agent's claim is reported and the
+/// others go on.
+pub(crate) async fn owed(store: &Store) -> Vec<work::NoticeOwed> {
+    let agents = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query(OWED, &[])
+                .await?
+                .iter()
+                .map(|row| AgentId::new(row.get::<_, String>(0)))
+                .collect::<Vec<_>>())
+        })
+        .await;
+    let agents = match agents {
+        Ok(agents) => agents,
+        Err(error) => {
+            turn::report(&error);
+            return Vec::new();
+        }
+    };
+    let mut owed = Vec::new();
+    for agent in &agents {
+        match store
+            .scoped(agent, async |transaction| {
+                work::notices_owed(transaction, agent).await
+            })
+            .await
+        {
+            Ok(claimed) => owed.extend(claimed),
+            Err(error) => turn::report(&error),
+        }
+    }
+    owed
+}
+
+/// One request, in the notice's agent's conversation voice, for the sentence of a core event's notice [`owed`]
+/// claimed. Its message is the reference, labelled, then the kind and the data; the core adds no sentence of its own.
+/// Anything but a kept sentence leaves the notice's sentence empty.
+pub(crate) async fn tell(services: &turn::Services, owed: work::NoticeOwed) {
+    let (label, reference) = match &owed.reference {
+        work::Reference::Title(title) => ("goal", title),
+        work::Reference::Words(words) => ("the person's last words", words),
+    };
+    let asked = Sentence {
+        agent: &owed.agent,
+        what: "notice",
+        id: owed.notice.0,
+        prompt: crate::prompt::system,
+        instruction: NOTICE_SENTENCE,
+        content: format!(
+            "{label}: {reference}\nkind: {}\ndata: {}",
+            owed.kind, owed.data
+        ),
+        reference,
+    };
+    let Some(sentence) = asked.ask(services).await else {
+        return;
+    };
+    if let Err(error) = services
+        .store
+        .scoped(&owed.agent, async |transaction| {
+            work::notice_say(transaction, owed.notice, &sentence).await
         })
         .await
     {

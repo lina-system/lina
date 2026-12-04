@@ -15,7 +15,7 @@ use crate::goal;
 use crate::store::{AgentId, Store};
 use crate::turn;
 use crate::work::secrets::{Field, Secret, Secrets, SecretsError, Vault};
-use crate::work::{self, Content, Decision, Origin, SecretAction, SecretBy, SecretUse};
+use crate::work::{self, Content, Decision, Notice, Origin, SecretAction, SecretBy, SecretUse};
 
 /// A result is a list of titles or labels, a write's data, or one short refusal.
 const BUDGET: usize = 8_000;
@@ -266,6 +266,9 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
                     message: None,
                 };
                 work::decision_add(transaction, goal.id, decision).await?;
+                // In an app conversation the agent's reply tells the person; a goal's session has no reply to them.
+                let notice = Notice::SecretWrite(&data);
+                work::notice_add(transaction, &scope.agent, notice, Some(goal.id.0)).await?;
             }
             Ok(())
         })
