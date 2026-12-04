@@ -345,7 +345,7 @@ pub async fn digest(
     let earlier = earlier[earlier.len().saturating_sub(EARLIER)..]
         .iter()
         .map(|entry| match entry.role.as_str() {
-            "user" => format!("- person: {}", words(&entry.content)),
+            "user" => format!("- person: {}", turn::words(&entry.content)),
             _ => format!("- you: {}", entry.content),
         })
         .collect();
@@ -389,7 +389,8 @@ pub async fn admit_wake(
 }
 
 /// Admits a turn the person opened in the goal's conversation: the digest row (speaker gateway), then the person's
-/// message under the turn's opening uid with its item ref. Returns the Turn with the person's content.
+/// message under the turn's opening uid, with the native members the caller passes. Returns the Turn with the person's
+/// content.
 pub async fn admit_words(
     transaction: &Transaction<'_>,
     goal: &Goal,
@@ -397,7 +398,7 @@ pub async fn admit_words(
     id: Uuid,
     words: &str,
     images: &[String],
-    item: Option<Uuid>,
+    native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let mut turn = turn::queue_turn(transaction, &goal.agent, row, goal.conversation, id).await?;
     let digest = digest(transaction, goal, turn.id).await?;
@@ -422,7 +423,7 @@ pub async fn admit_words(
         Opener::Owner,
         words,
         images,
-        turn::pointing(item),
+        native,
     )
     .await?;
     Ok(turn)
@@ -655,7 +656,7 @@ async fn said(
         .await?;
     Ok(rows
         .iter()
-        .map(|row| words(row.get(0)).to_owned())
+        .map(|row| turn::words(row.get(0)).to_owned())
         .collect())
 }
 
@@ -766,12 +767,6 @@ fn bullets(items: &[String]) -> Vec<String> {
 }
 
 /// A stored message of the person's without its first line and the blank line after it.
-fn words(content: &str) -> &str {
-    content
-        .split_once("\n\n")
-        .map_or(content, |(_, words)| words)
-}
-
 /// The native members of a row the core wrote into a turn, which the history does not show.
 fn by_core() -> Value {
     json!({"note": {}})
