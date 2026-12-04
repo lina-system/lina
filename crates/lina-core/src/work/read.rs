@@ -164,7 +164,15 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         ARRAY(SELECT jsonb_array_elements_text(
             CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
         ARRAY(SELECT jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END))
+            CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END)),
+        (SELECT coalesce(json_agg(json_build_object(
+                'index', g->'index', 'memory', g->'memory',
+                'busy', EXISTS (SELECT 1 FROM work.runs r
+                                WHERE r.machine_id = m.machine_id AND r.state = 'running'
+                                  AND r.gpu = (g->>'index')::bigint))
+                ORDER BY (g->>'index')::bigint), '[]')
+            FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort
@@ -273,6 +281,9 @@ pub struct Machine {
     /// first poll.
     #[serde(rename = "userSetup")]
     pub user_setup: Vec<String>,
+    /// Its offered GPUs from the last poll, each `{index, memory, busy}`, built by the SELECT; busy while a batch run
+    /// holds it. Empty before the first poll.
+    pub gpus: serde_json::Value,
 }
 
 /// A to-do raised with a once_key, or one an agent opened outside a goal: who keeps it, what it asks and its key.
@@ -434,6 +445,7 @@ pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, Sto
             fast_link: row.get(12),
             unconfined: row.get(13),
             user_setup: row.get(14),
+            gpus: row.get(15),
         })
         .collect())
 }

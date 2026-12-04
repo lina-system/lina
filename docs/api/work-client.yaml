@@ -2115,7 +2115,8 @@ components:
           type: boolean
           description: >
             True when the run is queued, a machine would take it, and none joined can. A machine that lacks what the
-            task needs (`os`, `memory`, `permissions`, `steady`, `fast_link`) cannot.
+            task needs (`os`, `memory`, `gpu_memory`, `permissions`, `steady`, `fast_link`) cannot. For `gpu_memory` a
+            machine has it when it offers a GPU that large, busy or not.
         silent_since:
           type: integer
           nullable: true
