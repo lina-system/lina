@@ -22,7 +22,7 @@ A request of a goal turn is the system prompt and the rows of that turn only, so
 ([compress.md](compress.md)). Its first message, labelled
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the goal's decisions in order, each once with
-who made it and the tier of a choice that has one; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
+who made it and the tier of a choice that has one, and a decision that holds a write's data as that data; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
 one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the proven tools of each joined machine, with `reads the web` on a tool that reads it there; the open to-dos with their ids, then the agent's other open to-dos and what the person answered of them since the session's last turn; the runs and wakes used; the last
 eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
@@ -203,7 +203,7 @@ Which tools a turn is offered depends on its conversation's kind, decided when t
 | Kind | Tools |
 | --- | --- |
 | `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close`, `todo_open` and `work_list` |
-| `goal` | `goal_set`, `open`, `plan`, `report`, `search`, `skills_list`, `todo_close`, `todo_open`, `verify` and `work_list`: no file, terminal, MCP, routine or `skill_view` |
+| `goal` | `goal_set`, `open`, `plan`, `report`, `search`, `secrets`, `skills_list`, `todo_close`, `todo_open`, `verify` and `work_list`: no file, terminal, MCP, routine or `skill_view` |
 
 Each runs in one transaction of its agent, so the record's change and the one card or report it writes commit
 together. A refusal is an `{"error": ...}` result the model can act on. Tasks are named by their number `n` in the
@@ -215,6 +215,7 @@ goal, never by id.
 | `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; writes no message |
 | `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows and the shared rows ([tools/search.md](tools/search.md)) |
 | `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |
+| `secrets` | `action` (`list`, `add`, `change` or `archive`), `title`, `fields`, `field` | the same tool a conversation turn has; a write's data is also a decision of the goal, the agent's with tier 2 ([work.md](work.md)) |
 | `skills_list` | nothing | the library skills a worker of this agent's role is given, each as its folder name and one line ([tools/skills_list.md](tools/skills_list.md)) |
 | `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`, `needs`, `secrets`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), and returns the tasks it added; a skill name that is not in the index, any skill or need on a subagent task, any need on a handed part, an unknown need or value, and `secrets` the vault does not answer for or that a subagent task or a handed part names ([work.md](work.md#a-tasks-secrets)) are refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |

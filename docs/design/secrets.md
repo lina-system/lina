@@ -3,10 +3,11 @@
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
 answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Build 1 is built:
 the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Build 2 is built: the
-`op` backend and `lina-core secrets check` ([what is built](../core/secrets.md)). Build 4 is built: `secrets` on
-`terminal`, with the mask of exact values moved to `redact`. Build 7 is built: a task's `secrets`, `plan`'s refusals,
-`Given.secrets`, and the claim's read, its causes and its wait. Each section changes in the pull request that builds
-it.
+`op` backend and `lina-core secrets check` ([what is built](../core/secrets.md)). Build 3 is built: the record of
+secret uses. Build 4 is built: `secrets` on `terminal`, with the mask of exact values moved to `redact`. Build 5 is
+built: the `secrets` tool with `list`, `add`, `change` and `archive`, which reaches the vault through the `op`
+backend. Build 7 is built: a task's `secrets`, `plan`'s refusals, `Given.secrets`, and the claim's read, its causes
+and its wait. Each section changes in the pull request that builds it.
 
 Where dev stands:
 
@@ -51,14 +52,15 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 | --- | --- | --- | --- |
 | `list` | nothing, or one title | the titles of the vault's items, or the field labels of that one item | nothing |
 | `use` | pairs of title and field | one `Secret` for each pair, with its item's id | nothing |
-| `add` | a title and its fields, each with a source | the title | the write's data |
-| `change` | a title, one field and a source | the title | the write's data |
-| `archive` | a title | the title | the write's data |
+| `add` | a title and its fields, each with a source | the item's id | the write's data |
+| `change` | a title, one field and a source | the item's id | the write's data |
+| `archive` | a title | the item's id | the write's data |
 | `delete` | a title | the title | an approval first |
 | `share` | a title, addresses, a time | a link | an approval first |
 
 **No operation returns a value to a caller that can put it into a model request.** `list` returns titles and labels.
-The writes return the title they were given. `share` returns a link, which opens only for the addresses it names.
+`add`, `change` and `archive` return the item's id, and `delete` the title it was given. `share` returns a link, which
+opens only for the addresses it names.
 `use` returns `Secret` beside the item's id, which is no secret and which the record stores. Its two callers are in
 the core: the claim (`handed` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Both reach the backend through
 `Vault`, in the same file. Neither hands the value back to its own caller.
@@ -104,6 +106,16 @@ child may repeat a value in another.
 **No cache.** Each `use` is one list and one read for each item. A read by id costs one request against the token's
 limit, where a read by name costs three. A cache of values would be a second place a value lives. A cache of titles
 would go stale when another install writes ([The vault's edge](#the-vaults-edge)).
+
+Built (lina#1669): the `secrets` tool with `list`, `add`, `change` and `archive`, and the three sources, with `concealed` on
+`text` ([tools/secrets.md](../core/tools/secrets.md)). It is offered in a conversation and in a goal's
+session, also when secrets are off. `delete` and `share` are not actions yet. The trait's `add`, `change` and
+`archive` return the item's id to the core, which the record needs and only the backend knows; the tool gives the
+caller the title in the write's data. A turn reaches the vault as `Vault`, which has one variant for each backend:
+an install started with `--secrets` and `LINA_SECRETS_TOKEN` reaches its vault through `op`, and a build with the
+`test-tools` feature reaches the stand-in in its place only when `LINA_CORE_STAND_IN` names a file of its items.
+Through `op` a call on a title two items carry answers `2 items are titled "<title>"`; the stand-in keeps one item for
+each title. An `add` asks `op` for the new item's JSON and returns its id.
 
 ## The token
 
@@ -323,6 +335,20 @@ this and nothing else:
 
 No to-do and no card.
 
+Built (lina#1669): the three writes as actions of the `secrets` tool. A write's data is the tool's result in every
+conversation. In a goal's session the same transaction also writes it as a decision of the goal with origin `agent`
+and tier 2: migration `0143_work_decision_data.sql` adds `work.decisions.data`, lets `sentence` be null and holds a
+row to exactly one of the two, and the goal's item gives `data` beside `sentence`. The record's rows are written in
+that transaction after the backend answered: one for each field of an `add`, one for the field of a `change` and one
+for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
+was taken can choose another and call again with the same file. The base text's line is `report-20`, and the
+situation `vault-item` of the invented voice set makes an `add` when the check is given a vault
+([voice.md](../core/voice.md)). A write `op` did not answer within 30 seconds, and an `add` whose answer holds no
+id, give the line for a write with no answer; the core sends nothing again, writes no record and no decision, and a
+`file` stays. The `op` backend sends one write of a core at a time, so two writes of one item, from one reply or from
+two conversations, do not lose each other's field ([secrets.md](../core/secrets.md#how-op-runs)). The refusal of an
+item with a passkey is not built (lina#1666).
+
 **How an archived item or an earlier version is brought back, and by whom.** By a person, in the backend's own app or
 site, and by nobody else. An archived item is restored from the archive there. An earlier version is restored from the
 item's history there. `op` has no command for either, so no agent and no part of LINA can do it. That is also the
@@ -440,7 +466,8 @@ result or the run's cause. No screen reads the table in the first cut. On its bu
 report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
-`terminal` calls the writer (lina#1668). The claim calls it after its read, under the claim (lina#1671).
+`terminal` calls the writer for a `use` (lina#1668), the claim after its read, under the claim (lina#1671), and the
+`secrets` tool for `add`, `change` and `archive` (lina#1669).
 
 ## Failure
 
