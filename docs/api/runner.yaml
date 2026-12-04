@@ -60,7 +60,9 @@ paths:
         no run either: with secrets off or the secrets backend away, the same run goes back to the queue for 5 minutes
         with cause `secrets: ...`, as no new attempt; for anything else, as a missing item or a value too short to use,
         it ends unverified with cause `secrets: ...`. The read of the vault has 20 seconds, and a read that takes longer
-        counts as the backend away.
+        counts as the backend away. It also
+        carries the files of the tasks its task comes after, read before the secrets; when one of them cannot be read,
+        the run ends unverified with cause `after: ...` and this poll hands out no run.
       requestBody:
         required: true
         content:
@@ -514,7 +516,7 @@ components:
           description: The core's lease in seconds, which paces the runner's polls.
     Given:
       type: object
-      required: [run, claim, task, tool, brief, repo, base, skills, secrets]
+      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after]
       properties:
         run:
           type: string
@@ -568,6 +570,25 @@ components:
                 type: string
                 format: byte
                 description: The value in base64.
+        after:
+          type: array
+          description: >
+            The files of the last proven or accepted run of each task the run's task comes after, by task number and
+            name; empty when there are none. The runner writes each to work/after/<task>/<name>, read-only.
+          items:
+            type: object
+            required: [task, name, content]
+            properties:
+              task:
+                type: integer
+                description: The number of the task in its goal.
+              name:
+                type: string
+                description: The name the task's run uploaded the file under.
+              content:
+                type: string
+                format: byte
+                description: The file's bytes in base64, or a large file's pointer.
     Skills:
       type: object
       required: [version, skills]

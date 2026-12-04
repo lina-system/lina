@@ -189,7 +189,7 @@ pub(super) fn upload_answer(upload: Upload) -> Response {
 }
 
 /// A sha256 the core wrote itself, always 32 bytes.
-fn stored(sha256: &[u8]) -> Sha256 {
+pub(super) fn stored(sha256: &[u8]) -> Sha256 {
     Sha256(sha256.try_into().expect("a stored sha256 is 32 bytes"))
 }
 
