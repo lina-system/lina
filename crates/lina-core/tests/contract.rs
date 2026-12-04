@@ -11,6 +11,8 @@ mod no_machine;
 use lina_mock_magpie as magpie;
 #[path = "contract/magpie.rs"]
 mod magpie_reads;
+#[path = "contract/notices.rs"]
+mod notices;
 #[path = "contract/secrets.rs"]
 mod secrets;
 mod server;
@@ -585,6 +587,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         &[json!({"worker": {"default_runner": "claude"}})],
     )
     .await;
+    let notice = store
+        .shared(async |transaction| {
+            let told = work::Notice::Word("The train leaves at nine.");
+            work::notice_add(transaction, &AgentId::new("alpha"), told, Some(goal.0)).await
+        })
+        .await
+        .unwrap();
     store
         .shared(async |transaction| {
             let keeper = AgentId::new("alpha");
@@ -893,6 +902,19 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             succeeds: Call::to(format!("/runs/{}/cancel", silent.0)),
             // The run is queued.
             fails: Some(Call::to(format!("/runs/{}/cancel", run.0))),
+        },
+        Row {
+            file: "work",
+            operation: "GET /notices",
+            succeeds: Call::to("/notices"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "work",
+            operation: "POST /notices/{id}/read",
+            succeeds: Call::to(format!("/notices/{}/read", notice.0)),
+            fails: Some(Call::to(format!("/notices/{NO_ITEM}/read"))),
         },
         Row {
             file: "work",

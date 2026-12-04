@@ -13,6 +13,7 @@ mod items;
 mod large_files;
 mod local;
 mod magpie;
+mod notices;
 mod push;
 mod questions;
 mod reports;
@@ -216,6 +217,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .merge(items::routes())
         .merge(local::routes())
         .merge(magpie::routes())
+        .merge(notices::routes())
         .merge(push::routes())
         .merge(questions::routes())
         .merge(reports::routes())

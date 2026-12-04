@@ -1,6 +1,7 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
 # task and a to-do on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
-# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /work/items/{id}/reopen, POST /runs/{run}/cancel, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
+# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /work/items/{id}/reopen, POST /runs/{run}/cancel, GET /notices,
+# POST /notices/{id}/read, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -15,7 +16,9 @@ info:
     comes back as If-None-Match while nothing changed. Errors are `{error: {code, message}}`. Times are Unix epoch
     seconds. The person adds an item with POST /work/items, answers a to-do with POST /work/items/{id}/answer, and
     opens again a to-do they ended with POST /work/items/{id}/reopen. Every change they make is one event on the
-    events socket. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
+    events socket. A notice is one line an agent tells the person, never a to-do and never a card: GET /notices reads
+    them and POST /notices/{id}/read marks one read. A new notice, its sentence when it comes, and a read mark are
+    each one event `{source: work, kind: notice, id: <the notice>}` on the events socket. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
 servers:
   - url: /api/lina
 paths:
@@ -410,6 +413,67 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: "`not_silent`: the run is not silent, or no run has this id; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /notices:
+    get:
+      operationId: listNotices
+      summary: The newest 100 notices, newest first, read and unread together, and how many are unread.
+      description: >
+        A notice is one line an agent tells the person (lina#1655). The agent's own word holds its sentence from the
+        start; a core event's notice holds its data at once and the agent's sentence when it comes. It takes the
+        session token and does not pass the owner-device gate.
+      responses:
+        "200":
+          description: The notices.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoticeList"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read; never an empty list."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /notices/{id}/read:
+    post:
+      operationId: markNoticeRead
+      summary: The person marks one notice read.
+      description: >
+        The mark is one `work` event of kind `notice`. A notice read already is answered the same, and nothing is
+        written. It takes the session token and does not pass the owner-device gate.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: The notice, read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notice"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_notice`: the id is not a uuid, or no notice has it."
           content:
             application/json:
               schema:
@@ -1290,6 +1354,62 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/CoreReportSummary"
+    Notice:
+      type: object
+      additionalProperties: false
+      description: >
+        One line an agent tells the person; never a to-do and never a card.
+      required: [id, agent, kind, sentence, data, item_id, at, read]
+      properties:
+        id:
+          type: string
+          format: uuid
+        agent:
+          type: string
+          description: The agent that tells it.
+        kind:
+          type: string
+          enum: [word, secret_write, tool_failing]
+          description: >
+            `word`: the agent's own line, from its goal's session. `secret_write`: the agent wrote a secret in a goal's
+            session. `tool_failing`: tools began to fail their proof on a machine the agent keeps.
+        sentence:
+          type: string
+          description: >
+            The agent's sentence, in the person's language. "" while a core event's sentence has not come, and when it
+            never came; the app then shows the notice from its `kind` and `data`.
+        data:
+          type: object
+          nullable: true
+          description: >
+            Null for `word`. For `secret_write`, the write as the goal's decision holds it: `{action, title, vault}`
+            with `fields` (the labels written) for `add` and `change`, or `restorable` for `archive`. For
+            `tool_failing`, `{machine, tools}`: the machine's name and each tool that began to fail, `{tool, kind,
+            exit_code}`, by tool name, where `kind` is how its proof failed (as a runner's failure on GET /devices)
+            and `exit_code` an integer or null.
+        item_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The item the notice is about (the goal of its session), or null.
+        at:
+          type: integer
+          description: When it was written.
+        read:
+          type: boolean
+          description: Whether the person marked it read.
+    NoticeList:
+      type: object
+      additionalProperties: false
+      required: [notices, unread]
+      properties:
+        notices:
+          type: array
+          items:
+            $ref: "#/components/schemas/Notice"
+        unread:
+          type: integer
+          description: How many notices are unread, of all of them, not only of the 100 read.
     ReportVersion:
       type: object
       additionalProperties: false

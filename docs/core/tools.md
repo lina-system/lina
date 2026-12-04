@@ -61,6 +61,7 @@ are described together in [goal.md](goal.md#the-tools).
 - [`goal_open`](goal.md#the-tools)
 - [`goal_set`](goal.md#the-tools)
 - [`goal_tell`](goal.md#the-tools)
+- [`notice`](tools/notice.md)
 - [`open`](tools/open.md)
 - [`patch`](tools/patch.md)
 - [`plan`](goal.md#the-tools)
