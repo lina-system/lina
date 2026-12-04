@@ -166,6 +166,21 @@ pub struct Store {
 }
 
 impl Store {
+    /// A pool that is never asked for a connection. A test clones it into tool closures and must not query.
+    #[cfg(test)]
+    pub(crate) fn unconnected() -> Self {
+        let config =
+            app_config("postgres://lina_app@127.0.0.1/lina").expect("the test DSN names lina_app");
+        let pool = Pool::builder(Manager::new(config, NoTls))
+            .max_size(1)
+            .build()
+            .expect("an unconnected pool builds without a server");
+        Self {
+            pool,
+            wake: watch::Sender::new(()),
+        }
+    }
+
     pub async fn connect(app_dsn: &str, pool_size: usize) -> Result<Store, StoreError> {
         let config = app_config(app_dsn)?;
         let pool = Pool::builder(Manager::new(config, NoTls))

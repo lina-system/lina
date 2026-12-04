@@ -11,7 +11,7 @@ use std::process::{Child, Command};
 
 use serde_json::{Value, json};
 
-use super::{Entry, Sharing, Tools};
+use super::{Entry, Sharing, Step, Tools};
 use crate::ask::Question;
 
 /// The process a held run started; it ends when the run's future is dropped.
@@ -36,6 +36,7 @@ fn entry() -> Entry {
         description: "Test only: appends a line to a log; with hold it runs until it is stopped."
             .into(),
         parameters: json!({"type": "object"}),
+        step: Step::Other,
         preview: Box::new(|_| String::new()),
         sharing: Box::new(|args| Sharing {
             paths: Vec::new(),

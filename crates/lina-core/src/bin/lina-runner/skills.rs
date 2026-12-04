@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use lina_core::artifacts;
 use lina_core::run_skills::Skills;
 
-use crate::tools::{TOOLS, Tool};
+use lina_core::runner_tools::{TOOLS, Tool};
 
 /// The start of every folder and name the runner renders.
 const PREFIX: &str = "lina-";
