@@ -331,7 +331,8 @@ this and nothing else:
   model's rows and the person's hold a sentence, as today, and the core's row holds the data. The goal's item gives
   `data` beside `sentence` ([`work-client.yaml`](../api/work-client.yaml)), and the finish report lists the row when
   lina#1539 is built.
-- **When the notice of lina#1533 is built,** the same data is a notice.
+- **In a goal's session** the same data is also a notice (lina#1655, [notices.md](../core/notices.md)). A write in a
+  conversation writes none, since the agent's reply tells the person.
 
 No to-do and no card.
 
@@ -348,6 +349,10 @@ id, give the line for a write with no answer; the core sends nothing again, writ
 `file` stays. The `op` backend sends one write of a core at a time, so two writes of one item, from one reply or from
 two conversations, do not lose each other's field ([secrets.md](../core/secrets.md#how-op-runs)). The refusal of an
 item with a passkey is not built (lina#1666).
+
+Built (lina#1655): in a goal's session the transaction of the decision also writes the write's data as a notice of
+kind `secret_write` about the goal, whose sentence the agent writes after it commits. A write in a conversation writes
+no notice.
 
 **How an archived item or an earlier version is brought back, and by whom.** By a person, in the backend's own app or
 site, and by nobody else. An archived item is restored from the archive there. An earlier version is restored from the
