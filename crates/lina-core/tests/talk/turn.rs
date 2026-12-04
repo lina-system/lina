@@ -147,12 +147,9 @@ async fn each_request_is_the_one_before_it_and_its_answer() {
         events(&failed),
         ["talk.started", "run.started", "error", "done"]
     );
-    assert!(
-        data(&failed, "error")[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("upstream down")
-    );
+    let error = data(&failed, "error")[0];
+    assert_eq!(error["cause"], "refused", "{error}");
+    assert!(error.get("message").is_none(), "{error}");
     record(&failed);
     database.lina_core(&[
         "agent",

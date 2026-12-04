@@ -63,6 +63,12 @@ on a to-do's card queues ([work.md](work.md)) is stored with `native.answers`, t
 carries it as `answers`, so the app draws the answer as that to-do's folded card and not as a message the person
 wrote.
 
+A failed turn stores the text of its failure in `memory.turns.error`, with its `cause` and `resets_at` beside it.
+The core logs `lina-core: turn <id> failed (<cause>): <text>`, and `lina-core turn failure <turn-id>` prints it. The
+`error` frame and the history carry only the cause and, for a usage limit whose reset is known, `resets_at`, never
+the text. A retry whose `Retry-After` is longer than the longest retry wait is not waited out: the turn fails at
+once, so a usage limit is told, not waited for.
+
 `POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
 goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app
 conversation. The person's message is stored with `native.ref` pointing at the item, and the body, the steering and

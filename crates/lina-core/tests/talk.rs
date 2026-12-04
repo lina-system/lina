@@ -20,6 +20,8 @@ mod compress;
 mod compress_order;
 #[path = "talk/desk_inbox.rs"]
 mod desk_inbox;
+#[path = "talk/failure.rs"]
+mod failure;
 #[path = "talk/hooks.rs"]
 mod hooks;
 #[path = "talk/hooks_turn.rs"]
