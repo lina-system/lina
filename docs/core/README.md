@@ -73,7 +73,9 @@ The running core takes no backup. `lina-core storage backup` writes a DB dump an
   `GET /api/lina/desk/lookup` and `GET /api/lina/desk/search` of [`docs/api/desk-client.yaml`](../api/desk-client.yaml) ([desk.md](desk.md))
 
 `lina-core serve` reads `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`,
-`MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`) and `LINA_HOME`, where the core's credential stores live
+`MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`), `LINA_EMBEDDING_MODEL` (default
+`hub/nous/qwen/qwen3-embedding-8b`, magpie's catalog name, which keys every stored vector;
+[refine.md](refine.md#the-embed-refiner)) and `LINA_HOME`, where the core's credential stores live
 (default `~/.lina`); a missing or empty one of the first three stops it with a message that names the variable. It
 reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it starts; without one push is off
 ([push.md](push.md)). The flags `--owner-agents <a,b>`, `--owner-devices <a,b>`, `--owner-login <login>` and

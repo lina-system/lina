@@ -197,7 +197,7 @@ async fn pages_page_vectors_and_extracted_lines_are_shared_and_read_only_and_pro
 }
 
 #[tokio::test]
-async fn a_page_vector_goes_when_its_page_goes_or_its_file_changes() {
+async fn a_page_vector_goes_when_its_page_goes_or_its_file_or_its_text_changes() {
     let database = support::database("brain_page_vector");
     let owner = connect(&database.owner_dsn()).await;
     let page_vector = format!(
@@ -215,12 +215,19 @@ async fn a_page_vector_goes_when_its_page_goes_or_its_file_changes() {
     let vectors = "SELECT count(*)::text FROM vec.embeddings WHERE kind = 'page'";
 
     owner
+        .batch_execute("UPDATE brain.pages SET path = 'people/mina.md' WHERE slug = '미나'")
+        .await
+        .unwrap();
+    assert_eq!(texts(&owner, vectors).await, ["1"]);
+    // The vector is of the title and the compiled truth, so a new title drops it with the same file hash.
+    owner
         .batch_execute(
             "UPDATE brain.pages SET title = 'Mina', content_sha256 = 'x' WHERE slug = '미나'",
         )
         .await
         .unwrap();
-    assert_eq!(texts(&owner, vectors).await, ["1"]);
+    assert_eq!(texts(&owner, vectors).await, ["0"]);
+    owner.batch_execute(&page_vector).await.unwrap();
     owner
         .batch_execute("UPDATE brain.pages SET content_sha256 = 'y' WHERE slug = '미나'")
         .await

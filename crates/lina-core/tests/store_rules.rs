@@ -17,6 +17,8 @@ mod reports;
 #[path = "store_rules/shared_rows.rs"]
 mod shared_rows;
 mod support;
+#[path = "store_rules/vectors.rs"]
+mod vectors;
 #[path = "store_rules/work.rs"]
 mod work;
 
