@@ -57,6 +57,12 @@ fn app_config(app_dsn: &str) -> Result<Config, StoreError> {
     Ok(config)
 }
 
+/// How long a start tries for the core lock before it refuses. A core killed a moment ago still holds it until the
+/// store's side of its connection notices the client is gone, which takes well under a second; a supervisor that
+/// restarts a crashed core at once meets that moment. Five seconds covers it on a loaded host and still refuses a
+/// second core beside a living one soon.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+
 /// The one core of a store: a session-level advisory lock on a connection outside the pool. The lock ends with that
 /// connection, so a turn left unfinished when it was taken belongs to a core that died.
 pub struct CoreLock {
@@ -65,20 +71,27 @@ pub struct CoreLock {
 }
 
 impl CoreLock {
-    /// Takes the lock, ends the process groups a crashed core's terminal commands left, then ends every turn left
+    /// Takes the lock, trying for up to [`LOCK_WAIT`], ends the process groups a crashed core's terminal commands left, then ends every turn left
     /// queued or running as interrupted.
     pub async fn take(app_dsn: &str) -> Result<CoreLock, StoreError> {
         let (client, connection) = app_config(app_dsn)?.connect(NoTls).await?;
         let connection = tokio::spawn(connection);
-        let locked: bool = client
-            .query_one(
-                "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))",
-                &[],
-            )
-            .await?
-            .get(0);
-        if !locked {
-            return Err(StoreError::Locked);
+        let deadline = tokio::time::Instant::now() + LOCK_WAIT;
+        loop {
+            let locked: bool = client
+                .query_one(
+                    "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))",
+                    &[],
+                )
+                .await?
+                .get(0);
+            if locked {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(StoreError::Locked);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         // The groups go first. recover_turns marks the calls unknown, and a crash between the two leaves them
         // staged, so the next start ends the groups again.
