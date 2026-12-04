@@ -14,7 +14,8 @@ const SHARED_LINE: &str = "Rowan keeps bees on the roof.";
 const OWN_LINE: &str = "Rowan uses the nickname Pip.";
 const SHARED_PAGE: &str = "page:person:owner";
 const OWN_PAGE: &str = "page:person:owner@alpha";
-const SEARCH_SENTENCE: &str = "A line is on the page every agent shares or on your own page, and the hit names which.";
+const SEARCH_SENTENCE: &str =
+    "A line is on the page every agent shares or on your own page, and the hit names which.";
 const OPEN_SENTENCE: &str = "A person's shared page and your own page about the same person are two pages, and opening \
      one names the other when it exists.";
 
@@ -101,11 +102,15 @@ async fn a_line_hit_names_its_page_and_opening_one_page_names_the_other() {
 
     let sent = magpie.requests();
     assert_eq!(
-        description(&sent[0].body, "search").matches(SEARCH_SENTENCE).count(),
+        description(&sent[0].body, "search")
+            .matches(SEARCH_SENTENCE)
+            .count(),
         1
     );
     assert_eq!(
-        description(&sent[0].body, "open").matches(OPEN_SENTENCE).count(),
+        description(&sent[0].body, "open")
+            .matches(OPEN_SENTENCE)
+            .count(),
         1
     );
     let results = parsed(&sent[1].body);
