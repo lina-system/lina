@@ -1,7 +1,8 @@
 //! Keeps the coding tools healthy: reads each tool's version, runs the vendor's own updater once a day when the tool
 //! has no run, and proves a tool with one short real run when it was never proven at its current version, when the
-//! version changed, or once a day. A tool that fails its proof takes no runs; the poll reports it as failing. The
-//! runner's own loop starts every check, so nothing here starts itself.
+//! version changed, or once a day. A tool that fails its proof takes no runs; the poll reports it as failing. So does a
+//! tool whose sandbox this machine cannot start, unless the machine was joined with `--unconfined`: then it is proved,
+//! and run, without the sandbox. The runner's own loop starts every check, so nothing here starts itself.
 
 use std::fs::{self, File};
 use std::io;
@@ -17,7 +18,7 @@ use tokio::time;
 use uuid::Uuid;
 
 use crate::protocol::Failing;
-use crate::tools::{Brief, Tool, UPDATE, VERSION};
+use crate::tools::{Brief, Mode, Tool, UPDATE, VERSION};
 
 /// How long the vendor's updater may take.
 const UPDATE_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -49,6 +50,8 @@ pub struct Proof {
     /// The tool is not on the machine: its binary went, or what it starts is not found. It takes no run and the poll
     /// names it in neither list, as a tool that was never found.
     gone: bool,
+    /// The mode it passed in; confined when it did not pass.
+    mode: Mode,
 }
 
 /// What a check tells the main loop.
@@ -83,13 +86,23 @@ impl Kept {
         }
     }
 
-    /// Only a tool whose last proof passed, and that no proof is running on.
-    pub fn takes_runs(&self) -> bool {
-        !self.proving
-            && self
-                .proof
-                .as_ref()
-                .is_some_and(|proof| proof.failed.is_none() && !proof.gone)
+    /// The mode of a tool's runs, the one its last proof passed in. None while a proof runs on it, or when its last
+    /// proof failed: then it takes no runs.
+    pub fn mode(&self) -> Option<Mode> {
+        if self.proving {
+            return None;
+        }
+        self.passed()
+    }
+
+    /// Its last proof passed without the sandbox.
+    pub fn unconfined(&self) -> bool {
+        self.passed() == Some(Mode::Unconfined)
+    }
+
+    fn passed(&self) -> Option<Mode> {
+        let proof = self.proof.as_ref()?;
+        (proof.failed.is_none() && !proof.gone).then_some(proof.mode)
     }
 
     pub fn failing(&self) -> Option<Failing> {
@@ -121,6 +134,7 @@ pub fn round(
     busy: &[&str],
     folder: &Path,
     every: Every,
+    unconfined: bool,
     notes: &UnboundedSender<(usize, Note)>,
 ) {
     for (index, kept) in tools.iter_mut().enumerate() {
@@ -139,6 +153,7 @@ pub fn round(
             proof: kept.proof.clone(),
             update,
             every,
+            unconfined,
             folder: folder.join(format!("proof-{}", kept.tool.name)),
         };
         tokio::spawn(check(index, job, notes.clone()));
@@ -151,6 +166,8 @@ struct Job {
     proof: Option<Proof>,
     update: bool,
     every: Every,
+    /// The machine was joined with `--unconfined`.
+    unconfined: bool,
     /// The empty folder of the proof run. A passed proof removes it; a failed one leaves it, so its output.log is there
     /// for whoever looks into it on the machine.
     folder: PathBuf,
@@ -195,22 +212,25 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
                 at: Instant::now(),
                 gone: failure.is_none(),
                 failed: failure,
+                mode: Mode::Confined,
             })
         }
         Ok(version) if !job.due(&version) => None,
         Ok(version) => {
             let _ = notes.send((index, Note::Proving));
-            let failed = prove(&job).await.err();
-            match &failed {
-                None => eprintln!("lina-runner: {name} {version} proven"),
-                Some(failure) => {
-                    eprintln!("lina-runner: {name} {version} failed: {failure:?}");
+            let passed = prove(&job).await;
+            match &passed {
+                Ok(Mode::Confined) => eprintln!("lina-runner: {name} {version} proven"),
+                Ok(Mode::Unconfined) => {
+                    eprintln!("lina-runner: {name} {version} proven without its sandbox");
                 }
+                Err(failure) => eprintln!("lina-runner: {name} {version} failed: {failure:?}"),
             }
             Some(Proof {
                 version,
                 at: Instant::now(),
-                failed,
+                mode: *passed.as_ref().unwrap_or(&Mode::Confined),
+                failed: passed.err(),
                 gone: false,
             })
         }
@@ -296,32 +316,72 @@ async fn version(binary: &Path) -> Result<String, Option<Failure>> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Proves the tool with its sandbox first. When the tool says this machine cannot start its sandbox, the proof fails
+/// for that reason, or, on a machine joined with `--unconfined`, is made again without the sandbox. Ok is the mode the
+/// tool passed in.
+async fn prove(job: &Job) -> Result<Mode, Failure> {
+    let missed = match attempt(job, Mode::Confined).await {
+        Ok(()) => return Ok(Mode::Confined),
+        Err(missed) => missed,
+    };
+    let Some(refused) = job.tool.unconfined.as_ref().and_then(|unconfined| {
+        missed
+            .output
+            .lines()
+            .find(|line| line.contains(unconfined.refused))
+    }) else {
+        return Err(missed.failure);
+    };
+    if !job.unconfined {
+        return Err(Failure {
+            kind: FailureKind::Sandbox,
+            exit_code: missed.failure.exit_code,
+            tail: refused.trim().to_owned(),
+        });
+    }
+    attempt(job, Mode::Unconfined)
+        .await
+        .map(|()| Mode::Unconfined)
+        .map_err(|missed| missed.failure)
+}
+
+/// A proof run that wrote no token: its failure, and its whole output to look for the sandbox's refusal in.
+struct Missed {
+    failure: Failure,
+    output: String,
+}
+
 /// One short real run: the tool is asked to write a fresh token to a file, so a pass shows that it starts, is signed
 /// in, takes its brief and runs a command. The brief is valid shell on purpose, for a stand-in that runs it as one.
-async fn prove(job: &Job) -> Result<(), Failure> {
+async fn attempt(job: &Job, mode: Mode) -> Result<(), Missed> {
     let token = Uuid::new_v4().to_string();
-    let ended = proof_run(job, &token)
-        .await
-        .map_err(|error| no_start(&error))?;
+    let ended = proof_run(job, mode, &token).await.map_err(|error| Missed {
+        failure: no_start(&error),
+        output: String::new(),
+    })?;
     let written = fs::read_to_string(job.folder.join("proof.txt"));
     if written.is_ok_and(|text| text.trim() == token) {
         let _ = fs::remove_dir_all(&job.folder);
         return Ok(());
     }
     let output = fs::read(job.folder.join("output.log")).unwrap_or_default();
-    Err(Failure {
-        kind: match ended {
-            Some(_) => FailureKind::NoToken,
-            None => FailureKind::Timeout,
+    let output = String::from_utf8_lossy(&output).trim().to_owned();
+    Err(Missed {
+        failure: Failure {
+            kind: match ended {
+                Some(_) => FailureKind::NoToken,
+                None => FailureKind::Timeout,
+            },
+            exit_code: ended.and_then(|status| status.code()),
+            tail: tail(&output).to_owned(),
         },
-        exit_code: ended.and_then(|status| status.code()),
-        tail: tail(String::from_utf8_lossy(&output).trim()).to_owned(),
+        output,
     })
 }
 
 /// Starts the tool in the proof folder, in its own process group like a real run, and says how it ended: None when it
 /// passed its time limit.
-async fn proof_run(job: &Job, token: &str) -> io::Result<Option<ExitStatus>> {
+async fn proof_run(job: &Job, mode: Mode, token: &str) -> io::Result<Option<ExitStatus>> {
     let folder = &job.folder;
     if folder.exists() {
         fs::remove_dir_all(folder)?;
@@ -339,7 +399,7 @@ async fn proof_run(job: &Job, token: &str) -> io::Result<Option<ExitStatus>> {
     };
     let output = File::create(folder.join("output.log"))?;
     let mut child = Command::new(&job.binary)
-        .args(job.tool.args(&brief, false))
+        .args(job.tool.args(mode, &brief, false))
         .current_dir(folder)
         .process_group(0)
         .kill_on_drop(true)

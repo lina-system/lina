@@ -3,12 +3,14 @@ mod machine_invite;
 mod migrate;
 mod person;
 mod routine_set;
+mod secrets_check;
 mod storage_backup;
 mod storage_check;
 
 use std::error::Error as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{env, iter};
 
@@ -21,7 +23,7 @@ use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{CoreLock, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::work::secrets::{Account, Secret, Vault};
+use lina_core::work::secrets::{Account, Op, Secret, SecretsError, Vault};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
@@ -34,6 +36,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
+       lina-core secrets check --secrets <vault>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
                        [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
@@ -44,7 +47,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check <set folder> <output folder>";
+       lina-core voice check [--transcripts] <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -85,6 +88,8 @@ enum Error {
     Store(#[from] StoreError),
     #[error(transparent)]
     Routine(#[from] RoutineError),
+    #[error(transparent)]
+    Secrets(#[from] SecretsError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]
@@ -313,9 +318,17 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
-    if let Err(line) = account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok()) {
-        eprintln!("{line}");
-    }
+    let secrets = match account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok()) {
+        Ok(account) => Vault::Op(Arc::new(Op::new(
+            account,
+            env::var_os("PATH").unwrap_or_default(),
+            env::var_os("HOME").unwrap_or_default(),
+        ))),
+        Err(line) => {
+            eprintln!("{line}");
+            Vault::Off
+        }
+    };
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;
@@ -345,9 +358,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         model,
         owner: flags.owner,
         question_limit: flags.question_limit,
-        // The op backend is build 2 of docs/design/secrets.md. Until it is built no install has a backend to read its
-        // vault with, so secrets are off whatever the flag and the token say.
-        secrets: Vault::Off,
+        secrets,
         servers,
         store,
         ticket_life: flags.ticket_life,
@@ -363,7 +374,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
 }
 
 /// `lina-core voice check`: the environment as `serve` reads it, and the owner's connection as `agent set` reads it.
-async fn voice_check(set: &str, output: &str) -> Result<(), Error> {
+async fn voice_check(set: &str, output: &str, transcripts: bool) -> Result<(), Error> {
     let run = voice::Run {
         set: PathBuf::from(set),
         output: PathBuf::from(output),
@@ -373,6 +384,7 @@ async fn voice_check(set: &str, output: &str) -> Result<(), Error> {
         home: home()?,
         question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,
+        transcripts,
     };
     Ok(voice::check(run).await?)
 }
@@ -390,10 +402,12 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             person::set(&mut owner_client().await?, &set).await
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
+        ["secrets", "check", flags @ ..] => secrets_check::run(flags).await,
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
-        ["voice", "check", set, output] => voice_check(set, output).await,
+        ["voice", "check", "--transcripts", set, output] => voice_check(set, output, true).await,
+        ["voice", "check", set, output] => voice_check(set, output, false).await,
         _ => Err(Error::Usage),
     }
 }

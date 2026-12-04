@@ -1579,7 +1579,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     let digest = messages(&asked(&magpie, "goal")[0]);
     let first = content(&digest[0]);
     assert!(
-        first.contains("- Pick a budget -> 500 euros (person)"),
+        first.contains("- Pick a budget -> The budget is 500 euros. (person)"),
         "{first}"
     );
     assert!(

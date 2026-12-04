@@ -19,7 +19,7 @@ pub fn register(tools: &mut Tools) {
 fn entry() -> Entry {
     Entry {
         description: format!(
-            "Ask the user a question when you need a decision or feedback, one question per call. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Set `recommend` to one of the choices when you have real ground for it, and leave it out when you do not. Options go ONLY in `choices`, never enumerated inside the question text. The user may answer in their own words. Result: {{question, answer}}. Prefer deciding low-stakes questions yourself."
+            "Ask the user a question when you need a decision or feedback, one question per call. This opens the question card: when you do ask, ask here and do not write the question or its options in your reply. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Set `recommend` to one of the choices when you have real ground for it, and leave it out when you do not. Options go ONLY in `choices`, never enumerated inside the question text. The question is one sentence, the question alone: the recommendation goes only in `recommend`, and it never says which question of how many it is, what happens without an answer, or that the rest may be answered as recommended; the app shows those. The user may answer in their own words. Result: {{question, answer}}. Prefer deciding low-stakes questions yourself."
         ),
         parameters: json!({
             "type": "object",
@@ -70,6 +70,9 @@ fn parse(args: &Value) -> Result<(String, Vec<String>, Option<String>, bool), St
     let question = args["question"].as_str().unwrap_or_default().trim();
     if question.is_empty() {
         return Err("question must be non-empty text.".to_owned());
+    }
+    if !crate::voice::checks::sole_sentence(question) {
+        return Err("question must be one sentence, the question alone. Put the recommendation in `recommend`, and leave out which question of how many it is, what happens without an answer and answering the rest as recommended.".to_owned());
     }
     let choices = choices(&args["choices"])?;
     let recommend = recommend(&args["recommend"], &choices)?;

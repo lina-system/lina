@@ -87,7 +87,7 @@ macro_rules! item_select {
                         WHERE r.task_id = t.task_id), '[]'))
                     FROM work.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT json_build_object('options', w.options, 'recommend', w.recommend, 'reason', w.why,
-                          'material', w.material, 'answer', w.answer,
+                          'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'judgement', w.judgement)
                       FROM work.todos w WHERE w.todo_id = i.item_id)
             END)
@@ -154,7 +154,9 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         (m.facts->>'cpus')::int,
         (m.facts->>'memory')::bigint,
         (m.facts->>'steady')::boolean,
-        (m.facts->>'fast_link')::boolean
+        (m.facts->>'fast_link')::boolean,
+        ARRAY(SELECT jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END))
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const AGENTS: &str = "SELECT id, name, specialty FROM work.agents ORDER BY id";
@@ -245,6 +247,8 @@ pub struct Machine {
     pub steady: Option<bool>,
     #[serde(rename = "fastLink")]
     pub fast_link: Option<bool>,
+    /// The tools it runs without their sandbox, from the last poll. Empty when none, and before the first poll.
+    pub unconfined: Vec<String>,
 }
 
 /// A to-do raised with a once_key, or one an agent opened outside a goal: who keeps it, what it asks and its key.
@@ -400,6 +404,7 @@ pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, Sto
             memory: row.get(10),
             steady: row.get(11),
             fast_link: row.get(12),
+            unconfined: row.get(13),
         })
         .collect())
 }
