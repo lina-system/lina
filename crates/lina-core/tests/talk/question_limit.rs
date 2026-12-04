@@ -88,10 +88,16 @@ async fn requests(magpie: &Magpie, count: usize) -> Vec<Request> {
 
 /// The content of the last message a request carries, which must be the person's.
 fn last_said(request: &Request) -> String {
+    // A note of the step (such as the agent's open to-dos) follows the words it was sent.
     let last = request.body["messages"]
         .as_array()
         .unwrap()
-        .last()
+        .iter()
+        .rfind(|message| {
+            !message["content"]
+                .as_str()
+                .is_some_and(|content| content.starts_with("[LINA note]"))
+        })
         .unwrap()
         .clone();
     assert_eq!(last["role"], "user");
@@ -172,7 +178,9 @@ async fn a_judgement_question_left_unanswered_becomes_a_todo_that_is_a_judgement
 
 /// The message of the turn an answer on a to-do's card queues.
 fn answered_words(what: &str, said: &str) -> String {
-    format!("My answer to \"{what}\": {said}\n\nThat answer ended the to-do; it needs no closing.")
+    format!(
+        "My answer to \"{what}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer."
+    )
 }
 
 #[tokio::test]

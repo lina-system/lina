@@ -23,7 +23,7 @@ A request of a goal turn is the system prompt and the rows of that turn only, so
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the goal's decisions in order, each once with
 who made it and the tier of a choice that has one; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
-one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the open to-dos with their ids; the runs and wakes used; the last
+one that waits for a verdict with its whole result, and a queued run no joined machine can take with `no machine can take it` on its line); the open to-dos with their ids, then the agent's other open to-dos and what the person answered of them since the session's last turn; the runs and wakes used; the last
 eight messages the conversation's history shows; and what the person said about the goal that was not yet told. It
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
@@ -57,14 +57,19 @@ one `user` row in the running turn, labelled `[LINA note]` with speaker `gateway
 - In a goal turn, the person's untold words about the goal.
 - In an app turn, the line of each goal of the agent whose line changed since the conversation's last note:
   `<title> (goal <id>): <state> - <detail>`, then the goal's own line. The note keeps the lines it showed in
-  `native.note.goals`, and the next step compares with them. A goal that is done drops out after one last line.
+  `native.note.goals`, and the next step compares with them. A goal that is done drops out after one last line. The
+  note also carries the agent's open to-dos, goals' included, as `<id> <what>. Choices: a / b. Where: <where>`, kept in
+  `native.note.todos` and shown in full under `Your open to-dos:` when they differ from the last note's (`none` when
+  there are none), and what the person answered of a goal's to-dos since the conversation's last note, or with no note
+  since its latest earlier turn, as `<what> -> <answer>. Where: <where>` under `The person answered:`. A to-do of no
+  goal is not listed there as answered: its answer is its own turn.
 - In an app turn of the person's `lina_agent`, which watches all goals (lina#1416), the same for every agent's goals:
   each line names its keeper, `<title> (goal <id>, kept by <agent>): <state> - <detail>`, and the note ends with
   `Now: <count> <reading>, ... Stuck now: <title> (goal <id>, kept by <agent>); ...` (or `none`) over the goals open
   now. The work tables carry no agent scope, so the watcher's own transaction reads every goal's row and stand; the
   views read only `work.*`, and the agent policy still hides every other agent's conversations and messages.
 
-No change, no row. An agent with no goal never gets a note, so its requests stay as they were. A note is a stored row
+No change, no row. A note is a stored row
 of the turn, so a later request carries it unchanged and the cached prefix stays. The history does not show it.
 
 ## The driver
@@ -187,11 +192,13 @@ goal, never by id.
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
-| `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, `judgement`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
+| `todo_open` | `what`, `why`, `recommend`, `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
 | `todo_close` | `todo`, `answer` | ends an open to-do kept by this agent. When the turn holds a message of the person, their words are the stored answer and `answer` is the note; otherwise the stored answer is `answer` and there is no note. On a goal the stored answer is a decision, the person's when the turn holds a message of theirs and else the agent's |
 
 A to-do needs `what`, `why` and `recommend`, and a `recommend` outside non-empty `options` is refused. `judgement`,
-false unless set, marks a decision on the person's ground ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it
+false unless set, marks a decision on the person's ground ([work.md](work.md)). With options, a call opens nothing while the
+agent keeps an open to-do with the same set of choices, and answers with those to-dos instead; the agent calls again with
+`same_as` set to the one that is this decision, or `different: true`. A merged call makes no card ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it
 too, for the to-do its question becomes when nobody answers.
 
 The reading's detail for a run with no verdict is `verify: <task>`, a word of the view; the session answers such a wake

@@ -14,6 +14,7 @@ mod push;
 mod read;
 mod routine;
 mod run;
+mod secret_use;
 pub mod secrets;
 mod settings;
 mod settings_check;
@@ -57,13 +58,14 @@ pub use run::{
     run_claim, run_end, run_limited, run_lost, run_queue, run_renew, run_start, run_take,
     run_unstarted, run_verdict, runs_lapsed,
 };
+pub use secret_use::{SecretAction, SecretBy, SecretUse, secret_use};
 pub use settings::{
     SettingsEdit, SettingsRevision, SettingsWrite, settings_history, settings_revision,
     settings_write,
 };
 pub use todo::{
-    Answer, Answered, EndedBy, NewTodo, Reopened, Revision, todo_answer, todo_close, todo_line,
-    todo_open, todo_reopen, todo_revise, todo_twin,
+    Answer, Answered, EndedBy, Held, NewTodo, Reopened, Revision, Same, todo_answer, todo_close,
+    todo_held, todo_line, todo_open, todo_reopen, todo_revise, todo_same,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
