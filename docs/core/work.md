@@ -104,7 +104,8 @@ the agent's (`ended_by` agent), its `answer` stays null and the agent's line is 
 the note is the agent's decision. A session that still needs the person's answer asks again in place: `todo_open`
 with no `same_as`, no `different` and the `what` of a to-do the agent keeps open, or ended with no answer, that the
 agent opened, with no `once_key`, opens no row when that to-do's goal and task each agree with the call's: none on
-either side, or the same. That to-do takes the call's `what`, `why`, `recommend`, `material` and options, and its goal
+either side, or the same. That to-do takes the call's `what`, `why`, `recommend`, `material`, options and `due` when the call
+gives one (else it keeps its own), and its goal
 and task when it had none; a judgement call makes it a judgement. It is open with no answer and no note, and keeps its
 id and its card. The call answers with its id. A to-do of the same `what` on another goal or task leaves the call to
 open a row of its own.
