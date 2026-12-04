@@ -740,8 +740,10 @@ components:
                 message_id:
                   type: string
                 tool_name:
+                  nullable: true
                   type: string
                 preview:
+                  nullable: true
                   type: string
                 args: {}
     ProgressEvent:

@@ -592,6 +592,31 @@ mod tests {
             .collect()
     }
 
+    /// Draft 7 ignores OpenAPI `nullable`, so a test of the raw document would still accept a schema that rejects a null the relay sends.
+    fn openapi_nullable(node: &mut Value) {
+        match node {
+            Value::Array(items) => {
+                for item in items {
+                    openapi_nullable(item);
+                }
+            }
+            Value::Object(map) => {
+                let nullable = map
+                    .get("nullable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                map.remove("nullable");
+                if nullable && let Some(ty) = map.get("type").cloned() {
+                    map.insert("type".into(), json!([ty, "null"]));
+                }
+                for value in map.values_mut() {
+                    openapi_nullable(value);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[tokio::test]
     async fn every_tool_the_core_offers_has_a_step_of_the_set() {
         let home = home();
@@ -651,13 +676,15 @@ mod tests {
         }
         assert_eq!(found, expect);
         assert!(found.values().all(|step| contract.contains(step)));
-        let schema = json!({
+        let mut schema = json!({
             "$ref": "#/components/schemas/AgentTalkEvent",
             "components": serde_norway::from_str::<Value>(include_str!(
                 "../../../docs/api/talk-client.yaml"
             ))
             .unwrap()["components"],
         });
+        // The talk tests read OpenAPI `nullable` as a JSON Schema union. Draft 7 does not.
+        openapi_nullable(&mut schema);
         let validator = jsonschema::draft7::new(&schema).unwrap();
         for step in &contract {
             let frame = json!({
@@ -683,7 +710,7 @@ mod tests {
             "event": "tool.started",
             "data": {
                 "session_id": "s", "run_id": "r", "seq": 1, "ts": 1.0,
-                "message_id": "m", "tool_name": "terminal", "preview": "pwd", "args": {},
+                "message_id": "m", "tool_name": null, "preview": null, "args": null,
             }
         });
         assert!(validator.validate(&relay).is_ok());
