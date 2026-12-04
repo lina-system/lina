@@ -321,6 +321,15 @@ fn opening(system: &str) -> String {
     system.chars().take(300).collect()
 }
 
+/// The stored prompt a request's system message carries, without the calendar the core puts before it.
+fn stored_prompt(system: &str) -> &str {
+    system
+        .strip_prefix("Today is ")
+        .and_then(|rest| rest.split_once("\n\n"))
+        .unwrap_or_else(|| panic!("{:?} does not start with the calendar", opening(system)))
+        .1
+}
+
 /// The state of each turn in the store.
 async fn turns(database: &Database) -> Vec<String> {
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();

@@ -1,5 +1,7 @@
 //! The system prompt, stable parts first so a later build can append the person's rules and the live context.
 
+use chrono::{Days, NaiveDate};
+
 /// LINA's base texts, the one source every agent works by, in the order the prompt carries them.
 const BASE: [&str; 3] = [
     include_str!("../../../library/base/how-lina-works.md"),
@@ -36,4 +38,35 @@ pub fn goal_system(agent: &str, display_name: &str, specialty: &str, persona: &s
         system(agent, display_name, specialty, persona),
         GOAL.trim()
     )
+}
+
+/// Today's date in the agent's time zone with its weekday, then the next 14 days with theirs, so the model never works
+/// a weekday out for itself. It changes only when the day does, which keeps a conversation's prompt cacheable.
+pub fn calendar(today: NaiveDate, timezone: &str) -> String {
+    let next = (1..=14)
+        .map(|day| (today + Days::new(day)).format("%a %Y-%m-%d").to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Today is {} ({timezone}).\nThe next 14 days: {next}.",
+        today.format("%A %Y-%m-%d")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveDate;
+
+    use super::calendar;
+
+    #[test]
+    fn names_today_and_the_next_14_days_with_their_weekdays() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        assert_eq!(
+            calendar(today, "Asia/Seoul"),
+            "Today is Friday 2026-12-04 (Asia/Seoul).\nThe next 14 days: Sat 2026-12-05, Sun 2026-12-06, \
+             Mon 2026-12-07, Tue 2026-12-08, Wed 2026-12-09, Thu 2026-12-10, Fri 2026-12-11, Sat 2026-12-12, \
+             Sun 2026-12-13, Mon 2026-12-14, Tue 2026-12-15, Wed 2026-12-16, Thu 2026-12-17, Fri 2026-12-18."
+        );
+    }
 }
