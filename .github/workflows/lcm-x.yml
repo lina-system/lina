@@ -8,7 +8,17 @@ name: LCM-X
 # only some runners carry it, which keeps the others free for the short required jobs.
 
 on:
-  # Manual runs only (#1715): the Rust core does not depend on this suite (docs/ci.md).
+  # Runs by itself only when LCM-X's own files change, never for a change to the Rust core, the store's
+  # migrations, the runner or shared helpers (#1715, docs/ci.md). Anything else: start it by hand.
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'plugins/context_engine/lcm-x/**'
+      # The pytest plugin of the Postgres job; nothing else loads it.
+      - 'plugins/context_engine/lcm_x_store_pytest.py'
+      - '.github/workflows/lcm-x.yml'
+      - '.github/lcm-x-*.txt'
+      - 'scripts/ci/check_lcm_x_subtree.py'
   workflow_dispatch:
 
 permissions:
