@@ -5,7 +5,8 @@
 //! The same decision is one card for a goal and its agent: a goal's call makes a to-do of no goal the goal's, on its
 //! task, and a judgement call makes it a judgement. Named from another goal or task, it is a row of its own whose
 //! answer ends both. A to-do that asks the person to edit a file or a setting on a machine is refused: a worker
-//! that lacks a permission is the keeper's to mend.
+//! that lacks a permission is the keeper's to mend. A to-do that asks the person to turn a work machine on and
+//! connect it is refused: a queued run no joined machine can take already says so on its line.
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -73,7 +74,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 recommendation. A decision you already keep open with the same choices is not opened again until you say \
                 which it is. Tell the person the recommendation as your own, with its reason, or not at all, never \
                 as something this tool asked for. Never ask the person to edit a file or a setting on a machine. A \
-                worker that lacks a permission is yours to mend."
+                worker that lacks a permission is yours to mend. Never ask the person to turn a work machine on and \
+                connect it: a queued run no joined machine can take already says so on its line."
                 .to_owned(),
             parameters,
             preview: Box::new(|args| args["what"].as_str().unwrap_or_default().to_owned()),
@@ -119,6 +121,12 @@ const MACHINE_EDIT: &str = concat!(
     "and a worker that lacks a permission is yours to mend"
 );
 
+/// What `todo_open` answers when the to-do would ask the person to turn a work machine on and connect it.
+const MACHINE_ON: &str = concat!(
+    "a to-do never asks the person to turn a work machine on and connect it, ",
+    "and the run's line already says no machine can take it"
+);
+
 /// Verbs that ask the person to change a file or a setting.
 const EDIT: &[&str] = &[
     "edit", "paste", "put", "add", "save", "change", "넣어", "수정", "고쳐", "바꿔",
@@ -138,6 +146,9 @@ const SETTING: &[&str] = &[
 
 /// A machine, and a file or a setting, when the to-do does not name one of [`SETTING`].
 const MACHINE: &[&str] = &["machine", "기계"];
+
+/// Asking the person to bring a machine online.
+const POWER: &[&str] = &["turn on", "power on", "switch on", "connect", "켜", "연결"];
 const TARGET: &[&str] = &[
     "file",
     "파일",
@@ -162,6 +173,9 @@ fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
     if asks_machine_edit(arguments) {
         return Err(MACHINE_EDIT.to_owned());
     }
+    if asks_machine_on(arguments) {
+        return Err(MACHINE_ON.to_owned());
+    }
     if !arguments.options.is_empty() && !arguments.options.contains(&arguments.recommend) {
         return Err("recommend must be one of the options".to_owned());
     }
@@ -177,6 +191,20 @@ fn checked(arguments: &Arguments) -> Result<Option<NaiveDate>, String> {
 
 /// Whether the to-do asks the person to edit a file or a setting on a machine.
 fn asks_machine_edit(arguments: &Arguments) -> bool {
+    let text = words(arguments);
+    let named = holds_any(&text, EDIT) && holds_any(&text, SETTING);
+    let on_machine =
+        holds_any(&text, EDIT) && holds_any(&text, MACHINE) && holds_any(&text, TARGET);
+    named || on_machine
+}
+
+/// Whether the to-do asks the person to turn a work machine on and connect it.
+fn asks_machine_on(arguments: &Arguments) -> bool {
+    let text = words(arguments);
+    holds_any(&text, POWER) && holds_any(&text, MACHINE)
+}
+
+fn words(arguments: &Arguments) -> String {
     let mut text = format!(
         "{}\n{}\n{}\n{}",
         arguments.what, arguments.why, arguments.recommend, arguments.material
@@ -185,11 +213,7 @@ fn asks_machine_edit(arguments: &Arguments) -> bool {
         text.push('\n');
         text.push_str(option);
     }
-    let text = text.to_lowercase();
-    let named = holds_any(&text, EDIT) && holds_any(&text, SETTING);
-    let on_machine =
-        holds_any(&text, EDIT) && holds_any(&text, MACHINE) && holds_any(&text, TARGET);
-    named || on_machine
+    text.to_lowercase()
 }
 
 fn holds_any(text: &str, words: &[&str]) -> bool {

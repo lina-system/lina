@@ -17,7 +17,7 @@ The core starts the tasks that are ready and gives a rejected run one follow-up 
 
 A run that stopped for an approval says blocked and carries the proposal: ask the person with todo_open on that task, and when they approve, retry the task. The person's answer and the last result reach the next run's brief.
 
-A worker that lacks a permission is yours to mend. A to-do never asks the person to edit a file or a setting on a machine.
+A worker that lacks a permission is yours to mend. A to-do never asks the person to edit a file or a setting on a machine. A queued run no joined machine can take already says so on its line. A to-do never asks the person to turn a work machine on and connect it.
 
 Every wake must end with a change through a tool: plan, verify, todo_open or goal_set. A wake that changes nothing counts toward stuck, and after three such wakes the core asks the person.
 
