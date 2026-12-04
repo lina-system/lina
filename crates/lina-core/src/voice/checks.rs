@@ -339,15 +339,31 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
 /// ends a sentence only before whitespace or a line end, so `tides.md` ends none, and a piece with no letter, such as a
 /// list's `1.`, is no sentence.
 fn prose_sentences(text: &str) -> Vec<&str> {
-    let mut fenced = false;
+    // The open fence's mark and length: only a fence of the same mark, at least as long, closes it.
+    let mut fence: Option<(char, usize)> = None;
     let mut said = Vec::new();
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
+        let trimmed = line.trim_start();
+        let mark = trimmed
+            .chars()
+            .next()
+            .filter(|mark| ['`', '~'].contains(mark));
+        let run = mark.map_or(0, |mark| {
+            trimmed.chars().take_while(|ch| *ch == mark).count()
+        });
+        match (fence, mark) {
+            (None, Some(mark)) if run >= 3 => {
+                fence = Some((mark, run));
+                continue;
+            }
+            (Some((open, length)), Some(mark))
+                if mark == open && run >= length && trimmed[run..].trim().is_empty() =>
+            {
+                fence = None;
+                continue;
+            }
+            (Some(_), _) => continue,
+            _ => {}
         }
         let mut start = 0;
         let mut chars = line.char_indices().peekable();
