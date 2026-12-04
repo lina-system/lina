@@ -136,7 +136,7 @@ async fn read(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// Keeps `/<folder>/` of work/ out of git: work/large/, the links of fetched files, so a link to this machine's files/
-/// is never committed, and work/after/, the files of the tasks this one comes after, which are theirs.
+/// is never committed.
 fn exclude(work: &Path, folder: &str) -> io::Result<()> {
     let line = format!("/{folder}/");
     let exclude = work.join(".git/info/exclude");
@@ -173,9 +173,11 @@ fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> 
             run_after::FOLDER
         )));
     }
-    // The marker comes first, so a write cut off partway leaves a folder the next run removes.
+    // The marker comes first, so a write cut off partway leaves a folder the next run removes. The folder ignores itself
+    // in git, so a checkout's own after/, which is never the runner's, stays visible to git.
     fs::create_dir(&folder)?;
     fs::write(folder.join(skills::MARKER), "")?;
+    fs::write(folder.join(".gitignore"), "*\n")?;
     for file in files {
         if !artifacts::valid(&file.name) {
             note(
@@ -267,9 +269,8 @@ impl Folder {
                         .await?;
                     fs::rename(&partial, &self.work)?;
                 }
-                // Also for a clone an older runner made, whose exclude file lacks the lines.
+                // Also for a clone an older runner made, whose exclude file lacks the line.
                 exclude(&self.work, "large")?;
-                exclude(&self.work, run_after::FOLDER)?;
                 Some(checkout)
             }
         };
@@ -433,6 +434,43 @@ mod tests {
             "the repository's own\n"
         );
         assert!(!work.join("after/1").exists());
+        // A file the run adds there is the checkout's, and git sees it.
+        fs::write(work.join("after/new.md"), "new\n").unwrap();
+        let status = Command::new("git")
+            .current_dir(&work)
+            .args(["status", "--porcelain", "--", "after"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&status.stdout).contains("after/new.md"));
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn the_runners_after_folder_stays_out_of_git() {
+        let work =
+            std::env::temp_dir().join(format!("lina-runner-after-git-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        let status = Command::new("git")
+            .current_dir(&work)
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let log = File::create(work.join(".git/log.txt")).unwrap();
+        let given = [AfterFile {
+            task: 1,
+            name: "notes.md".to_owned(),
+            content: b"notes\n".to_vec(),
+        }];
+
+        write_after(&work, &given, true, &log).unwrap();
+        let status = Command::new("git")
+            .current_dir(&work)
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&status.stdout), "");
         fs::remove_dir_all(&work).unwrap();
     }
 
