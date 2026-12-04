@@ -16,7 +16,7 @@ const SHARE: Approval = {
   request_id: "ap-share",
   action_summary: "secret_share",
   code: "secret_share",
-  data: { title: "Staging DB", vault: "Team Ops", addresses: ["mira@example.com", "ops@example.com"], expires_in: 604_800, once: true },
+  data: { title: "Staging DB", vault: "Team Ops", addresses: ["mira.ops", "ops-desk"], expires_in: 604_800, once: true },
 };
 
 async function openTalk(approval: Approval) {
@@ -53,7 +53,7 @@ test("a secret share's card adds the addresses, how long the link opens and that
   const card = await openTalk(SHARE);
   expect(card.querySelector(".item-card-title")?.textContent).toBe("비밀 정보 공유");
   expect(card.querySelector(".item-card-command")?.textContent).toBe("Staging DB");
-  expect(card.querySelector(".item-card-status")?.textContent).toMatch(/ · Team Ops · mira@example\.com, ops@example\.com · 7일 유효 · 한 번만 열림$/);
+  expect(card.querySelector(".item-card-status")?.textContent).toMatch(/ · Team Ops · mira\.ops, ops-desk · 7일 유효 · 한 번만 열림$/);
   expect(card.textContent).not.toContain("secret_share");
 });
 

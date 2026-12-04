@@ -15,7 +15,7 @@ const APPROVALS = [
     request_id: "ap-share",
     action_summary: "secret_share",
     code: "secret_share",
-    data: { title: "Staging DB", vault: "Team Ops", addresses: ["mira@example.com"], expires_in: 604_800, once: true, value: VALUE },
+    data: { title: "Staging DB", vault: "Team Ops", addresses: ["mira.ops"], expires_in: 604_800, once: true, value: VALUE },
   },
 ];
 const DECISIONS = [
@@ -53,7 +53,7 @@ test("the secret delete and share cards lay out their data and no value", async 
   const cards = page.getByTestId("agent-talk").getByTestId("approval-card");
   await expect(cards.locator(".item-card-title")).toHaveText(["비밀 정보 삭제", "비밀 정보 공유"]);
   await expect(cards.nth(0).locator(".item-card-status")).toContainText("Team Ops");
-  await expect(cards.nth(1).locator(".item-card-status")).toContainText("Team Ops · mira@example.com · 7일 유효 · 한 번만 열림");
+  await expect(cards.nth(1).locator(".item-card-status")).toContainText("Team Ops · mira.ops · 7일 유효 · 한 번만 열림");
   await expect(page.getByTestId("agent-talk")).not.toContainText(VALUE);
   await cards.nth(1).scrollIntoViewIfNeeded();
   await page.screenshot({ path: `captures/secret-approval-${info.project.name}.png`, animations: "disabled" });
