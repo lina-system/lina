@@ -92,6 +92,8 @@ mod turn;
 mod web;
 #[path = "talk/work_list.rs"]
 mod work_list;
+#[path = "talk/work_search.rs"]
+mod work_search;
 #[path = "talk/write_file.rs"]
 mod write_file;
 

@@ -1,10 +1,12 @@
 //! open: the text behind a search hit's reference, in pages of at most [`PAGE_CHARS`] characters. A position counts
 //! characters of the text, and a message never changes, so the pages join to the whole text. A summary's text is
 //! rendered by the store from what is under it, and a brain page's from its compiled truth and its lines, so a page is
-//! one `substr` of it too. The agent's rights read the row, so another agent's private row is not readable, and a
-//! line lists only the sources the agent may open.
+//! one `substr` of it too. A goal, a to-do and a decision are the text search indexes, and every agent may open every
+//! one of them. The agent's rights read a message, a summary or a brain row, so another agent's private row is not
+//! readable, and a line lists only the sources the agent may open.
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::store::{AgentId, Store};
@@ -54,6 +56,28 @@ const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, lengt
              FROM brain.lines AS l WHERE l.page_slug = p.slug)) AS text) AS body
     WHERE p.slug = $1";
 
+/// The text search indexes, paged like a message. Date is UTC, as a message's is.
+const GOAL: &str = "SELECT to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+        'agent', substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
+    FROM work.goals AS g, LATERAL (SELECT concat_ws(' ', g.title, g.direction, nullif(g.line, '')) AS text) AS body
+    WHERE g.goal_id = $1";
+
+const TODO: &str = "SELECT to_char(t.state_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+        CASE WHEN t.opened_by = 'person' THEN 'owner' ELSE 'agent' END,
+        substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
+    FROM work.todos AS t, LATERAL (SELECT concat_ws(' ', t.what, nullif(t.why, ''), nullif(t.line, ''),
+        nullif(t.note, ''), nullif(t.answer, '')) AS text) AS body
+    WHERE t.todo_id = $1";
+
+const DECISION: &str = "SELECT to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+        CASE d.origin WHEN 'person' THEN 'owner' WHEN 'agent' THEN 'agent' ELSE d.origin END,
+        substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
+    FROM work.decisions AS d, LATERAL (SELECT coalesce(d.sentence, d.data::text) AS text) AS body
+    WHERE d.decision_id = $1";
+
+/// The prefixes a caller can pass. The description, the parameter and the refusal name the same list.
+const REFS: &str = "msg:..., sum:..., line:..., page:..., goal:..., todo:... or decision:...";
+
 /// What a ref names.
 #[derive(Clone, Copy)]
 enum Target<'a> {
@@ -61,6 +85,9 @@ enum Target<'a> {
     Summary(i64),
     Line(i64),
     Page(&'a str),
+    Goal(Uuid),
+    Todo(Uuid),
+    Decision(i64),
 }
 
 impl<'a> Target<'a> {
@@ -73,6 +100,15 @@ impl<'a> Target<'a> {
         }
         if let Some(id) = reference.strip_prefix("line:") {
             return id.parse().ok().map(Self::Line);
+        }
+        if let Some(id) = reference.strip_prefix("goal:") {
+            return Uuid::parse_str(id).ok().map(Self::Goal);
+        }
+        if let Some(id) = reference.strip_prefix("todo:") {
+            return Uuid::parse_str(id).ok().map(Self::Todo);
+        }
+        if let Some(id) = reference.strip_prefix("decision:") {
+            return id.parse().ok().map(Self::Decision);
         }
         reference
             .strip_prefix("sum:")?
@@ -92,17 +128,19 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 fn entry(agent: AgentId, store: Store) -> Entry {
     Entry {
         description: format!(
-            "Open the whole text behind the ref of a search hit (msg:..., sum:..., line:... or page:...), at most \
-             {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it \
-             stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: \
-             it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its \
-             text, then its lines, each behind its own ref. When 'next' is a number, call again with at=next for the \
-             rest."
+            "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. \
+             A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries \
+             under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and \
+             the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each \
+             behind its own ref. A goal, to-do or decision ref is a row of the work record, and every agent may open \
+             every one of them. Its text is the text search indexes. A decision's grade says who made it: \
+             owner the person, agent the agent's assumption, default the default. When 'next' is a number, call \
+             again with at=next for the rest."
         ),
         parameters: json!({
             "type": "object",
             "properties": {
-                "ref": {"type": "string", "description": "The ref of a search hit: msg:..., sum:..., line:... or page:..."},
+                "ref": {"type": "string", "description": format!("The ref of a search hit: {REFS}")},
                 "at": {"type": "integer", "minimum": 0, "description": "The character position to start at (default 0); pass the 'next' of the page before."}
             },
             "required": ["ref"]
@@ -125,7 +163,7 @@ fn entry(agent: AgentId, store: Store) -> Entry {
 async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
     let reference = args["ref"].as_str().unwrap_or_default().trim();
     let Some(target) = Target::parse(reference) else {
-        return json!({"error": format!("{reference:?} is not a reference open knows; pass the ref of a search hit (msg:..., sum:..., line:... or page:...).")});
+        return json!({"error": format!("{reference:?} is not a reference open knows; pass the ref of a search hit ({REFS}).")});
     };
     let Ok(at) = i32::try_from(args["at"].as_i64().unwrap_or(0)) else {
         return json!({"error": "at must be a character position, 0 or more."});
@@ -154,6 +192,21 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
                 Target::Page(slug) => {
                     transaction
                         .query_opt(PAGE, &[&slug, &at, &PAGE_CHARS])
+                        .await?
+                }
+                Target::Goal(id) => {
+                    transaction
+                        .query_opt(GOAL, &[&id, &at, &PAGE_CHARS])
+                        .await?
+                }
+                Target::Todo(id) => {
+                    transaction
+                        .query_opt(TODO, &[&id, &at, &PAGE_CHARS])
+                        .await?
+                }
+                Target::Decision(id) => {
+                    transaction
+                        .query_opt(DECISION, &[&id, &at, &PAGE_CHARS])
                         .await?
                 }
             })
@@ -203,5 +256,25 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
             "text": text,
             "next": next,
         }),
+        Target::Goal(_) => work_page(reference, "goal", &row, &text, next),
+        Target::Todo(_) => work_page(reference, "todo", &row, &text, next),
+        Target::Decision(_) => work_page(reference, "decision", &row, &text, next),
     }
+}
+
+fn work_page(
+    reference: &str,
+    kind: &str,
+    row: &tokio_postgres::Row,
+    text: &str,
+    next: Option<i32>,
+) -> Value {
+    json!({
+        "ref": reference,
+        "kind": kind,
+        "date": row.get::<_, String>(0),
+        "grade": row.get::<_, String>(1),
+        "text": text,
+        "next": next,
+    })
 }
