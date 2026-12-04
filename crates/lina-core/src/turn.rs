@@ -1018,8 +1018,9 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
             let role: String = row.get(7);
             // A goal turn stands alone. It reads the index with skills_list and names skills on a task; a note would
             // tell it to load them with skill_view, which it is not offered.
-            if kind == Kind::App {
-                skills::note(transaction, &services.home, turn, &role).await?;
+            match kind {
+                Kind::App => skills::note(transaction, &services.home, turn, &role).await?,
+                Kind::Goal => goal::keep_rules(transaction, turn).await?,
             }
             Ok(Context {
                 model: row.get(0),

@@ -1,15 +1,15 @@
 //! The briefing in a stored system prompt (lina#1410): the person's fixed rules, the person card and the relationship
 //! card, between the base texts and who the agent is. It is rendered when a conversation or a goal session is created
-//! and at a compression.
+//! and at a compression, and a goal session renders again once the fixed rules changed.
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio_postgres::Client;
 
 use crate::magpie::{Magpie, Reply, Request};
-use crate::server::Core;
+use crate::server::{Core, TOKEN};
 use crate::support;
 
-use super::{alpha, base, events, owner, post, stored_prompt};
+use super::{alpha, base, client, data, events, owner, post, stored_prompt};
 
 /// The sentences the summary refiner's and the person refiner's system prompts keep verbatim.
 const SUMMARISES: &str = "Preserve decisions, rationale, constraints, active tasks, file paths, commands, and specific values.";
@@ -77,11 +77,15 @@ fn section<'a>(prompt: &'a str, heading: &str) -> &'a str {
         .find(&format!("\n\n{heading}\n"))
         .unwrap_or_else(|| panic!("no {heading:?} in the prompt"))
         + 2..];
-    let to = ["\n\n## Your card about the person\n", "\n\nYou are "]
-        .iter()
-        .filter_map(|next| from.find(next))
-        .min()
-        .unwrap();
+    let to = [
+        "\n\n## The person card\n",
+        "\n\n## Your card about the person\n",
+        "\n\nYou are ",
+    ]
+    .iter()
+    .filter_map(|next| from.find(next))
+    .min()
+    .unwrap();
     &from[..to]
 }
 
@@ -347,4 +351,137 @@ async fn the_briefing_changes_only_at_a_compression() {
             .any(|request| system(request).contains(EXTRACTS)),
         "the person refiner did not run"
     );
+}
+
+/// The goal session's requests offer `plan`; every other request is a conversation's.
+fn session(request: &Request) -> &'static str {
+    let tools = request.body["tools"].as_array();
+    if tools.is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan")) {
+        "goal"
+    } else {
+        "app"
+    }
+}
+
+fn opens_a_goal(call: &str) -> Reply {
+    let arguments: Value =
+        json!({"title": "Plan the harvest", "direction": "A date for the honey."});
+    Reply::Calls(vec![(call.to_owned(), "goal_open".to_owned(), arguments)])
+}
+
+/// Writes to the goal of `agent` in its conversation and returns the system message of the request that turn made.
+async fn told(core: &Core, owner: &Client, magpie: &Magpie, agent: &str) -> String {
+    let goal: String = owner
+        .query_one(
+            "SELECT goal_id::text FROM work.goals WHERE agent = $1",
+            &[&agent],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let before = magpie.requests().len();
+    let api = core.agents.strip_suffix("/agents").unwrap();
+    let body = client()
+        .post(format!("{api}/work/items/{goal}/talk"))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Where does it stand?"}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("event: run.completed"), "{body}");
+    let requests = magpie.requests();
+    let request = &requests[before];
+    assert_eq!(session(request), "goal");
+    system(request).to_owned()
+}
+
+/// A goal session carries the briefing of the moment it was opened, agent b none of agent a's relationship card; a new
+/// line alone renders nothing again, and a new fixed rule reaches the goal's next request.
+#[tokio::test]
+async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_change() {
+    let database = support::database("talk_briefing_goal");
+    for agent in ["a", "b"] {
+        database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    let owner = owner(&database).await;
+    page(
+        &owner,
+        FILE,
+        "*",
+        Some("people/rowan-vale.md"),
+        "Rowan Vale keeps bees on the roof.",
+    )
+    .await;
+    page(&owner, "person:owner", "*", None, "").await;
+    page(
+        &owner,
+        "person:owner@a",
+        "a",
+        None,
+        "Rowan asks a about bees.",
+    )
+    .await;
+
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("app", opens_a_goal("first")),
+            ("app", said("Opened.")),
+            ("app", opens_a_goal("second")),
+            ("app", said("Opened.")),
+            ("goal", said("Planning.")),
+            ("goal", said("Planning.")),
+            ("goal", said("Planning.")),
+        ],
+    );
+    // The goal driver is off, so a goal's session runs only when the person writes to the goal.
+    let core = Core::start(&database, &magpie);
+    for agent in ["a", "b"] {
+        let frames = post(&core, agent, "Plan the harvest.").await;
+        assert_eq!(data(&frames, "run.completed").len(), 1);
+    }
+    let chat = stored_prompt(system(&magpie.requests()[0])).to_owned();
+    line(
+        &owner,
+        "person:owner",
+        "2026-11-26",
+        "agent",
+        "Rowan sold ten jars.",
+    )
+    .await;
+
+    let of_a = told(&core, &owner, &magpie, "a").await;
+    assert_eq!(
+        stored_prompt(&of_a),
+        format!("{chat}\n\n{}", include_str!("../../src/goal.md").trim())
+    );
+    assert!(of_a.contains("Rowan asks a about bees."));
+    let of_b = told(&core, &owner, &magpie, "b").await;
+    assert!(!of_b.contains("## Your card about the person"));
+    assert!(!of_b.contains("Rowan asks a about bees."));
+    assert_eq!(
+        section(&of_a, "## The person card"),
+        section(&of_b, "## The person card")
+    );
+
+    rule(&owner, "*", "2026-11-27", "Name the weather first.").await;
+    let again = told(&core, &owner, &magpie, "a").await;
+    assert_eq!(
+        section(&again, "## The person's fixed rules"),
+        "## The person's fixed rules\n- Name the weather first. (2026-11-27)"
+    );
+    // The whole prompt is rendered again, so the line comes with it, and the store keeps it.
+    assert!(section(&again, "## The person card").contains("Rowan sold ten jars."));
+    let kept: String = owner
+        .query_one(
+            "SELECT system_prompt FROM memory.conversations WHERE agent_id = 'a' AND kind = 'goal'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, stored_prompt(&again));
 }
