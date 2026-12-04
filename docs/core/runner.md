@@ -106,8 +106,14 @@ runner that starts removes every `tasks/*/secrets` before its first poll, and st
 
 Nothing of a run with secrets leaves the machine before the runner searched it for each exact value. Before every
 push, the periodic ones and the last, the runner resolves the task's branch to one commit, searches every git object
-that commit has and origin does not (commits, trees and blobs: `git rev-list --objects <commit> --not
---remotes=origin` into `git cat-file --batch`), and pushes exactly that commit as `<commit>:refs/heads/<branch>`. A
+that commit has and origin's tips do not (commits, trees and blobs: `git rev-list --objects --ignore-missing <commit>
+--stdin`, with the tips on standard input, into `git cat-file --batch`), and pushes exactly that commit as
+`<commit>:refs/heads/<branch>`. The tips come from one `git ls-remote origin`, at the address the push goes to, in the
+same copy of the checkout's git the push uses. A tip the machine does not hold leaves nothing out. Nothing under
+`refs/remotes` is read for it, because the tool can write those refs in its checkout. When origin cannot be asked, the
+push is not tried, and `log.txt` gets what git printed, then `lina-runner: the push was not made: it could not be
+checked for the run's secrets: git ls-remote failed`. A run without secrets makes no `ls-remote`; a run with secrets
+makes one for each push that has a commit to send. A
 search that cannot run pushes nothing and says so in `log.txt`. Every git command of the runner runs with
 `core.hooksPath=/dev/null`, so no hook the tool left in the checkout runs at a push or a fetch. A checked push runs with
 `--no-follow-tags`, so no tag, which the search does not read, goes with it. The search and the push run in the
@@ -228,8 +234,8 @@ there, at the repository URL the task was given. The copy leaves out the checkou
 replacement refs, and the commands pass `--no-replace-objects` and `core.hooksPath=/dev/null`. A hook or a program
 the checkout's config names is never started, nor is one a later Git adds: Git reads that setting from the
 checkout's config, and this directory does not have it. The commands are `fetch` and `merge --ff-only` when a later
-run continues a checkout, `rev-list` and `push` while the tool runs and once at its end, with `rev-parse` and
-`cat-file` before a push of a run with secrets, and `ls-files` when the
+run continues a checkout, `rev-list` and `push` while the tool runs and once at its end, with `rev-parse`, `ls-remote`
+and `cat-file` before a push of a run with secrets, and `ls-files` when the
 runner asks whether a folder it rendered is tracked. The commit origin's branch of the task was last seen at is
 read from the ref file. A machine joined `--unconfined` does the same. The rule is the runner's, not the sandbox's.
 

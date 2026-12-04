@@ -433,6 +433,34 @@ async fn a_value_the_checkout_s_git_is_told_not_to_show_is_still_found_before_th
     }
 }
 
+/// Commits the value in a file, points a remote-tracking ref of origin at that commit, and removes the file in a second
+/// commit. Origin never had the first.
+const TRACKED: &str = r#"echo "$MAIL_PASSWORD" > mail.txt; git add mail.txt; git commit -qm work
+git update-ref refs/remotes/origin/cache HEAD
+git rm -q mail.txt; git commit -qm clean
+"#;
+
+#[tokio::test]
+async fn a_commit_a_remote_tracking_ref_names_is_still_searched_before_the_push() {
+    let (database, store) = store("run_secrets_tracked").await;
+    let scratch = Scratch::new("secrets-tracked");
+    let origin = lina_runner::origin(&scratch.0);
+    let code = TaskKind::Code {
+        repo: origin.to_str().unwrap().to_owned(),
+        base: None,
+    };
+    let (task, run) = queued(&store, code, TRACKED).await;
+    let token = machine(&store).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = core("run_secrets_tracked", &database, &magpie).await;
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner = Runner::start_at(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
+
+    let cause = "secrets: the value of \"mail\" was in mail.txt".to_owned();
+    assert_eq!(reaches(&store, run, "unverified").await, (cause, None));
+    assert_eq!(lina_runner::tip(&origin, &format!("lina/{}", task.0)), None);
+}
+
 /// Writes the value into log.txt itself, past the mask of the tool's output, as the last line there, and leaves no
 /// result. The wait lets what the tool printed before reach log.txt first.
 const PAST_THE_MASK: &str = r#"sleep 1

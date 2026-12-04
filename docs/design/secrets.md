@@ -226,9 +226,15 @@ reads for the words of a usage limit is the masked one. A run without secrets wr
 values, before it leaves:
 
 - before every push, the periodic ones and the last: the runner resolves the branch to one commit, reads every git
-  object that commit has and origin does not, commits, trees and blobs (`git rev-list --objects <commit> --not
-  --remotes=origin` into `git cat-file --batch`), and pushes exactly that commit as `<commit>:refs/heads/<branch>`, so
-  a commit made during the check is not pushed unchecked. A check that cannot run pushes nothing and says so in
+  object that commit has and origin's tips do not, commits, trees and blobs (`git rev-list --objects --ignore-missing
+  <commit> --stdin`, with the tips on standard input, into `git cat-file --batch`), and pushes exactly that commit as
+  `<commit>:refs/heads/<branch>`, so a commit made during the check is not pushed unchecked. The tips come from one
+  `git ls-remote origin`, at the address the push goes to, in the same copy of the checkout's git the push uses, and a
+  tip the machine does not hold leaves nothing out. Nothing under `refs/remotes` is read for it: the premise "origin
+  already has this" has to come from origin, not from refs the tool can write in its checkout. When origin cannot be
+  asked, the push is not tried, and `log.txt` gets what git printed, then `lina-runner: the push was not made: it could
+  not be checked for the run's secrets: git ls-remote failed`. A run without secrets makes no `ls-remote`; a run with
+  secrets makes one for each push that has a commit to send. A check that cannot run pushes nothing and says so in
   `log.txt`. The runner's git runs no hook of the checkout, which the tool can write, and the push takes no tag
   along (`--no-follow-tags`), since the check reads no tag. The check and the push run in the runner's
   own copy of the checkout's git, without its config, hooks, grafts and replace refs (lina#1797), and read every
