@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Final, Literal, TypeAlias
 from unittest.mock import patch
 
+import pytest
 from pydantic import JsonValue
 
 from tests.tui_gateway._compute_host_frames import FrameSink
@@ -31,6 +33,15 @@ TIMEOUT: Final = 30
 UID_PREFIX: Final = "504152495459400080000000"
 PARITY_DATE: Final = "2026-01-15T12:00:00+00:00"
 Json: TypeAlias = dict[str, JsonValue]
+
+
+def turn_host_binary() -> Path:
+    """The built Rust turn host, from PATH or this checkout's target/debug; skip the test without one."""
+    binary = Path(shutil.which("lina-turn-host") or ROOT / "target/debug/lina-turn-host").resolve()
+    if not binary.is_file():
+        pytest.skip(f"lina-turn-host is not built: {binary}")
+    return binary
+
 
 # Startup code shared by the stdio and WebSocket parity processes. Freeze the
 # prompt date at an instant that is January 15 in both UTC and Seoul. Keep the

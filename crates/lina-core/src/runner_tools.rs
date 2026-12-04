@@ -68,6 +68,10 @@ pub const TOOLS: [Tool; 5] = [
         // --safe-mode, from `claude --help` of 2.1.332: CLAUDE.md and the rest of the machine user's customizations
         // are off, auto-memory with them, and auth still works. --bare is not used: it never reads OAuth or the
         // keychain. The brief still names the skills this runner wrote into the task's folder.
+        // --settings, from the same help, loads settings for this run. `ultracode` is standing workflow
+        // orchestration, and --safe-mode leaves it on when the machine user's settings have it. A workflow starts
+        // background agents that print mode stops after ten minutes, so the run ends with nothing written. Off, the
+        // run does its work in this process.
         args: &[
             "-p",
             "--permission-mode",
@@ -75,6 +79,8 @@ pub const TOOLS: [Tool; 5] = [
             "--allowedTools",
             "WebSearch,WebFetch",
             "--safe-mode",
+            "--settings",
+            r#"{"ultracode":false}"#,
         ],
         web: true,
         unconfined: None,

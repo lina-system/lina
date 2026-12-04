@@ -25,6 +25,7 @@ from tests.tui_gateway._turn_host_parity_support import (
     Reply,
     gateway,
     loopback_model,
+    turn_host_binary,
 )
 from tests.tui_gateway.test_turn_host_parity import _config, _event, _host_frame, _host_pid
 from tests.waiting import wait_until
@@ -35,9 +36,7 @@ FIXTURE_SECRETS = (MODEL_KEY, APP_PASSWORD)
 
 @pytest.fixture
 def rust_binary() -> Path:
-    binary = Path(shutil.which("lina-turn-host") or ROOT / "target/debug/lina-turn-host").resolve()
-    assert binary.is_file(), f"Build lina-turn-host first or put it on PATH: {binary}"
-    return binary
+    return turn_host_binary()
 
 
 @pytest.fixture
