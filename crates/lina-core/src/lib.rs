@@ -23,6 +23,7 @@ mod round;
 pub mod routine;
 pub mod run_result;
 pub mod run_skills;
+pub mod runner_tools;
 pub mod serve;
 pub mod skills;
 mod split;
