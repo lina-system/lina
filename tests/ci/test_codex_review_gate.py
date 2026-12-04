@@ -599,3 +599,54 @@ def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
     assert "Could not judge #12" in out
     assert "#12" not in out.replace("Could not judge #12", "")
     assert f"#11 Codex review @ {good[:7]}:" in out
+
+
+def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeypatch, capsys):
+    """The first pull request's first status write fails. The second still gets its three posts."""
+    first = "a" * 40
+    second = "b" * 40
+    posted: list[list[str]] = []
+    writes = {"n": 0}
+
+    def pull(number: int, sha: str) -> dict[str, Any]:
+        return {"number": number, "state": "open", "merged": False,
+                "head": {"sha": sha, "ref": f"fix/{number}-ok"}, "labels": [],
+                "html_url": f"https://github.com/lina-system/lina/pull/{number}"}
+
+    def fake_run(cmd, **_kwargs):
+        args = [str(part) for part in cmd]
+        if "POST" in args:
+            writes["n"] += 1
+            if writes["n"] == 1:
+                raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+            posted.append(args)
+            return _completed("")
+        if "graphql" in args:
+            if "mergeQueue" in " ".join(args):
+                return _completed(json.dumps(
+                    {"data": {"repository": {"mergeQueue": None}}}))
+            return _completed(json.dumps({"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": {"nodes": []}}}}}))
+        path = next((part for part in args if part.startswith("repos/")), "")
+        if "pulls?state=open" in path:
+            return _completed(json.dumps({"number": 11}) + "\n" + json.dumps({"number": 12}))
+        if "/actions/workflows/ci.yml/runs" in path:
+            return _completed(json.dumps({"workflow_runs": [{
+                "id": 7, "status": "completed", "conclusion": "success", "head_sha": "e" * 40,
+            }]}))
+        if path == f"repos/{REPO}/pulls/11":
+            return _completed(json.dumps(pull(11, first)))
+        if path == f"repos/{REPO}/pulls/12":
+            return _completed(json.dumps(pull(12, second)))
+        if path.startswith("repos/"):
+            return _completed("")
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert writes["n"] == 4
+    assert len(posted) == 3
+    assert all(second in part for args in posted for part in args if part.startswith("repos/"))
+    assert not any(first in part for args in posted for part in args)
+    out = capsys.readouterr().out
+    assert "Could not judge #11" in out

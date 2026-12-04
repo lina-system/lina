@@ -501,8 +501,13 @@ def main(argv: list[str] | None = None) -> int:
             status = statuses[context]
             print(f"#{number} {context} @ {target_sha[:7]}: {status.state} - {status.description}")
             if not args.dry_run:
-                post_status(args.repo, target_sha, context, status,
-                            args.target_url or pull["html_url"])
+                try:
+                    post_status(args.repo, target_sha, context, status,
+                                args.target_url or pull["html_url"])
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    # Later pull requests would keep a stale dev green.
+                    missed.append(number)
+                    break
     run, _red = dev
     if args.all and run is not None and run.get("conclusion") == "success":
         missed.extend(refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url))
