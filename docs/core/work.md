@@ -7,7 +7,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | --- | --- |
 | `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
 | `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
-| `work.tasks` | one task of a goal, numbered `n` in the goal: `purpose` (what it is for, in the person's words; null when the task was planned before that field) and done-when (the check a run is verified by), kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
+| `work.tasks` | one task of a goal, numbered `n` in the goal: `purpose` (what it is for, in the person's words; null when the task was planned before that field) and done-when (the check a run is verified by), kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, the `secrets` its run needs ([below](#a-tasks-secrets)), state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
 | `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation (empty when the agent gave none), who opened it (`opened_by`, `person` or `agent`), whether it is a judgement, state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
@@ -201,9 +201,32 @@ true where needed. A need left out asks nothing. `run_claim` and `run_take` ([ru
 read's `no_machine` ([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
-0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
-with no claim or lease, `not_before` the time its tool's usage limit resets and cause `usage limit`: the same row waits
-for the reset, and no new attempt is made.
+0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,
+with no claim or lease, a `not_before` and a cause: the same row waits, and no new attempt is made. A run whose tool hit
+its usage limit waits for the limit's reset with cause `usage limit`. A run whose secrets the backend could not give,
+because secrets are off or the backend did not answer, waits 5 minutes with cause `secrets: ...`
+([below](#a-tasks-secrets)).
+
+## A task's secrets
+
+Migration `0134_task_secrets.sql` adds `work.tasks.secrets` (lina#1671,
+[secrets.md](../design/secrets.md#a-run)), a JSON list, `[]` for the rows that were there. Each entry names one vault
+item the task's run needs: `item`, the item's title, `field`, the field's label, `env`, the variable the tool reads,
+and `file`, true when that variable holds the path of a file that holds the value. Names only, never a value.
+`plan_change` writes the list, and the claim returns it with the run ([runner.md](runner.md)).
+
+The `plan` tool takes `secrets` on a task it adds ([goal.md](goal.md#the-tools)). It refuses, before the plan changes:
+
+- secrets on a subagent task or a handed part: `the task '<title>' is a subagent or a handed part and takes no
+  secrets`;
+- an `env` that is empty or holds anything but capital letters, digits and `_`:
+  `a secret's env is a variable name of capital letters, digits and _, and '<env>' is not`;
+- a title the vault does not answer for. `plan` lists each title once, in plan order, and refuses the first error in
+  its own words: secrets off, the backend away, `No item is titled "<title>" in this install's vault.`, or
+  `2 items are titled "<title>"`.
+
+A plan that names no secrets asks the vault nothing. The claim reads each title again, since the vault may change
+before then.
 
 ## The record of secret uses
 
@@ -217,6 +240,8 @@ and insert; a row never changes.
 
 `secret_use` is the one writer. It takes the agent from the run's goal, or from the call's row, so a call's transaction
 is bound to the call's agent; an unknown run or call is an error, and a use that has no row hands no value. It writes no
-event and takes no lock, since no screen reads the table. `terminal` calls it with action `use` for each entry of a
-call's `secrets`, before the value is handed over ([terminal.md](tools/terminal.md)); the claim and the `secrets` tool
-call it as they are built.
+event and takes no lock, since no screen reads the table. It has two callers, and each writes its `use` rows before
+the values are handed over. `terminal` calls it for each entry of a call's `secrets` ([terminal.md](tools/terminal.md)).
+The claim calls it for each entry of the task's `secrets`, with the run. It reads the values with `use` after the
+claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused read writes none. The
+`secrets` tool calls it as it is built.

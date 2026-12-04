@@ -2,16 +2,17 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{GoalId, Grant, Kind, Os, RunId, TaskId, event, goal_stop, lock, run, touch};
+use super::{GoalId, Grant, Kind, Os, RunId, TaskId, event, goal_stop, lock, run, secrets, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// Numbers the task after the goal's last one; a goal that is not open gets no task.
 const ADD: &str = "INSERT INTO work.tasks (task_id, goal_id, n, title, done_when, kind, repo, base, brief, skills,
-                                           tool, doer, after, purpose, needs)
+                                           tool, doer, after, purpose, needs, secrets)
     SELECT $1, g.goal_id, (SELECT coalesce(max(n), 0) + 1 FROM work.tasks WHERE goal_id = g.goal_id),
-           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
     FROM work.goals g WHERE g.goal_id = $2 AND g.state = 'open'";
 
 const DROP: &str = "UPDATE work.tasks SET state = 'dropped', state_why = $3, state_at = now()
@@ -37,6 +38,8 @@ pub struct NewTask {
     pub after: Vec<i32>,
     /// What the planning agent says this task needs from a machine.
     pub needs: Needs,
+    /// The vault items its run needs, by name.
+    pub secrets: Vec<secrets::Entry>,
 }
 
 /// What a task needs from a machine (docs/design/work-machines.md#what-a-task-needs). A need left out asks nothing, and
@@ -115,6 +118,7 @@ pub async fn plan_change(
                     &task.after,
                     &task.purpose,
                     &needs,
+                    &Json(&task.secrets),
                 ],
             )
             .await?;

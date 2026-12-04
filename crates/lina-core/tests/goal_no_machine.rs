@@ -92,6 +92,7 @@ fn task(title: &str) -> NewTask {
         tool: Some("claude".to_owned()),
         after: Vec::new(),
         needs: Default::default(),
+        secrets: Vec::new(),
     }
 }
 

@@ -246,7 +246,8 @@ pub struct Services {
     pub refine: Notify,
     /// The unstored reply of each conversation's running turn. This process's memory, as the steers are.
     pub running: Running,
-    /// The install's vault, which `terminal` reads an item from for one command; None answers `secrets_off`.
+    /// The install's vault: `terminal` reads an item from it for one command, and a task reaches it through the plan
+    /// tool and the claim. None answers `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home. An app turn offers their tools when [`AppTools`] is [`AppTools::All`].
     pub servers: Servers,
