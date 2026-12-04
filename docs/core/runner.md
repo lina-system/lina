@@ -144,9 +144,12 @@ runner changes no settings file of a tool.
 A run reads none of the machine user's own instruction files, memory or settings where the tool has a switch for that:
 only the brief, the task's folder and what the runner hands it (lina#1760). claude 2.1.332 starts with `--safe-mode`
 (`claude --help`: CLAUDE.md and the rest of the user's customizations are off, auto-memory with them, and auth still
-works; `--bare` is not used, because it never reads the sign-in). codex-cli 0.172.0 starts with `--ignore-user-config`
-and `--ignore-rules` (`codex exec --help`: `config.toml` and execpolicy rules are not loaded, and auth still uses
-`CODEX_HOME`). No flag of that version skips `$CODEX_HOME/AGENTS.md` while keeping the sign-in. cursor-agent 2026.12.02
+works; `--bare` is not used, because it never reads the sign-in). codex-cli 0.172.0 starts with `--ignore-rules`
+(`codex exec --help`: execpolicy rules are not loaded) and still reads `$CODEX_HOME/config.toml` and
+`$CODEX_HOME/AGENTS.md` (lina#1800). `--ignore-user-config` is not used: `config.toml` also says how the tool reaches its
+model (`model_provider` and `[model_providers.*]`), and on a machine set up through a provider the proof with that flag
+fails with `Failed to refresh token`, while without it the proof passes. No flag of that version skips `AGENTS.md`
+while keeping that setup. cursor-agent 2026.12.02
 and agy 1.5.20 document no such switch, and no version of aside was present to check. A tool whose row has no switch is
 named in `facts.user_setup` once its proof passes. The devices read shows that list as `userSetup`. The core still
 hands the tool a run, because the tool has no switch that keeps its sign-in, and the list is what the person sees.
