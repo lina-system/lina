@@ -736,9 +736,22 @@ function keepLastLine(source: Source, agent: string, line: string | undefined, f
     }
     heldLinesOf(source).delete(agent);
   }
+  showLine(source, agent, line);
+}
+
+function showLine(source: Source, agent: string, line: string | undefined) {
   if (line === undefined) lastLinesOf(source).delete(agent);
   else lastLinesOf(source).set(agent, line);
-  for (const watcher of lastLineWatchers) watcher();
+  tellRows();
+}
+
+/** The window closed: its row reads the held line. It counted as new when it was held, so it bumps no revision now. */
+function releaseHeld(source: Source, agent: string) {
+  const held = heldLinesOf(source);
+  if (!held.has(agent)) return tellRows();
+  const line = held.get(agent);
+  held.delete(agent);
+  showLine(source, agent, line);
 }
 
 function lastLineOf(history: AgentTalkHistory, brokenOff: readonly string[] = []): string {
@@ -1408,8 +1421,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
     // Leaving the window does not cancel the turn the owner sent; it stays in the outbox for the next window (lina-app#127).
     return () => {
       if (box.window === open) box.window = null;
-      const held = heldLinesOf(store.source);
-      if (!box.window && held.has(agent)) keepLastLine(store.source, agent, held.get(agent));
+      if (!box.window) releaseHeld(store.source, agent);
       else tellRows();
       opened.current += 1;
     };

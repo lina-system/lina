@@ -1,9 +1,10 @@
-import { fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
 import { App } from "./app";
 import { SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
 import { Store } from "./data/store";
 import type { AgentTalkEvent } from "./api/client";
+import { navigate } from "./router";
 
 // lina-app#162: the live hub lists 9 agents and a gateway that does not answer holds each history read about 30 s. A
 // browser keeps 6 connections to one host, so the rows' reads all at once left none for the change stream and the
@@ -297,4 +298,30 @@ test("a refused first message of an empty conversation leaves its row with no li
   await waitFor(() => expect(talk.getByTestId("write-error")).toBeTruthy());
   expect(talk.queryAllByTestId("talk-mine")).toHaveLength(0);
   expect(row().querySelector("[data-testid=talk-preview]")).toBeNull();
+});
+
+// lina-app#485: leaving the chat while a send waits shows the held message; a refusal after that puts the row back.
+test("a send refused after its chat was left puts the row back to what it read before the send", async () => {
+  let refuse: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (refuse = resolve));
+  class Refusing extends SyntheticSource {
+    override async agentTalk(_agent: string, _body: { message: string }, _signal?: AbortSignal) {
+      await gate;
+      return { ok: false as const, status: 503, code: null };
+    }
+  }
+  const view = open("#/talk/ag-1", true, new Refusing({ now: Math.floor(Date.now() / 1000) }));
+  const talk = within(await waitFor(() => view.getByTestId("agent-talk")));
+  const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+  const before = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
+  await waitFor(() => expect(preview()).toBe(before));
+  const field = (await waitFor(() => talk.getByRole("textbox", { name: "메시지" }))) as HTMLTextAreaElement;
+  field.value = "보내지 못할 말";
+  fireEvent.input(field);
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(preview()).toBe("보내지 못할 말"));
+  act(() => navigate({ name: "talk", id: "ag-2" }));
+  await waitFor(() => expect(view.queryByTestId("agent-talk")?.getAttribute("aria-label")).not.toContain("Pesk"));
+  refuse();
+  await waitFor(() => expect(preview()).toBe(before));
 });
