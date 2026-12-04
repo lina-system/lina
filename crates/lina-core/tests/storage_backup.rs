@@ -82,6 +82,7 @@ async fn goal_in(database: &Database, area: &str) {
                 "write",
                 "do it",
                 Some(area),
+                None,
             )
             .await
         })

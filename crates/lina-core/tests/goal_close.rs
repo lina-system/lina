@@ -142,6 +142,7 @@ async fn a_session_that_closes_its_own_question_leaves_no_answer_and_asks_again_
                 "Find chair vendors",
                 "do it well",
                 None,
+                None,
             )
             .await?;
             let task = NewTask {

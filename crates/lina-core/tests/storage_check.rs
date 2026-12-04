@@ -170,6 +170,7 @@ async fn run_in_films(database: &Database) -> RunId {
                 "film",
                 "do it",
                 Some("films"),
+                None,
             )
             .await?;
             let task = NewTask {

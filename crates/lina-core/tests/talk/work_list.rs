@@ -82,7 +82,7 @@ async fn goal(store: &Store, agent: &str, title: &str) -> Uuid {
         .unwrap();
     store
         .shared(async |transaction| {
-            work::goal_open(transaction, &id, conversation, title, "do it", None).await
+            work::goal_open(transaction, &id, conversation, title, "do it", None, None).await
         })
         .await
         .unwrap()
