@@ -425,8 +425,25 @@ async fn the_settings_read_names_the_lina_agent_and_the_person() {
     assert_ne!(before_move.etag, kept.etag);
     assert_eq!(kept.body["person_name"], "Ada Lovelace");
 
-    for id in ["ghost", "nobody"] {
-        let refused = person_set(&database, &["--lina-agent", id, "--name", "Other"]);
+    assert!(kept.body.get("watch_agent").is_none(), "{}", kept.body);
+    let watched = person_set(&database, &["--watch-agent", "alpha"]);
+    assert!(
+        watched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&watched.stderr)
+    );
+    let watching = owner.read().await;
+    assert_eq!(watching.body["watch_agent"], "alpha");
+    assert_eq!(watching.body["lina_agent"], "beta");
+    assert_ne!(kept.etag, watching.etag);
+
+    for (flag, id) in [
+        ("--lina-agent", "ghost"),
+        ("--lina-agent", "nobody"),
+        ("--watch-agent", "ghost"),
+        ("--watch-agent", "nobody"),
+    ] {
+        let refused = person_set(&database, &[flag, id, "--name", "Other"]);
         assert!(!refused.status.success(), "{id}");
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
@@ -435,6 +452,7 @@ async fn the_settings_read_names_the_lina_agent_and_the_person() {
         );
         let still = owner.read().await;
         assert_eq!(still.body["lina_agent"], "beta", "{id}");
+        assert_eq!(still.body["watch_agent"], "alpha", "{id}");
         assert_eq!(still.body["person_name"], "Ada Lovelace", "{id}");
     }
 

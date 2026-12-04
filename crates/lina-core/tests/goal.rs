@@ -17,7 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Check, Claim, End, GoalId, NewTask, NewTodo, Reading, RunId, Stand, TaskId, TaskKind,
+    self, Check, Claim, End, GoalId, NewTask, NewTodo, OpenedBy, Reading, RunId, Stand, TaskId,
+    TaskKind,
 };
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
@@ -1151,6 +1152,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
                 options: &[],
                 due: None,
                 judgement: false,
+                opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
         })
@@ -1488,6 +1490,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
                 options: &[],
                 due: None,
                 judgement: false,
+                opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
         })
@@ -1545,6 +1548,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
                     options: &[],
                     due: None,
                     judgement: false,
+                    opened_by: OpenedBy::Agent,
                 };
                 opened.push(work::todo_open(transaction, &AgentId::new("alpha"), new).await?);
             }
