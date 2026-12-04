@@ -43,7 +43,7 @@ export function story(item: Item, items: readonly Item[]): Story {
   }
   for (const todo of item.kind === "todo" ? [item, ...todos] : todos) {
     const title = todoTitle(todo, [item, ...items].find((row) => row.id === todo.goal_id)?.title);
-    if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [title, choiceLabel(todo, todo.todo.answer)].join(SEP) });
+    if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [title, choiceLabel(todo, todo.todo.answer)].filter(Boolean).join(SEP) });
     else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: title });
   }
   if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? [STATE_WORD.done, item.line].filter(Boolean).join(SEP) : W.notDone });
