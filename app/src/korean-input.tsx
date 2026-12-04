@@ -83,7 +83,7 @@ export function KoreanInput({ label, value, onValue, inline = false, onEnter, di
         }}
         onFocus={(event: FocusEvent) => {
           const element = event.currentTarget as Field;
-          requestAnimationFrame(() => element.scrollIntoView({ block: "center" }));
+          requestAnimationFrame(() => element.scrollIntoView?.({ block: "center" }));
         }}
       />
     </label>
