@@ -231,8 +231,37 @@ the task when one of those runs has ended, and to reject now a run that waits fo
 `goal_set` with `done` takes `line`, one sentence for the person on what now stands. It is refused while a task is
 planned or a run has no verdict, and the refusal names each. When it is taken, one transaction ends the goal with its
 retro, `worked` and `failed`, and sets the goal's line to that sentence. It writes no message and no card: the goal's
-item reads `done` with the agent's sentence, and the note of the agent's app conversation carries the line at its next
-step.
+item reads `done` with the agent's sentence, the note of the agent's app conversation carries the line at its next
+step, and the driver has the agent tell the person ([Telling the end](#telling-the-end)).
+
+## Telling the end
+
+When a goal ends, done or stopped with its reason, the agent that keeps it tells the person in its app conversation, in
+its own words, as new messages at the bottom of the thread. Three ends are not told: a linked goal's, which the first
+goal's session learns of ([A handed part](#a-handed-part)); a goal the person marked done, which keeps `state_why`
+`person`, where the agent's own end leaves it empty; and an end more than a day old, so a core that starts does not
+tell every goal that ever ended, and a restart catches up on one day at most.
+
+After its rules over the goals, `drive::pass` admits a turn in the app conversation for each end still to be told. It
+waits while a turn of the goal's own conversation is queued or running, since the session's last turn holds the finish
+report, and it skips a goal whose agent the core does not serve. There is one turn per end: its id is made from the
+goal's id and the time of its end, so a second pass or a restart finds it and adds none, even when it failed or was
+interrupted. A goal that resumes and ends again has a new time, so that end is told too.
+
+The turn's first message, labelled `[LINA goal]` with speaker `gateway` and `native.ended.goal` set to the goal's id,
+is for the model alone, and the history hides it as it hides a digest. Its material lines are:
+
+- `<title> (goal <id>) ended: done`, or `<title> (goal <id>) ended: stopped - <state_why>`.
+- `Line:` and the goal's line, when it has one.
+- `Files:`, the files of the goal's runs, each as `<name> (run <run_id>)`.
+- `Reports:`, the goal's reports in their newest version, each as `<title> (report <id>): <summary>` with its body
+  under it.
+- `Finish report:`, what the agent said in the last complete turn of the goal's conversation.
+- `Why you are woken:`, that this goal ended and the person is to be told.
+
+A part with nothing to list is left out. The last line asks the agent to tell the person in its own words, in at most a
+few sentences, to point to the goal's files and reports, to write no result, comparison or table of its own
+(lina#1698), and to say nothing of earlier replies the chat does not hold.
 
 ## What the person sees
 
@@ -249,7 +278,9 @@ draws from the item read ([work.md](work.md)); the record changes, and the item 
 - The finish report, which is the session's own turn. At the goal's end it writes the report in its own words, with
   `report` when it is longer than a few chat messages, else as its reply, then calls `goal_set` with `done`. What it
   planned it says in its own reply too.
+- At the goal's end, what the agent says in its app conversation ([Telling the end](#telling-the-end)).
 
-The digest and the note are rows the core writes into a turn for the model, hidden from every history. The to-dos the
-driver raises (stuck, limit) are rows of the work record, shown by their cards. A sentence the goal's agent wrote for
-one of them is that to-do's line. When the line is empty, the to-do still shows its state and its cause.
+The digest, the note and the first message of an end's turn are rows the core writes into a turn for the model, hidden
+from every history. The to-dos the driver raises (stuck, limit) are rows of the work record, shown by their cards. A
+sentence the goal's agent wrote for one of them is that to-do's line. When the line is empty, the to-do still shows its
+state and its cause.

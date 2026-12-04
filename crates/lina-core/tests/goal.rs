@@ -890,8 +890,8 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         (&read["state"], &read["line"]),
         (&json!("done"), &json!(stands))
     );
-    // The model was asked for the one scripted wake only.
-    assert_eq!(magpie.requests().len(), 3);
+    // The goal's session was asked for the one scripted wake only; the end's turn of alpha's conversation may follow.
+    assert_eq!(asked(&magpie, "goal").len(), 3);
 }
 
 #[tokio::test]
