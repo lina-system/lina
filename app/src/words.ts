@@ -489,26 +489,6 @@ export const NOW_WORD = {
   time: "정한 시각을 기다리는 중",
 } as const;
 
-/**
- * lina-app#156: the name a tool reads by on the status tab, by the key the hub serves for a runner or an owner's tool.
- * An alias reads as the tool it runs; a key the table does not know reads as it is, its `-command` suffix dropped.
- */
-export const TOOL_NAME: Readonly<Record<string, string>> = {
-  omo: "OMO",
-  "omo-astra": "OMO Astra",
-  claude: "Claude",
-  codex: "Codex",
-  grok: "Grok",
-  cursor: "Cursor",
-  "cursor-agent": "Cursor",
-  agy: "Antigravity",
-};
-
-export function toolName(key: string): string {
-  const bare = key.replace(/-command$/, "");
-  return Object.hasOwn(TOOL_NAME, bare) ? TOOL_NAME[bare] : bare;
-}
-
 export const DETAIL_WORD = {
   /** Opens a stop's reason longer than its three lines (lina-app#241). */
   more: "더 보기",
@@ -525,21 +505,7 @@ export const STOP_WORD = {
   timeWait: "시각 대기",
   /** A time wait with the time the core gives for it. */
   timeWaitUntil: (time: string) => `시각 대기 · ${time}`,
-  /** A stop the core gives no reason for. */
-  none: "이유 없음",
 };
-
-/** lina-app#160: the status tab's words added in UI QA round 7. */
-export const STATUS_WORD = {
-  /** Tools the glossary (TOOL_NAME) did not name yet: the DeepSeek runner and the Aside app. */
-  toolMore: { dsh: "DeepSeek", aside: "Aside" } as Readonly<Record<string, string>>,
-};
-
-/** A tool's display name (toolName), with the names the glossary lacked (STATUS_WORD.toolMore, lina-app#160). */
-export function glossaryToolName(key: string): string {
-  const bare = key.replace(/-command$/, "");
-  return Object.hasOwn(STATUS_WORD.toolMore, bare) ? STATUS_WORD.toolMore[bare] : toolName(key);
-}
 
 export const ROUND9_WORD = {
   talkWith: (name: string) => `${name} 대화`,

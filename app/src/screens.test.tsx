@@ -1270,25 +1270,40 @@ describe("a stopped run's result in a task's log (lina-app#406)", () => {
     expect(view.getByTestId("stop-reason").textContent).toBe("응답이 없어 멈췄어요");
   });
 
-  test("a stopped task's own page says its latest run's cause when nothing else says why", async () => {
+  test("a stopped task's own page says its latest run's line when nothing else says why", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const task = source.scene.rows.find((row) => row.id === "k-103");
     if (task?.kind !== "task") throw new Error("k-103 is a task");
     task.detail = [];
+    task.task.runs[2].line = "응답 없음";
     const view = await open("#/items/k-103", { wide: true, source });
     expect(view.getByTestId("stop-reason").textContent).toBe("응답 없음");
   });
 
-  test("a stopped task's own page with no cause and no result reads 이유 없음", async () => {
+  // lina-app#411: a stop with no reason reads its state word alone, in the head and on the row, never 이유 없음.
+  const reasonless = () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const task = source.scene.rows.find((row) => row.id === "k-103");
     if (task?.kind !== "task") throw new Error("k-103 is a task");
     task.detail = [];
     task.line = "";
-    for (const run of task.task.runs) run.cause = "";
-    const view = await open("#/items/k-103", { wide: true, source });
-    expect(view.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent).toBe("중단됨 · 이유 없음");
+    for (const run of task.task.runs) run.line = null;
+    return source;
+  };
+
+  test("a stopped task with no reason reads 중단됨 alone in its head, never 이유 없음", async () => {
+    const view = await open("#/items/k-103", { wide: true, source: reasonless() });
+    expect(view.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent).toBe("중단됨");
     expect(view.queryByTestId("stop-reason")).toBeNull();
+    expect(view.container.textContent).not.toContain("이유 없음");
+  });
+
+  test("a stopped task with no reason reads 중단됨 alone on its row, never 이유 없음", async () => {
+    const view = await open("#/goals/G2", { wide: true, source: reasonless() });
+    await waitFor(() => expect(view.container.querySelector('[data-testid=row] a[href="#/items/k-103"]')).not.toBeNull());
+    const row = view.container.querySelector('[data-testid=row] a[href="#/items/k-103"]')!;
+    expect(row.querySelector("[data-testid=state]")?.textContent).toBe("중단됨");
+    expect(view.container.textContent).not.toContain("이유 없음");
   });
 });
 

@@ -39,3 +39,11 @@ test("a waiting goal waits on the person by its goal.waits, not by an English li
   const onTask = goal({ state: "waiting", detail: ["person: 두 시간 확인"], waits: [{ kind: "running", task: "t2" }] });
   expect(workCard(onTask, null, 0).reason).toBeNull();
 });
+
+// lina-app#411: a queued wait names what the goal waits for, but the person's move still reads 결정 필요.
+test("a waiting goal that waits on a queued task and on the person reads 결정 필요, one that waits only on the line reads 대기열", () => {
+  const both = [{ kind: "queued" as const, task: "t1" }, { kind: "todo" as const, todo: "두 시간 확인" }];
+  expect(workCard(goal({ state: "waiting", waits: both }), null, 0)).toMatchObject({ state: "waiting", reason: "decision" });
+  expect(workCard(goal({ state: "waiting", waits: [...both].reverse() }), null, 0)).toMatchObject({ state: "waiting", reason: "decision" });
+  expect(workCard(goal({ state: "waiting", waits: [both[0]!] }), null, 0)).toMatchObject({ state: "waiting", reason: "queued" });
+});

@@ -7,8 +7,6 @@ export interface StoryLine {
   readonly at: number | null;
   readonly kind: "run" | "asked" | "answered" | "closed";
   readonly text: string;
-  readonly worker?: string | null;
-  readonly machine?: string | null;
 }
 
 /** An opened item's detail: why it is, what it follows, what the person is to check, then what happened, oldest first. */
@@ -41,8 +39,7 @@ export function story(item: Item, items: readonly Item[]): Story {
 
   const history: StoryLine[] = [];
   for (const run of item.kind === "task" ? item.task.runs : []) {
-    const text = [RUN_STATE_WORD[run.state], run.cause, ...run.artifacts, run.pull_request].filter(Boolean).join(SEP);
-    history.push({ at: run.at, kind: "run", text, worker: run.tool, machine: run.machine });
+    history.push({ at: run.at, kind: "run", text: [RUN_STATE_WORD[run.state], run.line].filter(Boolean).join(SEP) });
   }
   for (const todo of item.kind === "todo" ? [item, ...todos] : todos) {
     const title = todoTitle(todo, [item, ...items].find((row) => row.id === todo.goal_id)?.title);

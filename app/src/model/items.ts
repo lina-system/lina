@@ -97,13 +97,23 @@ export function workState(state: Item["state"]): WorkState {
 /**
  * A row's v1 state, with the reason that reads in its place. The core reads a task running as soon as it has any run, so
  * a running task is read by its latest run (lina-app#337, #355): queued has not started, and a queued run no joined
- * machine can take says so from `no_machine`. Checking and unverified are being verified.
+ * machine can take says so from `no_machine`. Checking and unverified are being verified. A goal that waits for a queued
+ * task says what the task waits for: no machine, or the line (lina-app#411).
  */
-function readingOf(item: Item): { state: WorkState; reason: string | null } {
+function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkState; reason: string | null } {
   if (item.kind === "task" && item.state === "running") {
     const latest = [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
     if (latest?.state === "queued") return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
     if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
+  }
+  // A goal that also waits on the person's to-do reads 결정 필요 below, before any queued wait is considered.
+  if (item.kind === "goal" && item.state === "waiting" && !item.on_person && !item.goal.waits.some((wait) => wait.kind === "todo")) {
+    const queued = item.goal.waits.find((wait) => wait.kind === "queued");
+    if (queued) {
+      const task = tasks.find((each) => each.goal_id === item.id && each.title === queued.task);
+      const latest = task && [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
+      return { state: "waiting", reason: latest?.no_machine ? "no_machine" : "queued" };
+    }
   }
   // The person's move reads as what they have to do, never 대기: a to-do waiting on them, or a goal that waits on one of
   // the person's to-dos (goal.waits).
@@ -114,15 +124,15 @@ function readingOf(item: Item): { state: WorkState; reason: string | null } {
 const open = (item: Item) => item.state !== "done" && item.state !== "dropped";
 const agentOf = (item: Item) => item.doer ?? item.agent;
 /** The one line a stopped or waiting row says: what it waits for or why it stopped, else the agent's sentence. */
-const askOf = (item: Item, line: string) => item.detail[0] ?? (line || null) ?? latestCause(item);
+const askOf = (item: Item, line: string) => item.detail[0] ?? (line || null) ?? latestLine(item);
 
-/** The cause of a task's latest run, or null when it has none (lina-app#406). */
-function latestCause(item: Item): string | null {
+/** The line of a task's latest run, or null when it has none (lina-app#406). */
+function latestLine(item: Item): string | null {
   if (item.kind !== "task") return null;
-  return [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0]?.cause || null;
+  return [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0]?.line || null;
 }
 
-/** What a stopped task says of why: its core lines, the agent's sentence, else its latest run's cause; null when none (lina-app#406). */
+/** What a stopped task says of why: its core lines, the agent's sentence, else its latest run's line; null when none (lina-app#406). */
 export function stopResult(item: Item): string | null {
   return item.kind === "task" && workState(item.state) === "stopped" ? askOf(item, item.line) : null;
 }
@@ -171,7 +181,7 @@ export function workCard(item: Item, goalTitle: string | null, at: number): Work
 
 function cardRun(run: Run): WorkCardDetail["runs"][number] {
   const live = run.state === "running" || run.state === "checking";
-  return { endedAt: live ? null : run.at, id: run.attempt, lastHeartbeatAt: null, live, outcome: run.cause || null, profile: run.tool, startedAt: run.at, status: run.state, summary: run.cause || null };
+  return { endedAt: live ? null : run.at, id: run.attempt, lastHeartbeatAt: null, live, outcome: run.line, profile: null, startedAt: run.at, status: run.state, summary: run.line };
 }
 
 /** One row as a card's page: the list line, and empty lists where the contract has nothing (comments, gates, to-dos...). */
@@ -191,9 +201,9 @@ export function workCardDetail(item: Item, goalTitle: string | null, at: number)
 }
 
 /** One row as a line of the record's item list. */
-function itemSummary(item: Item, todos: ItemSummary["todos"]): ItemSummary {
+function itemSummary(item: Item, todos: ItemSummary["todos"], tasks: readonly TaskItem[] = []): ItemSummary {
   const ended = item.state === "done" || item.state === "dropped";
-  const { state, reason } = readingOf(item);
+  const { state, reason } = readingOf(item, tasks);
   return {
     addedBy: null,
     agent: agentOf(item),
@@ -241,7 +251,7 @@ export function itemDetail(item: Item, goalTitle?: string): ItemDetail {
 
 function goalRow(goal: GoalItem, tasks: readonly TaskItem[]): ItemSummary {
   const own = tasks.filter((task) => task.goal_id === goal.id);
-  return itemSummary(goal, { done: own.filter((task) => task.state === "done").length, total: own.length });
+  return itemSummary(goal, { done: own.filter((task) => task.state === "done").length, total: own.length }, own);
 }
 
 /**
@@ -289,7 +299,7 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
           elapsedSeconds: Math.max(0, at - goal.since),
           evidence: [],
           id: goal.id,
-          ...readingOf(goal),
+          ...readingOf(goal, tasks),
           title: goal.title,
           workCards: tasks.filter((task) => task.goal_id === goal.id).map(cardOf),
         }),
