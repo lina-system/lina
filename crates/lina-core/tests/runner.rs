@@ -50,6 +50,9 @@ const TABLES: [&str; 11] = [
 /// The cause the core gives an ended run of another kind than code that left no RESULT.md, after the end's own cause.
 const UNREAD: &str = ": RESULT.md is missing or does not parse";
 
+/// What the stand-in prints when the runner starts claude, and so the last line of a run that writes nothing else.
+const CLAUDE_SAID: &str = "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false}";
+
 /// What a scripted machine says it has.
 fn facts() -> Value {
     json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true})
@@ -620,8 +623,8 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     assert_eq!(
         starts,
         [
-            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode",
-            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --continue"
+            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false}",
+            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false} --continue"
         ]
     );
 }
@@ -647,7 +650,10 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     );
     // The core verifies an ended run of this kind at once; with no RESULT.md it is unverified, its end's cause kept.
     let ending = reaches(&store, timed, "unverified").await;
-    assert_eq!(ending, (format!("timeout{UNREAD}"), None, None, None));
+    assert_eq!(
+        ending,
+        (format!("timeout: {CLAUDE_SAID}{UNREAD}"), None, None, None)
+    );
     let work = scratch.0.join(format!("timed/tasks/{}/work", timed_task.0));
     assert!(work.is_dir() && !work.join(".git").exists());
     drop(timed_runner);
@@ -760,7 +766,10 @@ async fn a_slow_end_report_holds_back_no_poll_and_an_ended_tool_leaves_nothing_r
 
     gate.open();
     let (cause, exit_code, _, _) = reaches(&store, run_id, "unverified").await;
-    assert_eq!((cause, exit_code), (format!("exit{UNREAD}"), Some(0)));
+    assert_eq!(
+        (cause, exit_code),
+        (format!("exit 0: {CLAUDE_SAID}{UNREAD}"), Some(0))
+    );
 }
 
 /// Writes two files, one in a folder, and a RESULT.md that names both.
@@ -1051,7 +1060,11 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
     let (cause, exit_code, run_result, _) = reaches(&store, run, "unverified").await;
     assert_eq!(
         (cause.as_str(), exit_code, run_result.as_deref()),
-        (format!("exit{UNREAD}").as_str(), Some(0), Some("done"))
+        (
+            format!("exit 0: {CLAUDE_SAID}{UNREAD}").as_str(),
+            Some(0),
+            Some("done")
+        )
     );
 
     let deadline = Instant::now() + Duration::from_secs(30);

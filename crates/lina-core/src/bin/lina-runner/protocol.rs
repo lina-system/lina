@@ -124,6 +124,9 @@ pub struct Report {
     /// The value the runner found, after which nothing more of the run left the machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leak: Option<Leak>,
+    /// The tool's last non-empty line. The core keeps it on a run whose result it cannot read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 #[derive(Serialize)]
