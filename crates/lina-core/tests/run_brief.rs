@@ -727,6 +727,98 @@ async fn item(core: &Core, task: TaskId) -> Value {
     response.json().await.unwrap()
 }
 
+/// While a run goes, the sentence is the task's own line. The run ends, that line is replaced, and the item read
+/// still hands the run the sentence it said. A later run that said none has none. First attempt first. (lina#1700)
+#[tokio::test]
+async fn a_run_keeps_the_line_it_said_after_it_ends() {
+    let (database, store) = store("brief_keeps_line").await;
+    let token = machine(&store).await;
+    let (_, _, task) = one_task(&store).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    let runner = Runner::new(&core, &token);
+    let said = "다섯 업체 사이트를 읽고 있습니다.";
+    let replaced = "가격 비교를 기다리고 있습니다.";
+
+    let first = runner.take().await;
+    let wrote = store
+        .shared(async |transaction| work::line_set(transaction, task.0, said).await)
+        .await
+        .unwrap();
+    assert!(wrote);
+    let during = item(&core, task).await;
+    assert_eq!(during["line"], said, "{during}");
+
+    runner
+        .exit(
+            &first,
+            "result: blocked\nstands: 초안만 있습니다.\nnext: 나머지를 읽습니다.\n\n사이트가 멈췄습니다.",
+        )
+        .await;
+    reaches(&store, task, first.run, "unverified").await;
+    let rejected = store
+        .shared(async |transaction| {
+            work::run_verdict(
+                transaction,
+                first.run,
+                &AgentId::new("alpha"),
+                work::Verdict::Rejected,
+                "not this one",
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(rejected);
+    let wrote = store
+        .shared(async |transaction| work::line_set(transaction, task.0, replaced).await)
+        .await
+        .unwrap();
+    assert!(wrote);
+    let queued = store
+        .shared(async |transaction| {
+            work::run_queue(
+                transaction,
+                task,
+                work::NewRun {
+                    brief: "Compare the prices.",
+                    started_by: work::StartedBy::Agent,
+                    tool: Some("claude"),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(queued.is_some());
+
+    let second = runner.take().await;
+    runner.exit(&second, "result: done\n\n끝났습니다.").await;
+    reaches(&store, task, second.run, "unverified").await;
+
+    let read = item(&core, task).await;
+    let shown = &read["task"]["runs"];
+    assert_eq!(read["line"], replaced, "{read}");
+    assert_eq!(
+        (
+            shown.as_array().map(Vec::len),
+            shown[0]["state"].as_str(),
+            shown[0]["line"].as_str(),
+            shown[1]["state"].as_str(),
+            shown[1]["line"].as_str(),
+        ),
+        (
+            Some(2),
+            Some("rejected"),
+            Some(said),
+            Some("unverified"),
+            None
+        ),
+        "{read}"
+    );
+    drop(core);
+}
+
 /// The app writes a run's line from its state word and the line the run wrote in the person's language, so the item
 /// read hands it nothing else to write: no tool name, no cause, and no line at all for a run that left no result.
 #[tokio::test]
