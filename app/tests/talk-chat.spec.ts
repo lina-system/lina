@@ -45,6 +45,8 @@ interface Core {
   history: { id?: string; role: string; content: string; timestamp: number }[];
   /** Answers a send in place of the held reply: the frames of the turn. */
   send: ((message: string, ts: number) => [string, unknown][]) | null;
+  /** The history reads never answer, so only the turn's own frames move the window. */
+  stall: boolean;
 }
 
 /** `ids`: the history and the send carry the core's message ids (lina#753), as a hub on the current core does. */
@@ -74,6 +76,7 @@ async function serveCore(page: Page, ids = false, at = Date.now()): Promise<Core
     refuse: false,
     history,
     send: null,
+    stall: false,
   };
   let socket: WebSocketRoute | null = null;
   await page.route("**/api/**", async (route) => {
@@ -97,7 +100,10 @@ async function serveCore(page: Page, ids = false, at = Date.now()): Promise<Core
       ];
       return route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
     }
-    if (url.pathname === agentTalkPath("ag-1")) return route.fulfill({ json: { agent: "ag-1", session_id: "app-ag-1", messages: history } });
+    if (url.pathname === agentTalkPath("ag-1")) {
+      if (core.stall) return;
+      return route.fulfill({ json: { agent: "ag-1", session_id: "app-ag-1", messages: history } });
+    }
     if (url.pathname.startsWith("/api/lina/agents/")) return route.fulfill({ json: { agent: "", session_id: null, messages: [] } });
     const body = bodies.get(path) ?? bodies.get(url.pathname);
     return body === undefined ? route.fulfill({ status: 404, json: { detail: "not found" } }) : route.fulfill({ json: body });
@@ -211,6 +217,40 @@ test("read up while a reply comes in: the window stays put and 맨 아래로 cou
   await jump.click();
   await expect(jump).toHaveCount(0);
   expect(await gap()).toBeLessThanOrEqual(48);
+});
+
+// lina-app#474: the turn's last arrival is a card. It takes the typing bubble's place with the same key and no words,
+// and the window at its end follows it, though no other line changes.
+test("a card that takes the typing bubble's place keeps the window at the bottom", async ({ page }, info) => {
+  const core = await openWindow(page);
+  const talk = page.getByTestId("agent-talk");
+  const phone = (page.viewportSize()?.width ?? 0) < 900;
+  const scroller = phone ? page.locator(".phone-main") : talk.locator(".agent-talk-turns");
+  const frame = (seq: number, ts: number) => ({ session_id: "app-ag-1", run_id: "run-card", seq, ts });
+  core.send = (_message, ts) => [
+    ["talk.started", { agent: "ag-1", session_id: "app-ag-1", message_id: "m_card_ask" }],
+    ["message.started", { ...frame(1, ts), message: { id: "a-1", role: "assistant" } }],
+    ["assistant.completed", { ...frame(2, ts), message_id: "a-1", content: "목표로 남겼어요." }],
+    ["message.started", { ...frame(3, ts), message: { id: "a-card", role: "assistant", ref: { kind: "item", id: "G1" } } }],
+    ["assistant.completed", { ...frame(4, ts), message_id: "a-card", content: "" }],
+    ["done", frame(5, ts)],
+  ];
+  core.stall = true;
+  const field = talk.getByRole("textbox", { name: "메시지" });
+  await field.fill("목표로 남겨 주세요");
+  await field.press("Enter");
+  const card = talk.locator(".talk-card").last();
+  await expect(card).toContainText("릴리스 노트 정리");
+  await expect(talk.locator(".talk-typing")).toHaveCount(0);
+  // The card is whole above the field's bar, and the window did not stop above it.
+  const edges = await card.evaluate((element, onPhone) => {
+    const bottom = element.getBoundingClientRect().bottom;
+    const end = onPhone ? document.querySelector(".agent-talk-form")!.getBoundingClientRect().top : document.querySelector(".agent-talk-turns")!.getBoundingClientRect().bottom;
+    return { bottom: Math.round(bottom), end: Math.round(end) };
+  }, phone);
+  expect(edges.bottom).toBeLessThanOrEqual(edges.end + 1);
+  expect(await scroller.evaluate((element) => Math.round(element.scrollHeight - element.scrollTop - element.clientHeight))).toBeLessThanOrEqual(48);
+  await page.screenshot({ path: info.outputPath(`talk-card-end-${info.project.name}.png`) });
 });
 
 test("a reply that broke off before the gateway kept it stays above the next exchange once the history is read again (lina-app#210)", async ({ page }, info) => {

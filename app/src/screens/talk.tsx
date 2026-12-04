@@ -542,7 +542,8 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
       const arrived = arrivedAfter(before.lines, lines) + (questionArrived ? 1 : 0) + approvalsArrived;
       if (arrived) setUnseen((count) => count + arrived);
     }
-  }, [lines.length, last?.key, last?.text, lastMine, questionKey, approvalKey]);
+    // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
+  }, [lines.length, last?.key, last?.text, last?.ref?.id, lastMine, questionKey, approvalKey]);
 
   // After the move to the end above: the card the window opens at, once, when its message is drawn.
   const marked = useRef<string | null>(null);
