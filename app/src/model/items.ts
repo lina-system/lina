@@ -107,8 +107,10 @@ function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkSt
     if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
   }
   // A goal that also waits on the person's to-do reads 결정 필요 below, before any queued wait is considered.
-  if (item.kind === "goal" && item.state === "waiting" && !item.on_person && !item.goal.waits.some((wait) => wait.kind === "todo")) {
-    const queued = item.goal.waits.find((wait) => wait.kind === "queued");
+  // A kept copy written before the core sent `waits` holds a goal without them.
+  const waits = item.kind === "goal" ? (item.goal.waits ?? []) : [];
+  if (item.kind === "goal" && item.state === "waiting" && !item.on_person && !waits.some((wait) => wait.kind === "todo")) {
+    const queued = waits.find((wait) => wait.kind === "queued");
     if (queued) {
       const task = tasks.find((each) => each.goal_id === item.id && each.title === queued.task);
       const latest = task && [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
@@ -117,7 +119,7 @@ function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkSt
   }
   // The person's move reads as what they have to do, never 대기: a to-do waiting on them, or a goal that waits on one of
   // the person's to-dos (goal.waits).
-  if (item.state === "waiting" && (item.on_person || (item.kind === "goal" && item.goal.waits.some((wait) => wait.kind === "todo")))) return { state: "waiting", reason: "decision" };
+  if (item.state === "waiting" && (item.on_person || waits.some((wait) => wait.kind === "todo"))) return { state: "waiting", reason: "decision" };
   return { state: workState(item.state), reason: null };
 }
 
@@ -166,7 +168,7 @@ export function workCard(item: Item, goalTitle: string | null, at: number): Work
     id: item.id,
     now: ended ? null : line || null,
     plain: { title, now: ended ? null : line || null, result: ended ? line || null : null },
-    reason: item.state === "stuck" ? "failed" : reason,
+    reason: item.state === "stuck" ? "failed" : item.state === "dropped" ? "dropped" : reason,
     state,
     title,
     todoProgress: { done: 0, total: 0 },
@@ -252,7 +254,8 @@ function goalRow(goal: GoalItem, tasks: readonly TaskItem[]): ItemSummary {
 /**
  * The whole record in the v1 shapes. `rows` are the open rows and the final ones the page holds (a row in both counts
  * once); `agents` are the core's `GET /agents`; `at` is when the rows were read (epoch seconds), what each card's
- * `elapsedSeconds` counts to. Dropped rows are not listed.
+ * `elapsedSeconds` counts to. Dropped rows are not listed, except a dropped task that had a run: its goal's detail keeps
+ * it as stopped (lina-app#440).
  */
 export function recordView(rows: readonly Item[], agents: readonly Person[], at: number): RecordView {
   const every = [...new Map(rows.map((item) => [item.id, item])).values()];
@@ -262,7 +265,8 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
   const waits = openTodos(items);
   const titles = new Map(goals.map((goal) => [goal.id, goal.title]));
   const cardOf = (task: TaskItem) => workCard(task, task.goal_id ? (titles.get(task.goal_id) ?? null) : null, at);
-  const cards = tasks.map(cardOf);
+  const carded = [...tasks, ...every.filter((item): item is TaskItem => item.kind === "task" && item.state === "dropped" && item.task.runs.length > 0)];
+  const cards = carded.map(cardOf);
   return {
     todos: waits,
     // An open to-do's agent is its owner, as in the inbox below.
@@ -296,7 +300,7 @@ export function recordView(rows: readonly Item[], agents: readonly Person[], at:
           id: goal.id,
           ...readingOf(goal, tasks),
           title: goal.title,
-          workCards: tasks.filter((task) => task.goal_id === goal.id).map(cardOf),
+          workCards: carded.filter((task) => task.goal_id === goal.id).map(cardOf),
         }),
       ),
     },
