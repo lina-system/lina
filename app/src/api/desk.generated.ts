@@ -204,9 +204,17 @@ export interface components {
             diff: string;
         };
         DeskEntry: {
+            /** @description Present when this folder's path is a goal's id. Absent on every other entry. */
+            goal?: components["schemas"]["DeskGoal"];
             /** @enum {string} */
             kind: "folder" | "file";
             path: string;
+        };
+        /** @description The goal this folder belongs to. `title` is the title the goal has now, so a rename shows on the next read. */
+        DeskGoal: {
+            /** Format: uuid */
+            id: string;
+            title: string;
         };
         DeskHistory: {
             /** @description Newest first. */

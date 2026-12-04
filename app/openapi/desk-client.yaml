@@ -472,6 +472,22 @@ components:
         kind:
           type: string
           enum: [folder, file]
+        goal:
+          description: >
+            Present when this folder's path is a goal's id. Absent on every other entry.
+          $ref: "#/components/schemas/DeskGoal"
+    DeskGoal:
+      type: object
+      additionalProperties: false
+      description: >
+        The goal this folder belongs to. `title` is the title the goal has now, so a rename shows on the next read.
+      required: [id, title]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
     DeskHistory:
       type: object
       additionalProperties: false
