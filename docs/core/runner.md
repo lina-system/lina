@@ -40,9 +40,13 @@ shell's codes for a command it cannot run, as a shim left on the `PATH` gives on
 126 from the bash of macOS), is not on the
 machine: the poll names it in neither list.
 
+A task may say what it needs from a machine ([goal.md](goal.md)). The claim and the `no_machine` rule match the task's
+joined needs against these facts with `work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays
+queued.
+
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
-  its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim. A
-  renewal moves no state and appends no event.
+  its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim,
+  only one whose task's joined needs the facts of this same poll meet. A renewal moves no state and appends no event.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
@@ -90,8 +94,9 @@ renews the lease, and its uploads and end report are accepted.
 
 For the hold after the lease ran out, no other machine may take the run. The hold is the larger of
 `lina-core serve --hold <seconds>`, 1800 by default, and the time the run had been running when its lease ran out, and
-never more than 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it. In
-one commit the silent run is rejected with cause `lost` and the task's next attempt runs under the poll's new claim.
+never more than 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it,
+when its facts meet the task's needs. In one commit the silent run is rejected with cause `lost` and the task's next
+attempt runs under the poll's new claim.
 The first machine's poll then lists the claim under `stop`, and its upload or end report is answered
 `409 stale_claim`. No run is taken before one lease after the core started: the leases ran on while the core was down,
 so a runner gets a whole lease to poll again.
@@ -109,7 +114,7 @@ upload, then the end report, until the core answers.
 `state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
 coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only.
 
-The tool table (`tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
+The tool table (`crates/lina-core/src/runner_tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
 2026.12.02, and agy 1.5.23 (lina#1636). Each tool runs without prompts. codex runs in its `workspace-write` sandbox,
 cursor-agent with `--sandbox enabled`, and agy in `--mode auto` with `--sandbox`; each sandbox holds the tool's shell
 to the task's folder. A machine that cannot start the sandbox of cursor-agent or agy (a kernel that refuses
