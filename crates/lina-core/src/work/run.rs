@@ -473,8 +473,8 @@ pub async fn run_limited(
     Ok(true)
 }
 
-/// A run the core could not give its skills, only under `claim`; it waits for the goal's agent, as everything the core did
-/// not prove does.
+/// A run the core could not give its skills or the files of the tasks its task comes after, only under `claim`; it waits
+/// for the goal's agent, as everything the core did not prove does.
 pub async fn run_unstarted(
     transaction: &Transaction<'_>,
     run: RunId,

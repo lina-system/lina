@@ -59,6 +59,9 @@ pub struct Given {
     /// The files of the skills the run needs.
     #[serde(default)]
     pub skills: Option<lina_core::run_skills::Skills>,
+    /// The files of the tasks the run's task comes after.
+    #[serde(default)]
+    pub after: Vec<lina_core::run_after::AfterFile>,
 }
 
 #[derive(Clone, Copy, Serialize)]
