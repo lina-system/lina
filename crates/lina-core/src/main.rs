@@ -6,6 +6,7 @@ mod routine_set;
 mod secrets_check;
 mod storage_backup;
 mod storage_check;
+mod turn_failure;
 
 use std::error::Error as _;
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
+       lina-core turn failure <turn-id>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
                        [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
@@ -67,6 +69,8 @@ enum Error {
     Connect,
     #[error("no agent has the id {0}")]
     NoAgent(String),
+    #[error("no failed turn has the id {0}")]
+    NoFailedTurn(String),
     #[error("pg_timezone_names does not list the time zone {0}")]
     TimeZone(String),
     #[error("{0} must be set")]
@@ -439,6 +443,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
+        ["turn", "failure", id] => turn_failure::print(&owner_client().await?, id).await,
         ["voice", "check", args @ ..] => {
             let (set, output, transcripts, all_tools) = voice_args(args)?;
             voice_check(set, output, transcripts, all_tools).await
