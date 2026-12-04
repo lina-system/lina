@@ -4,14 +4,15 @@
 //! chat. An agent that already keeps an open to-do with the same choices opens nothing until the call says which it is:
 //! `same_as` that to-do, or `different`. The same decision is one card for a goal and its agent: a goal's call makes a
 //! to-do of no goal the goal's, on its task, and a judgement call makes it a judgement. Named from another goal or
-//! task, it is a row of its own whose answer ends both.
+//! task, it is a row of its own whose answer ends both. A question the agent keeps open, or ended with no answer of the
+//! person's, is asked again in place, on its own card.
 
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::store::{AgentId, StoreError, Transaction};
@@ -70,11 +71,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             description: "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
                 only way to ask the person something that outlives this turn. Always give the reason. Set \
                 `recommend` when you have real ground for it, and leave it out when you do not. A decision you \
-                already keep open with the same choices is not opened again until you say which it is. Tell the person \
-                the recommendation as your own, with its reason, or not at all, never \
+                already keep open with the same choices is not opened again until you say which it is. The same what \
+                as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell \
+                the person the recommendation as your own, with its reason, or not at all, never \
                 as something this tool asked for."
                 .to_owned(),
             parameters,
+            step: Step::TodoList,
             preview: Box::new(|args| args["what"].as_str().unwrap_or_default().to_owned()),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),
@@ -192,6 +195,11 @@ async fn open(
                 if !held.is_empty() {
                     return Ok((held_refusal(&held), None));
                 }
+            }
+            if !arguments.different
+                && let Some(todo) = work::todo_ask_again(transaction, agent, new).await?
+            {
+                return Ok((json!({"todo": todo.0}), None));
             }
             work::todo_open(transaction, agent, new)
                 .await?

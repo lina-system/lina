@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::checkpoint::Checkpoint;
-use super::{Entry, Needs, Sharing, Tools, file_policy, write_policy};
+use super::{Entry, Needs, Sharing, Step, Tools, file_policy, write_policy};
 use crate::ask::Question;
 use crate::redact;
 
@@ -36,6 +36,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
             },
             "required": ["path", "content"]
         }),
+        step: Step::WritingAFile,
         preview: Box::new(|args| {
             args["path"]
                 .as_str()

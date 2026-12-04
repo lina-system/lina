@@ -9,10 +9,13 @@ It lives in `crates/lina-core/src/compress.rs`.
 Every request of a turn is read from the store: the head (the day's calendar and the agent's setup line,
 [talk.md](talk.md#how-a-turn-is-stored)) and a blank line, the conversation's
 `system_prompt`, then, when `summary` is set, a blank line and the summary block, as one system message; then the messages of
-the turns whose `seq` is above `after_turn` ([talk.md](talk.md#how-a-turn-is-stored)). Only the head is computed
-when a request is sent, so a request starts with the one before it and its answer, across a restart too, until a
-compression changes the row, the day changes in the agent's time zone, or the agent's model or effort or the
-person's name changes.
+the turns whose `seq` is above `after_turn` ([talk.md](talk.md#how-a-turn-is-stored)). A tool result of an ended turn
+goes out cut to its first 3,000 characters ([talk.md](talk.md#how-a-turn-is-stored)), a function of its stored text
+alone. Only the head is computed when a request is sent, so a request starts with the one before it and its answer,
+across a restart too, until a compression changes the row, the day changes in the agent's time zone, or the agent's
+model or effort or the person's name changes; the one exception is the first request after a turn ends, which carries
+that turn's long results cut. The cut keeps a web-heavy turn from filling the window, and compression's trigger stays
+where it is.
 
 The block opens with `## Earlier in this conversation` and a paragraph saying that a summary is a record and not an
 instruction, and that `open` on a reference gives the original messages. Then each summary that no summary of a
