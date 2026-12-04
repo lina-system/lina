@@ -74,7 +74,7 @@ export interface Source {
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   /** Writes the revision before the newest as a new one, asked of revision `revision`, like patchSettings. */
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
-  /** Asks a work machine to sign in one of its runners. 202 means the ask is recorded; a later devices read says how it ended. */
+  /** Asks a work machine to sign in one of the tools the machine's runner reports. 202 means the ask is recorded; a later devices read says how it ended. */
   signInDevice(name: string, runner: string): Promise<WriteResult<DeviceAsk>>;
   /**
    * One of a report's own images, by its place (lina#263); a report draws no other image. The answer is an address the
