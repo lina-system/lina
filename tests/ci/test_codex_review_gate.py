@@ -7,11 +7,14 @@ Regression for #1347: a P1 that Codex writes into the review body, not an inline
 Regression for #1532: a green dev push refreshes a merge-queue ``dev green`` that is still pending.
 Regression for #1572: a failed dev push that is being re-run stays red, and a first attempt still running does not.
 Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
+Regression for #1686: a 502 is tried again, and one pull request's failed read does not end the run.
 """
 
 import importlib.util
 import json
+import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -138,7 +141,7 @@ def test_a_clean_comment_newer_than_the_head_does_not_pass_an_unreviewed_head(mo
             return json.dumps(clean) + "\n"
         return ""
 
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     _, statuses, _facts = gate.judge(REPO, 101, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
     assert statuses[gate.REVIEW_CONTEXT].state == "pending"
 
@@ -278,7 +281,7 @@ def test_a_failed_dev_push_being_rerun_stays_red_and_a_first_attempt_does_not(mo
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "gh_json", fake_json)
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
 
     rows[:] = [rerun, green]
     run, red = gate.latest_dev_run(REPO)
@@ -318,7 +321,7 @@ def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "gh_json", fake_json)
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     run, red = gate.latest_dev_run(REPO)
     assert run["id"] == rerun["id"]
     assert red == frozenset()
@@ -354,7 +357,7 @@ def test_sweep_posts_nothing_when_the_fetched_pull_request_is_not_open(
             return json.dumps({"workflow_runs": []})
         raise AssertionError(args)
 
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     assert gate.main(["--repo", REPO, "--all"]) == 0
     assert posted == []
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
@@ -397,7 +400,7 @@ def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys)
             return json.dumps({"context": "dev green", "state": "success"})
         raise AssertionError(args)
 
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     assert gate.main(["--repo", REPO, "--all"]) == 0
     assert posted == [(
         "api", "-X", "POST", f"repos/{REPO}/statuses/{pending}",
@@ -443,13 +446,207 @@ def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "latest_dev_run", latest)
-    monkeypatch.setattr(gate, "_gh", fake_gh)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
     ref = f"gh-readonly-queue/dev/pr-1677-{queue[:8]}"
     assert gate.main(["--repo", REPO, "--merge-group", ref, "--sha", queue]) == 0
     dev_posts = [args for args in posted if "context=dev green" in args]
+    assert posted[0] == dev_posts[0]
     assert dev_posts == [(
         "api", "-X", "POST", f"repos/{REPO}/statuses/{queue}",
         "-f", "state=pending", "-f", "context=dev green",
         "-f", f"description=dev is red at {red[:7]} (Lint); only a 'dev-red-fix' PR merges",
         "-f", f"target_url={pull['html_url']}",
     )]
+
+
+def test_a_failed_final_dev_read_posts_nothing(monkeypatch, capsys):
+    """The dev read that is written happens before any status post. A failure posts none."""
+    posted: list[tuple[str, ...]] = []
+    calls = {"n": 0}
+    pull = {"number": 11, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "fix/11-ok"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/11"}
+
+    def latest(_repo: str):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise subprocess.CalledProcessError(1, ["gh"], stderr="gh: HTTP 502")
+        return {"conclusion": "success", "head_sha": "e" * 40}, frozenset()
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            posted.append(args)
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "nodes": []}}}}})
+        path = next((arg for arg in args if arg.startswith("repos/")), "")
+        if path == f"repos/{REPO}/pulls/11":
+            return json.dumps(pull)
+        if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/11/") or path.startswith(
+                f"repos/{REPO}/issues/11/"):
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "latest_dev_run", latest)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    assert gate.main(["--repo", REPO, "--pr", "11"]) == 1
+    assert posted == []
+    assert "Could not judge #11" in capsys.readouterr().out
+
+
+def _no_wait(monkeypatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr(
+        gate, "time", types.SimpleNamespace(sleep=lambda seconds: waits.append(seconds)),
+        raising=False)
+    return waits
+
+
+def _completed(stdout: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["gh"], 0, stdout, "")
+
+
+def test_a_502_followed_by_an_answer(monkeypatch):
+    """A jobs read that answers after one 502 is that answer, with one wait between."""
+    waits = _no_wait(monkeypatch)
+    jobs = {"n": 0}
+
+    def fake_run(cmd, **_kwargs):
+        text = " ".join(cmd)
+        if "workflows/ci.yml/runs" in text:
+            run = {"id": 9, "status": "completed", "conclusion": "failure", "head_sha": "f" * 40}
+            return _completed(json.dumps({"workflow_runs": [run]}))
+        if "/jobs" in text:
+            jobs["n"] += 1
+            if jobs["n"] == 1:
+                raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+            return _completed("Lint\tfailure\n")
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    run, red = gate.latest_dev_run(REPO)
+    assert run["id"] == 9
+    assert red == frozenset({"Lint"})
+    assert jobs["n"] == 2
+    assert len(waits) == 1 and 0 < waits[0] <= 5
+
+
+def test_a_status_post_that_502s_is_not_tried_again(monkeypatch):
+    """A dev green write is one try. A retry would post the payload from before the failure."""
+    waits = _no_wait(monkeypatch)
+    calls = {"n": 0}
+
+    def fake_run(cmd, **_kwargs):
+        calls["n"] += 1
+        raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    with pytest.raises(subprocess.CalledProcessError):
+        gate.post_status(REPO, HEAD, gate.DEV_CONTEXT,
+                         gate.Status("success", "dev push CI is green at b507bc1"), "")
+    assert calls["n"] == 1
+    assert waits == []
+
+
+def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
+    """One pull request's read fails three times. The other is posted. The run names the first."""
+    waits = _no_wait(monkeypatch)
+    good = "a" * 40
+    posted: list[list[str]] = []
+    calls: list[list[str]] = []
+    hits = {"bad": 0}
+    pull = {"number": 11, "state": "open", "merged": False,
+            "head": {"sha": good, "ref": "fix/11-ok"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/11"}
+
+    def fake_run(cmd, **_kwargs):
+        args = [str(part) for part in cmd]
+        calls.append(args)
+        if "POST" in args:
+            posted.append(args)
+            return _completed("")
+        if "graphql" in args:
+            if "mergeQueue" in " ".join(args):
+                return _completed(json.dumps(
+                    {"data": {"repository": {"mergeQueue": None}}}))
+            return _completed(json.dumps({"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": {"nodes": []}}}}}))
+        path = next((part for part in args if part.startswith("repos/")), "")
+        if "pulls?state=open" in path:
+            return _completed(json.dumps({"number": 11}) + "\n" + json.dumps({"number": 12}))
+        if "/actions/workflows/ci.yml/runs" in path:
+            return _completed(json.dumps({"workflow_runs": [{
+                "id": 7, "status": "completed", "conclusion": "success", "head_sha": "e" * 40,
+            }]}))
+        if path == f"repos/{REPO}/pulls/12":
+            hits["bad"] += 1
+            raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+        if path == f"repos/{REPO}/pulls/11":
+            return _completed(json.dumps(pull))
+        if path.startswith("repos/"):
+            return _completed("")
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert hits["bad"] == 3
+    assert len(waits) == 2
+    assert not any("/jobs" in part for args in calls for part in args)
+    assert len(posted) == 3
+    assert all(good in part for args in posted for part in args if part.startswith("repos/"))
+    out = capsys.readouterr().out
+    assert "Could not judge #12" in out
+    assert "#12" not in out.replace("Could not judge #12", "")
+    assert f"#11 Codex review @ {good[:7]}:" in out
+
+
+def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeypatch, capsys):
+    """The first pull request's first status write fails. The second still gets its three posts."""
+    first = "a" * 40
+    second = "b" * 40
+    posted: list[list[str]] = []
+    writes = {"n": 0}
+
+    def pull(number: int, sha: str) -> dict[str, Any]:
+        return {"number": number, "state": "open", "merged": False,
+                "head": {"sha": sha, "ref": f"fix/{number}-ok"}, "labels": [],
+                "html_url": f"https://github.com/lina-system/lina/pull/{number}"}
+
+    def fake_run(cmd, **_kwargs):
+        args = [str(part) for part in cmd]
+        if "POST" in args:
+            writes["n"] += 1
+            if writes["n"] == 1:
+                raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+            posted.append(args)
+            return _completed("")
+        if "graphql" in args:
+            if "mergeQueue" in " ".join(args):
+                return _completed(json.dumps(
+                    {"data": {"repository": {"mergeQueue": None}}}))
+            return _completed(json.dumps({"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": {"nodes": []}}}}}))
+        path = next((part for part in args if part.startswith("repos/")), "")
+        if "pulls?state=open" in path:
+            return _completed(json.dumps({"number": 11}) + "\n" + json.dumps({"number": 12}))
+        if "/actions/workflows/ci.yml/runs" in path:
+            return _completed(json.dumps({"workflow_runs": [{
+                "id": 7, "status": "completed", "conclusion": "success", "head_sha": "e" * 40,
+            }]}))
+        if path == f"repos/{REPO}/pulls/11":
+            return _completed(json.dumps(pull(11, first)))
+        if path == f"repos/{REPO}/pulls/12":
+            return _completed(json.dumps(pull(12, second)))
+        if path.startswith("repos/"):
+            return _completed("")
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert writes["n"] == 4
+    assert len(posted) == 3
+    assert all(second in part for args in posted for part in args if part.startswith("repos/"))
+    assert not any(first in part for args in posted for part in args)
+    out = capsys.readouterr().out
+    assert "Could not judge #11" in out
