@@ -243,6 +243,6 @@ describe("the bell's notices", () => {
     await waitFor(() => expect(device.shown).toHaveLength(1));
     const first = within(view.getByTestId("notices")).getAllByTestId("notice-line")[0];
     await waitFor(() => expect(first.textContent).toBe("비밀 정보 변경 · 배포 토큰"));
-    expect(device.shown[0]).toEqual({ tag: "notice:6f1d2c3a-0000-4000-8000-00000000000b", body: first.textContent, kind: "notice", target: "G2" });
+    expect(device.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: first.textContent, kind: "notice", target: "G2" });
   });
 });

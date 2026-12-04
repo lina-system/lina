@@ -119,6 +119,27 @@ test("a page with a kept copy draws it before any read, reads nothing before its
   page.stop();
 });
 
+test("a page opened from the kept copy shows the unread notices at once; a copy without them reads them once", async () => {
+  const storage = memory();
+  const first = await firstVisit(storage);
+  expect(Object.keys(kept(storage).routes)).toContain("notices");
+
+  const page = await open(new SyntheticSource({ scene: first.scene }), copyIn(storage));
+  expect(page.drawn.version).toBe(1);
+  expect(page.store.get("notices")?.unread).toBe(2);
+  page.stop();
+
+  const older = kept(storage);
+  delete older.routes.notices;
+  storage.items.set(KEY, JSON.stringify(older));
+  const source = new SyntheticSource({ scene: first.scene });
+  const { names } = asked(source);
+  const again = await open(source, copyIn(storage));
+  expect(names).toContain("notices");
+  expect(again.store.get("notices")?.unread).toBe(2);
+  again.stop();
+});
+
 test("no kept copy: the first refresh reads every list, as before", async () => {
   const storage = memory();
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });

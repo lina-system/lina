@@ -21,6 +21,11 @@ export interface CloseMatch {
   readonly prefixes?: readonly string[];
 }
 
+/** A notice's notification tag, `notice:<item>:<id>`: a window the worker opens cold reads the item from it (takeOpened). */
+export function noticeTag(notice: Notice): string {
+  return `notice:${notice.item_id ?? ""}:${notice.id}`;
+}
+
 /** A notification this page shows itself, as public/sw.js shows a core's message: the same tag replaces it. */
 export interface Shown {
   readonly tag: string;
@@ -210,7 +215,7 @@ export class Push {
     this.told = new Set(notices.map((notice) => notice.id));
     if (!told || this.state !== "on") return;
     for (const notice of notices) {
-      if (!notice.read && !told.has(notice.id)) this.host.show({ tag: `notice:${notice.id}`, body: noticeLine(notice), kind: "notice", target: notice.item_id ?? "" });
+      if (!notice.read && !told.has(notice.id)) this.host.show({ tag: noticeTag(notice), body: noticeLine(notice), kind: "notice", target: notice.item_id ?? "" });
     }
   }
 

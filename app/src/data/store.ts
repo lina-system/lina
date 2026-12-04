@@ -176,7 +176,8 @@ export class Store {
     // it would not read that list until some event named it. Without every list there is no copy.
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
-    for (const [name, id] of [...this.lists(), ...SLOW_ROUTES, ...this.wanted]) {
+    // The bell's notices are kept too: a page opened from the copy shows its list and dot before any notice event.
+    for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
       // The settings' writes need the ETag of the read that is on screen, which a kept copy does not hold.
       if (name === "settings" || name === "settingsHistory") continue;
       const key = this.key(name, id);
@@ -408,8 +409,10 @@ export class Store {
       this.firstPaint();
       if (!this.catchingUp) return;
       this.catchingUp = false;
+      // A copy written before the notices were kept holds none: they are read once, as a first refresh does.
+      const unread: Want = this.entries.has("notices") ? [] : [["notices"]];
       const slow = this.slowDue();
-      const changes = await Promise.all(slow.map(([name, id]) => this.load(name, id)));
+      const changes = await Promise.all([...slow, ...unread].map(([name, id]) => this.load(name, id)));
       if (changes.some(Boolean)) this.changed();
       else this.notify();
     });

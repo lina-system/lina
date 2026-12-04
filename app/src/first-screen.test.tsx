@@ -5,7 +5,7 @@ import { App } from "./app";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
 import { generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsScene } from "./fixtures/synthetic";
-import type { OpenRequest, PushHost } from "./push";
+import { noticeTag, type OpenRequest, type PushHost } from "./push";
 import { W } from "./words";
 
 const SCENE_NOW = 1_800_000_000;
@@ -104,5 +104,19 @@ test("on start with no notification the app shows the first agent's chat and no 
   window.history.replaceState(null, "", `/app/?open=${encodeURIComponent(`todo:${wait.id}`)}#/todos`);
   render(<App store={new Store(new SyntheticSource())} pushHost={host} />);
   await waitFor(() => expect(window.location.hash).toBe(`#/talk/${wait.agent}`));
+  expect(window.location.search).toBe("");
+});
+
+test("a notice's notification chosen with the app closed opens the chat of the goal it is about, not the first chat", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+  const host: PushHost = { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, show() {}, onOpen: () => () => {} };
+  const source = new SyntheticSource();
+  const notice = source.scene.notices.find((each) => each.item_id === "G2");
+  const goal = source.scene.rows.find((row) => row.id === "G2");
+  if (!notice || !goal) throw new Error("no notice about G2");
+  expect(goal.agent).not.toBe(source.scene.agents.agents[0].id);
+  window.history.replaceState(null, "", `/app/?open=${encodeURIComponent(noticeTag(notice))}#/cards/G2`);
+  render(<App store={new Store(source)} pushHost={host} />);
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${goal.agent}`));
   expect(window.location.search).toBe("");
 });
