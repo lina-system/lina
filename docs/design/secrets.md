@@ -1,9 +1,10 @@
 # Secrets: an agent uses, adds and removes secrets without seeing a value
 
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
-answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Build 1 is built:
-the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Each section changes in
-the pull request that builds it.
+answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Builds 1, 3 and 5
+are built: the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`; the record of
+secret uses; and the `secrets` tool with `list`, `add`, `change` and `archive`. Each section changes in the pull
+request that builds it.
 
 Where dev stands:
 
@@ -98,6 +99,16 @@ before it goes anywhere.
 **No cache.** Each `use` is one list and one read for each item. A read by id costs one request against the token's
 limit, where a read by name costs three. A cache of values would be a second place a value lives. A cache of titles
 would go stale when another install writes ([The vault's edge](#the-vaults-edge)).
+
+Built (lina#1669): the `secrets` tool with `list`, `add`, `change` and `archive`, and the three sources, with `concealed` on
+`text` ([tools/secrets.md](../core/tools/secrets.md)). It is offered in a conversation and in a goal's
+session, also when secrets are off. `delete` and `share` are not actions yet. The trait's `add`, `change` and
+`archive` return the item's id to the core, which the record needs and only the backend knows; the tool gives the
+caller the title in the write's data. A turn reaches the vault as `Vault`, its name and its `Backend`, which has one
+variant for each backend. Until build 2 adds `op`, only a test build has a variant, the stand-in, so no install has a
+backend and every operation answers `Secrets are off on this install. The operator starts the core with --secrets and
+LINA_SECRETS_TOKEN.` The stand-in keeps one item for each title, so the answer for two items of one title comes with
+build 2.
 
 ## The token
 
@@ -304,6 +315,16 @@ this and nothing else:
 
 No to-do and no card.
 
+Built (lina#1669): the three writes as actions of the `secrets` tool. A write's data is the tool's result in every
+conversation. In a goal's session the same transaction also writes it as a decision of the goal with origin `agent`
+and tier 2: migration `0120_work_decision_data.sql` adds `work.decisions.data`, lets `sentence` be null and holds a
+row to exactly one of the two, and the goal's item gives `data` beside `sentence`. The record's rows are written in
+that transaction after the backend answered: one for each field of an `add`, one for the field of a `change` and one
+for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
+was taken can choose another and call again with the same file. The base text's line is `report-16`, and the situation `vault-item` of the invented voice set makes an `add` when
+the check is given a vault ([voice.md](../core/voice.md)). The refusal of
+an item with a passkey and the line for a write with no answer come with the `op` backend in build 2.
+
 **How an archived item or an earlier version is brought back, and by whom.** By a person, in the backend's own app or
 site, and by nobody else. An archived item is restored from the archive there. An earlier version is restored from the
 item's history there. `op` has no command for either, so no agent and no part of LINA can do it. That is also the
@@ -421,7 +442,8 @@ result or the run's cause. No screen reads the table in the first cut. On its bu
 report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
-Nothing calls the writer yet.
+The `secrets` tool calls it for `add`, `change` and `archive` (lina#1669); the claim and `terminal` call it as they
+are built.
 
 ## Failure
 
