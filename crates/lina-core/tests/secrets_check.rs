@@ -20,7 +20,8 @@ impl Fake {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(folder.join("items")).unwrap();
         fs::create_dir_all(folder.join("archive")).unwrap();
-        fs::copy(
+        // A link, not a copy, as in op.rs's tests: a copy can be open for writing in another test's child.
+        std::os::unix::fs::symlink(
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/op"),
             folder.join("op"),
         )

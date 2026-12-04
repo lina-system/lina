@@ -1,6 +1,6 @@
 #!/bin/sh
-# Answers as `op` does, for the tests of the op backend (src/work/secrets/op.rs, tests/secrets_check.rs). A test copies
-# it into a folder of its own; its state is beside it, since the core gives it no other environment:
+# Answers as `op` does, for the tests of the op backend (src/work/secrets/op.rs, tests/secrets_check.rs). A test links
+# it into a folder of its own; its state is beside the link, since the core gives it no other environment:
 #   token        the token it takes
 #   items/<id>   a live item, archive/<id> an archived one, each the JSON `op item get --format json` prints
 #   vaults       what `op vault list --format json` prints
