@@ -88,6 +88,19 @@ test("a task's record reads each run as its time, its state word and its line, a
   for (const row of rows) for (const word of ["codex", "timeout", ...machines]) expect(row).not.toContain(word);
 });
 
+// lina-app#437: a task that ran twice has both runs in its record, the first first.
+test("a task that ran twice reads both runs oldest first, each its state word and its own line", () => {
+  const scene = generateScene(undefined, { now: 1_800_000_000 });
+  const task = scene.rows.find((row): row is TaskItem => row.kind === "task" && row.id === "k-103")!;
+  const base = task.task.runs[0];
+  task.task.runs = [
+    { ...base, attempt: 1, state: "rejected", line: "초안을 남김", at: base.at },
+    { ...base, attempt: 2, state: "unverified", line: null, at: base.at + 1200 },
+  ];
+  const runs = story(task, scene.rows).history.filter((line) => line.kind === "run");
+  expect(runs.map((line) => line.text)).toEqual(["검증 실패 · 초안을 남김", "검증 중"]);
+});
+
 test("a goal's why draws its bullet lines as a list and its other lines as text", async () => {
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
   const goal = source.scene.rows.find((row) => row.id === "G1")!;
