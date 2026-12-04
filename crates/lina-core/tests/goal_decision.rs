@@ -439,3 +439,55 @@ async fn a_goal_tell_that_carries_a_decision_opens_no_todo() {
     assert!(todos(&store).await.is_empty());
     assert_eq!(decisions(&store, goal).await, vec![OAK.to_owned()]);
 }
+
+#[tokio::test]
+async fn a_goals_conversation_refuses_own() {
+    let (database, store) = store("goal_own_refused").await;
+    let (goal, conversation) = goal(&store).await;
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "goal",
+                call(
+                    "todo_open",
+                    json!({"what": WOOD, "why": "The build waits on the wood.", "own": true}),
+                ),
+            ),
+            ("goal", text("It stays the goal's to ask.")),
+        ],
+    );
+    let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    waiting(&store, goal).await;
+    leave_unverified(&store, goal).await;
+    until("the goal session was not woken", async || {
+        asked(&magpie, "goal").len() == 2
+    })
+    .await;
+
+    let requests = asked(&magpie, "goal");
+    let tool = requests[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "todo_open")
+        .unwrap();
+    assert!(
+        tool["function"]["parameters"]["properties"]
+            .get("own")
+            .is_none()
+    );
+    let refusal = messages(&requests[1])
+        .into_iter()
+        .find(|message| message["role"] == "tool")
+        .unwrap();
+    assert!(
+        content(&refusal).contains("own is taken only in a conversation with the person"),
+        "{refusal}"
+    );
+    assert!(todos(&store).await.is_empty());
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+}
