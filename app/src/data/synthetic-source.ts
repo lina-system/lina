@@ -1,4 +1,4 @@
-import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { mergePatch } from "../model/settings";
@@ -767,6 +767,18 @@ export class SyntheticSource implements Source {
     row.todo.answer = null;
     row.todo.answered_by = null;
     this.changed(work("todo", row.id));
+    return { ok: true, data: structuredClone(row) };
+  }
+
+  async rename(id: string, body: NewTitle): Promise<WriteResult<Item>> {
+    const row = this.scene.rows.find((each) => each.id === id);
+    if (!row || row.kind !== "goal") return fail(404, "no goal has this id");
+    const title = body.title.trim();
+    if (!title) return fail(400, "the title is empty");
+    if (title !== row.title) {
+      row.title = title;
+      this.changed(work("goal", row.id));
+    }
     return { ok: true, data: structuredClone(row) };
   }
 

@@ -289,6 +289,8 @@ export const W = {
   talkMissing: "찾을 수 없는 대화",
   markDone: (title: string) => `${title} 완료로 표시`,
   reopen: (title: string) => `${title} 다시 열기`,
+  renameGoal: (title: string) => `${title} 이름 바꾸기`,
+  goalTitle: "목표 이름",
   progress: (done: number, total: number) => `${done}/${total}`,
   todoProgress: (done: number, total: number) => `할 일 ${done}/${total}`,
   record: "기록",

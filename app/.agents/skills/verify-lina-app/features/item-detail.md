@@ -13,6 +13,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 - In the full app the parent in an item's title opens the goal identified by `parent`.
 - A to-do opens in the one detail frame (lina-app#142), wherever it is chosen (the 할 일 view, a goal): the right-hand pane beside the list at desktop width, a sheet rising from the bottom over the list at phone width, opened where the owner is looking. The tab, the header and the list stay as they were. Back closes the frame; the list is at the scroll it had and the chosen row stays highlighted. At desktop width the pane's head has `닫기`; it and Esc close the pane and focus goes back to the row (lina-app#161).
 - An item's head title is `<goal> › <item>` when it has a goal; a goal's head reads its own name.
+- A goal's head title is changed in place (lina-app#412): tap it, Enter saves, Esc leaves it. A refusal shows the core's text under the head.
 - The head shows `state · time`. A to-do or goal with a due date shows `마감일 · <n월 n일>` under it, red once it has passed and orange on the day (lina-app#161).
 - Right under the head, in this order (lina-app#96):
   - `왜`: a goal's direction and a task's purpose as the person wrote them, a to-do's reason. Never a task's done condition. No box when it is empty (a task planned before purpose has none).

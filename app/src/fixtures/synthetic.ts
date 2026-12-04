@@ -172,7 +172,7 @@ function common(fields: Fields, onPerson: boolean) {
 /** A goal with the ring's two counts (lina-system/lina#1400), null unless given; the spread keeps the generated type satisfied. */
 const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts; waits?: GoalItem["goal"]["waits"] }): GoalItem => {
   const counts: GoalCounts = fields.counts ?? { tasks_verified: null, tasks_planned: null };
-  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { direction: fields.direction, decided: [], decisions: [], ...counts, waits: fields.waits ?? [] } };
+  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { purpose: null, direction: fields.direction, decided: [], decisions: [], ...counts, waits: fields.waits ?? [] } };
 };
 
 const taskRow = (fields: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, purpose: fields.purpose ?? null, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });

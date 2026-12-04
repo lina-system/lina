@@ -794,6 +794,22 @@ button:disabled {
   text-underline-offset: 0.14em;
 }
 
+/* A goal's head title is changed in place (lina-app#412): its button reads as the heading, its field keeps the size. */
+.detail-title-edit {
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: text;
+}
+
+.detail-title > .note.is-inline {
+  display: block;
+}
+
+.detail-title > .note.is-inline input {
+  height: var(--hit);
+  font-size: inherit;
+}
+
 .head-check {
   display: flex;
   align-items: center;

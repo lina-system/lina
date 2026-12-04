@@ -22,7 +22,7 @@ const goal = (fields: Partial<GoalItem> & { waits?: GoalItem["goal"]["waits"] })
   conversation_id: "conv-g1",
   due: null,
   ...fields,
-  goal: { direction: "카드 내역이 매달 가계부에 들어감", decided: [], decisions: [], tasks_verified: 1, tasks_planned: 3, waits: fields.waits ?? [] },
+  goal: { purpose: null, direction: "카드 내역이 매달 가계부에 들어감", decided: [], decisions: [], tasks_verified: 1, tasks_planned: 3, waits: fields.waits ?? [] },
 });
 
 const context = { rows: [], names: new Map([["ag", "리나"]]), today: "2026-12-04", ticked: false };

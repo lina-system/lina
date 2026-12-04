@@ -29,7 +29,7 @@ const goal: GoalItem = {
   task_id: null,
   conversation_id: "conv-g1",
   due: null,
-  goal: { direction: "", decided: [], decisions: [], tasks_verified: 1, tasks_planned: 3, waits: [] },
+  goal: { purpose: null, direction: "", decided: [], decisions: [], tasks_verified: 1, tasks_planned: 3, waits: [] },
 };
 
 const ask = (sent: (typeof SENT)[number], fields: Partial<TodoItem> = {}, answer: string | null = null): TodoItem => ({

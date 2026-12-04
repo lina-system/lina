@@ -45,6 +45,7 @@ export type TaskItem = Work["schemas"]["TaskItem"];
 export type TodoItem = Work["schemas"]["TodoItem"];
 export type Run = Work["schemas"]["Run"];
 export type NewItem = Work["schemas"]["NewItem"];
+export type NewTitle = Work["schemas"]["NewTitle"];
 /** POST /work/items/{id}/answer: exactly one of an option, the person's words, or the rest as recommended. */
 export type Answer = Work["schemas"]["Answer"];
 
@@ -151,6 +152,11 @@ export function answerPath(id: string): string {
 /** POST to open again a to-do the person ended (answers the Item). */
 export function reopenPath(id: string): string {
   return `${ITEMS_PATH}/${encodeURIComponent(id)}/reopen`;
+}
+
+/** POST a goal's new title (NewTitle, answers the Item). */
+export function titlePath(id: string): string {
+  return `${ITEMS_PATH}/${encodeURIComponent(id)}/title`;
 }
 
 /** The settings' own address: GET reads them with their ETag, PATCH changes them with it as If-Match. */

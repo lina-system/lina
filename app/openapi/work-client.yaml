@@ -282,6 +282,59 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /work/items/{id}/title:
+    post:
+      operationId: renameGoal
+      summary: The person renames a goal.
+      description: >
+        Gives the goal this title and keeps the earlier one, as the agent's `goal_set` does. The title is trimmed.
+        The same title again writes nothing. An empty title is refused. Nothing is written on a refusal. It passes
+        the owner-device gate, answers the goal's item, and a change is one `work` event.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewTitle"
+      responses:
+        "200":
+          description: The goal's item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "400":
+          description: "`empty_title`: the title is empty."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_item`: the id is not a uuid, or no goal has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /work/items/{id}/reopen:
     post:
       operationId: reopenItem
@@ -289,8 +342,8 @@ paths:
       description: >
         A to-do the person ended (`answered_by` person) goes back to open: its answer and who ended it are cleared,
         and the change is one `work` event. A to-do an answer ended (`answered_by` agent), or the core ended
-        (`answered_by` core), stays ended, and an open to-do stays open. It passes the owner-device gate and answers
-        the item.
+        (`answered_by` core), stays ended, and an open to-do stays open. It takes the session token, as
+        `POST /work/items/{id}/answer` does, and it does not pass the owner-device gate. It answers the item.
       parameters:
         - $ref: "#/components/parameters/Id"
       responses:
@@ -302,12 +355,6 @@ paths:
                 $ref: "#/components/schemas/Item"
         "401":
           description: "`unauthorized`: no token, or a wrong one."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "403":
-          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
           content:
             application/json:
               schema:
@@ -1447,6 +1494,14 @@ components:
           format: date
           nullable: true
           description: YYYY-MM-DD.
+    NewTitle:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          type: string
+          description: The goal's new title. Trimmed, and not empty. The earlier title stays.
     Answer:
       description: Exactly one of an option, the person's words, or the rest as recommended.
       oneOf:
@@ -1549,11 +1604,15 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided, decisions, tasks_verified, tasks_planned, waits]
+          required: [purpose, direction, decided, decisions, tasks_verified, tasks_planned, waits]
           properties:
+            purpose:
+              type: string
+              nullable: true
+              description: Why the person wants the goal, in their terms. Null when the goal was opened before this field, and on a linked goal.
             direction:
               type: string
-              description: Where the goal is headed, as the person set it.
+              description: The working direction for the goal's session.
             decided:
               type: array
               description: The sentences of `decisions`, kept until the app reads `decisions`. A row that holds data has none.
@@ -1859,7 +1918,9 @@ components:
           description: The run row's state.
         no_machine:
           type: boolean
-          description: True when the run is queued, a machine would take it, and none joined can.
+          description: >
+            True when the run is queued, a machine would take it, and none joined can. A machine that lacks what the
+            task needs (`os`, `memory`, `permissions`, `steady`, `fast_link`) cannot.
         silent_since:
           type: integer
           nullable: true
@@ -1870,8 +1931,9 @@ components:
           type: string
           nullable: true
           description: >
-            What the run says stands, in the person's language: `stands` of its RESULT.md. Null when it left no result
-            the core reads; the run is then its state alone. Neither its cause nor its tool is handed.
+            The sentence the task said while this run was running. When the run kept none, what its RESULT.md says
+            stands, in the person's language. Null when it kept none and left no result the core reads; the run is then
+            its state alone. Neither its cause nor its tool is handed.
         machine:
           type: string
           nullable: true
