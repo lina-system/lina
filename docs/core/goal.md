@@ -63,7 +63,9 @@ one `user` row in the running turn, labelled `[LINA note]` with speaker `gateway
   there are none), and what the person answered of a goal's to-dos since the conversation's last note, or with no note
   since its latest earlier turn, as `<what> -> <answer>. Where: <where>` under `The person answered:`. A to-do of no
   goal is not listed there as answered: its answer is its own turn.
-- In an app turn of the person's `lina_agent`, which watches all goals (lina#1416), the same for every agent's goals:
+- In an app turn of the agent that watches all goals (lina#1416), the same for every agent's goals. That agent is the
+  person's `watch_agent`, or their `lina_agent` when it is unset ([settings.md](settings.md)); any other agent, the
+  `lina_agent` included, is told only its own goals. The watcher's note covers every agent's goals:
   each line names its keeper, `<title> (goal <id>, kept by <agent>): <state> - <detail>`, and the note ends with
   `Now: <count> <reading>, ... Stuck now: <title> (goal <id>, kept by <agent>); ...` (or `none`) over the goals open
   now. The work tables carry no agent scope, so the watcher's own transaction reads every goal's row and stand; the
