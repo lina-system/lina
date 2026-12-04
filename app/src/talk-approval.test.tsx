@@ -20,10 +20,16 @@ async function open(source: SyntheticSource) {
   return view;
 }
 
-async function flush() {
+/** One step per second, so each bubble of a live turn can arrive in its own render (lina-app#464). */
+async function flush(ms = 6_000) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
+  for (let passed = 0; passed < ms; passed += 1_000) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(Math.min(1_000, ms - passed));
+    });
+  }
 }
 
 function pending(source: SyntheticSource) {

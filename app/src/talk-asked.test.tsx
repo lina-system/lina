@@ -28,10 +28,16 @@ function history(source: SyntheticSource, messages: () => Message[]) {
   return vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => (agent === "ag-1" ? { kind: "data", data: { agent, session_id: "app-ag-1", messages: structuredClone(messages()) }, at: AT } : read(agent)));
 }
 
-async function flush(ms = 0) {
+/** One step per second, so each bubble of a live turn can arrive in its own render (lina-app#464). */
+async function flush(ms = 6_000) {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
+    await vi.advanceTimersByTimeAsync(0);
   });
+  for (let passed = 0; passed < ms; passed += 1_000) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(Math.min(1_000, ms - passed));
+    });
+  }
 }
 
 async function open(source: SyntheticSource) {
