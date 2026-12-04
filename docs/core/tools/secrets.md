@@ -41,7 +41,7 @@ file stays, so an agent whose title was taken can call again with another title.
 
 A write's result is its data and nothing else: the core writes no sentence for the person. The agent says in its reply
 which item it was and what was done to it, in its own words, as the base text tells it
-([`talking-to-the-person.md`](../../../library/base/talking-to-the-person.md), report-16).
+([`talking-to-the-person.md`](../../../library/base/talking-to-the-person.md), report-19).
 
 A refusal is `{"error": ...}` with one of these, and nothing is written in the vault:
 
@@ -57,10 +57,13 @@ A refusal is `{"error": ...}` with one of these, and nothing is written in the v
 | no item carries the title, on `change`, `archive` or `list` with a title | `No item is titled "<title>" in this install's vault.` |
 | two or more items carry the title, on `change`, `archive` or `list` with a title | `<count> items are titled "<title>"` |
 | an `add` whose title an item carries | `An item is already titled "<title>" in this install's vault.` |
-| `op` did not start, did not end in 30 seconds on a read, or failed | `The secrets backend did not answer: <line>. Nothing was read.` |
+| `op` did not start, did not end in 30 seconds on a read, or failed, on a call that sends no item | `The secrets backend did not answer: <line>. Nothing was read.` |
+| an `add` or a `change` sent its item and `op` did not start or failed | `The write to "<title>" failed: <reason>.` |
 
-`<line>` is the last line `op` wrote to standard error, with each value the call holds masked
-([secrets.md](../secrets.md#failure)).
+`<line>` is the last line `op` wrote to standard error, with the token masked. On a call that sends an item the core
+does not read `op`'s standard error, since `op` may repeat the item's values in it, so `<reason>` is `op did not start:
+<cause>` or `op ended with exit status: <code>` ([secrets.md](../secrets.md#failure)). After that refusal the core
+writes no record and no decision, and a `file` source's file stays.
 
 A write that was sent and got no answer is not a refusal: the item may or may not have been written. That is a write
 whose `op` did not end in 30 seconds, or an `add` whose answer holds no item id. The error is `The secrets backend did

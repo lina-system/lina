@@ -6,6 +6,7 @@ mod routine_set;
 mod secrets_check;
 mod storage_backup;
 mod storage_check;
+mod turn_failure;
 
 use std::error::Error as _;
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
 
 const USAGE: &str = "usage: lina-core migrate
+       lina-core agent list
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
@@ -36,6 +38,7 @@ const USAGE: &str = "usage: lina-core migrate
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
+       lina-core turn failure <turn-id>
        lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
                        [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
@@ -67,8 +70,16 @@ enum Error {
     Connect,
     #[error("no agent has the id {0}")]
     NoAgent(String),
+    #[error("no failed turn has the id {0}")]
+    NoFailedTurn(String),
     #[error("pg_timezone_names does not list the time zone {0}")]
     TimeZone(String),
+    #[error("the model {model} does not take the reasoning effort {effort}; it takes {levels}")]
+    Effort {
+        model: String,
+        effort: String,
+        levels: String,
+    },
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -123,6 +134,17 @@ fn magpie() -> Result<Magpie, Error> {
     let base_url =
         env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
     Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))
+}
+
+/// The reasoning efforts the gateway lists for each model; none when it cannot be read, so every effort is taken.
+async fn levels() -> agent::Levels {
+    let Ok(magpie) = magpie() else {
+        return agent::Levels::default();
+    };
+    magpie.read("/models").await.map_or_else(
+        |_| agent::Levels::default(),
+        |listing| agent::Levels::read(&listing),
+    )
 }
 
 /// The LINA home: `LINA_HOME`, else `~/.lina`.
@@ -438,9 +460,15 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
         ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
         ["migrate"] => migrate::run(&mut owner_client().await?).await,
+        ["agent", "list"] => agent::list(&owner_client().await?, &levels().await).await,
         ["agent", "set", id, flags @ ..] => {
             let settings = agent::Settings::parse(flags)?;
-            agent::set(&mut owner_client().await?, id, &settings).await
+            let levels = if settings.sets_model_or_effort() {
+                levels().await
+            } else {
+                agent::Levels::default()
+            };
+            agent::set(&mut owner_client().await?, id, &settings, &levels).await
         }
         ["person", "set", flags @ ..] => {
             let set = person::Set::parse(flags)?;
@@ -451,6 +479,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
+        ["turn", "failure", id] => turn_failure::print(&owner_client().await?, id).await,
         ["voice", "check", args @ ..] => {
             let (set, output, transcripts, all_tools, vault) = voice_args(args)?;
             voice_check(set, output, transcripts, all_tools, vault).await

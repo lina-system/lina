@@ -97,8 +97,9 @@ archive nor share. `op` does all seven operations with a service-account token a
 **How the child is run.** Its environment is built from nothing: `PATH`, `HOME` and the token as
 `OP_SERVICE_ACCOUNT_TOKEN`. Every call names the vault. A value goes in on standard input as the item's JSON, never as
 an argument, because the backend's documentation says arguments are visible to other processes. The core reads the
-child's output into memory and logs none of it. An error line of the child is masked for the values the call holds
-before it goes anywhere.
+child's output into memory and logs none of it. An error line of the child is masked for the token before it goes
+anywhere. A call that sends an item reads no error output: a mask knows only the spellings it was given, and the
+child may repeat a value in another.
 
 **No cache.** Each `use` is one list and one read for each item. A read by id costs one request against the token's
 limit, where a read by name costs three. A cache of values would be a second place a value lives. A cache of titles
@@ -331,7 +332,7 @@ and tier 2: migration `0128_work_decision_data.sql` adds `work.decisions.data`, 
 row to exactly one of the two, and the goal's item gives `data` beside `sentence`. The record's rows are written in
 that transaction after the backend answered: one for each field of an `add`, one for the field of a `change` and one
 for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
-was taken can choose another and call again with the same file. The base text's line is `report-16`, and the
+was taken can choose another and call again with the same file. The base text's line is `report-19`, and the
 situation `vault-item` of the invented voice set makes an `add` when the check is given a vault
 ([voice.md](../core/voice.md)). A write `op` did not answer within 30 seconds, and an `add` whose answer holds no
 id, give the line for a write with no answer; the core sends nothing again, writes no record and no decision, and a

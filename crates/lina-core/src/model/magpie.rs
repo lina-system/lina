@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::Sender;
 
 use super::{Completion, Message, Model, ModelError, Request, stream};
+use crate::failure::Cause;
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
@@ -27,7 +28,10 @@ pub struct Magpie {
 
 impl Magpie {
     pub fn new(base_url: &str, api_key: &str) -> Result<Self, ModelError> {
-        Self::build(base_url, api_key).map_err(|message| ModelError::Final { message })
+        Self::build(base_url, api_key).map_err(|message| ModelError::Final {
+            cause: Cause::Unreachable,
+            message,
+        })
     }
 
     fn build(base_url: &str, api_key: &str) -> Result<Self, String> {
@@ -83,6 +87,7 @@ impl Magpie {
     async fn post(&self, request: &Request<'_>, images: bool) -> Result<Response, ModelError> {
         let session =
             HeaderValue::from_str(request.conversation).map_err(|_| ModelError::Final {
+                cause: Cause::Refused,
                 message: "the conversation id is not a valid header value".into(),
             })?;
         let messages: Vec<Value> =
@@ -113,6 +118,7 @@ impl Magpie {
             .await
             .map_err(|error| ModelError::Retry {
                 after: None,
+                cause: Cause::Unreachable,
                 message: transport(&error, &self.key),
             })?;
         if response.status().is_success() {
@@ -137,12 +143,31 @@ impl Magpie {
             error_message(body.as_ref().unwrap_or(&Value::Null)),
             &self.key,
         );
-        Err(if matches!(status, 408 | 429 | 500..=599) {
-            ModelError::Retry { after, message }
-        } else if too_long(status, body.as_ref().unwrap_or(&Value::Null)) {
-            ModelError::TooLong { message }
-        } else {
-            ModelError::Final { message }
+        Err(match status {
+            429 => ModelError::Retry {
+                after,
+                cause: Cause::Limit {
+                    // The header is the provider's: a wait past the clock's range names no time.
+                    resets: after.and_then(|after| SystemTime::now().checked_add(after)),
+                },
+                message,
+            },
+            408 | 500..=599 => ModelError::Retry {
+                after,
+                cause: Cause::Unreachable,
+                message,
+            },
+            _ if too_long(status, body.as_ref().unwrap_or(&Value::Null)) => {
+                ModelError::TooLong { message }
+            }
+            400..=499 => ModelError::Final {
+                cause: Cause::Refused,
+                message,
+            },
+            _ => ModelError::Final {
+                cause: Cause::Unreachable,
+                message,
+            },
         })
     }
 }
@@ -159,6 +184,7 @@ impl Magpie {
         url.set_path(&format!("{base}{path}"));
         url.set_query(query);
         let fail = |what: &str| ModelError::Final {
+            cause: Cause::Unreachable,
             message: format!("magpie GET {path}: {what}"),
         };
         let response = self
