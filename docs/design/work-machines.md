@@ -2,16 +2,18 @@
 
 Design for lina#1579. An install of LINA has three roles: the core, storage (lina#1578) and work machines. Nothing in
 the product names a machine. A work machine says what it has, a task says what it needs, and the core hands a run only
-to a machine that has it. Builds 1, 2 and 3 are built, and the devices read shows the facts build 1 stores. Each later
-section changes in the pull request that builds it.
+to a machine that has it. Builds 1, 2, 3 and 5 are built, and the devices read shows the facts build 1 stores. Each
+later section changes in the pull request that builds it.
 
 Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.yaml)):
 
 - A work machine joins with its code alone. Every poll names its free slots, the tools that passed their proof run,
   and its `facts`: `os`, `arch`, `cpus`, `memory`, `slots`, `steady` and `fast_link` (build 1), `permissions`
   (build 2), and `gpus` and `gpu_slots` (build 3).
-- `run_claim` (`crates/lina-core/src/work/run.rs`) gives a machine the oldest queued run whose tool it named. Nothing
-  else is matched, and every run takes one slot.
+- `run_claim` (`crates/lina-core/src/work/run.rs`) gives a machine the oldest queued run whose tool it named and whose
+  task's needs its facts meet. Every run takes one slot.
+- `plan` takes `needs` on a task. `os`, `memory`, `permissions`, `steady` and `fast_link` are matched in `run_claim`,
+  `run_take` and `no_machine` (build 5). `joined` is `own` until build 6.
 - The core stores, for a machine, its name, its keeper, its tools and its facts (`work.machines.facts`, with a
   `machine` event when they change). `GET /api/lina/devices` shows `os`, `arch`, `cpus`, `memory`, `steady` and
   `fast_link` from the last poll, null before that poll, and the slots as `cap`. It does not show `permissions`,
