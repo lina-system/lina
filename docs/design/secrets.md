@@ -217,7 +217,9 @@ values, before it leaves:
   --remotes=origin` into `git cat-file --batch`), and pushes exactly that commit as `<commit>:refs/heads/<branch>`, so
   a commit made during the check is not pushed unchecked. A check that cannot run pushes nothing and says so in
   `log.txt`. The runner's git runs no hook of the checkout, which the tool can write, and the push takes no tag
-  along (`--no-follow-tags`), since the check reads no tag,
+  along (`--no-follow-tags`), since the check reads no tag. It reads every object as it is stored
+  (`GIT_NO_REPLACE_OBJECTS=1`, `GIT_GRAFT_FILE=/dev/null`): a push sends the stored object whatever a replace ref of
+  the checkout shows in its place,
 - before the end report, the text of `RESULT.md` as the report would carry it. The tool's last line, which the
   report also carries (lina#1783), is read from `log.txt` and masked again, since the tool can write there itself,
 - before each upload, the file, by either path. The runner copies it to `tasks/<task id>/upload`, beside `work/`,

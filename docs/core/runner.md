@@ -110,7 +110,9 @@ that commit has and origin does not (commits, trees and blobs: `git rev-list --o
 --remotes=origin` into `git cat-file --batch`), and pushes exactly that commit as `<commit>:refs/heads/<branch>`. A
 search that cannot run pushes nothing and says so in `log.txt`. Every git command of the runner runs with
 `core.hooksPath=/dev/null`, so no hook the tool left in the checkout runs at a push or a fetch. A checked push runs with
-`--no-follow-tags`, so no tag, which the search does not read, goes with it. Before the end report it searches the text of
+`--no-follow-tags`, so no tag, which the search does not read, goes with it. Every git command of the runner also runs
+with `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, so the search reads the objects a push sends and not what
+a replace ref or a grafts file of the checkout shows in their place. Before the end report it searches the text of
 `RESULT.md` the report would carry, and before each upload the file, whichever path it would take. It copies the file
 to `tasks/<task id>/upload` with mode 0600, searches the bytes as it copies them, sends the copy on every try and
 removes it, so a process the tool left running cannot write to what is sent after the search. A
