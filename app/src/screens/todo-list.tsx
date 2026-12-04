@@ -10,7 +10,7 @@ import { useActions } from "../ui/actions";
 import { CardMark, openDetail } from "../ui/card";
 import { QuickAddForm } from "../ui/quick-add";
 import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
-import { ROUND9_WORD, SEP, STATE_WORD, W } from "../words";
+import { ROUND9_WORD, STATE_WORD, W } from "../words";
 import { GoalScreen } from "./details";
 import { DueDate, MoreRow } from "../ui/rows";
 import { AgentTalk, TalkHead } from "./talk";
@@ -223,7 +223,10 @@ function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
           <span class="lines">
             <span class="title wrap-line">{row.title}</span>
           </span>
-          <span class="sub">{[row.done ? "" : STATE_WORD.stopped, dayLabel(localDay(row.at))].filter(Boolean).join(SEP)}</span>
+          <span class="trail" data-testid="finished-when">
+            <span>{`${row.done ? W.done : STATE_WORD.stopped} ${dayLabel(localDay(row.at))}`}</span>
+            {row.item.due ? <span>{`${W.due} ${dayLabel(row.item.due)}`}</span> : null}
+          </span>
           <AgentMark id={row.keeper} />
         </button>
       </div>

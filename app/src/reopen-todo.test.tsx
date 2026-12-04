@@ -6,6 +6,8 @@ import { Actions } from "./ui/actions";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
 import { reopenable } from "./model/items";
+import { story } from "./model/story";
+import { dayLabel } from "./time";
 import { W } from "./words";
 
 // lina-app#398: in 완료 the mark of a to-do the person ended opens it again (lina#1639); one an answer or the core ended
@@ -72,4 +74,28 @@ test("a to-do answered on its detail and opened again from 완료 shows its answ
   await actions.reopen("T2");
   expect(source.scene.rows.find((row) => row.id === "T2")?.state).toBe("waiting");
   expect(actions.pending().hidden.has("decide:T2")).toBe(false);
+});
+
+// lina-app#414: a row in 완료 says when it was done, with its word, and keeps the due day it had under it; an open row
+// shows its due day alone. A to-do the person ended reads no stray separator in its 기록.
+test("a row in 완료 reads 완료 and the day it was done, then 마감일 and the due day it had", async () => {
+  const source = new SyntheticSource({ todoList: true });
+  const due = source.scene.rows.find((row) => row.id === "T3")!.due!;
+  window.history.replaceState(null, "", "/app/#/todos");
+  const open = render(<App store={new Store(source)} />);
+  const before = await waitFor(() => open.getAllByTestId("todo-row").find((each) => each.dataset.id === "T3")!);
+  expect(before.textContent).toContain(dayLabel(due));
+  expect(before.textContent).not.toContain(W.due);
+  open.unmount();
+
+  const { row } = await finishedT3(source);
+  const lines = [...within(row).getByTestId("finished-when").children].map((line) => line.textContent);
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toMatch(new RegExp(`^${W.done} \\d+월 \\d+일$`));
+  expect(lines[1]).toBe(`${W.due} ${dayLabel(due)}`);
+});
+
+test("a to-do the person ended reads its title in 기록 with no separator after it", () => {
+  const { history } = story(ended("person"), []);
+  expect(history.map((line) => line.text)).toEqual(["우표 사기", W.done]);
 });
