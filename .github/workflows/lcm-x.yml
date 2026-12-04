@@ -8,35 +8,7 @@ name: LCM-X
 # only some runners carry it, which keeps the others free for the short required jobs.
 
 on:
-  pull_request:
-    branches: [dev, main]
-    # A pull request starts these jobs only when the change can reach the engine or the setup they run.
-    paths:
-      - 'plugins/context_engine/**'
-      - 'plugins/memory/**'
-      - 'services/store/**'
-      - 'hermes_state*.py'
-      - 'tests/_fixtures/memory_store.py'
-      - 'tests/waiting.py'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - '.github/workflows/lcm-x.yml'
-      - '.github/lcm-x-*.txt'
-      - '.github/actions/setup-pm/**'
-      - 'scripts/ci/check_lcm_x_subtree.py'
-      - 'scripts/ci/subtree_check.py'
-      - 'scripts/ci/setup_toolchain.py'
-      # The Postgres job imports plugins.context_engine, and that package imports this file at load.
-      - 'plugins/plugin_loader.py'
-      # engine.py imports ContextEngine from this file at load, so the suite imports it.
-      - 'agent/context_engine.py'
-      # engine.py imports split_user_originated_turn from this file.
-      - 'agent/context_compressor.py'
-      # survival_fit.py imports estimate_messages_tokens_rough from this file.
-      - 'agent/model_metadata.py'
-  push:
-    # Every push to dev runs the jobs. A change the pull request list missed still runs here.
-    branches: [dev]
+  # Manual runs only (#1715): the Rust core does not depend on this suite (docs/ci.md).
   workflow_dispatch:
 
 permissions:

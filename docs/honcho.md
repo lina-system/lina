@@ -64,8 +64,7 @@ ours, and its ledger row, in the intake pull request.
 
 ## CI
 
-`.github/workflows/honcho.yml` runs on pull requests and `dev` pushes that touch `services/`, the check script or
-the workflow ([ci.md](ci.md)):
+`.github/workflows/honcho.yml` runs by hand only (`workflow_dispatch`, #1715; [ci.md](ci.md)):
 
 - **Honcho subtree check**: `scripts/ci/check_honcho_subtree.py --mirror origin/honcho-upstream`. The ledger's last
   upstream commit is the newest squash's `git-subtree-split`, is on `honcho-upstream` and has the squash's tree;
@@ -76,6 +75,6 @@ the workflow ([ci.md](ci.md)):
   upstream's `unittest.yml`, without its LLM API secrets.
 - **Honcho image build**: `docker build services/honcho` (built, not pushed).
 
-LINA's own checks skip
+LINA's own checks skip <!-- no-tmp: ok — names the scan, not a path -->
 `services/honcho/`: ruff (`ruff.toml`), the code-health ratchet, the `/tmp` literal scan and the lazy-deps import
 scan. Honcho is held to its upstream's lint config instead.

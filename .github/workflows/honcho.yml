@@ -5,18 +5,7 @@ name: Honcho
 # GitHub-hosted runners only; no upstream organisation secrets, runners or apps.
 
 on:
-  pull_request:
-    branches: [dev, main]
-    paths:
-      - 'services/**'
-      - 'scripts/ci/check_honcho_subtree.py'
-      - '.github/workflows/honcho.yml'
-  push:
-    branches: [dev]
-    paths:
-      - 'services/**'
-      - 'scripts/ci/check_honcho_subtree.py'
-      - '.github/workflows/honcho.yml'
+  # Manual runs only (#1715): the Rust core does not depend on this suite (docs/ci.md).
   workflow_dispatch:
 
 permissions:
