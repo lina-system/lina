@@ -1704,11 +1704,15 @@ components:
         task:
           type: object
           additionalProperties: false
-          required: [n, done_when, after, runs]
+          required: [n, purpose, done_when, after, runs]
           properties:
             n:
               type: integer
               description: Its place in the goal's plan.
+            purpose:
+              type: string
+              nullable: true
+              description: What the task is for, in the person's words. Null when the task was planned before this field. done_when is the check.
             done_when:
               type: string
               description: What makes it done.
@@ -1786,7 +1790,7 @@ components:
         todo:
           type: object
           additionalProperties: false
-          required: [options, recommend, reason, material, answer, note, answered_by, judgement]
+          required: [options, reason, material, answer, note, answered_by, opened_by, judgement]
           properties:
             options:
               type: array
@@ -1795,7 +1799,7 @@ components:
                 type: string
             recommend:
               type: string
-              description: One of the options; with no options, the recommended step in words; empty when none.
+              description: One of the options; with no options, the recommended step in words; absent when the agent gave none.
             reason:
               type: string
               description: Why it is asked, and the ground for the recommendation.
@@ -1818,6 +1822,11 @@ components:
               nullable: true
               enum: [person, agent, core, null]
               description: Who ended it; null while open.
+            opened_by:
+              type: string
+              enum: [person, agent]
+              description: >
+                Who opened it: person for one the person added, agent for one an agent or the core opened.
             judgement:
               type: boolean
               description: >

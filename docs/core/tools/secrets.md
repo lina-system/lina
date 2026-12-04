@@ -89,4 +89,5 @@ secrets are off, so an agent asked to sign in can say why it cannot. Every actio
 voice check offers it only when it is given a vault and its token, or `--all-tools on` ([voice.md](../voice.md)). An
 install started with `--secrets <vault>` and `LINA_SECRETS_TOKEN` reaches its vault through `op`, run with the core's
 `PATH` and `HOME` ([secrets.md](../secrets.md)). A build with the `test-tools` feature reaches the stand-in that keeps
-its items in memory in place of `op`, so no test reaches a real vault.
+its items in memory in place of `op` only when `LINA_CORE_STAND_IN` names a file of its items, as the integration
+tests do.

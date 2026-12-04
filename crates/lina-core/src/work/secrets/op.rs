@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
-use super::{Account, Field, Secret, Secrets, SecretsError};
-use crate::mcp::SECRET;
+use super::{Account, Field, Secret, Secrets, SecretsError, Used};
+use crate::redact;
 
 /// How long one call of `op` may take, the write of its input included.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -118,13 +118,11 @@ fn field_json(field: &Field) -> Value {
     json!({"label": field.label, "type": kind, "value": field.value.0})
 }
 
-/// `line` with each value replaced by the mark, longest first, so no part of a longer value is left.
+/// `line` with each value replaced by the mark, longest first, so a value that holds another is masked whole.
 fn mask(line: &str, values: &[String]) -> String {
-    let mut values: Vec<&String> = values.iter().filter(|value| !value.is_empty()).collect();
+    let mut values = values.to_vec();
     values.sort_by_key(|value| Reverse(value.len()));
-    values
-        .into_iter()
-        .fold(line.to_owned(), |line, value| line.replace(value, SECRET))
+    redact::exact(&values, line)
 }
 
 impl Op {
@@ -137,6 +135,11 @@ impl Op {
             home,
             writing: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// The name of the vault every call names.
+    pub fn vault(&self) -> &str {
+        &self.vault
     }
 
     /// How many vaults the token reaches.
@@ -256,7 +259,7 @@ impl Secrets for Op {
         Ok(item.fields.into_iter().map(|field| field.label).collect())
     }
 
-    async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Secret>, SecretsError> {
+    async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
         let items = self.items(false).await?;
         // Every title first, so a missing or doubled one reads nothing.
         let ids = pairs
@@ -278,7 +281,10 @@ impl Secrets for Op {
                     .iter()
                     .filter(|field| field.label == label)
                     .find_map(|field| field.value.clone())
-                    .map(Secret)
+                    .map(|value| Used {
+                        item: (*id).to_owned(),
+                        value: Secret(value),
+                    })
                     .ok_or_else(|| SecretsError::NoField {
                         title: title.to_owned(),
                         label: label.to_owned(),
@@ -380,6 +386,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::work::secrets::Vault;
 
     const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/op");
     const TOKEN: &str = "ops_synthetic-service-token";
@@ -478,8 +485,8 @@ mod tests {
         }
     }
 
-    fn values(secrets: Vec<Secret>) -> Vec<String> {
-        secrets.into_iter().map(|secret| secret.0).collect()
+    fn values(used: Vec<Used>) -> Vec<String> {
+        used.into_iter().map(|used| used.value.0).collect()
     }
 
     fn error<T>(result: Result<T, SecretsError>) -> String {
@@ -536,6 +543,8 @@ mod tests {
         ];
         let used = op.r#use(&pairs).await.unwrap();
 
+        let items: Vec<&str> = used.iter().map(|used| used.item.as_str()).collect();
+        assert_eq!(items, ["bankid1", "mailid1", "bankid1"]);
         assert_eq!(
             values(used),
             [
@@ -576,6 +585,27 @@ mod tests {
         assert_eq!(
             fake.calls()[before..],
             ["item list --vault Shared --format json"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vault_over_op_hands_the_item_and_its_value_and_refuses_a_short_one() {
+        let mut pin = login("pinid1", "pin");
+        pin["fields"][1]["value"] = json!("1234567");
+        let fake = Fake::new(&[login("mailid1", "mail"), pin]);
+        let vault = Vault::Op(fake.op(TOKEN));
+        assert_eq!(vault.name(), VAULT);
+
+        let used = vault.r#use(&[("mail", "password")]).await.unwrap();
+        assert_eq!(used[0].item, "mailid1");
+        assert_eq!(values(used), ["mailid1-password"]);
+        assert_eq!(
+            error(
+                vault
+                    .r#use(&[("mail", "password"), ("pin", "password")])
+                    .await
+            ),
+            r#"The value of "pin" is too short to be used"#
         );
     }
 
@@ -652,14 +682,14 @@ mod tests {
             refused.starts_with("The secrets backend did not answer: [ERROR] "),
             "{refused}"
         );
-        assert!(refused.contains(SECRET), "{refused}");
+        assert!(refused.contains(redact::SECRET), "{refused}");
         assert!(!refused.contains(wrong), "{refused}");
 
         fake.mark("refuse");
         // The script repeats the item as it was sent, where the quotes of this value are escaped.
         let changed = field("password", r#"new-"mail"-password"#, true);
         let failed = error(fake.op(TOKEN).change("mail", changed).await);
-        assert!(failed.contains(SECRET), "{failed}");
+        assert!(failed.contains(redact::SECRET), "{failed}");
         assert!(failed.contains("\"title\":\"mail\""), "{failed}");
         for value in [r#"mail\"-password"#, "mailid1@example.com", TOKEN] {
             assert!(!failed.contains(value), "{failed}");

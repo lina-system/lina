@@ -206,15 +206,15 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
                 .map(|input| field(input, &scope.scratch, &mut files))
                 .collect::<Result<Vec<_>, _>>();
             match fields {
-                Ok(fields) => vault.backend.add(&title, fields).await,
+                Ok(fields) => vault.add(&title, fields).await,
                 Err(refusal) => return json!({"error": refusal}),
             }
         }
         Write::Change(input) => match field(input, &scope.scratch, &mut files) {
-            Ok(field) => vault.backend.change(&title, field).await,
+            Ok(field) => vault.change(&title, field).await,
             Err(refusal) => return json!({"error": refusal}),
         },
-        Write::Archive => vault.backend.archive(&title).await,
+        Write::Archive => vault.archive(&title).await,
     };
     let id = match sent {
         Ok(id) => id,
@@ -226,11 +226,11 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
     }
     let (data, uses) = match action {
         "archive" => (
-            json!({"action": action, "title": title, "vault": vault.name, "restorable": true}),
+            json!({"action": action, "title": title, "vault": vault.name(), "restorable": true}),
             vec![SecretAction::Archive],
         ),
         _ => (
-            json!({"action": action, "title": title, "fields": labels, "vault": vault.name}),
+            json!({"action": action, "title": title, "fields": labels, "vault": vault.name()}),
             labels
                 .iter()
                 .map(|label| match action {
@@ -248,7 +248,7 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
                     action,
                     title: &title,
                     item: &id,
-                    vault: &vault.name,
+                    vault: vault.name(),
                     by: SecretBy::Call {
                         conversation: scope.conversation,
                         call,
@@ -318,7 +318,7 @@ fn read(path: &str, scratch: &Path) -> Result<(String, PathBuf), String> {
 
 /// The titles of the vault, or the labels of the one item titled `title`.
 async fn list(vault: &Vault, title: Option<String>) -> Value {
-    match (vault.backend.list(title.as_deref()).await, title) {
+    match (vault.list(title.as_deref()).await, title) {
         (Ok(labels), Some(title)) => json!({"title": title, "fields": labels}),
         (Ok(titles), None) => json!({"titles": titles}),
         (Err(error), _) => json!({"error": error.to_string()}),

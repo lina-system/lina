@@ -27,7 +27,7 @@ use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::{AppTools, Running, Services};
-use crate::work::secrets::{Account, Vault};
+use crate::work::secrets::Vault;
 use compare::Compare;
 use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
@@ -58,7 +58,7 @@ pub struct Run {
     pub all_tools: bool,
     /// The vault a situation's writes reach, as `serve`'s `--secrets` names it; None answers every secrets operation
     /// `secrets_off`.
-    pub secrets: Option<Account>,
+    pub secrets: Option<Vault>,
     /// Also write `<agent id>.turns.json`: each turn's messages as the person sees them, which are the agent's answers.
     pub transcripts: bool,
 }
@@ -133,7 +133,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // compression runs the summary refiner itself.
         refine: Notify::new(),
         running: Running::default(),
-        secrets: run.secrets.map(Vault::of).map(Arc::new),
+        secrets: run.secrets.map(Arc::new),
         shells: Shells::default(),
         steers: Steers::default(),
         store,

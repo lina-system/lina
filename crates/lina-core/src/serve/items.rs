@@ -28,7 +28,8 @@ use crate::ask::todo::{APPROVE, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
 use crate::work::{
-    self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, Reopened, RunId, TodoId,
+    self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Reopened, RunId,
+    TodoId,
 };
 
 /// How many finished items a list holds when it names no `limit`.
@@ -240,6 +241,7 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
                 options: &[],
                 due,
                 judgement: false,
+                opened_by: OpenedBy::Person,
             };
             let todo = work::todo_open(transaction, &agent, new)
                 .await?

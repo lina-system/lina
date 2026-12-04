@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::Path;
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -42,11 +44,14 @@ async fn a_write_in_a_goal_session_is_a_tier_2_decision_of_the_agent_that_holds_
         ),
         Reply::Stream(vec!["Stopped.".into()], None),
     ]);
+    // An empty stand-in vault, read from this test's file.
+    let vault = Path::new(env!("CARGO_TARGET_TMPDIR")).join("contract_secrets_decision-vault.json");
+    fs::write(&vault, "{}").unwrap();
     let args = [GOAL_DRIVER_ON, &["--secrets", "test-vault"]].concat();
     let core = Core::launch(
         &database,
         &magpie,
-        &[("LINA_SECRETS_TOKEN", "synthetic-secrets-token")],
+        &[("LINA_CORE_STAND_IN", vault.to_str().unwrap())],
         &args,
     );
 
