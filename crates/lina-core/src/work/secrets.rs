@@ -2,27 +2,25 @@
 //! only a backend turns them into a value, and the value is a [`Secret`], which cannot be printed, compared, copied
 //! into JSON or logged.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
-
-use super::{SecretAction, SecretBy, SecretUse, secret_use};
-use crate::store::{StoreError, Transaction};
 
 mod op;
 
 pub use op::Op;
 
-/// The stand-in's vault, as the record names it.
-#[cfg(any(test, feature = "test-tools"))]
-const STAND_IN: &str = "stand-in";
-
 /// A value of the vault. It has no `Debug`, `Display`, `Clone`, `PartialEq` or `Serialize`, so no log line, message,
 /// row or model request can hold it by accident.
 pub struct Secret(String);
+
+impl Secret {
+    /// The value, opened for a command's environment, with the mask of its output and of its saved state, and for a
+    /// run's claim answer, and by nothing else.
+    pub(crate) fn open(&self) -> &str {
+        &self.0
+    }
+}
 
 impl From<String> for Secret {
     fn from(value: String) -> Self {
@@ -30,12 +28,17 @@ impl From<String> for Secret {
     }
 }
 
-impl Secret {
-    /// The value in base64, for the claim's answer. It is one of the two ways a value leaves the core; the other sets a
-    /// command's environment.
-    pub(crate) fn base64(&self) -> String {
-        STANDARD.encode(&self.0)
-    }
+/// The vault and the token the core starts with: secrets are on only with both.
+pub struct Account {
+    pub vault: String,
+    pub token: Secret,
+}
+
+/// One value as `use` hands it, with the backend's id of its item, which is no secret and which the record of uses
+/// stores.
+pub struct Used {
+    pub item: String,
+    pub value: Secret,
 }
 
 /// One item a task's run needs: the item's title, the field's label, and the variable the tool reads it from, which
@@ -47,18 +50,6 @@ pub struct Entry {
     pub env: String,
     #[serde(default)]
     pub file: bool,
-}
-
-/// One value `use` read, with the backend's id of its item, which is no secret: the record names the item by it.
-pub struct Used {
-    pub item: String,
-    pub value: Secret,
-}
-
-/// The vault and the token the core starts with: secrets are on only with both.
-pub struct Account {
-    pub vault: String,
-    pub token: Secret,
 }
 
 /// One field of an item as a write gives it. A concealed field holds a password or a key, a plain one a user name or
@@ -82,6 +73,8 @@ pub enum SecretsError {
     /// An `add` never replaces, and an archived item keeps its title.
     #[error("An item is already titled \"{0}\" in this install's vault.")]
     Taken(String),
+    #[error("The value of \"{0}\" is too short to be used")]
+    TooShort(String),
     /// The backend tells items apart by id, and the core never chooses between two of one title.
     #[error("{count} items are titled \"{title}\"")]
     Doubled { count: usize, title: String },
@@ -93,9 +86,6 @@ pub enum SecretsError {
         "The secrets backend did not answer. \"{0}\" may or may not have been changed. List the vault to see."
     )]
     Unanswered(String),
-    /// A shorter value cannot be told apart from ordinary text in a result, so neither the mask nor the check finds it.
-    #[error("The value of \"{0}\" is too short to be used")]
-    Short(String),
 }
 
 /// The operations on the vault. Each names one item; none takes a list of titles, a pattern or "all", and only `use`
@@ -142,91 +132,95 @@ pub trait Secrets: Sync {
     ) -> impl Future<Output = Result<String, SecretsError>> + Send;
 }
 
-/// The backend the core's callers reach the vault through. A caller never sees an item's id or the vault's name: the
-/// record does.
-#[derive(Clone)]
+/// What the core's secrets operations run on.
 pub enum Vault {
-    /// Every operation answers [`SecretsError::Off`].
-    Off,
-    Op(Arc<Op>),
+    /// The vault `--secrets` names, read with the account's token.
+    Op(Op),
     #[cfg(any(test, feature = "test-tools"))]
-    StandIn(Arc<StandIn>),
+    StandIn { name: String, items: StandIn },
 }
 
 impl Vault {
-    /// The titles of the vault's items, or with a title the field labels of that one item.
-    pub async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
+    /// The vault's name, which the record of uses stores.
+    pub fn name(&self) -> &str {
         match self {
-            Vault::Off => Err(SecretsError::Off),
+            Vault::Op(op) => op.vault(),
+            #[cfg(any(test, feature = "test-tools"))]
+            Vault::StandIn { name, .. } => name,
+        }
+    }
+}
+
+impl Secrets for Vault {
+    async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
+        match self {
             Vault::Op(op) => op.list(title).await,
             #[cfg(any(test, feature = "test-tools"))]
-            Vault::StandIn(stand_in) => stand_in.list(title).await,
+            Vault::StandIn { items, .. } => items.list(title).await,
         }
     }
 
-    /// One value for each pair of title and field label, in their order, which only [`Read::record`] hands over. It
-    /// takes no transaction, so a slow backend holds no lock of the store.
-    pub async fn read(&self, pairs: &[(&str, &str)]) -> Result<Read, SecretsError> {
-        match self {
-            Vault::Off => Err(SecretsError::Off),
-            Vault::Op(op) => ask(op.as_ref(), &op.vault, pairs).await,
+    /// Refuses a value shorter than 8 characters, which cannot be told apart from ordinary text in a result, so the
+    /// claim and `terminal` share the one refusal whatever the backend.
+    async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
+        let used: Vec<Used> = match self {
+            Vault::Op(op) => op.r#use(pairs).await,
             #[cfg(any(test, feature = "test-tools"))]
-            Vault::StandIn(stand_in) => ask(stand_in.as_ref(), STAND_IN, pairs).await,
+            Vault::StandIn { items, .. } => items.r#use(pairs).await,
+        }?;
+        let short = pairs
+            .iter()
+            .zip(&used)
+            .find(|(_, used)| used.value.0.chars().count() < 8);
+        match short {
+            Some(((title, _), _)) => Err(SecretsError::TooShort((*title).to_owned())),
+            None => Ok(used),
         }
     }
-}
 
-/// Reads every pair from `backend` and refuses a value shorter than 8 characters.
-async fn ask(
-    backend: &impl Secrets,
-    vault: &str,
-    pairs: &[(&str, &str)],
-) -> Result<Read, SecretsError> {
-    let used = backend.r#use(pairs).await?;
-    let short = pairs
-        .iter()
-        .zip(&used)
-        .find(|(_, used)| used.value.0.chars().count() < 8);
-    if let Some(((title, _), _)) = short {
-        return Err(SecretsError::Short((*title).to_owned()));
-    }
-    let pairs = pairs
-        .iter()
-        .map(|&(title, field)| (title.to_owned(), field.to_owned()))
-        .collect();
-    Ok(Read {
-        vault: vault.to_owned(),
-        pairs,
-        used,
-    })
-}
-
-/// What [`Vault::read`] read. Its values leave it only with their rows of the record, and a read that is dropped writes
-/// none.
-pub struct Read {
-    vault: String,
-    pairs: Vec<(String, String)>,
-    used: Vec<Used>,
-}
-
-impl Read {
-    /// Writes one row for each pair in `transaction`, then returns the values in the pairs' order.
-    pub async fn record(
-        self,
-        transaction: &Transaction<'_>,
-        by: SecretBy<'_>,
-    ) -> Result<Vec<Secret>, StoreError> {
-        for ((title, field), used) in self.pairs.iter().zip(&self.used) {
-            let row = SecretUse {
-                action: SecretAction::Use(field),
-                title,
-                item: &used.item,
-                vault: &self.vault,
-                by,
-            };
-            secret_use(transaction, row).await?;
+    async fn add(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
+        match self {
+            Vault::Op(op) => op.add(title, fields).await,
+            #[cfg(any(test, feature = "test-tools"))]
+            Vault::StandIn { items, .. } => items.add(title, fields).await,
         }
-        Ok(self.used.into_iter().map(|used| used.value).collect())
+    }
+
+    async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
+        match self {
+            Vault::Op(op) => op.change(title, field).await,
+            #[cfg(any(test, feature = "test-tools"))]
+            Vault::StandIn { items, .. } => items.change(title, field).await,
+        }
+    }
+
+    async fn archive(&self, title: &str) -> Result<String, SecretsError> {
+        match self {
+            Vault::Op(op) => op.archive(title).await,
+            #[cfg(any(test, feature = "test-tools"))]
+            Vault::StandIn { items, .. } => items.archive(title).await,
+        }
+    }
+
+    async fn delete(&self, title: &str) -> Result<String, SecretsError> {
+        match self {
+            Vault::Op(op) => op.delete(title).await,
+            #[cfg(any(test, feature = "test-tools"))]
+            Vault::StandIn { items, .. } => items.delete(title).await,
+        }
+    }
+
+    async fn share(
+        &self,
+        title: &str,
+        addresses: &[String],
+        expires: Duration,
+    ) -> Result<String, SecretsError> {
+        match self {
+            Vault::Op(op) => op.share(title, addresses, expires).await,
+            #[cfg(any(test, feature = "test-tools"))]
+            Vault::StandIn { items, .. } => items.share(title, addresses, expires).await,
+        }
     }
 }
 
@@ -236,10 +230,11 @@ pub use stand_in::StandIn;
 #[cfg(any(test, feature = "test-tools"))]
 mod stand_in {
     use std::collections::BTreeMap;
+    use std::path::Path;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
-
-    use uuid::Uuid;
+    use std::{fs, io};
 
     use super::{Field, Secret, Secrets, SecretsError, Used};
 
@@ -253,6 +248,7 @@ mod stand_in {
     #[derive(Default)]
     pub struct StandIn {
         items: Mutex<BTreeMap<String, Item>>,
+        adds: AtomicUsize,
         /// The line `list` and `use` answer while the backend is away.
         away: Mutex<Option<String>>,
         /// Every `use` takes it first, so a test that holds it holds the read open.
@@ -275,6 +271,41 @@ mod stand_in {
                 Some(line) => Err(SecretsError::Away(line.clone())),
                 None => Ok(()),
             }
+        }
+
+        /// The items of a JSON file `{"<title>": {"<label>": "<value>"}}`, every field concealed, so a test can start
+        /// the real binary with known items. The labels of an item come in the order of their names.
+        pub fn read(path: &Path) -> io::Result<StandIn> {
+            let titles: BTreeMap<String, BTreeMap<String, String>> =
+                serde_json::from_slice(&fs::read(path)?)?;
+            let stand_in = StandIn::default();
+            for (title, fields) in titles {
+                let fields = fields.into_iter().map(|(label, value)| Field {
+                    label,
+                    value: Secret(value),
+                    concealed: true,
+                });
+                stand_in
+                    .put(&title, fields.collect())
+                    .expect("a JSON object has each title once");
+            }
+            Ok(stand_in)
+        }
+
+        /// Makes one item, with an id counting adds from 1.
+        fn put(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
+            let mut items = self.items.lock().unwrap();
+            if items.contains_key(title) {
+                return Err(SecretsError::Taken(title.to_owned()));
+            }
+            let n = self.adds.fetch_add(1, Ordering::Relaxed) + 1;
+            let item = Item {
+                id: format!("stand-in-{n}"),
+                fields,
+                archived: false,
+            };
+            items.insert(title.to_owned(), item);
+            Ok(title.to_owned())
         }
 
         /// Runs `then` on the live item titled `title`.
@@ -332,17 +363,7 @@ mod stand_in {
         }
 
         async fn add(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
-            let mut items = self.items.lock().unwrap();
-            if items.contains_key(title) {
-                return Err(SecretsError::Taken(title.to_owned()));
-            }
-            let item = Item {
-                id: Uuid::new_v4().to_string(),
-                fields,
-                archived: false,
-            };
-            items.insert(title.to_owned(), item);
-            Ok(title.to_owned())
+            self.put(title, fields)
         }
 
         async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
@@ -381,7 +402,7 @@ mod stand_in {
 mod tests {
     use std::time::Duration;
 
-    use super::{Field, Secret, Secrets, SecretsError, StandIn, Used};
+    use super::{Field, Secret, Secrets, SecretsError, StandIn, Used, Vault};
 
     fn field(label: &str, value: &str, concealed: bool) -> Field {
         Field {
@@ -391,8 +412,13 @@ mod tests {
         }
     }
 
-    fn values(used: Vec<Used>) -> Vec<String> {
-        used.into_iter().map(|used| used.value.0).collect()
+    fn values(used: Vec<Used>) -> Vec<(String, String)> {
+        let pair = |used: Used| (used.item, used.value.0);
+        used.into_iter().map(pair).collect()
+    }
+
+    fn pair(item: &str, value: &str) -> (String, String) {
+        (item.to_owned(), value.to_owned())
     }
 
     #[tokio::test]
@@ -418,7 +444,10 @@ mod tests {
         let used = vault.r#use(&[("mail", "password"), ("mail", "username")]);
         assert_eq!(
             values(used.await.unwrap()),
-            ["second-password-value", "person@example.com"]
+            [
+                pair("stand-in-1", "second-password-value"),
+                pair("stand-in-1", "person@example.com")
+            ]
         );
         assert!(matches!(
             vault.r#use(&[("mail", "token")]).await,
@@ -459,5 +488,29 @@ mod tests {
         assert_eq!(vault.delete("key").await.unwrap(), "key");
         assert!(vault.list(None).await.unwrap().is_empty());
         assert!(vault.add("key", Vec::new()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_vault_hands_the_item_and_its_value_and_refuses_a_short_one() {
+        let items = StandIn::default();
+        let key = vec![field("credential", "a-key-of-some-length", true)];
+        items.add("key", key).await.unwrap();
+        items
+            .add("pin", vec![field("code", "1234567", true)])
+            .await
+            .unwrap();
+        let vault = Vault::StandIn {
+            name: "tests".to_owned(),
+            items,
+        };
+        assert_eq!(vault.name(), "tests");
+
+        let used = vault.r#use(&[("key", "credential")]).await.unwrap();
+        assert_eq!(values(used), [pair("stand-in-1", "a-key-of-some-length")]);
+        let short = vault.r#use(&[("key", "credential"), ("pin", "code")]).await;
+        assert_eq!(
+            short.err().unwrap().to_string(),
+            "The value of \"pin\" is too short to be used"
+        );
     }
 }

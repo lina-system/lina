@@ -32,7 +32,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
-       lina-core person set [--lina-agent <id>] [--name <text>]
+       lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
        lina-core machine invite <name> --keeper <agent> --core <url>
@@ -286,6 +286,26 @@ fn account(vault: Option<&str>, token: Option<String>) -> Result<Account, &'stat
     }
 }
 
+/// The vault the core's secrets operations run on; None once the line that says why is printed.
+fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
+    // The integration tests' seam, as LINA_CORE_PROBE is: the variable holds a path, the file the values.
+    #[cfg(feature = "test-tools")]
+    if let (Some(name), Some(path)) = (name, env::var_os("LINA_CORE_STAND_IN")) {
+        let items = lina_core::work::secrets::StandIn::read(&PathBuf::from(path))?;
+        let name = name.to_owned();
+        return Ok(Some(Vault::StandIn { name, items }));
+    }
+    let account = account(name, env::var("LINA_SECRETS_TOKEN").ok());
+    Ok(account
+        .inspect_err(|line| eprintln!("{line}"))
+        .ok()
+        .map(|account| {
+            let path = env::var_os("PATH").unwrap_or_default();
+            let home = env::var_os("HOME").unwrap_or_default();
+            Vault::Op(Op::new(account, path, home))
+        }))
+}
+
 /// A shut-down core ends every terminal command with its process group: they are its children, and a default
 /// SIGTERM or SIGINT would leave a shell and what it started running with nobody to stop them.
 async fn end_terminals() -> Result<(), Error> {
@@ -318,17 +338,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
-    let secrets = match account(flags.secrets, env::var("LINA_SECRETS_TOKEN").ok()) {
-        Ok(account) => Vault::Op(Arc::new(Op::new(
-            account,
-            env::var_os("PATH").unwrap_or_default(),
-            env::var_os("HOME").unwrap_or_default(),
-        ))),
-        Err(line) => {
-            eprintln!("{line}");
-            Vault::Off
-        }
-    };
+    let secrets = vault(flags.secrets)?.map(Arc::new);
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
     let home = home()?;

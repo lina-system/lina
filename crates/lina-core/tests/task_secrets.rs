@@ -30,7 +30,7 @@ async fn core(
     name: &str,
     database: &Database,
     magpie: &Magpie,
-    vault: Vault,
+    vault: Option<Arc<Vault>>,
     goals: bool,
 ) -> String {
     let store = Store::connect(&database.app_dsn(), 8).await.unwrap();
@@ -76,9 +76,12 @@ async fn store(name: &str) -> (Database, Store) {
     (database, store)
 }
 
-/// A stand-in vault with the item `title` and its fields, each a label and a value.
-async fn vault(items: &[(&str, &[(&str, &str)])]) -> Arc<StandIn> {
-    let vault = Arc::new(StandIn::default());
+/// The stand-in vault named `stand-in` with the item `title` and its fields, each a label and a value.
+async fn vault(items: &[(&str, &[(&str, &str)])]) -> Arc<Vault> {
+    let vault = Vault::StandIn {
+        name: "stand-in".to_owned(),
+        items: StandIn::default(),
+    };
     for (title, fields) in items {
         let fields = fields
             .iter()
@@ -90,7 +93,7 @@ async fn vault(items: &[(&str, &[(&str, &str)])]) -> Arc<StandIn> {
             .collect();
         vault.add(title, fields).await.unwrap();
     }
-    vault
+    Arc::new(vault)
 }
 
 /// alpha's open goal with no tasks.
@@ -208,7 +211,7 @@ async fn with_secrets_off_a_plan_names_no_item() {
             ("goal", Reply::Stream(vec!["Secrets are off.".into()], None)),
         ],
     );
-    core("task_secrets_off", &database, &magpie, Vault::Off, true).await;
+    core("task_secrets_off", &database, &magpie, None, true).await;
 
     let off = "Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.";
     assert_eq!(results(&magpie, 2).await, [json!({"error": off})]);
@@ -234,14 +237,7 @@ async fn a_plan_names_only_items_the_vault_holds_and_keeps_them_on_the_task() {
             ("goal", Reply::Stream(vec!["Task 1 signs in.".into()], None)),
         ],
     );
-    core(
-        "task_secrets_plan",
-        &database,
-        &magpie,
-        Vault::StandIn(vault),
-        true,
-    )
-    .await;
+    core("task_secrets_plan", &database, &magpie, Some(vault), true).await;
 
     assert_eq!(
         results(&magpie, 4).await,
@@ -372,14 +368,7 @@ async fn a_claim_hands_each_value_with_its_row_of_the_record() {
     .await;
     let token = machine(&store).await;
     let magpie = Magpie::start(Vec::new());
-    let core = core(
-        "task_secrets_claim",
-        &database,
-        &magpie,
-        Vault::StandIn(vault),
-        false,
-    )
-    .await;
+    let core = core("task_secrets_claim", &database, &magpie, Some(vault), false).await;
 
     let given = poll(&core, &token).await;
     assert_eq!(given["run"], json!(run.0));
@@ -421,7 +410,7 @@ async fn a_claim_that_cannot_read_an_item_ends_the_run_unverified_with_its_cause
         "task_secrets_unread",
         &database,
         &magpie,
-        Vault::StandIn(vault),
+        Some(vault),
         false,
     )
     .await;
@@ -457,11 +446,14 @@ async fn a_claim_the_backend_does_not_answer_waits_and_goes_out_later_as_the_sam
         "task_secrets_away",
         &database,
         &magpie,
-        Vault::StandIn(Arc::clone(&vault)),
+        Some(Arc::clone(&vault)),
         false,
     )
     .await;
-    vault.away(Some("connection refused"));
+    let Vault::StandIn { items, .. } = &*vault else {
+        unreachable!("the vault is the stand-in");
+    };
+    items.away(Some("connection refused"));
 
     assert_eq!(poll(&core, &token).await, Value::Null);
     let (state, cause, attempt, wait) = run(&store, run_id).await;
@@ -472,7 +464,7 @@ async fn a_claim_the_backend_does_not_answer_waits_and_goes_out_later_as_the_sam
     assert!((240.0..=300.0).contains(&wait), "{wait}");
     assert_eq!(uses(&store).await, []);
 
-    vault.away(None);
+    items.away(None);
     store
         .shared(async |transaction| {
             let past = "UPDATE work.runs SET not_before = now() WHERE run_id = $1";
@@ -505,12 +497,15 @@ async fn a_claim_reads_the_vault_after_its_commit_and_hands_nothing_once_its_run
         "task_secrets_held",
         &database,
         &magpie,
-        Vault::StandIn(Arc::clone(&vault)),
+        Some(Arc::clone(&vault)),
         false,
     )
     .await;
 
-    let held = vault.hold().await;
+    let Vault::StandIn { items, .. } = &*vault else {
+        unreachable!("the vault is the stand-in");
+    };
+    let held = items.hold().await;
     let polled = tokio::spawn(async move { poll(&core, &token).await });
     let deadline = Instant::now() + Duration::from_secs(10);
     while run(&store, run_id).await.0 != "running" {

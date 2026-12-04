@@ -237,8 +237,9 @@ pub struct Services {
     pub refine: Notify,
     /// The unstored reply of each conversation's running turn. This process's memory, as the steers are.
     pub running: Running,
-    /// The install's vault, which the plan tool and the claim reach alike.
-    pub secrets: Vault,
+    /// The install's vault: `terminal` reads an item from it for one command, and a task reaches it through the plan
+    /// tool and the claim. None answers `secrets_off`.
+    pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home. An app turn offers their tools when [`AppTools`] is [`AppTools::All`].
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.

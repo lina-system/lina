@@ -84,8 +84,8 @@ pub struct Core {
     pub owner: Owner,
     /// The longest a question to the person holds a turn; then it becomes their to-do.
     pub question_limit: Duration,
-    /// The backend of the install's vault; Off answers every secrets operation `secrets_off`.
-    pub secrets: Vault,
+    /// The install's vault; None answers every secrets operation `secrets_off`.
+    pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     pub store: Store,
