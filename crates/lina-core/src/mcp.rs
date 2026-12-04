@@ -219,6 +219,16 @@ pub struct Servers {
 }
 
 impl Servers {
+    /// No server of the home. A voice check uses this unless its switch says to start them.
+    pub fn none(home: &Path) -> Self {
+        Self {
+            home: home.to_owned(),
+            seeded: tokio::sync::Mutex::new(Vec::new()),
+            held: Mutex::default(),
+            latest: tokio::sync::Mutex::new(Arc::new(Vec::new())),
+        }
+    }
+
     /// Starts every server of the file but the seeded web ones at once and keeps the ones that came up.
     pub async fn start(home: &Path) -> Self {
         let (seeded, configs): (Vec<_>, Vec<_>) = read(&home.join("mcp.json"))
