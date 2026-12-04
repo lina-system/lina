@@ -19,6 +19,7 @@ Every item of the work record (a goal, the person's to-do, a question) shows as 
 - While two or more questions wait for one goal and the question recommends something, `나머지는 추천대로` sits under the tiles and sends `{rest: "as_recommended"}`: each such question of the goal is answered with its recommendation.
 - The card has no answer field. A line typed in the chat is posted on the talk path as always; the core takes it as the open question's answer, and the turn ends with no reply bubble and no error: the question's card folds.
 - An answered question folds in place to one line at 15 px with the green check: the agent's answered line, else `<question> · <answer>` (a picture answer by its label).
+- A question its agent ended on the person's earlier word or on evidence (`answer_source` `earlier` or `evidence`) folds to `<question> · <the agent's line>` with the agent's face in place of the check (lina-app#477); one ended with the person's words of that turn folds with the check and their words.
 - A done card with a result file shows the file's name in a strip under a 1 px divider; a tap on the strip opens the file (`#/runs/<run>/<name>`), never the card's detail.
 - The person's to-do's status line reads its due day (`오늘`, `12월 5일`) and the keeper agent. No card shows an elapsed time, a worker or a count on its face; the reason behind a question is not on its face.
 

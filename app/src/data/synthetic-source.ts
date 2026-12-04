@@ -144,6 +144,7 @@ function cardMessages(agent: string, at: number): AgentTalkHistory["messages"] {
     said("cards-more", "user", "사진첩은 어떻게 돼요?", at + 300),
     said("cards-more-reply", "assistant", "정할 게 몇 가지 있어요.", at + 360),
     card(CARD_IDS.ended, at + 400),
+    card(CARD_IDS.answered, at + 410),
     ...CARD_IDS.questions.map((id, index) => card(id, at + 420 + index * 10)),
     { id: `point-goal-${agent}`, role: "user" as const, content: `${APP_FIRST_LINE}\n제목을 견적 양식으로 바꿔 주세요`, timestamp: at + 500, ref: { kind: "item" as const, id: CARD_IDS.goals[0] } },
   ];
@@ -682,7 +683,7 @@ export class SyntheticSource implements Source {
       task_id: null,
       conversation_id: null,
       due: body.due ?? null,
-      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, opened_by: "person", judgement: false },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false },
     };
     this.scene.rows.push(row);
     this.changed(work("created", id));

@@ -69,8 +69,10 @@ export interface SceneOptions {
 export const CARD_IDS = {
   goals: ["G6", "G7", "G8", "G9"],
   todo: "c-todo",
-  /** A question the agent ended with no answer of the person's (lina-app#438). */
+  /** A question the agent ended on the person's earlier word (lina-app#477). */
   ended: "c-ended",
+  /** A question the agent ended with the person's words of that turn (lina-app#422). */
+  answered: "c-answered",
   questions: ["c-ask-1", "c-ask-2", "c-ask-3"],
 } as const;
 
@@ -179,7 +181,7 @@ const taskRow = (fields: Fields & { n: number; purpose?: string; doneWhen: strin
 const todoRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({
   ...common({ ...fields, state: "waiting" }, true),
   kind: "todo",
-  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", answer: null, note: null, answered_by: null, opened_by: fields.goal || fields.options ? "agent" : "person", judgement: false },
+  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: fields.goal || fields.options ? "agent" : "person", judgement: false },
 });
 
 export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptions): Scene {
@@ -301,8 +303,10 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     // One goal of each look: before its plan, with a plan, stuck, done with a file; the person's to-do; three questions.
     const keeper = agentId(0);
     const done = (at: number, artifacts: string[] = []) => ({ ...run(1, "accepted", at, machines[1]), artifacts });
-    // A question its agent ended with no answer of the person's, as the core sends it (lina#1689): no answer, the agent's note.
+    // Two questions its agent ended, as the core sends them (lina#1756): one on the person's earlier word, no answer and
+    // the agent's note; one with the person's words of that turn as the answer.
     const ended = todoRow({ id: CARD_IDS.ended, goal: "G7", owner: keeper, title: "사진은 몇 년치까지 넣을까요?", since: now - 50 * MIN, recommend: "최근 5년", reason: "오래된 사진은 화질이 낮아요." });
+    const answered = todoRow({ id: CARD_IDS.answered, goal: "G7", owner: keeper, title: "앨범 이름은 뭐로 할까요?", since: now - 45 * MIN, reason: "공유 링크에 이름이 보여요." });
     rows.push(
       goalRow({ id: "G6", owner: keeper, title: "견적서 양식 정리", state: "not_started", since: now - 2 * HOUR, direction: "견적서를 한 양식으로 씀", line: "지난 견적서부터 모아 볼게요." }),
       goalRow({ id: "G7", owner: keeper, title: "가족 사진첩 정리", state: "running", since: now - 2 * DAY, direction: "가족 앨범을 날짜별로 나눠 공유함", line: "사진을 날짜별로 나누고 있어요.", counts: { tasks_verified: 1, tasks_planned: 3 } }),
@@ -313,7 +317,8 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       taskRow({ id: "k-203", goal: "G7", owner: keeper, doer: keeper, title: "공유 링크 만들기", state: "not_started", since: now - HOUR, n: 3, doneWhen: "가족이 앨범을 열어 봄", runs: [] }),
       taskRow({ id: "k-204", goal: "G9", owner: keeper, doer: keeper, title: "체크리스트 쓰기", state: "done", since: now - 3 * HOUR, line: "체크리스트를 공유 폴더에 올렸어요.", n: 1, doneWhen: "할 일이 날짜순으로 한 장에 있음", runs: [done(now - 3 * HOUR - 10 * MIN, ["이사 체크리스트.pdf"])] }),
       todoRow({ id: CARD_IDS.todo, owner: keeper, title: "세탁소 옷 찾기", since: now - DAY, due: day(now, weekOffset) }),
-      { ...ended, state: "done", on_person: false, todo: { ...ended.todo, note: "답은 아직 없음.", answered_by: "agent" } },
+      { ...ended, state: "done", on_person: false, line: "지난번에 최근 5년만 넣자고 하셨어요.", todo: { ...ended.todo, note: "지난번에 최근 5년만 넣자고 하셨어요.", answered_by: "agent", answer_source: "earlier" } },
+      { ...answered, state: "done", on_person: false, line: "우리 가족 앨범으로 정했어요.", todo: { ...answered.todo, answer: "우리 가족 앨범", note: "우리 가족 앨범으로 정했어요.", answered_by: "agent", answer_source: "this_turn" } },
       todoRow({ id: "c-ask-1", goal: "G7", owner: keeper, title: "가족 앨범을 누구까지 볼 수 있게 할까요?", since: now - 40 * MIN, options: ["가족만", "친구까지", "링크 받은 사람 모두"], recommend: "가족만", reason: "아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요." }),
       todoRow({ id: "c-ask-2", goal: "G7", owner: keeper, title: "앨범 표지는 어느 사진으로 할까요?", since: now - 30 * MIN, options: [SEA, HILL], recommend: SEA, reason: "바다 사진이 가장 많이 나온 여행이에요." }),
       todoRow({ id: "c-ask-3", owner: keeper, title: "정기 점검은 어느 요일에 할까요?", since: now - 20 * MIN, options: ["화요일 오전", "목요일 오후"], reason: "두 날 모두 비어 있어요." }),

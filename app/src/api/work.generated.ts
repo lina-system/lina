@@ -704,8 +704,13 @@ export interface components {
             /** @description What is asked or needed, one sentence. */
             title: string;
             todo: {
-                /** @description The chosen option or the person's words. When the agent closed the to-do in a turn that holds a message of the person, this is their words from that message. Null while open. */
+                /** @description The chosen option or the person's words. When the agent closed the to-do with `answer_source` this_turn, this is the person's words from that turn's message. Null while open, and when the agent closed it with earlier or evidence. */
                 answer: string | null;
+                /**
+                 * @description Where the agent that ended it says the answer came from: this_turn, the person's message of that turn; earlier, something the person said or chose before; evidence, with no word of the person's. Null unless `answered_by` is agent.
+                 * @enum {string|null}
+                 */
+                answer_source: "this_turn" | "earlier" | "evidence" | null;
                 /**
                  * @description Who ended it; null while open.
                  * @enum {string|null}
@@ -715,7 +720,7 @@ export interface components {
                 judgement: boolean;
                 /** @description What the agent prepared for the decision. */
                 material: string;
-                /** @description The agent's line, when it closed the to-do in a turn that holds a message of the person. Null otherwise. */
+                /** @description The agent's line, when the agent closed the to-do. Null otherwise. */
                 note: string | null;
                 /**
                  * @description Who opened it: person for one the person added, agent for one an agent or the core opened.
