@@ -629,9 +629,9 @@ export class SyntheticSource implements Source {
       if (!text && row.todo.options.length) return fail(400, "text must not be empty");
       closing.push([row, text]);
     } else {
-      const open = this.scene.rows.filter((each): each is TodoItem => each.kind === "todo" && each.on_person && each.goal_id !== null && each.goal_id === row.goal_id && each.todo.recommend !== "");
+      const open = this.scene.rows.filter((each): each is TodoItem => each.kind === "todo" && each.on_person && each.goal_id !== null && each.goal_id === row.goal_id && !!each.todo.recommend);
       if (!open.includes(row)) return fail(400, `${id} recommends nothing`);
-      closing.push(...open.map((each): [TodoItem, string] => [each, each.todo.recommend]));
+      closing.push(...open.map((each): [TodoItem, string] => [each, each.todo.recommend ?? ""]));
     }
     for (const [wait, answer] of closing) {
       wait.state = "done";
@@ -675,7 +675,7 @@ export class SyntheticSource implements Source {
       task_id: null,
       conversation_id: null,
       due: body.due ?? null,
-      todo: { options: [], recommend: "", reason: "", material: "", awaited: "person", answer: null, answered_by: null, judgement: false },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, opened_by: "person", judgement: false },
     };
     this.scene.rows.push(row);
     this.changed(work("created", id));

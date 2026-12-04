@@ -1615,9 +1615,6 @@ components:
                   doer:
                     type: string
                     description: The agent a handed task was given to.
-                  awaited:
-                    type: string
-                    description: Who a to-do waits for. person, unless the to-do names someone else.
     TaskItem:
       type: object
       additionalProperties: false
@@ -1764,7 +1761,7 @@ components:
         todo:
           type: object
           additionalProperties: false
-          required: [options, recommend, reason, material, awaited, answer, answered_by, judgement]
+          required: [options, reason, material, answer, note, answered_by, opened_by, judgement]
           properties:
             options:
               type: array
@@ -1773,25 +1770,34 @@ components:
                 type: string
             recommend:
               type: string
-              description: One of the options; with no options, the recommended step in words; empty when none.
+              description: One of the options; with no options, the recommended step in words; absent when the agent gave none.
             reason:
               type: string
               description: Why it is asked, and the ground for the recommendation.
             material:
               type: string
               description: What the agent prepared for the decision.
-            awaited:
-              type: string
-              description: person, the only one a to-do waits for.
             answer:
               type: string
               nullable: true
-              description: The chosen option or the person's words; null while open.
+              description: >
+                The chosen option or the person's words. When the agent closed the to-do in a turn that holds a
+                message of the person, this is their words from that message. Null while open.
+            note:
+              type: string
+              nullable: true
+              description: >
+                The agent's line, when it closed the to-do in a turn that holds a message of the person. Null otherwise.
             answered_by:
               type: string
               nullable: true
               enum: [person, agent, core, null]
               description: Who ended it; null while open.
+            opened_by:
+              type: string
+              enum: [person, agent]
+              description: >
+                Who opened it: person for one the person added, agent for one an agent or the core opened.
             judgement:
               type: boolean
               description: >

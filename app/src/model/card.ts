@@ -121,6 +121,6 @@ export function cardOf(item: Item, context: CardContext): Card {
     status: (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
     pictures: options.every((option) => option.picture !== null),
-    rest: recommend !== "" && waiting >= 2,
+    rest: !!recommend && waiting >= 2,
   };
 }
