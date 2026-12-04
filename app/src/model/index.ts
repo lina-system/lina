@@ -494,8 +494,9 @@ export function buildModel(input: ModelInput, now: number): Model {
   const retryAsked = (detail: WorkCardDetail | undefined, stoppedAt: number | null): boolean | null =>
     detail ? detail.comments.some((comment) => isRetryRequest(comment, items?.owner?.id) && (stoppedAt === null || comment.createdAt > stoppedAt)) : null;
   // Only work cards are rows (lina-app#141): a worker run shows inside its card, goal or to-do, and a run with none of
-  // them is not listed at all. Stopped work whose goal is done needs nobody and is not listed.
-  const isEnded = (card: { id: string; state: WorkState }) => card.state === "stopped" && cardGoal.get(card.id)?.state === "done";
+  // them is not listed at all. Stopped work whose goal is done needs nobody and is not listed, nor is a dropped task: only
+  // its goal's detail shows it (lina-app#440).
+  const isEnded = (card: { id: string; state: WorkState; reason: string | null }) => card.state === "stopped" && (card.reason === "dropped" || cardGoal.get(card.id)?.state === "done");
   const everyCard: { row: CardRow; listed: boolean }[] = [
     ...(cards?.cards ?? []).map((card) => {
       // Its goal's title (the one the core puts on the row first), then its own names (workCardRow), each as stored.

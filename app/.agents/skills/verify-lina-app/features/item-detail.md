@@ -25,6 +25,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 - A to-do with choices is answered on its card's tiles (item-card.md); one with a question and no choices by the next message in the keeper's chat. A to-do with no choices that waits on a decision, the person's own included, draws no state line, never `결정 필요`. Once answered, `기록` holds the question with the answer.
 - The work-only build has no chat: there a to-do's detail keeps its answer place (choices or `답 달기` and `보내기`) and its `질문 · 답` box.
 - A goal's page has its `결정 필요` box while a decision is open (goals.md), then `내 말` (closed) and `작업`. It has its keeper `<agent> 챙김` and one way to the agent's chat `<agent>와 대화 ›` (`item-chat`), no talk box, field or history of its own; the way is not drawn in 대화 on a wide window, where the agent's own window stands beside it (lina-app#430, talk.md).
+- A goal's `작업` lists its tasks. One the core marked done reads `완료`. One its plan dropped after it ran reads `중단됨`, never `완료`. One dropped before it ran is not listed (lina-app#440).
 - Times read `방금` under a minute, `n분 전` under an hour, `n시간 전` from 60 minutes and `n일 전` from a day; a `기록` time reads `14:05`, `어제 14:05` or a date with its time.
 
 ## Sub-features
