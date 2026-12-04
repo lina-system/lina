@@ -594,8 +594,8 @@ components:
         watch_agent:
           type: string
           description: >
-            The id of the agent that watches all goals, one of `GET /agents`. Absent when unset, and then
-            `lina_agent` watches them. Written only by `lina-core person set`.
+            The id of the agent that watches all goals, one of `GET /agents`. Absent when unset, and then no agent
+            watches them. Written only by `lina-core person set`.
         person_name:
           type: string
           description: The person's display name. Absent when none is set. `lina-core person set` writes it.

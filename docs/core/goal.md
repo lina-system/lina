@@ -64,8 +64,9 @@ one `user` row in the running turn, labelled `[LINA note]` with speaker `gateway
   since its latest earlier turn, as `<what> -> <answer>. Where: <where>` under `The person answered:`. A to-do of no
   goal is not listed there as answered: its answer is its own turn.
 - In an app turn of the agent that watches all goals (lina#1416), the same for every agent's goals. That agent is the
-  person's `watch_agent`, or their `lina_agent` when it is unset ([settings.md](settings.md)); any other agent, the
-  `lina_agent` included, is told only its own goals. The watcher's note covers every agent's goals:
+  person's `watch_agent` ([settings.md](settings.md)). Any other agent, the `lina_agent` included, is told only its
+  own goals, and with `watch_agent` unset no agent is told another agent's goal. The watcher's note covers every
+  agent's goals:
   each line names its keeper, `<title> (goal <id>, kept by <agent>): <state> - <detail>`, and the note ends with
   `Now: <count> <reading>, ... Stuck now: <title> (goal <id>, kept by <agent>); ...` (or `none`) over the goals open
   now. The work tables carry no agent scope, so the watcher's own transaction reads every goal's row and stand; the
