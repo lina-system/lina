@@ -1,6 +1,6 @@
 import { render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
-import type { Run, TaskItem } from "./api/client";
+import type { GoalItem, Run, TaskItem } from "./api/client";
 import { App } from "./app";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -104,21 +104,33 @@ test("a task that ran twice reads both runs oldest first, each its state word an
 test("a goal's why draws its bullet lines as a list and its other lines as text", async () => {
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
   const goal = source.scene.rows.find((row) => row.id === "G1")!;
-  (goal as { goal: { direction: string } }).goal.direction = "릴리스 전에 끝낼 일:\n- 바뀐 점을 모두 적음\n* 노트를 한곳에 올림";
+  (goal as GoalItem).goal.purpose = "릴리스 전에 끝낼 일:\n- 바뀐 점을 모두 적음\n* 노트를 한곳에 올림";
   const view = await open("#/items/G1", source);
   const why = await waitFor(() => view.getByTestId("item-why"));
   expect(within(why).getByText("릴리스 전에 끝낼 일:").tagName).toBe("P");
   expect(within(why).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["바뀐 점을 모두 적음", "노트를 한곳에 올림"]);
 });
 
-// lina-app#441: a goal's 왜 is its direction as the person wrote it; a task's is its purpose, never its check.
-test("a goal shows its direction under 왜 as written, its reference too", async () => {
+// lina-app#489: a goal's 왜 is its purpose as the person wrote it, never its direction; a task's is its purpose, never its check.
+test("a goal shows its purpose under 왜 and never its direction, and no 왜 without a purpose", async () => {
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-  const goal = source.scene.rows.find((row) => row.id === "G1")!;
-  (goal as { goal: { direction: string } }).goal.direction = "다음 달 안에 모임 날짜를 정해 주세요 (#1699 참고)";
+  const goal = source.scene.rows.find((row): row is GoalItem => row.id === "G1")!;
+  goal.goal.purpose = "다음 달 안에 모임 날짜를 정하려고 (#1699 참고)";
+  goal.goal.direction = "모임 날짜가 달력에 올라감";
   const view = await open("#/items/G1", source);
   const why = await waitFor(() => view.getByTestId("item-why"));
-  expect(within(why).getByText("다음 달 안에 모임 날짜를 정해 주세요 (#1699 참고)")).toBeTruthy();
+  expect(within(why).getByText("다음 달 안에 모임 날짜를 정하려고 (#1699 참고)")).toBeTruthy();
+  expect(view.container.textContent).not.toContain("모임 날짜가 달력에 올라감");
+  view.unmount();
+
+  const bare = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const plain = bare.scene.rows.find((row): row is GoalItem => row.id === "G1")!;
+  plain.goal.purpose = null;
+  plain.goal.direction = "모임 날짜가 달력에 올라감";
+  const none = await open("#/items/G1", bare);
+  await waitFor(() => expect(none.getByTestId("detail-pane").textContent).toContain(plain.title));
+  expect(none.queryByTestId("item-why")).toBeNull();
+  expect(none.container.textContent).not.toContain("모임 날짜가 달력에 올라감");
 });
 
 test("a task shows its purpose under 왜 and never its check, and no 왜 without a purpose", async () => {

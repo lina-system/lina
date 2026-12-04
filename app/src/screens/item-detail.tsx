@@ -30,7 +30,7 @@ const BULLET = /^\s*[-*]\s+/;
 /**
  * A why's lines as drawn (lina-app#407): a run of bullet lines (`- `, `* `) as one list, any other line as text. A
  * to-do's reason is the agent's and shows or not as one sentence, by the rule a row's line reads (wholeTitle,
- * lina-app#231); a goal's direction and a task's purpose are the person's words and show as written (lina-app#441).
+ * lina-app#231); a goal's purpose and a task's purpose are the person's words and show as written (lina-app#441, lina-app#489).
  */
 function whyBlocks(why: string | null, theirs: boolean): (string | string[])[] | null {
   const lines = (why ?? "").split("\n").filter((line) => line.trim());

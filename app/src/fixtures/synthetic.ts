@@ -170,9 +170,9 @@ function common(fields: Fields, onPerson: boolean) {
 }
 
 /** A goal with the ring's two counts (lina-system/lina#1400), null unless given; the spread keeps the generated type satisfied. */
-const goalRow = (fields: Fields & { direction: string; counts?: GoalCounts; waits?: GoalItem["goal"]["waits"] }): GoalItem => {
+const goalRow = (fields: Fields & { purpose?: string; direction: string; counts?: GoalCounts; waits?: GoalItem["goal"]["waits"] }): GoalItem => {
   const counts: GoalCounts = fields.counts ?? { tasks_verified: null, tasks_planned: null };
-  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { purpose: null, direction: fields.direction, decided: [], decisions: [], ...counts, waits: fields.waits ?? [] } };
+  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { purpose: fields.purpose ?? null, direction: fields.direction, decided: [], decisions: [], ...counts, waits: fields.waits ?? [] } };
 };
 
 const taskRow = (fields: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, purpose: fields.purpose ?? null, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });
@@ -204,7 +204,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_machine: noMachine, silent_since: null, line, machine, at: Math.round(at), pull_request: null, artifacts });
 
   const goals: GoalItem[] = [
-    goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요." }),
+    goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), purpose: "배포 뒤에 무엇이 바뀌었는지 다시 묻지 않으려고", direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요." }),
     goalRow({ id: "G2", owner: agentId(1), title: options.delegatedTodos ? "릴리스 노트 정리" : options.manyTodos ? "결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리" : "결제 화면 개편", state: "running", since: now - 5 * DAY, due: day(now, -2), direction: "새 결제 화면이 모든 카드사에서 통과", line: "결제 중에 이탈이 많다는 말을 들었어요." }),
     goalRow({ id: "G3", owner: agentId(2), title: "백업 주기 점검", state: "waiting", since: now - 3 * DAY, detail: ["person: 복구 연습에 쓸 두 시간 확인 필요"], waits: [{ kind: "todo", todo: "복구 연습에 쓸 두 시간 확인 필요" }], direction: "복구 연습을 한 번 마침", line: "백업이 실제로 복구되는지 확인하고 싶어요." }),
     goalRow({ id: "G4", owner: agentId(0), title: "온보딩 문서 갱신", state: "done", since: now - DAY, direction: "새 가이드가 문서 사이트에 올라감", line: "처음 온 사람이 혼자 시작할 수 있게요." }),

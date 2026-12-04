@@ -21,7 +21,7 @@ export interface Story {
 const closed = (item: Item) => item.state === "done" || item.state === "dropped";
 
 function whyOf(item: Item): string | null {
-  const why = item.kind === "goal" ? item.goal.direction : item.kind === "todo" ? (goalAsk(item) ? "" : item.todo.reason) : item.task.purpose;
+  const why = item.kind === "goal" ? item.goal.purpose : item.kind === "todo" ? (goalAsk(item) ? "" : item.todo.reason) : item.task.purpose;
   return why || null;
 }
 
