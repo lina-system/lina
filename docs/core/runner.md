@@ -12,7 +12,8 @@ names and the time it was seen.
 
 Each poll also carries `facts`, what the machine has ([work-machines.md](../design/work-machines.md#what-a-machine-reports)):
 `os` (`linux` or `macos`), `arch`, `cpus`, `memory` in MiB, `slots`, the marks `steady` and `fast_link`,
-`permissions`, `gpus` and `gpu_slots`. `permissions` names `screen_recording` and `accessibility` only when the screen
+`permissions`, `gpus`, `gpu_slots` and `unconfined`. `unconfined` names the tools the machine runs without their
+sandbox (see the tools below), and is absent when every tool runs confined. `permissions` names `screen_recording` and `accessibility` only when the screen
 driver says the grant holds. The runner asks the driver before every poll. No driver, a driver that does not answer, or
 any operating system but macOS, leaves the list empty. The runner does not read these grants from its own process.
 
@@ -26,8 +27,8 @@ as 1.
 
 When `facts` differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so
 the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that
-object, null before the first poll; it does not show `permissions` or `gpus` yet. Its `cap` and the `no_machine` rule
-read `slots` there, 0 before the first poll.
+object, null before the first poll, and `unconfined`, empty then and whenever no tool runs unconfined; it does not show
+`permissions` or `gpus` yet. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 Each poll also names in `failing` the tools that failed their proof run, each with `kind`, `exit_code` and `tail`
 ([`runner.yaml`](../api/runner.yaml)). The core rebuilds `work.machines.failing` from that list:
@@ -74,9 +75,10 @@ in its order, its `item`, `env`, `file` and the value in base64, and an empty li
 reads the values from the vault and writes one row of the record for each in the claim's commit
 ([work.md](work.md#the-record-of-secret-uses)). When an entry cannot be read, the poll hands out no run. With secrets
 off or the backend away, the same run goes back to `queued`, not before 5 minutes later, with cause `secrets: ...`. It
-is no new attempt, and a later poll tries it again. A missing item, a missing field, or a value shorter than 8
-characters ends the run `unverified` with cause `secrets: ...`, and it waits for the goal's agent. The cause names the
-item, as `secrets: no item titled "<title>"`. The runner does not use `secrets` yet (lina#1672).
+is no new attempt, and a later poll tries it again. A missing item, two items of one title, a missing field, or a value
+shorter than 8 characters ends the run `unverified` with cause `secrets: ...`, and it waits for the goal's agent. The
+cause names the item, as `secrets: no item titled "<title>"` or `secrets: 2 items are titled "<title>"`. The runner
+does not use `secrets` yet (lina#1672).
 
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
 A `running` run whose lease ran out is silent. Its row does not change, and its claim holds: the machine's next poll
@@ -100,8 +102,20 @@ A runner that cannot reach the core lets the tool finish and keeps the result in
 upload, then the end report, until the core answers.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
-`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus` and `gpu_slots`), polls at a third of the lease, and drives each run with a
-coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. Each run delivers its own end report
+`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
+coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only.
+
+The tool table (`tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
+2026.12.02, and agy 1.5.23 (lina#1636). Each tool runs without prompts. codex runs in its `workspace-write` sandbox,
+cursor-agent with `--sandbox enabled`, and agy in `--mode auto` with `--sandbox`; each sandbox holds the tool's shell
+to the task's folder. A machine that cannot start the sandbox of cursor-agent or agy (a kernel that refuses
+unprivileged user namespaces, for example) is found by the tool's proof: the tool's own error says so, and the proof
+fails with kind `sandbox` and that line as its `tail`, so the tool takes no run and opens no to-do. Only a machine whose `state.json` has `"unconfined": true`
+proves such a tool again without its sandbox (cursor-agent `--force --sandbox disabled`, agy with
+`{"toolPermission":"always-proceed"}` for that session alone), runs it so, and names it in `facts.unconfined`. The
+runner changes no settings file of a tool.
+
+Each run delivers its own end report
 beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
 429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
@@ -143,14 +157,18 @@ When there is still no room, `fetch` fails with `lina-runner: the disk limit of 
 full.
 
 `lina-runner join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link]
-[--folder <path>]` is the one command on a new machine. It trades the code for the token, writes `state.json` with mode
+[--unconfined] [--folder <path>]` is the one command on a new machine. It trades the code for the token, writes `state.json` with mode
 0600 into the folder, `~/.lina-runner` by default, and goes on as `lina-runner run` on that folder in the foreground.
 The machine drives 2 runs at once unless `--room` says otherwise. `--unsteady` says the machine may go away or restart
 without warning, and `--slow-link` that its link is slow; both are kept in `state.json`, and a `state.json` without them
 reads as neither. `--gpu 0,2` offers those GPU indexes and `--gpu none` offers none; all are offered by default.
 `--gpu-slots` is the slots a batch GPU run holds, from 1 to the room, 1 by default. `state.json` keeps them as `gpus`
-(null for all) and `gpu_slots`, and a `state.json` without them offers every GPU with `gpu_slots` 1. The runner reads
+(null for all) and `gpu_slots`, and a `state.json` without them offers every GPU with `gpu_slots` 1. `--unconfined`
+lets a tool whose sandbox the machine cannot start run without it; it is kept as `"unconfined": true`, and a
+`state.json` without it runs every tool confined. The runner reads
 `os`, `arch`, `cpus` and `memory` from the system at start, and before every poll asks the screen driver for
-`permissions` and reads `gpus`. To change a set value, edit `state.json` and start the runner again.
+`permissions` and reads `gpus`. To change a set value, edit `state.json` and start the runner again. A machine already
+joined is set to unconfined the same way, with `"unconfined": true` in its `state.json` and a restart of its runner,
+with no second join.
 A machine whose slots are all taken asks for no run, and a machine whose runner is stopped asks for nothing, so
 neither is offered one. After a restart, `lina-runner run ~/.lina-runner` picks up where it was.

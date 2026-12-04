@@ -666,6 +666,27 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
         task_state(&store, task).await == "done"
     })
     .await;
+
+    // The item the app reads lists both runs, first attempt first, each with its state and its line.
+    let read = item(&core, task).await;
+    let shown = &read["task"]["runs"];
+    assert_eq!(
+        (
+            shown.as_array().map(Vec::len),
+            shown[0]["state"].as_str(),
+            shown[0]["line"].as_str(),
+            shown[1]["state"].as_str(),
+            shown[1]["line"].as_str()
+        ),
+        (
+            Some(2),
+            Some("rejected"),
+            Some("The five emails are drafted and none is sent."),
+            Some("proven"),
+            Some("The five emails are sent.")
+        ),
+        "{read}"
+    );
     answered(&magpie, &store, conversation, 6).await;
 }
 

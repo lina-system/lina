@@ -2,9 +2,10 @@
 
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
 answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Build 1 is built:
-the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Build 7 is built: a
-task's `secrets`, `plan`'s refusals, `Given.secrets`, and the claim's read, its causes and its wait. Each section
-changes in the pull request that builds it.
+the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Build 2 is built: the
+`op` backend and `lina-core secrets check` ([what is built](../core/secrets.md)). Build 7 is built: a task's
+`secrets`, `plan`'s refusals, `Given.secrets`, and the claim's read, its causes and its wait. Each section changes in
+the pull request that builds it.
 
 Where dev stands:
 
@@ -90,7 +91,7 @@ as a plain field, and with `concealed: true` as a concealed one.
 **Why a child process.** The backend has official libraries for Go, JavaScript and Python and none for Rust, and
 their own page says they are at version 0. Its self-hosted server needs two containers, and its API can neither
 archive nor share. `op` does all seven operations with a service-account token and nothing to host. It needs version
-2.18.0 or later.
+2.18.0 or later, and a `change` needs 2.23.0, the first that takes an item's JSON on standard input for an edit.
 
 **How the child is run.** Its environment is built from nothing: `PATH`, `HOME` and the token as
 `OP_SERVICE_ACCOUNT_TOKEN`. Every call names the vault. A value goes in on standard input as the item's JSON, never as
@@ -121,8 +122,8 @@ gave it.
    `write_items` when agents may add, change and archive. Give it `share_items` only when agents may ask to share.
 2. Put the token in the environment the core starts with, beside `LINA_STORE_DSN`. The backend shows it once.
 3. Start the core with `--secrets <vault>`.
-4. Run `lina-core secrets check`. It makes one `list` and prints the number of items, or the backend's own error
-   line. It also prints how many vaults the token reaches when that is more than one.
+4. Run `lina-core secrets check --secrets <vault>`. It makes one `list` and prints the number of items, or the
+   backend's own error line. It also prints how many vaults the token reaches when that is more than one.
 
 The backend fixes a service account's vaults and permissions when it is made. A change of either is a new service
 account and a new token.
@@ -216,9 +217,7 @@ form was changed, encoded or split, passes both. The one vault and the token's p
 
 Built (lina#1671): `work.tasks.secrets`, `secrets` on `plan` with its refusals, `Given.secrets`, and the claim's read,
 its causes and its wait ([work.md](../core/work.md#a-tasks-secrets), [runner.md](../core/runner.md)). The runner does
-not use the values yet: steps 3 and 4, the mask of the log and the check are build 8. Until the op backend (build 2)
-is built, the core starts with secrets off whatever the flag and the token say, so `plan` refuses every task's
-`secrets` on an install.
+not use the values yet: steps 3 and 4, the mask of the log and the check are build 8.
 
 ## A conversation
 
@@ -278,7 +277,8 @@ service can be used, and a run on a work machine has the same gap whatever the c
 | `archive` | moves one item to the backend's archive | the item, with its history, until a person restores or deletes it |
 
 `change` reads the item, sets the one field and sends the whole item back, so no other field can change. The backend's
-documentation says a template overwrites a passkey, so `change` refuses an item that has one. `change` stores a value.
+documentation says a template overwrites a passkey, so `change` refuses an item that has one. The refusal is not
+built (lina#1666): the documentation does not say how an item's JSON shows a passkey. `change` stores a value.
 It does not change the credential at its service. A command does that and writes the new value to a file, and
 `change` takes the file.
 
@@ -446,8 +446,8 @@ request limit, and no exit code. So the core does not sort failures by their tex
 on, masked, and that line says which it is: no network, a refused token, or a limit with the time to wait. A waiting
 run is tried again by the next poll after its time, as a run that met its usage limit is. No agent is woken and no
 attempt is spent. A refused token stays refused until the operator replaces it, and the waiting runs go on once the
-core has started with the new one. For a limit, the wait is the time the backend's line names. As built, every wait
-is 5 minutes: the wait a limit's line names comes with the op backend that reads that line.
+core has started with the new one. For a limit, the wait is the time the backend's line names. That wait is not
+built: every wait is 5 minutes.
 
 **A write with no answer.** When a write was sent and `op` did not end in time, the agent reads `The secrets backend
 did not answer. "<title>" may or may not have been changed. List the vault to see.` The core sends nothing again.

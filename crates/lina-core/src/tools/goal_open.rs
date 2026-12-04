@@ -25,8 +25,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             description: "Open a goal for work the person asks for that takes more than this conversation can do now: \
                 several steps, a change to a repository, research, anything that needs workers. The goal gets a \
                 session of its own that plans it into tasks, hands them out and checks the results, and its card in \
-                this conversation shows where it stands. Do not open a goal for a question you can answer now, and do \
-                not open a second goal for work an open goal already holds: point the person's words at it with \
+                this conversation shows where it stands. Do not open a goal for a question you can answer now, nor \
+                while a choice the person said is theirs is unanswered: ask it first. Do not open a second goal for work an open goal already holds: point the person's words at it with \
                 goal_tell."
                 .to_owned(),
             parameters: json!({

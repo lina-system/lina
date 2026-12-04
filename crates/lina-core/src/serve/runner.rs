@@ -206,8 +206,11 @@ async fn unread(
             let cause = format!("secrets: no item titled \"{title}\"");
             work::run_unstarted(transaction, run, claim, &cause).await?;
         }
-        error
-        @ (SecretsError::NoField { .. } | SecretsError::Taken(_) | SecretsError::Short(_)) => {
+        error @ (SecretsError::NoField { .. }
+        | SecretsError::Doubled { .. }
+        | SecretsError::Taken(_)
+        | SecretsError::Unanswered(_)
+        | SecretsError::Short(_)) => {
             let cause = format!("secrets: {error}");
             work::run_unstarted(transaction, run, claim, &cause).await?;
         }

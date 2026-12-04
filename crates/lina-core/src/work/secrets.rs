@@ -2,7 +2,6 @@
 //! only a backend turns them into a value, and the value is a [`Secret`], which cannot be printed, compared, copied
 //! into JSON or logged.
 
-#[cfg(any(test, feature = "test-tools"))]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{SecretAction, SecretBy, SecretUse, secret_use};
 use crate::store::{StoreError, Transaction};
+
+mod op;
+
+pub use op::Op;
 
 /// The stand-in's vault, as the record names it.
 #[cfg(any(test, feature = "test-tools"))]
@@ -79,9 +82,17 @@ pub enum SecretsError {
     /// An `add` never replaces, and an archived item keeps its title.
     #[error("An item is already titled \"{0}\" in this install's vault.")]
     Taken(String),
-    /// The backend's own line says which: no network, a refused token or a limit.
+    /// The backend tells items apart by id, and the core never chooses between two of one title.
+    #[error("{count} items are titled \"{title}\"")]
+    Doubled { count: usize, title: String },
+    /// The backend did not start, did not end in time, or failed: its own line, masked.
     #[error("The secrets backend did not answer: {0}. Nothing was read.")]
     Away(String),
+    /// A write was sent and no answer came; the core never sends it again.
+    #[error(
+        "The secrets backend did not answer. \"{0}\" may or may not have been changed. List the vault to see."
+    )]
+    Unanswered(String),
     /// A shorter value cannot be told apart from ordinary text in a result, so neither the mask nor the check finds it.
     #[error("The value of \"{0}\" is too short to be used")]
     Short(String),
@@ -137,22 +148,17 @@ pub trait Secrets: Sync {
 pub enum Vault {
     /// Every operation answers [`SecretsError::Off`].
     Off,
+    Op(Arc<Op>),
     #[cfg(any(test, feature = "test-tools"))]
     StandIn(Arc<StandIn>),
 }
 
 impl Vault {
     /// The titles of the vault's items, or with a title the field labels of that one item.
-    #[cfg_attr(
-        not(any(test, feature = "test-tools")),
-        expect(
-            unused_variables,
-            reason = "only a backend reads the title, and the op backend is not built yet"
-        )
-    )]
     pub async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
         match self {
             Vault::Off => Err(SecretsError::Off),
+            Vault::Op(op) => op.list(title).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn(stand_in) => stand_in.list(title).await,
         }
@@ -160,13 +166,6 @@ impl Vault {
 
     /// One value for each pair of title and field label, in their order. Each has its row of the record in the
     /// caller's transaction before it is handed over, and a refused read writes none.
-    #[cfg_attr(
-        not(any(test, feature = "test-tools")),
-        expect(
-            unused_variables,
-            reason = "only a backend reads the pairs, and the op backend is not built yet"
-        )
-    )]
     pub async fn r#use(
         &self,
         transaction: &Transaction<'_>,
@@ -175,6 +174,7 @@ impl Vault {
     ) -> Result<Result<Vec<Secret>, SecretsError>, StoreError> {
         match self {
             Vault::Off => Ok(Err(SecretsError::Off)),
+            Vault::Op(op) => recorded(op.as_ref(), &op.vault, transaction, by, pairs).await,
             #[cfg(any(test, feature = "test-tools"))]
             Vault::StandIn(stand_in) => {
                 recorded(stand_in.as_ref(), STAND_IN, transaction, by, pairs).await
@@ -185,13 +185,6 @@ impl Vault {
 
 /// Reads every pair from `backend`, refuses a value shorter than 8 characters, and writes one row for each pair
 /// before it returns the values.
-#[cfg_attr(
-    not(any(test, feature = "test-tools")),
-    expect(
-        dead_code,
-        reason = "the stand-in is the one backend until the op backend is built"
-    )
-)]
 async fn recorded(
     backend: &impl Secrets,
     vault: &str,
