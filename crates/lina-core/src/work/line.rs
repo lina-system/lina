@@ -12,6 +12,7 @@ const SET: &str = "WITH g AS (UPDATE work.goals SET line = $2 WHERE goal_id = $1
     SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
 
 /// Writes the one sentence the agent wrote for the item's state; false when no goal, task or to-do has the id.
+/// On a task, the same sentence is written onto the run that is `running`.
 pub async fn line_set(
     transaction: &Transaction<'_>,
     item: Uuid,
@@ -30,6 +31,15 @@ pub async fn line_set(
     event(transaction, kind, item).await?;
     if let Some(goal) = row.get::<_, Option<Uuid>>(1) {
         touch(transaction, GoalId(goal)).await?;
+    }
+    if matches!(kind, Kind::Task) {
+        transaction
+            .execute(
+                "UPDATE work.runs SET line = NULLIF($2, '')
+                 WHERE task_id = $1 AND state = 'running'",
+                &[&item, &line],
+            )
+            .await?;
     }
     Ok(true)
 }

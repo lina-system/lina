@@ -1866,8 +1866,9 @@ components:
           type: string
           nullable: true
           description: >
-            What the run says stands, in the person's language: `stands` of its RESULT.md. Null when it left no result
-            the core reads; the run is then its state alone. Neither its cause nor its tool is handed.
+            The sentence the task said while this run was running. When the run kept none, what its RESULT.md says
+            stands, in the person's language. Null when it kept none and left no result the core reads; the run is then
+            its state alone. Neither its cause nor its tool is handed.
         machine:
           type: string
           nullable: true
