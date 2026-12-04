@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -21,6 +22,7 @@ use uuid::Uuid;
 use crate::ask::{Questions, todo};
 use crate::compress::compress;
 use crate::events;
+use crate::failure::{Cause, Failure};
 use crate::frames::Frame;
 use crate::goal;
 use crate::hooks::{At, Hooks};
@@ -85,9 +87,11 @@ const REQUEST: &str =
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
 
-/// The stored system prompt, the summary block that follows it, and whether the block holds what the store lost.
+/// The stored system prompt, the summary block that follows it, whether the block holds what the store lost, and
+/// today's date in the agent's time zone `$2` by the store's clock.
 const PROMPT: &str =
-    "SELECT system_prompt, summary, stale FROM memory.conversations WHERE conversation_id = $1";
+    "SELECT system_prompt, summary, stale, to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD')
+    FROM memory.conversations WHERE conversation_id = $1";
 
 /// Every user row of the conversation, and every row of a complete or interrupted turn or of the running turn `$2`. A
 /// turn that failed mid-round left a call row whose results may be missing, and a request that carries it fails; an
@@ -116,12 +120,16 @@ const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
 /// The messages the history shows, and each question a call put to the person (crate::round), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
-/// carries the state of its turn, and the one of a to-do's answer turn the item it answers.
-const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, target, code, answers FROM (
+/// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
+/// answer turn the item it answers.
+const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, target, code, answers, cause, resets_at
+    FROM (
         SELECT place, message_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
-            CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code, answers
+            CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code, answers,
+            CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at
         FROM (
             SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
+                turns.cause, floor(extract(epoch FROM turns.resets_at))::bigint AS resets_at,
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
                 messages.native ->> 'answers' AS answers,
                 coalesce(messages.native ? 'note', false) AS note,
@@ -145,7 +153,7 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                 'answer', calls.answer,
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
-            NULL, calls.question ->> 'target', calls.question ->> 'code', NULL
+            NULL, calls.question ->> 'target', calls.question ->> 'code', NULL, NULL, NULL
         FROM memory.tool_calls AS calls JOIN memory.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM memory.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -182,7 +190,7 @@ const ASSISTANT_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent
     ON CONFLICT (uid) DO NOTHING";
 
 /// Also from `queued`: a turn whose start failed never became `running`.
-const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, ended_at = now()
+const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, cause = $3, resets_at = $4, ended_at = now()
     WHERE turn_id = $1 AND state IN ('queued', 'running')";
 
 /// The most of a stopped reply's text a stop stores, in bytes. Storing grows with the text, and a stop ends its turn
@@ -207,7 +215,8 @@ const LOST: &str = "the turn ended before its reply was stored";
 /// The most times the pre_verify hooks may keep one turn going.
 const NUDGES: u32 = 3;
 
-/// The waits before the second and the third attempt when magpie names none.
+/// The waits before the second and the third attempt when magpie names none. A longer one that it names is not waited
+/// out: a usage limit that resets in an hour is told now.
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 
 /// Which tools an app turn offers. A goal turn offers the goal tools either way.
@@ -437,6 +446,12 @@ pub(crate) struct Entry {
     /// On the message of a to-do's answer turn only: the to-do's item id.
     #[serde(skip_serializing_if = "Option::is_none")]
     answers: Option<String>,
+    /// On the owner's message of a failed turn only: why it failed, as [`Cause::name`] names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<String>,
+    /// With a usage limit whose end is known: that time, in Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resets_at: Option<i64>,
 }
 
 pub fn uid(agent: &AgentId) -> String {
@@ -920,7 +935,7 @@ pub async fn run(
             );
             let context = start(services, &turn).await?;
             let answer = answer(services, &context, &turn, &frames, &mut open).await?;
-            Ok::<_, String>((answer, context))
+            Ok::<_, Failure>((answer, context))
         } => Some(ended),
     };
     let failure = match ended {
@@ -968,13 +983,19 @@ pub async fn run(
             failure
         }
     };
+    eprintln!(
+        "lina-core: turn {} failed ({}): {}",
+        turn.id,
+        failure.cause.name(),
+        failure.text
+    );
     fail(&services.store, &turn, &failure).await;
-    send(&frames, Frame::Error { message: failure });
+    send(&frames, Frame::Error(failure));
     send(&frames, Frame::Done);
 }
 
 /// Marks the turn running and reads what its requests share.
-async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
+async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
     services
         .store
         .scoped(&turn.agent, async |transaction| {
@@ -1003,7 +1024,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, String> {
             })
         })
         .await
-        .map_err(stored)
+        .map_err(Failure::store)
 }
 
 /// Calls the model, a round for each reply that asks for tools, until a reply without calls, or the reply of a halted
@@ -1015,7 +1036,7 @@ async fn answer(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     open: &mut Vec<(Call, &'static str)>,
-) -> Result<Answer, String> {
+) -> Result<Answer, Failure> {
     let at = context.at(turn);
     match services.hooks.pre_llm_call(&at, &turn.content).await {
         Ok(None) => {}
@@ -1025,7 +1046,7 @@ async fn answer(
                 hook_note(transaction, turn, &told).await
             })
             .await
-            .map_err(stored)?,
+            .map_err(Failure::store)?,
         Err(message) => {
             let reply = spoken(
                 &services.running,
@@ -1062,18 +1083,18 @@ async fn answer(
         // the step's one note.
         steer::take(services, turn, &context.timezone).await?;
         goal::note(services, turn, context.kind, &context.timezone).await?;
-        let mut prompt = request(&services.store, turn, context.kind)
+        let mut prompt = request(&services.store, turn, context)
             .await
-            .map_err(stored)?;
+            .map_err(Failure::store)?;
         // The trigger: the block lost what it stands for, or the last answer's prompt reached 3/4 of the window.
         if compresses
             && (prompt.stale || tokens.is_some_and(|tokens| tokens * 4 >= context.window * 3))
         {
             tokens = None;
             if compressed(services, turn, context.window).await? {
-                prompt = request(&services.store, turn, context.kind)
+                prompt = request(&services.store, turn, context)
                     .await
-                    .map_err(stored)?;
+                    .map_err(Failure::store)?;
             }
         }
         let mut reply = match call(services, context, &prompt, &round.tools, turn, frames).await {
@@ -1084,9 +1105,12 @@ async fn answer(
                     continue;
                 }
                 // The cut cannot move: the running turn alone is larger than the window.
-                return Err(message);
+                return Err(Failure {
+                    cause: Cause::Refused,
+                    text: message,
+                });
             }
-            Err(error) => return Err(error.into_message()),
+            Err(error) => return Err(error.into_failure()),
         };
         tokens = reply
             .usage
@@ -1163,10 +1187,18 @@ async fn finish(
     mut said: Vec<Said>,
     reply: Reply,
     last: Option<String>,
-) -> Result<Answer, String> {
+) -> Result<Answer, Failure> {
     let last = match last {
         Some(last) => last,
-        None => reply.messages.last().ok_or(NO_TEXT)?.uid.clone(),
+        None => match reply.messages.last() {
+            Some(message) => message.uid.clone(),
+            None => {
+                return Err(Failure {
+                    cause: Cause::EndedEarly,
+                    text: NO_TEXT.to_owned(),
+                });
+            }
+        },
     };
     match commit(store, turn, &reply).await {
         Ok(true) => {
@@ -1177,8 +1209,11 @@ async fn finish(
                 usage: reply.usage,
             })
         }
-        Ok(false) => Err(LOST.to_owned()),
-        Err(error) => Err(stored(error)),
+        Ok(false) => Err(Failure {
+            cause: Cause::Store,
+            text: LOST.to_owned(),
+        }),
+        Err(error) => Err(Failure::store(error)),
     }
 }
 
@@ -1192,7 +1227,7 @@ async fn nudged(
     round: &Round,
     nudges: u32,
     reply: &Reply,
-) -> Result<bool, String> {
+) -> Result<bool, Failure> {
     let Some(last) = reply.messages.last() else {
         return Ok(false);
     };
@@ -1214,7 +1249,7 @@ async fn nudged(
             hook_note(transaction, turn, &message).await
         })
         .await
-        .map_err(stored)?;
+        .map_err(Failure::store)?;
     Ok(true)
 }
 
@@ -1224,19 +1259,24 @@ pub fn stored(error: StoreError) -> String {
 }
 
 /// Whether a compression of the turn's conversation changed its row.
-async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<bool, String> {
+async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<bool, Failure> {
     compress(services, &turn.agent, turn.conversation, window)
         .await
-        .map_err(stored)
+        .map_err(Failure::store)
 }
 
-/// The next model request of the turn, from the conversation's row and its messages after the cut; a goal's turn has
-/// no summary block.
-async fn request(store: &Store, turn: &Turn, kind: Kind) -> Result<Prompt, StoreError> {
+/// The next model request of the turn, from the conversation's row and its messages after the cut, with today's
+/// calendar in the agent's time zone first; a goal's turn has no summary block.
+async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt, StoreError> {
+    let kind = context.kind;
     store
         .scoped(&turn.agent, async |transaction| {
-            let row = transaction.query_one(PROMPT, &[&turn.conversation]).await?;
+            let row = transaction
+                .query_one(PROMPT, &[&turn.conversation, &context.timezone])
+                .await?;
             let system: String = row.get(0);
+            let today = NaiveDate::parse_from_str(row.get(3), "%Y-%m-%d")
+                .expect("to_char writes YYYY-MM-DD");
             let messages = transaction
                 .query(
                     TRANSCRIPT,
@@ -1246,11 +1286,12 @@ async fn request(store: &Store, turn: &Turn, kind: Kind) -> Result<Prompt, Store
                 .iter()
                 .map(message)
                 .collect();
+            let system = match row.get::<_, Option<&str>>(1) {
+                Some(block) if kind == Kind::App => format!("{system}\n\n{block}"),
+                _ => system,
+            };
             Ok(Prompt {
-                system: match row.get::<_, Option<&str>>(1) {
-                    Some(block) if kind == Kind::App => format!("{system}\n\n{block}"),
-                    _ => system,
-                },
+                system: format!("{}\n\n{system}", prompt::calendar(today, &context.timezone)),
                 messages: answered(messages),
                 stale: row.get(2),
             })
@@ -1287,9 +1328,15 @@ async fn call(
         let mut waits = WAITS.iter();
         loop {
             match model.complete(request, text.clone()).await {
-                Err(ModelError::Retry { after, message }) => match waits.next() {
-                    Some(wait) => tokio::time::sleep(after.unwrap_or(*wait)).await,
-                    None => break Err(ModelError::Final { message }),
+                Err(ModelError::Retry {
+                    after,
+                    cause,
+                    message,
+                }) => match waits.next() {
+                    Some(wait) if after.is_none_or(|after| after <= WAITS[WAITS.len() - 1]) => {
+                        tokio::time::sleep(after.unwrap_or(*wait)).await;
+                    }
+                    _ => break Err(ModelError::Final { cause, message }),
                 },
                 result => break result,
             }
@@ -1436,12 +1483,23 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
 }
 
 /// Ends the turn as failed; the owner's message stays and the next request carries it.
-async fn fail(store: &Store, turn: &Turn, message: &str) {
+async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
     let failed = store
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(round::UNKNOWN, &[&turn.id]).await?;
             // A turn that already ended gets no second event.
-            if transaction.execute(FAIL, &[&turn.id, &message]).await? == 1 {
+            let ended = transaction
+                .execute(
+                    FAIL,
+                    &[
+                        &turn.id,
+                        &failure.text,
+                        &failure.cause.name(),
+                        &failure.cause.resets(),
+                    ],
+                )
+                .await?;
+            if ended == 1 {
                 events::append(transaction, &turn.agent).await?;
             }
             Ok(())
@@ -1652,6 +1710,8 @@ pub(crate) async fn entries(
             code: row.get("code"),
             state: row.get("state"),
             answers: row.get("answers"),
+            cause: row.get("cause"),
+            resets_at: row.get("resets_at"),
         })
         .collect())
 }
