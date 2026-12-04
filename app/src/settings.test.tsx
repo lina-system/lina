@@ -53,14 +53,15 @@ describe("the settings screen", () => {
     expect(runners).toEqual(["model-a높음", "model-c보통", "model-d"]);
     const rules = [...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule], [data-testid=rule-other]")].map((row) => row.textContent);
     expect(rules).toEqual(["문서 → model-c", "급함 · S → model-d", "그 외 → model-a"]);
-    expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["모래톱입찰 2 · 지정 2", "솔방울입찰 1 · 지정 1", "물레방아입찰 1 · 지정 1"]);
-    expect(within(view.getByTestId("devices-files")).getByTestId("row").textContent).toBe("징검돌지정 1");
+    expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["모래톱연결됨", "솔방울연결됨", "물레방아연결 끊김"]);
+    expect(within(view.getByTestId("devices-files")).getByTestId("row").textContent).toBe("징검돌연결됨");
+    expect(screen.textContent).not.toMatch(/입찰|지정/);
     expect(view.getByTestId("settings-models").textContent).toContain("켜진 모델 3개");
     expect(view.getByTestId("settings-models").textContent).not.toContain("앱에서는 모델을 켜고 끌 수 없음");
     expect(view.container.querySelector(".settings-foot")).toBeNull();
     const history = view.getAllByTestId("history-row").map((row) => row.querySelector(".title")?.textContent ?? "");
     expect(history).toHaveLength(3);
-    expect(history[0]).toMatch(/^\d\d-\d\d \d\d:\d\d · 바깥 편집 · 모래톱 입찰 2 외 1개$/);
+    expect(history[0]).toMatch(/^\d\d-\d\d \d\d:\d\d · 바깥 편집 · 모래톱 동시 작업 2 외 1개$/);
     expect(history[1]).toMatch(/ · 앱 · model-c 모델 model-c$/);
     expect(history[2]).toMatch(/ · CLI · 모래톱 추가 외 9개$/);
     expect(view.getByTestId("screen-settings").dataset.revision).toBe("r3");
@@ -93,24 +94,21 @@ describe("the settings screen", () => {
     expect(synthetic.scene.settings.revisions[5].devices?.workers?.["솔방울"]).not.toHaveProperty("off");
   });
 
-  test("a stepper saves each step; the device's line follows", async () => {
+  test("a stepper saves each step: 동시 작업 is a work machine's cap", async () => {
     const { view, synthetic } = await open("#/settings/device/모래톱");
     const patch = vi.spyOn(synthetic, "patchSettings");
-    fireEvent.click(view.getByRole("button", { name: "동시 작업 (입찰) 늘리기" }));
-    expect(view.getAllByTestId("stepper-value")[0].textContent).toBe("3");
+    expect(view.getByTestId("setting-page").textContent).not.toMatch(/입찰|지정/);
+    fireEvent.click(view.getByRole("button", { name: "동시 작업 늘리기" }));
+    expect(view.getByTestId("stepper-value").textContent).toBe("3");
     await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(5));
     expect(patch).toHaveBeenCalledWith({ devices: { workers: { "모래톱": { cap: 3 } } } }, expect.any(String));
-    fireEvent.click(view.getByRole("button", { name: "동시 작업 (지정) 줄이기" }));
-    await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(6));
-    expect(patch).toHaveBeenLastCalledWith({ devices: { workers: { "모래톱": { named_cap: 1 } } } }, expect.any(String));
-    expect(view.getByRole("button", { name: "동시 작업 (지정) 줄이기" })).toHaveProperty("disabled", true);
     fireEvent.click(switchOf(view, W.repoWork));
-    await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(7));
+    await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(6));
     expect(patch).toHaveBeenLastCalledWith({ devices: { workers: { "모래톱": { no_repo: true } } } }, expect.any(String));
     fireEvent.click(switchOf(view, W.fastMachine));
-    await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(8));
+    await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(7));
     expect(patch).toHaveBeenLastCalledWith({ devices: { workers: { "모래톱": { fast: null } } } }, expect.any(String));
-    expect(synthetic.settingsWrites.map((write) => write.ifMatch)).toEqual(["r3", "r4", "r5", "r6"]);
+    expect(synthetic.settingsWrites.map((write) => write.ifMatch)).toEqual(["r3", "r4", "r5"]);
   });
 
   test("a joined machine the settings hold no entry for is listed under 작업 머신, and a machine not joined is not", async () => {
@@ -120,14 +118,15 @@ describe("the settings screen", () => {
     synthetic.scene.devices.machines.splice(0, synthetic.scene.devices.machines.length, { ...machine, name: "물레방아", joined: true }, { ...machine, name: "솔방울", joined: false, seenAt: null });
     const { view } = await open("#/settings", { source: synthetic });
     expect(view.getByTestId("devices-work").querySelector("h3")?.textContent).toBe("작업 머신");
-    expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["물레방아입찰 1 · 지정 1"]);
+    expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["물레방아연결됨"]);
     expect(view.getByTestId("settings-devices").textContent).not.toContain("솔방울");
   });
 
-  test("a file machine has no bid cap", async () => {
-    const { view } = await open("#/settings/device/징검돌");
-    expect(view.queryByRole("group", { name: W.bidCap })).toBeNull();
-    expect(view.getByRole("group", { name: W.namedCap })).toBeTruthy();
+  test("a file machine's 동시 작업 is its named cap", async () => {
+    const { view, synthetic } = await open("#/settings/device/징검돌");
+    const patch = vi.spyOn(synthetic, "patchSettings");
+    fireEvent.click(view.getByRole("button", { name: "동시 작업 늘리기" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith({ devices: { workers: { "징검돌": { named_cap: 2 } } } }, expect.any(String)));
   });
 
   test("a person's device is a read-only row: no switch, no page, no cap", async () => {
@@ -207,7 +206,7 @@ describe("the settings screen", () => {
     expect(synthetic.settingsWrites).toEqual([{ kind: "patch", ifMatch: "r3", status: 412 }]);
     await waitFor(() => expect(view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
     expect(switchOf(view, "모래톱 켜기").getAttribute("aria-checked")).toBe("true");
-    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울입찰 2 · 지정 2");
+    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울연결됨");
     expect(view.queryByTestId("write-error")).toBeNull();
     fireEvent.click(switchOf(view, "모래톱 켜기"));
     await waitFor(() => expect(view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
@@ -236,7 +235,7 @@ describe("the settings screen", () => {
     expect(now.devices?.workers?.["솔방울"].cap).toBe(2);
     expect(now.worker?.routing?.map((rule) => rule.name)).toEqual(["quick", "docs"]);
     expect([...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule] .title")].map((row) => row.textContent)).toEqual(["급함 · S → model-d", "문서 → model-c"]);
-    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울입찰 2 · 지정 2");
+    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[1].textContent).toBe("솔방울연결됨");
   });
 
   test("a refused write (422) puts the control back and shows the core's detail under its row", async () => {
@@ -395,20 +394,12 @@ describe("the settings screen", () => {
   test("settings never written: the groups show the defaults and there is nothing to roll back", async () => {
     const { view } = await open("#/settings", { source: source("empty") });
     expect(view.getByTestId("screen-settings").dataset.revision).toBe("r0");
-    expect(view.getByTestId("settings-defaults").textContent).toContain("기본 모델모델 미지정");
-    expect(within(view.getByTestId("settings-runners")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["모델 미지정"]);
-    expect(view.getByTestId("rule-other").textContent).toBe("그 외 → 모델 미지정");
+    expect(view.getByTestId("settings-defaults").textContent).toContain("기본 모델없음");
+    expect(within(view.getByTestId("settings-runners")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["없음"]);
+    expect(view.getByTestId("settings-runners").querySelector("[role=switch]")).toBeNull();
+    expect(view.getByTestId("rule-other").textContent).toBe("그 외 → 없음");
     expect(view.queryAllByTestId("history-row")).toHaveLength(0);
     expect(view.getByTestId("rollback")).toHaveProperty("disabled", true);
-  });
-
-  test("turning on the built-in runner when the settings never listed it writes its type with it", async () => {
-    const synthetic = source("empty");
-    const { view } = await open("#/settings", { source: synthetic });
-    const patch = vi.spyOn(synthetic, "patchSettings");
-    fireEvent.click(switchOf(view, "모델 미지정 켜기"));
-    await waitFor(() => expect(view.getByTestId("write-error")).toBeTruthy());
-    expect(patch).toHaveBeenCalledWith({ worker: { runners: { omo: { type: "omo", on: false } } } }, expect.any(String));
   });
 
   test("the models not read: one grey line with the time of the last good list, every model 확인 못 함, the warnings say how old", async () => {
@@ -452,7 +443,7 @@ describe("the settings screen", () => {
     const { view, synthetic } = await open("#/settings");
     new SyntheticSource({ scene: synthetic.scene }).settingsWrittenElsewhere("모래톱");
     await waitFor(() => expect(view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
-    expect(within(view.getByTestId("devices-work")).getAllByTestId("row")[0].textContent).toBe("모래톱입찰 3 · 지정 2");
+    await waitFor(() => expect(view.getAllByTestId("history-row")[0].querySelector(".title")?.textContent).toMatch(/ · 모래톱 동시 작업 3$/));
   });
 
   test("another device's write or a model's new state refreshes the model warnings without a reload", async () => {
@@ -482,21 +473,21 @@ describe("the settings screen", () => {
 describe("what a history line says changed", () => {
   const line = (changes: SettingsAuditLine["changes"]): SettingsAuditLine => ({ rev: "r9", base: "r8", at: 0, by: { kind: "cli", principal: "", device: "" }, changes });
 
-  // Runners still in the table, with no model, read 모델 미지정. A runner the table no longer holds reads 작업 모델.
+  // Runners still in the table, with no model, read 없음. A runner the table no longer holds reads 작업 모델.
   const settings: Settings = { worker: { runners: { codex: { type: "command" }, dsh: { type: "command" } } } };
 
   test("it names the thing: a device or runner added or removed whole, a field with its new value; a runner reads its model", () => {
     expect(changesLine(line([{ path: "devices.workers.build-a", from: null, to: { role: "work", cap: 2 } }]), {}, [])).toBe("build-a 추가");
     expect(changesLine(line([{ path: "worker.runners.dsh", from: { type: "command" }, to: null }]), {}, [])).toBe("작업 모델 삭제");
-    expect(changesLine(line([{ path: "devices.workers.모래톱.cap", from: 1, to: 2 }]), {}, [])).toBe("모래톱 입찰 2");
-    expect(changesLine(line([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), settings, [])).toBe("모델 미지정 접근 권한 전체");
+    expect(changesLine(line([{ path: "devices.workers.모래톱.cap", from: 1, to: 2 }]), {}, [])).toBe("모래톱 동시 작업 2");
+    expect(changesLine(line([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), settings, [])).toBe("없음 접근 권한 전체");
   });
 
   test("a whole section splits into the things in it, never a bare section word", () => {
     const written = changesLine(line([{ path: "devices", from: null, to: { workers: { "build-a": { role: "work" }, "files-b": { role: "files" } } } }]), {}, []);
     expect(written).toBe("build-a 추가 외 1개");
     const edited = changesLine(line([{ path: "devices", from: { workers: { "build-a": { cap: 1 } } }, to: { workers: { "build-a": { cap: 3 } } } }]), {}, []);
-    expect(edited).toBe("build-a 입찰 3");
+    expect(edited).toBe("build-a 동시 작업 3");
   });
 
   test("a rule list names the rules added, removed or changed by their labels, or says the order changed", () => {
@@ -506,6 +497,6 @@ describe("what a history line says changed", () => {
     expect(changesLine(line([{ path, from: [docs], to: [docs, quick] }]), {}, [])).toBe("quick · S 규칙 추가");
     expect(changesLine(line([{ path, from: [docs, quick], to: [docs] }]), {}, [])).toBe("quick · S 규칙 삭제");
     expect(changesLine(line([{ path, from: [docs, quick], to: [quick, docs] }]), {}, [])).toBe("배정 규칙 순서");
-    expect(changesLine(line([{ path, from: [docs], to: [{ ...docs, runner: "dsh" }] }]), settings, [])).toBe("docs → 모델 미지정");
+    expect(changesLine(line([{ path, from: [docs], to: [{ ...docs, runner: "dsh" }] }]), settings, [])).toBe("docs → 없음");
   });
 });
