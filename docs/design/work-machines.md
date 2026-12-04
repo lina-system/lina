@@ -254,7 +254,7 @@ Today's proof asks a coding tool to run one shell command and checks the file it
 transcribes does not run commands from a brief, so that proof cannot pass. And what breaks such a program is its
 driver, its GPU memory and its model files, which only a real job on the GPU shows.
 
-A GPU tool is a row of the runner's tool table (`crates/lina-core/src/bin/lina-runner/tools.rs`) with three more
+A GPU tool is a row of the runner's tool table (`crates/lina-core/src/runner_tools.rs`) with three more
 things:
 
 - **Its needs.** At least `gpu_memory`, the least it runs with, and `steady`, because its runs are long. The core
