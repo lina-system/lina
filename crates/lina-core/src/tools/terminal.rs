@@ -129,13 +129,18 @@ pub(super) fn start(needs: &Needs) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-pub fn register(tools: &mut Tools, needs: &Needs) {
-    let start = start(needs);
-    let scratch = needs
+/// The conversation's scratch folder, the one folder its commands may write to, which they get as $TMPDIR.
+pub(super) fn scratch(needs: &Needs) -> PathBuf {
+    needs
         .services
         .home
         .join("scratch")
-        .join(needs.conversation.to_string());
+        .join(needs.conversation.to_string())
+}
+
+pub fn register(tools: &mut Tools, needs: &Needs) {
+    let start = start(needs);
+    let scratch = scratch(needs);
     tools.register(
         "terminal",
         entry(

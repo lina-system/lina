@@ -26,6 +26,7 @@ use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::{Running, Services};
+use crate::work::secrets::{Account, Vault};
 use compare::Compare;
 use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
@@ -51,6 +52,9 @@ pub struct Run {
     pub question_limit: Duration,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
+    /// The vault a situation's writes reach, as `serve`'s `--secrets` names it; None answers every secrets operation
+    /// `secrets_off`.
+    pub secrets: Option<Account>,
 }
 
 /// Why a check ended without scores. A situation is named by its id, never by its text.
@@ -112,6 +116,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // compression runs the summary refiner itself.
         refine: Notify::new(),
         running: Running::default(),
+        secrets: run.secrets.and_then(Vault::of).map(Arc::new),
         shells: Shells::default(),
         steers: Steers::default(),
         store,

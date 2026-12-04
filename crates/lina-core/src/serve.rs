@@ -54,7 +54,7 @@ use crate::tools::Shells;
 /// Ends every running terminal command with its group; `main` calls it as the core shuts down.
 pub use crate::tools::end_terminals;
 use crate::turn::{self, Running, Services};
-use crate::work::secrets::Account;
+use crate::work::secrets::{Account, Vault};
 
 pub use cors::Origin;
 pub use gate::Owner;
@@ -193,6 +193,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
             running: Running::default(),
+            secrets: core.secrets.and_then(Vault::of).map(Arc::new),
             servers: core.servers,
             shells: Shells::default(),
             steers: Steers::default(),
