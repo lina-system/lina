@@ -4,6 +4,7 @@ import { SETTINGS_HISTORY, type MachineRunner, type Settings, type SettingsAudit
 import { KoreanInput } from "../korean-input";
 import {
   ACCESS,
+  agentLine,
   BUILTIN_RUNNER,
   capField,
   capOf,
@@ -370,6 +371,16 @@ function RulesGroup() {
   );
 }
 
+function AgentsGroup() {
+  const { store, settings, models } = useSettings();
+  const agents = store.get("agents")?.agents ?? [];
+  return (
+    <Group title={W.agents} testid="settings-agents">
+      {agents.length ? agents.map((agent) => <PlainRow key={agent.id} title={agent.name} sub={agentLine(agent, settings, models)} />) : <PlainRow title={W.empty} />}
+    </Group>
+  );
+}
+
 function DeviceRowView({ row }: { row: DeviceRow }) {
   const { edits, locked } = useSettings();
   if (row.role === "person") return <PlainRow title={row.name} sub={W.statusOnly} />;
@@ -534,6 +545,7 @@ export function SettingsScreen() {
       <Warnings />
       <DefaultsGroup />
       <RunnersGroup />
+      <AgentsGroup />
       <RulesGroup />
       <DevicesGroup />
       <ModelsGroup />

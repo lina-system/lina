@@ -1,4 +1,4 @@
-import type { MachineRunner, MachinesView, RunCard, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { AgentCard, MachineRunner, MachinesView, RunCard, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { ago } from "../time";
 import { serviceName, SEP, W } from "../words";
 
@@ -176,6 +176,12 @@ export const EFFORTS: readonly string[] = Object.keys(W.effortWord);
 
 export function effortWord(effort: string): string {
   return Object.hasOwn(W.effortWord, effort) ? W.effortWord[effort] : effort;
+}
+
+/** An agent's line under its name: its model and effort, or 없음 when it has no model. */
+export function agentLine(agent: Pick<AgentCard, "model" | "reasoning_effort">, settings: Settings, models: readonly SettingsModel[]): string {
+  if (!agent.model) return W.empty;
+  return [modelLabel(agent.model, settings, models), agent.reasoning_effort ? effortWord(agent.reasoning_effort) : ""].filter(Boolean).join(SEP);
 }
 
 /** A runner's line under its name: the effort word, or nothing when the model names none. */

@@ -45,7 +45,7 @@ describe("the settings screen", () => {
     const { view } = await open("#/settings");
     const screen = view.getByTestId("screen-settings");
     const order = [...screen.children].map((child) => child.getAttribute("data-testid")).filter(Boolean);
-    expect(order).toEqual(["settings-warnings", "settings-defaults", "settings-runners", "settings-rules", "settings-devices", "settings-models", "settings-history"]);
+    expect(order).toEqual(["settings-warnings", "settings-defaults", "settings-runners", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history"]);
     const warnings = view.getAllByTestId("settings-warning").map((line) => line.textContent);
     expect(warnings).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row")[1].textContent).toBe("대체 모델model-b");

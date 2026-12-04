@@ -992,7 +992,7 @@ const drivers = {
     });
     await step("read the groups: warnings, 기본값, 실행기, 배정 규칙, 기기, 모델, 기록, and no revision drawn", async () => {
       const groups = await page.getByTestId("screen-settings").evaluate((element) => [...element.children].map((child) => child.dataset.testid).filter(Boolean));
-      check(JSON.stringify(groups) === JSON.stringify(["settings-warnings", "settings-defaults", "settings-runners", "settings-rules", "settings-devices", "settings-models", "settings-history"]), "groups " + groups.join(", "));
+      check(JSON.stringify(groups) === JSON.stringify(["settings-warnings", "settings-defaults", "settings-runners", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history"]), "groups " + groups.join(", "));
       const warnings = await page.getByTestId("settings-warning").evaluateAll((items) => items.map((item) => [item.textContent, getComputedStyle(item).color]));
       check(warnings.length === 2 && warnings[0][0].startsWith("model-c 모델의 쿼터가 다 찼습니다") && warnings[1][0].startsWith("model-d 모델이 꺼져 있습니다") && warnings.every(([, colour]) => colour === ORANGE), "warnings " + JSON.stringify(warnings));
       // One way to write a model: the warnings name the fallback as the 기본값 row and the picker do.
