@@ -16,7 +16,7 @@ pub mod mcp;
 pub mod model;
 pub mod point;
 mod prompt;
-mod redact;
+pub mod redact;
 mod references;
 mod refine;
 pub mod removal;
