@@ -96,11 +96,10 @@ export function devicesOf(settings: Settings, machines: MachinesView | undefined
   return [...work, ...rest.map(([name, device]): DeviceRow => ({ name, device, role: device.role === "person" ? "person" : "files", ...seen(name) }))];
 }
 
-/** A machine's coding tool in one line: 정상, or why it fails, the exit code when there is one, and since when. */
+/** A machine's coding tool in one line: 정상, or why it fails and since when. */
 export function machineRunnerLine({ state, failure }: MachineRunner, now: number): string {
   if (!failure) return W.runnerState[state];
-  const code = failure.exitCode === null ? "" : W.exitCode(failure.exitCode);
-  return [W.failureWord[failure.kind], code, ago(Math.max(0, now - failure.since))].filter(Boolean).join(SEP);
+  return [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP);
 }
 
 /** The settings field a machine's 동시 작업 writes: `cap` for a work machine, `named_cap` for a file machine, which takes named work only. */

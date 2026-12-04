@@ -700,6 +700,10 @@ function keepHistoryGoing(source: Source, agent: string, going: boolean) {
   if (!agents) historyGoing.set(source, (agents = new Map()));
   if (agents.get(agent) === going) return;
   agents.set(agent, going);
+  tellRows();
+}
+
+function tellRows() {
   for (const watcher of lastLineWatchers) watcher();
 }
 
@@ -710,13 +714,44 @@ function revisionOf(source: Source, agent: string): number {
   return lastLineRevisions.get(source)?.get(agent) ?? 0;
 }
 
-function keepLastLine(source: Source, agent: string, line: string | undefined) {
+/** The line the row would read if its chat were closed: the newest the stream or a read gave while it is open. The row reads it once the window closes. */
+const heldLines = new WeakMap<Source, Map<string, string | undefined>>();
+
+function heldLinesOf(source: Source): Map<string, string | undefined> {
+  let lines = heldLines.get(source);
+  if (!lines) heldLines.set(source, (lines = new Map()));
+  return lines;
+}
+
+/** A row's line. While its chat is open, the window alone moves it, to the last message it has shown (lina-app#485). */
+function keepLastLine(source: Source, agent: string, line: string | undefined, fromWindow = false) {
   let revisions = lastLineRevisions.get(source);
   if (!revisions) lastLineRevisions.set(source, (revisions = new Map()));
-  revisions.set(agent, revisionOf(source, agent) + 1);
+  if (!fromWindow) {
+    // A read that began before this line is older than it, held or not.
+    revisions.set(agent, revisionOf(source, agent) + 1);
+    if (outboxes.get(source)?.get(agent)?.window) {
+      heldLinesOf(source).set(agent, line);
+      return;
+    }
+    heldLinesOf(source).delete(agent);
+  }
+  showLine(source, agent, line);
+}
+
+function showLine(source: Source, agent: string, line: string | undefined) {
   if (line === undefined) lastLinesOf(source).delete(agent);
   else lastLinesOf(source).set(agent, line);
-  for (const watcher of lastLineWatchers) watcher();
+  tellRows();
+}
+
+/** The window closed: its row reads the held line. It counted as new when it was held, so it bumps no revision now. */
+function releaseHeld(source: Source, agent: string) {
+  const held = heldLinesOf(source);
+  if (!held.has(agent)) return tellRows();
+  const line = held.get(agent);
+  held.delete(agent);
+  showLine(source, agent, line);
 }
 
 function lastLineOf(history: AgentTalkHistory, brokenOff: readonly string[] = []): string {
@@ -778,8 +813,8 @@ export function TalkNameLine({ name, nameClass, waiting }: { name: string; nameC
 
 /**
  * An agent row's second line: the first line of its last message; nothing until read, and nothing when there is no
- * line. While a turn goes it reads `답하는 중` (lina-app#190): neither the owner's own message nor what the core holds
- * mid-turn.
+ * line. While a turn goes in a chat that is not open it reads the word that chat's line would (lina-app#190, #485):
+ * neither the owner's own message nor what the core holds mid-turn.
  */
 export function TalkPreview({ agent }: { agent: string }) {
   const { store } = useApp();
@@ -808,12 +843,14 @@ export function TalkPreview({ agent }: { agent: string }) {
     };
   }, [agent, store, changes]);
   const line = lastLinesOf(store.source).get(agent);
-  const pageTurns = outboxes.get(store.source)?.get(agent)?.turns;
-  const going = pageTurns?.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued") || (!outboxOwns(pageTurns ?? []) && historyGoingOf(store.source, agent));
+  const box = outboxes.get(store.source)?.get(agent);
+  const pageTurns = box?.turns;
+  // The open chat says its turn on the line above its field; its row keeps what the window has shown (lina-app#485).
+  const going = !box?.window && (pageTurns?.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued") || (!outboxOwns(pageTurns ?? []) && historyGoingOf(store.source, agent)));
   if (going) {
     return (
       <span class="sub one-line talk-preview" data-testid="talk-preview">
-        {W.replying}
+        {doingWord(pageTurns ?? [])}
       </span>
     );
   }
@@ -1225,6 +1262,12 @@ function pacedLines(lines: readonly ThreadLine[], queue: readonly Arrival[], sho
   return [...drawn, { key: "pace-typing", mine: false, text: "", at: lines.at(-1)?.at ?? null, state: "streaming" }];
 }
 
+/** The newest tool still running in a stream of this page's (lina-app#467). A step the app has no word for reads 작업 중. */
+function doingWord(turns: readonly Sent[]): string {
+  const running = turns.flatMap((turn) => turn.tools ?? []).at(-1)?.step;
+  return running === undefined ? W.replying : Object.hasOwn(STEP_WORD, running) ? STEP_WORD[running as ToolStep] : STEP_WORD.other;
+}
+
 /** A turn's stream has ended, done or failed: the window draws it as it is now; it leaves the outbox when a read holds it. */
 function settle(box: Outbox, turn: Sent) {
   if (box.window) {
@@ -1264,6 +1307,8 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
   const [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false);
+  /** A history read has landed in this window: an empty one is a conversation with no message, not one still unread. */
+  const [loaded, setLoaded] = useState(false);
   const [text, setText] = useState("");
   const [afterThis, setAfterThis] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1289,9 +1334,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
   const posting = box.turns.some((turn) => turn.state === "sending");
   const owns = outboxOwns(box.turns);
   const streaming = box.turns.some((turn) => turn.state === "streaming") || (!owns && flight.streaming);
-  // The newest tool still running in a stream of this page's (lina-app#467). A step the app has no word for reads 작업 중.
-  const running = box.turns.flatMap((turn) => turn.tools ?? []).at(-1)?.step;
-  const doing = running === undefined ? W.replying : Object.hasOwn(STEP_WORD, running) ? STEP_WORD[running as ToolStep] : STEP_WORD.other;
+  const doing = doingWord(box.turns);
   const queued = box.turns.some((turn) => turn.state === "queued") || (!owns && flight.queued);
   // An address naming no agent the core lists (lina-app#154); unknown until the agents are read.
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
@@ -1331,6 +1374,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
       if (box.turns.some((turn) => unsure(kept, number, turn))) return;
       readApplied.current = token;
       setHistoryError(false);
+      setLoaded(true);
       const flight = historyFlight(result.data);
       const ids = new Set(kept.flatMap((line) => (line.id === undefined ? [] : [line.id])));
       // A kept steer that a history with no turn in flight does not hold was never stored: the core dropped it.
@@ -1361,6 +1405,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
       },
     };
     box.window = open;
+    tellRows();
     opened.current += 1;
     if (box.refusal) {
       open.refused(box.refusal.line, box.refusal.message);
@@ -1376,6 +1421,8 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
     // Leaving the window does not cancel the turn the owner sent; it stays in the outbox for the next window (lina-app#127).
     return () => {
       if (box.window === open) box.window = null;
+      if (!box.window) releaseHeld(store.source, agent);
+      else tellRows();
       opened.current += 1;
     };
   }, [agent, store]);
@@ -1442,8 +1489,10 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
     }
     box.turns.push(turn);
     box.window?.redraw();
-    const before = lastLinesOf(store.source).get(agent);
+    const held = heldLinesOf(store.source);
+    const before = held.has(agent) ? held.get(agent) : lastLinesOf(store.source).get(agent);
     keepLastLine(store.source, agent, firstLine(message));
+    const rowAt = revisionOf(store.source, agent);
     const result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
     if (!result.ok) {
       box.turns.splice(box.turns.indexOf(turn), 1);
@@ -1453,8 +1502,8 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
         asking.approval = pendingApproval;
         if (asking.state === "streaming" && !asking.bubbles.some((bubble) => bubble.open)) asking.bubbles = [...asking.bubbles, OPEN_BUBBLE];
       }
-      // A refused turn is not the last message: the row goes back to what it showed before the send.
-      keepLastLine(store.source, agent, before);
+      // A refused turn is not the last message: the row goes back to what it showed before the send, unless a newer line came meanwhile.
+      if (revisionOf(store.source, agent) === rowAt) keepLastLine(store.source, agent, before);
       const refusal = talkError(result);
       if (box.window) box.window.refused(refusal, message);
       else box.refusal = { line: refusal, message };
@@ -1594,6 +1643,7 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
               const others = (turn.tools ?? []).filter((tool) => tool.call !== call);
               turn.tools = event.event === "tool.started" ? [...others, { call, step: event.data.step }] : others;
               box.window?.redraw();
+              tellRows();
             }
             break;
           }
@@ -1733,6 +1783,12 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
   pacing.current = { ...pacing.current, paced: step.paced, queue };
   const arrived = (id: string) => step.paced.shown.has(cardPace(id)) || !queue.some((arrival) => arrival.key === cardPace(id));
   const shown = pacedLines(all, queue, step.paced.shown, pacing.current.atOpen);
+  // The row follows the window: it changes when a new bubble shows here (lina-app#485).
+  const newest = shown.filter((line) => line.text && !line.asked).at(-1);
+  const newestLine = newest ? (newest.mine ? firstLine(newest.text) : plainLine(referencesAsSummaries(newest.text))) : "";
+  useLayoutEffect(() => {
+    if (newestLine || loaded) keepLastLine(store.source, agent, newestLine, true);
+  }, [agent, loaded, newestLine]);
   useEffect(() => {
     if (step.wake === null) return;
     const timer = window.setTimeout(() => redraw((count) => count + 1), step.wake - Date.now());

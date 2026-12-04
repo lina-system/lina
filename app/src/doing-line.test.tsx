@@ -1,9 +1,10 @@
-import { fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AgentTalkEvent } from "./api/client";
 import { App } from "./app";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
+import { navigate } from "./router";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -31,7 +32,7 @@ test("an agent that keeps one open goal shows its title and its status above the
   await waitFor(() => expect(window.location.hash).toBe("#/items/G1"));
 });
 
-test("of three open goals the line shows the one that waits on the person's decision, and 외 2개", async () => {
+test("of three open goals the line shows a goal with an open decision of the person's, and 외 2개", async () => {
   const talk = await chat("ag-3");
   const line = await waitFor(() => talk.getByTestId("doing-line"));
   expect(line.querySelector(".doing-title")?.textContent).toBe("백업 주기 점검");
@@ -119,4 +120,35 @@ test("during a turn the line follows the tools' frames, and the turn's end takes
   expect(line()?.querySelector(".doing-title")?.textContent).toBe("릴리스 노트 정리");
   // No tool name of the core is drawn.
   expect(document.querySelector("[data-testid=agent-talk]")?.textContent ?? "").not.toContain("any_tool");
+});
+
+// lina-app#485: the row of a chat that is not open reads the word its line would, from the same frames.
+test("a running turn in another chat: its row reads the step, and the open chat's row reads no step", async () => {
+  const source = new SyntheticSource();
+  let next!: () => void;
+  const gate = new Promise<void>((resolve) => (next = resolve));
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({
+    ok: true as const,
+    events: (async function* () {
+      yield frame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: "u-other" });
+      yield frame("run.started", session);
+      yield tool("tool.started", "c1", "running_a_command");
+      await gate;
+      yield tool("tool.started", "c2", "reading_a_page");
+      await new Promise(() => {});
+    })(),
+  }));
+  const talk = await chat("ag-1", source);
+  const row = () => document.querySelector("[data-testid=nav-talk-0] [data-testid=talk-preview]")?.textContent;
+  const field = talk.getByRole("textbox") as HTMLTextAreaElement;
+  field.value = "정리해 주세요";
+  fireEvent.input(field);
+  await waitFor(() => expect((talk.getByRole("button", { name: "보내기" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+  await waitFor(() => expect(talk.getByTestId("doing-line").textContent).toBe("명령 실행 중"));
+  expect(row()).toBe("정리해 주세요");
+  act(() => navigate({ name: "talk", id: "ag-2" }));
+  await waitFor(() => expect(row()).toBe("명령 실행 중"));
+  next();
+  await waitFor(() => expect(row()).toBe("페이지 읽는 중"));
 });

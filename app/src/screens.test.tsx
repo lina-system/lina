@@ -1011,7 +1011,7 @@ describe("agent talk", () => {
     field.value = "오늘 어디까지 했어요?";
     fireEvent.input(field);
     fireEvent.click(send);
-    await waitFor(() => expect(preview()).toBe("답하는 중"));
+    await waitFor(() => expect(preview()).toBe("오늘 어디까지 했어요?"));
     refuse();
     await waitFor(() => expect(within(view.getByTestId("agent-talk")).getByTestId("write-error")).toBeTruthy());
     expect(preview()).toBe(before);
@@ -1045,7 +1045,7 @@ describe("agent talk", () => {
     field.value = "오늘 어디까지 했어요?";
     fireEvent.input(field);
     fireEvent.click(send);
-    await waitFor(() => expect(preview()).toBe("답하는 중"));
+    await waitFor(() => expect(preview()).toBe("오늘 어디까지 했어요?"));
     release();
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));

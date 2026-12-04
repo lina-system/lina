@@ -1,9 +1,10 @@
-import { fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
 import { App } from "./app";
 import { SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
 import { Store } from "./data/store";
 import type { AgentTalkEvent } from "./api/client";
+import { navigate } from "./router";
 
 // lina-app#162: the live hub lists 9 agents and a gateway that does not answer holds each history read about 30 s. A
 // browser keeps 6 connections to one host, so the rows' reads all at once left none for the change stream and the
@@ -59,9 +60,8 @@ test("the agent rows read their histories at most 2 at a time and every row stil
   expect(view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
 });
 
-// lina-app#190: while a reply streamed, the agent's row read the owner's own message (at 1280) or, re-read on the
-// phone's list, whatever the core held mid-turn. A turn going reads 답하는 중 on its row; the reply's first line
-// replaces it when the reply ends, and the owner's message when it breaks off.
+// lina-app#190, #485: while a reply streamed, the agent's row read whatever the core held mid-turn. The open chat's row
+// reads the last message its window has shown: the owner's message until the reply shows, then the reply's first line.
 class HeldReply extends SyntheticSource {
   private release: () => void = () => undefined;
   private cut = false;
@@ -140,34 +140,29 @@ async function sendHeld(wide: boolean) {
 test.each([
   ["1280", true],
   ["390", false],
-])("at %s the agent's row reads 답하는 중 while its reply streams, then the reply's first line (lina-app#190)", async (_width, wide) => {
+])("at %s the open chat's row reads the owner's message while its reply streams, then the reply's first line (lina-app#190, #485)", async (_width, wide) => {
   const { source, preview } = await sendHeld(wide);
-  await waitFor(() => expect(preview()).toBe("답하는 중"));
+  await waitFor(() => expect(preview()).toBe("하나 더 알려 주세요"));
   source.finish();
-  await waitFor(() => expect(preview()).toBe("네, 보고 있어요. 지금 하는 일을 정리해서 바로 알려 드릴게요."));
+  await waitFor(() => expect(preview()).toBe("네, 보고 있어요. 지금 하는 일을 정리해서 바로 알려 드릴게요."), { timeout: 3_000 });
 });
 
 test.each([
   ["1280", true],
   ["390", false],
-])("at %s a reply that breaks off leaves the owner's message on the row, not 답하는 중 (lina-app#190)", async (_width, wide) => {
+])("at %s a reply that breaks off leaves on the open chat's row the words its window shows (lina-app#190, #485)", async (_width, wide) => {
   const { source, preview, view } = await sendHeld(wide);
-  await waitFor(() => expect(preview()).toBe("답하는 중"));
-  source.finish(true);
   await waitFor(() => expect(preview()).toBe("하나 더 알려 주세요"));
-  if (wide) return;
-  // The phone's sidebar, opened again, reads the history, which holds the owner's message last: the turn that broke off is read.
-  view.getByTestId("nav-talk-0").querySelector("a")!.click();
-  await waitFor(() => expect(view.queryByTestId("sidebar")).toBeNull());
-  const before = source.started;
-  view.getByRole("button", { name: "메뉴" }).click();
-  await waitFor(() => expect(Boolean(view.queryByTestId("sidebar")) && source.started > before && source.pending === 0).toBe(true));
-  expect(preview()).toBe("하나 더 알려 주세요");
+  source.finish(true);
+  const talk = within(view.getByTestId("agent-talk"));
+  await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.textContent?.trim()).toBe("네, 보고 있어요."));
+  const last = () => [...view.getByTestId("agent-talk").querySelectorAll("[data-testid=talk-mine], [data-testid=talk-reply]")].at(-1)?.textContent?.trim();
+  await waitFor(() => expect(preview()).toBe(last()));
 });
 
 // lina-app#423: a row that read the history mid-turn found the owner's message running and held the agent going. The
-// page's turn left its outbox once the reply was read, and the row read 답하는 중 until the next change. The turn's end
-// moves the row.
+// page's turn left its outbox once the reply was read, and the row read 답하는 중 until the next change. The reply the
+// window shows moves the row.
 test.each([
   ["1280", true],
   ["390", false],
@@ -221,7 +216,7 @@ test.each([
   // The core's change event mid-turn: the row reads the history, which holds the owner's message running.
   store.talkChanged(["ag-1"]);
   await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(preview()).toBe("답하는 중");
+  expect(preview()).toBe("하나 더 알려 주세요");
   // Another change mid-turn whose reads answer after the reply: the reply's line is newer, and the row drops its read.
   source.late = [300, 300];
   const before = source.started;
@@ -236,7 +231,7 @@ test.each([
 test.each([
   ["1280", true],
   ["390", false],
-])("at %s the agent's row reads 답하는 중 while a send waits for the core, not the owner's message (lina-app#190)", async (_width, wide) => {
+])("at %s the open chat's row reads the owner's message while a send waits for the core (lina-app#190, #485)", async (_width, wide) => {
   class Unanswered extends SyntheticSource {
     override async agentTalk(_agent: string, _body: { message: string }, _signal?: AbortSignal) {
       return new Promise<never>(() => undefined);
@@ -251,7 +246,7 @@ test.each([
   await waitFor(() => expect(talk.getAllByTestId("talk-mine").at(-1)!.getAttribute("data-state")).toBe("sending"));
   if (!wide) view.getByRole("button", { name: "메뉴" }).click();
   const preview = () => view.getByTestId("nav-talk-0")?.querySelector("[data-testid=talk-preview]")?.textContent;
-  await waitFor(() => expect(preview()).toBe("답하는 중"));
+  await waitFor(() => expect(preview()).toBe("하나 더 알려 주세요"));
 });
 
 // lina-app#190: a row that reads the history while a turn sent from another device goes found the owner's message
@@ -284,4 +279,49 @@ test("the open window reads its history at once, not behind the rows' reads (lin
   (view.getByTestId("nav-talk-8").querySelector("a") as HTMLAnchorElement).click();
   await waitFor(() => expect(view.getByTestId("talk-loading")).toBeTruthy());
   await waitFor(() => expect(source.started.filter((agent) => agent === "ag-9")).toHaveLength(before + 1));
+});
+
+// lina-app#485: a refused first message leaves no bubble, and the open chat's row reads what its window shows: nothing.
+test("a refused first message of an empty conversation leaves its row with no line", async () => {
+  class Refusing extends SyntheticSource {
+    override async agentTalk(_agent: string, _body: { message: string }, _signal?: AbortSignal) {
+      return { ok: false as const, status: 503, code: null };
+    }
+  }
+  const view = open("#/talk/ag-2", true, new Refusing({ now: Math.floor(Date.now() / 1000) }));
+  const talk = within(await waitFor(() => view.getByTestId("agent-talk")));
+  const row = () => view.getAllByTestId(/^nav-talk-/).find((each) => each.querySelector("a")?.getAttribute("href")?.endsWith("/ag-2"))!;
+  const field = (await waitFor(() => talk.getByRole("textbox", { name: "메시지" }))) as HTMLTextAreaElement;
+  field.value = "첫 메시지";
+  fireEvent.input(field);
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(talk.getByTestId("write-error")).toBeTruthy());
+  expect(talk.queryAllByTestId("talk-mine")).toHaveLength(0);
+  expect(row().querySelector("[data-testid=talk-preview]")).toBeNull();
+});
+
+// lina-app#485: leaving the chat while a send waits shows the held message; a refusal after that puts the row back.
+test("a send refused after its chat was left puts the row back to what it read before the send", async () => {
+  let refuse: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (refuse = resolve));
+  class Refusing extends SyntheticSource {
+    override async agentTalk(_agent: string, _body: { message: string }, _signal?: AbortSignal) {
+      await gate;
+      return { ok: false as const, status: 503, code: null };
+    }
+  }
+  const view = open("#/talk/ag-1", true, new Refusing({ now: Math.floor(Date.now() / 1000) }));
+  const talk = within(await waitFor(() => view.getByTestId("agent-talk")));
+  const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+  const before = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
+  await waitFor(() => expect(preview()).toBe(before));
+  const field = (await waitFor(() => talk.getByRole("textbox", { name: "메시지" }))) as HTMLTextAreaElement;
+  field.value = "보내지 못할 말";
+  fireEvent.input(field);
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(preview()).toBe("보내지 못할 말"));
+  act(() => navigate({ name: "talk", id: "ag-2" }));
+  await waitFor(() => expect(view.queryByTestId("agent-talk")?.getAttribute("aria-label")).not.toContain("Pesk"));
+  refuse();
+  await waitFor(() => expect(preview()).toBe(before));
 });
