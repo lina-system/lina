@@ -38,7 +38,6 @@ pub use goal::{
     goal_stop, goal_titles_now, goal_wake,
 };
 pub use line::line_set;
-pub(crate) use machine::machines_note;
 pub use machine::{
     Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Os, Permissions, machine_ask,
     machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
@@ -65,7 +64,8 @@ pub use settings::{
 };
 pub use todo::{
     Answer, Answered, EndedBy, Held, NewTodo, OpenedBy, Reopened, Revision, Same, todo_answer,
-    todo_close, todo_held, todo_line, todo_open, todo_reopen, todo_revise, todo_same,
+    todo_ask_again, todo_close, todo_held, todo_line, todo_open, todo_reopen, todo_revise,
+    todo_same,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
 use crate::point;
 use crate::skills;
@@ -149,6 +149,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "line": {"type": "string", "description": "Your one sentence on where the goal stands, which the person sees on it"}
                 }
             }),
+            step: Step::Goal,
             preview: Box::new(|args| {
                 let count = |key: &str| args[key].as_array().map_or(0, Vec::len);
                 format!("+{} -{}", count("add"), count("drop"))

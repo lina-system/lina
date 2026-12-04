@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal::{self, Goal};
 use crate::store::{StoreError, Transaction};
 use crate::turn;
@@ -73,6 +73,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": []
             }),
+            step: Step::Goal,
             preview: Box::new(|args| {
                 args["state"]
                     .as_str()
