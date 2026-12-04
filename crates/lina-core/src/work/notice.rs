@@ -20,7 +20,7 @@ const OWED: &str = "UPDATE work.notices n SET sentence = ''
                       WHERE g.goal_id = n.item_id AND t.state IN ('queued', 'running'))
     RETURNING n.notice_id, n.kind, n.data,
         (SELECT g.title FROM work.goals g WHERE g.goal_id = n.item_id),
-        (SELECT m.content FROM memory.messages m
+        (SELECT left(m.content, 300) FROM memory.messages m
              JOIN memory.conversations c ON m.conversation_id = c.conversation_id::text
          WHERE c.agent_id = n.agent AND c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
          ORDER BY m.message_id DESC LIMIT 1)";
