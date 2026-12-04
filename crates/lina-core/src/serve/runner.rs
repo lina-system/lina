@@ -11,6 +11,8 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
 use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -22,8 +24,10 @@ use crate::run_skills::{self, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
-use crate::work::secrets::{self, Read, SecretsError, Vault};
-use crate::work::{self, Claim, Claimed, End, NewRun, RunId, SecretBy, StartedBy};
+use crate::work::secrets::{self, Secrets, SecretsError, Used, Vault};
+use crate::work::{
+    self, Claim, Claimed, End, NewRun, RunId, SecretAction, SecretBy, SecretUse, StartedBy,
+};
 use crate::{guidance, subagent, verify};
 
 #[derive(Deserialize)]
@@ -180,9 +184,10 @@ async fn handed(
         .iter()
         .map(|entry| (entry.item.as_str(), entry.field.as_str()))
         .collect();
-    let read = read(&app.services.secrets, &pairs).await;
+    let vault = app.services.secrets.as_deref();
+    let read = read(vault, &pairs).await;
     let (run, claim) = (RunId(given.run), Claim(given.claim));
-    let values = app
+    let used = app
         .services
         .store
         .shared(async |transaction| {
@@ -191,38 +196,51 @@ async fn handed(
             if !work::run_renew(transaction, run, claim, app.lease).await? {
                 return Ok(None);
             }
-            match read {
-                Ok(read) => Ok(Some(read.record(transaction, SecretBy::Run(run)).await?)),
+            let used = match read {
+                Ok(used) => used,
                 Err(error) => {
                     unread(transaction, run, claim, error).await?;
-                    Ok(None)
+                    return Ok(None);
                 }
+            };
+            let vault = vault.expect("only a vault reads a value");
+            for (entry, used) in entries.iter().zip(&used) {
+                let row = SecretUse {
+                    action: SecretAction::Use(&entry.field),
+                    title: &entry.item,
+                    item: &used.item,
+                    vault: vault.name(),
+                    by: SecretBy::Run(run),
+                };
+                work::secret_use(transaction, row).await?;
             }
+            Ok(Some(used))
         })
         .await?;
-    let Some(values) = values else {
+    let Some(used) = used else {
         return Ok(None);
     };
     given.secrets = entries
         .iter()
-        .zip(values)
-        .map(|(entry, value)| Handed {
+        .zip(used)
+        .map(|(entry, used)| Handed {
             item: entry.item.clone(),
             env: entry.env.clone(),
             file: entry.file,
-            value: value.base64(),
+            value: STANDARD.encode(used.value.open()),
         })
         .collect();
     Ok(Some(given))
 }
 
-/// The vault's read of `pairs`, which passes as the backend away once it has taken [`READ_LIMIT`].
-async fn read(vault: &Vault, pairs: &[(&str, &str)]) -> Result<Read, SecretsError> {
+/// The vault's values of `pairs`, which pass as the backend away once they have taken [`READ_LIMIT`].
+async fn read(vault: Option<&Vault>, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
+    let vault = vault.ok_or(SecretsError::Off)?;
     let late = || {
         let seconds = READ_LIMIT.as_secs();
         SecretsError::Away(format!("the vault did not answer within {seconds} seconds"))
     };
-    tokio::time::timeout(READ_LIMIT, vault.read(pairs))
+    tokio::time::timeout(READ_LIMIT, vault.r#use(pairs))
         .await
         .unwrap_or_else(|_| Err(late()))
 }
@@ -253,7 +271,7 @@ async fn unread(
         | SecretsError::Doubled { .. }
         | SecretsError::Taken(_)
         | SecretsError::Unanswered(_)
-        | SecretsError::Short(_)) => {
+        | SecretsError::TooShort(_)) => {
             let cause = format!("secrets: {error}");
             work::run_unstarted(transaction, run, claim, &cause).await?;
         }
@@ -616,18 +634,21 @@ async fn lost(app: &App) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::read;
     use crate::work::secrets::{SecretsError, StandIn, Vault};
 
     #[tokio::test(start_paused = true)]
     async fn a_read_the_vault_holds_past_the_limit_is_the_backend_away() {
-        let stand_in = Arc::new(StandIn::default());
-        let _held = stand_in.hold().await;
-        let vault = Vault::StandIn(Arc::clone(&stand_in));
+        let vault = Vault::StandIn {
+            name: "tests".to_owned(),
+            items: StandIn::default(),
+        };
+        let Vault::StandIn { items, .. } = &vault else {
+            unreachable!("the vault is the stand-in");
+        };
+        let _held = items.hold().await;
         assert!(matches!(
-            read(&vault, &[("mail", "password")]).await,
+            read(Some(&vault), &[("mail", "password")]).await,
             Err(SecretsError::Away(line)) if line == "the vault did not answer within 20 seconds"
         ));
     }

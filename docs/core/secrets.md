@@ -5,8 +5,8 @@ The design is [secrets.md](../design/secrets.md). This file says what of it is b
 ## The interface
 
 The interface is the `Secrets` trait in `crates/lina-core/src/work/secrets.rs`: `list`, `use`, `add`, `change`,
-`archive`, `delete` and `share`. A caller gives an item's title and a field's label. Only `use` returns values: for
-each pair the item's id and the value as a `Secret`, a type that cannot be printed, compared, serialised or logged.
+`archive`, `delete` and `share`. A caller gives an item's title and a field's label. Only `use` returns values, each
+as a `Secret`, a type that cannot be printed, compared, serialised or logged, beside the id of its item.
 
 The trait has two backends:
 
@@ -14,16 +14,11 @@ The trait has two backends:
 - `StandIn` keeps its items in memory. Only tests build it.
 
 `lina-core serve` reads `--secrets <vault>` and `LINA_SECRETS_TOKEN` at start ([README.md](README.md#lina-core-serve)).
-The core reaches the backend through `Vault`, in the same file. With both, it is `Op` with that vault and token.
-Without one, it is `Off`, and every operation answers `Secrets are off on this install. The operator starts the core
-with --secrets and LINA_SECRETS_TOKEN.`
-
-`Vault`'s `read` takes no transaction, so a slow backend holds no lock of the store. It refuses a value shorter than 8
-characters and returns a `Read`, which holds the values. Its one way out is `record`: in the caller's transaction it
-writes one row of the record for each pair with the item's id and the vault
-([work.md](work.md#the-record-of-secret-uses)), and then returns the values alone. A `Read` that is dropped writes no
-row. `Vault` has two callers. The `plan` tool lists each title a task names, and the claim reads each entry with `read`
-and then `record` ([work.md](work.md#a-tasks-secrets)). `terminal` and the `secrets` tool call it as they are built.
+With both, `serve` holds the vault as `Vault` (`crates/lina-core/src/work/secrets.rs`): the `op` backend, or the
+stand-in in the integration tests. Its `use` refuses a value shorter than 8 characters, whatever the backend.
+`terminal` reads an item through it for one command ([terminal.md](tools/terminal.md)). The `plan` tool lists each
+title a task names, and the claim reads each entry with `use` ([work.md](work.md#a-tasks-secrets)). The `secrets` tool
+calls it as it is built.
 
 ## How `op` runs
 

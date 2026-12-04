@@ -16,7 +16,7 @@ use crate::point;
 use crate::skills;
 use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::turn;
-use crate::work::secrets::{self, Vault};
+use crate::work::secrets::{self, Secrets, SecretsError, Vault};
 use crate::work::{self, Decision, NewTask, Origin, TaskId, TaskKind};
 
 /// Every result is the added tasks' numbers, titles and linked goals, or one short refusal.
@@ -202,7 +202,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     if let Some(name) = unindexed(&home, &role, &add) {
                         return json!({"error": format!("the skill {name} is not in the index")});
                     }
-                    if let Some(refusal) = unlisted(&vault, &add).await {
+                    if let Some(refusal) = unlisted(vault.as_deref(), &add).await {
                         return json!({"error": refusal});
                     }
                     store
@@ -470,15 +470,18 @@ fn variable(name: &str) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-/// The refusal of the first title the vault does not answer for, in the vault's own words. The claim reads each title
-/// again, since the vault may change before then.
-async fn unlisted(vault: &Vault, add: &[NewTask]) -> Option<String> {
+/// The refusal of the first title the vault does not answer for, in the vault's own words, and with no vault the one of
+/// secrets off. The claim reads each title again, since the vault may change before then.
+async fn unlisted(vault: Option<&Vault>, add: &[NewTask]) -> Option<String> {
     let mut asked: Vec<&str> = Vec::new();
     for entry in add.iter().flat_map(|task| &task.secrets) {
         if asked.contains(&entry.item.as_str()) {
             continue;
         }
         asked.push(&entry.item);
+        let Some(vault) = vault else {
+            return Some(SecretsError::Off.to_string());
+        };
         if let Err(error) = vault.list(Some(&entry.item)).await {
             return Some(error.to_string());
         }
