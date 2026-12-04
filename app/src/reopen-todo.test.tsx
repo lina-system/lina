@@ -2,6 +2,7 @@ import { render, waitFor, within } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
 import type { TodoItem } from "./api/client";
 import { App } from "./app";
+import { Actions } from "./ui/actions";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
 import { reopenable } from "./model/items";
@@ -59,4 +60,16 @@ test("a refused reopen keeps the row in 완료 and says why", async () => {
   await waitFor(() => expect(within(row).getByTestId("write-error").textContent).toBe(W.errNotReopenable));
   expect(view.getAllByTestId("finished-row").some((each) => each.dataset.id === "T3")).toBe(true);
   expect(view.queryAllByTestId("todo-row").some((each) => each.dataset.id === "T3")).toBe(false);
+});
+
+test("a to-do answered on its detail and opened again from 완료 shows its answer controls again", async () => {
+  const source = new SyntheticSource();
+  const actions = new Actions(new Store(source), () => {});
+  actions.answer("decide:T2", { kind: "item", id: "T2" }, { option: "금요일 오후" });
+  actions.endToast();
+  await waitFor(() => expect(source.scene.rows.find((row) => row.id === "T2")?.state).toBe("done"));
+  expect(actions.pending().hidden.has("decide:T2")).toBe(true);
+  await actions.reopen("T2");
+  expect(source.scene.rows.find((row) => row.id === "T2")?.state).toBe("waiting");
+  expect(actions.pending().hidden.has("decide:T2")).toBe(false);
 });

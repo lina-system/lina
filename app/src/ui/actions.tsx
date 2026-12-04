@@ -181,6 +181,8 @@ export class Actions {
     const result = await this.store.write((source) => source.reopen(id));
     this.busyKeys.delete(key);
     if (!result.ok) this.errors.set(key, { line: writeError("reopen", result) });
+    // The detail's answer to it stood in for the box until now; it is open again, so its controls come back.
+    else this.hiddenKeys.delete(`decide:${id}`);
     this.notify();
   }
 
