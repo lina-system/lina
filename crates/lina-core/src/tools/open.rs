@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::store::{AgentId, Store};
 use crate::turn::stored;
 
@@ -107,6 +107,7 @@ fn entry(agent: AgentId, store: Store) -> Entry {
             },
             "required": ["ref"]
         }),
+        step: Step::Memory,
         preview: Box::new(|args| args["ref"].as_str().unwrap_or_default().to_owned()),
         sharing: Box::new(|_| Sharing {
             paths: Vec::new(),
