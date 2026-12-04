@@ -6,7 +6,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use lina_core::artifacts;
 use lina_core::run_skills::Skills;
@@ -43,20 +42,7 @@ fn unlinked(work: &Path, relative: &str) -> Option<PathBuf> {
 
 /// Whether git tracks a file at or under `path`, relative to work/.
 pub(crate) fn tracked(work: &Path, path: &Path) -> io::Result<bool> {
-    let output = Command::new("git")
-        .current_dir(work)
-        .args(["--git-dir=.git", "--work-tree=.", "ls-files", "-z", "--"])
-        .arg(path)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(!output.stdout.is_empty())
+    crate::seal::tracks(work, path)
 }
 
 /// Whether `folder` is one the runner rendered: a folder, not a link, that holds the marker as a file.
@@ -194,6 +180,8 @@ fn exclude(work: &Path, line: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use lina_core::run_skills::{Skill, SkillFile};
 
     use super::*;
