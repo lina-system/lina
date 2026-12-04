@@ -34,6 +34,7 @@ use crate::split::{Piece, Splitter};
 use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::tools::{Needs, Shells, Tools};
+use crate::work::secrets::Vault;
 use crate::work::{self, EndedBy};
 
 /// An agent the core serves: a row with a model that is not deleted.
@@ -225,6 +226,8 @@ pub struct Services {
     pub refine: Notify,
     /// The unstored reply of each conversation's running turn. This process's memory, as the steers are.
     pub running: Running,
+    /// The install's vault; None answers every secrets operation `secrets_off`.
+    pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
     /// Where each conversation's shell stands. They are this process's memory, so a restart forgets them.

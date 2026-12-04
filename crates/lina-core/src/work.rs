@@ -31,7 +31,7 @@ pub use artifact::{
     Artifact, Commit, Touch, areas, artifact, artifact_accept, artifact_add, artifact_claim_holds,
     artifact_lookup,
 };
-pub use decision::{Decision, Origin, decision_add};
+pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
     Marked, goal_area, goal_done, goal_done_by_person, goal_open, goal_rename, goal_resume,

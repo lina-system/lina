@@ -53,7 +53,7 @@ pub enum SecretsError {
 }
 
 /// The operations on the vault. Each names one item; none takes a list of titles, a pattern or "all", and only `use`
-/// returns values.
+/// returns values. A write returns the backend's id of the item, which the record needs and only the backend knows.
 pub trait Secrets: Sync {
     /// The titles of the vault's items, or with a title the field labels of that one item.
     fn list(
@@ -67,21 +67,21 @@ pub trait Secrets: Sync {
         pairs: &[(&str, &str)],
     ) -> impl Future<Output = Result<Vec<Secret>, SecretsError>> + Send;
 
-    /// Makes one item; returns its title.
+    /// Makes one item; returns its id.
     fn add(
         &self,
         title: &str,
         fields: Vec<Field>,
     ) -> impl Future<Output = Result<String, SecretsError>> + Send;
 
-    /// Sets one field of the item, made when the item has none of that label; returns the title.
+    /// Sets one field of the item, made when the item has none of that label; returns the item's id.
     fn change(
         &self,
         title: &str,
         field: Field,
     ) -> impl Future<Output = Result<String, SecretsError>> + Send;
 
-    /// Moves the item to the backend's archive; returns the title.
+    /// Moves the item to the backend's archive; returns its id.
     fn archive(&self, title: &str) -> impl Future<Output = Result<String, SecretsError>> + Send;
 
     /// Deletes the item; returns the title. Its caller asks the person first.
@@ -96,6 +96,96 @@ pub trait Secrets: Sync {
     ) -> impl Future<Output = Result<String, SecretsError>> + Send;
 }
 
+/// The install's vault as a turn reaches it: its name and the backend that holds it.
+pub struct Vault {
+    pub name: String,
+    pub backend: Backend,
+}
+
+impl Vault {
+    /// The vault of an account, or None while no backend can reach it.
+    pub fn of(account: Account) -> Option<Self> {
+        #[cfg(any(test, feature = "test-tools"))]
+        let backend = Some(Backend::StandIn(StandIn::default()));
+        #[cfg(not(any(test, feature = "test-tools")))]
+        let backend = None;
+        backend.map(|backend| Vault {
+            name: account.vault,
+            backend,
+        })
+    }
+}
+
+/// The backend of a vault. The `op` backend joins it (docs/design/secrets.md, build 2); until then only a test build
+/// has one.
+pub enum Backend {
+    #[cfg(any(test, feature = "test-tools"))]
+    StandIn(StandIn),
+}
+
+#[cfg_attr(
+    not(any(test, feature = "test-tools")),
+    expect(
+        unused_variables,
+        reason = "a build with no backend has no call to pass them to"
+    )
+)]
+impl Secrets for Backend {
+    async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
+        match *self {
+            #[cfg(any(test, feature = "test-tools"))]
+            Backend::StandIn(ref stand_in) => stand_in.list(title).await,
+        }
+    }
+
+    async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Secret>, SecretsError> {
+        match *self {
+            #[cfg(any(test, feature = "test-tools"))]
+            Backend::StandIn(ref stand_in) => stand_in.r#use(pairs).await,
+        }
+    }
+
+    async fn add(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
+        match *self {
+            #[cfg(any(test, feature = "test-tools"))]
+            Backend::StandIn(ref stand_in) => stand_in.add(title, fields).await,
+        }
+    }
+
+    async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
+        match *self {
+            #[cfg(any(test, feature = "test-tools"))]
+            Backend::StandIn(ref stand_in) => stand_in.change(title, field).await,
+        }
+    }
+
+    async fn archive(&self, title: &str) -> Result<String, SecretsError> {
+        match *self {
+            #[cfg(any(test, feature = "test-tools"))]
+            Backend::StandIn(ref stand_in) => stand_in.archive(title).await,
+        }
+    }
+
+    async fn delete(&self, title: &str) -> Result<String, SecretsError> {
+        match *self {
+            #[cfg(any(test, feature = "test-tools"))]
+            Backend::StandIn(ref stand_in) => stand_in.delete(title).await,
+        }
+    }
+
+    async fn share(
+        &self,
+        title: &str,
+        addresses: &[String],
+        expires: Duration,
+    ) -> Result<String, SecretsError> {
+        match *self {
+            #[cfg(any(test, feature = "test-tools"))]
+            Backend::StandIn(ref stand_in) => stand_in.share(title, addresses, expires).await,
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-tools"))]
 pub use stand_in::StandIn;
 
@@ -105,9 +195,12 @@ mod stand_in {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use uuid::Uuid;
+
     use super::{Field, Secret, Secrets, SecretsError};
 
     struct Item {
+        id: String,
         fields: Vec<Field>,
         archived: bool,
     }
@@ -173,25 +266,27 @@ mod stand_in {
                 return Err(SecretsError::Taken(title.to_owned()));
             }
             let item = Item {
+                id: Uuid::new_v4().simple().to_string(),
                 fields,
                 archived: false,
             };
+            let id = item.id.clone();
             items.insert(title.to_owned(), item);
-            Ok(title.to_owned())
+            Ok(id)
         }
 
         async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
             self.with(title, |item| {
                 item.fields.retain(|kept| kept.label != field.label);
                 item.fields.push(field);
-                Ok(title.to_owned())
+                Ok(item.id.clone())
             })
         }
 
         async fn archive(&self, title: &str) -> Result<String, SecretsError> {
             self.with(title, |item| {
                 item.archived = true;
-                Ok(title.to_owned())
+                Ok(item.id.clone())
             })
         }
 
@@ -237,7 +332,8 @@ mod tests {
             field("username", "person@example.com", false),
             field("password", "first-password-value", true),
         ];
-        assert_eq!(vault.add("mail", fields).await.unwrap(), "mail");
+        let id = vault.add("mail", fields).await.unwrap();
+        assert!(!id.is_empty());
         assert!(matches!(
             vault.add("mail", Vec::new()).await,
             Err(SecretsError::Taken(title)) if title == "mail"
@@ -249,7 +345,7 @@ mod tests {
         );
 
         let changed = field("password", "second-password-value", true);
-        assert_eq!(vault.change("mail", changed).await.unwrap(), "mail");
+        assert_eq!(vault.change("mail", changed).await.unwrap(), id);
         let used = vault.r#use(&[("mail", "password"), ("mail", "username")]);
         assert_eq!(
             values(used.await.unwrap()),
@@ -265,7 +361,7 @@ mod tests {
             .share("mail", &friend, Duration::from_secs(3600))
             .await;
         assert!(link.unwrap().contains("mail"));
-        assert_eq!(vault.archive("mail").await.unwrap(), "mail");
+        assert_eq!(vault.archive("mail").await.unwrap(), id);
         assert!(vault.list(None).await.unwrap().is_empty());
         assert!(matches!(
             vault.r#use(&[("mail", "password")]).await,
