@@ -486,8 +486,8 @@ def main(argv: list[str] | None = None) -> int:
             pull, statuses, facts = judge(args.repo, number, dev)
             if statuses is not None:
                 labels, checks, approved = facts
-                # A failed read posts nothing. The write below reads dev again.
-                fresh_dev_green(args.repo, labels, checks, approved)
+                # This is the reading the write uses. A failure here posts nothing.
+                statuses[DEV_CONTEXT] = fresh_dev_green(args.repo, labels, checks, approved)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             missed.append(number)
             continue
@@ -495,14 +495,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"#{number} skipped: pull request is no longer open")
             continue
         target_sha = args.sha if args.merge_group else pull["head"]["sha"]
-        for context, status in statuses.items():
-            if context == DEV_CONTEXT:
-                try:
-                    # The posts above can outlast the preflight reading.
-                    status = fresh_dev_green(args.repo, labels, checks, approved)
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    missed.append(number)
-                    break
+        # dev green goes out with the reading just taken, before the other posts.
+        contexts = (DEV_CONTEXT, *(c for c in statuses if c != DEV_CONTEXT))
+        for context in contexts:
+            status = statuses[context]
             print(f"#{number} {context} @ {target_sha[:7]}: {status.state} - {status.description}")
             if not args.dry_run:
                 post_status(args.repo, target_sha, context, status,
