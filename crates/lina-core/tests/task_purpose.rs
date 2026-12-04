@@ -47,7 +47,7 @@ fn open() -> Reply {
     Reply::Calls(vec![(
         "call_open".to_owned(),
         "goal_open".to_owned(),
-        json!({"title": "Buy chairs", "direction": "의자를 산다."}),
+        json!({"title": "Buy chairs", "purpose": "A place to sit", "direction": "의자를 산다."}),
     )])
 }
 

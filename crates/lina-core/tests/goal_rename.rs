@@ -134,7 +134,7 @@ async fn a_new_title_renames_the_goal_and_keeps_the_earlier_one() {
                 "app",
                 call(
                     "goal_open",
-                    json!({"title": EARLIER, "direction": "Five office chair vendors."}),
+                    json!({"title": EARLIER, "purpose": "Vendors to choose from", "direction": "Five office chair vendors."}),
                 ),
             ),
             ("app", text("The goal is open.")),
