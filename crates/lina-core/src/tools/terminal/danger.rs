@@ -259,6 +259,12 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_command_that_ends_in_a_newline_is_read_to_its_end() {
+        assert_eq!(verdict("echo \"éé\"\n", &[]), Verdict::Runs);
+        assert_eq!(verdict("echo \"éé\"\n", &["SERVICE_TOKEN"]), Verdict::Runs);
+    }
+
+    #[test]
     fn an_undeclared_secret_still_asks_beside_a_declared_one() {
         for value in [
             "$OTHER_PASSWORD",
