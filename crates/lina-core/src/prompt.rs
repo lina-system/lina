@@ -2,6 +2,8 @@
 
 use chrono::{Days, NaiveDate};
 
+use crate::briefing::Briefing;
+
 /// LINA's base texts, the one source every agent works by, in the order the prompt carries them.
 const BASE: [&str; 3] = [
     include_str!("../../../library/base/how-lina-works.md"),
@@ -12,8 +14,14 @@ const BASE: [&str; 3] = [
 /// How a goal session drives its goal; the same for every agent.
 const GOAL: &str = include_str!("goal.md");
 
-/// The base texts, then who the agent is, then its persona.
-pub fn system(agent: &str, display_name: &str, specialty: &str, persona: &str) -> String {
+/// The base texts, then the briefing, then who the agent is, then its persona.
+pub fn system(
+    agent: &str,
+    display_name: &str,
+    specialty: &str,
+    persona: &str,
+    briefing: &Briefing,
+) -> String {
     let name = if display_name.is_empty() {
         agent
     } else {
@@ -25,6 +33,7 @@ pub fn system(agent: &str, display_name: &str, specialty: &str, persona: &str) -
     }
     BASE.iter()
         .map(|part| part.trim())
+        .chain(briefing.sections())
         .chain([identity.as_str(), persona.trim()])
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -32,10 +41,16 @@ pub fn system(agent: &str, display_name: &str, specialty: &str, persona: &str) -
 }
 
 /// The prompt of a goal's conversation: a conversation's, then how to drive a goal.
-pub fn goal_system(agent: &str, display_name: &str, specialty: &str, persona: &str) -> String {
+pub fn goal_system(
+    agent: &str,
+    display_name: &str,
+    specialty: &str,
+    persona: &str,
+    briefing: &Briefing,
+) -> String {
     format!(
         "{}\n\n{}",
-        system(agent, display_name, specialty, persona),
+        system(agent, display_name, specialty, persona, briefing),
         GOAL.trim()
     )
 }
@@ -68,12 +83,26 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{calendar, goal_system, setup, system};
+    use crate::briefing::Briefing;
 
     #[test]
     fn no_prompt_holds_a_placeholder_or_a_slot() {
+        let empty = Briefing::default();
         for prompt in [
-            system("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly."),
-            goal_system("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly."),
+            system(
+                "a",
+                "Alpha",
+                "Keeps the calendar.",
+                "Alpha answers warmly.",
+                &empty,
+            ),
+            goal_system(
+                "a",
+                "Alpha",
+                "Keeps the calendar.",
+                "Alpha answers warmly.",
+                &empty,
+            ),
         ] {
             assert!(!prompt.contains(['{', '}']), "a placeholder in braces");
             for slot in ["# Persona", "# Fixed rules", "# Live context"] {

@@ -1,5 +1,6 @@
 //! report: a long report as a document the app opens, and one message in the chat that points at it. The message is
-//! stored when the report is, so its frames go out at once and it stays when the turn fails.
+//! stored when the report is, so its frames go out at once and it stays when the turn fails. The card frames go out
+//! while the arguments arrive and are not stored, so a turn that never finishes leaves no report.
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -60,9 +61,9 @@ fn entry(
         }),
         budget: Some(BUDGET),
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _, _, _| {
+        body: Box::new(move |args, _, _, call| {
             let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
-            Box::pin(async move { write(&store, &agent, conversation, &frames, &args).await })
+            Box::pin(async move { write(&store, &agent, conversation, &frames, &args, &call).await })
         }),
     }
 }
@@ -109,6 +110,7 @@ async fn write(
     conversation: Uuid,
     frames: &UnboundedSender<Frame>,
     args: &Value,
+    call: &str,
 ) -> Value {
     let (title, summary, body, line) = match checked(args) {
         Ok(checked) => checked,
@@ -140,6 +142,6 @@ async fn write(
         kind: PointerKind::Report,
         id: saved.report.clone(),
     };
-    turn::pointed(frames, saved.message, pointer, line);
+    turn::pointed(frames, saved.message, pointer, line, Some(call.to_owned()));
     json!({"report_id": saved.report})
 }
