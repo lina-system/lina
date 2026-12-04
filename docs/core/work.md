@@ -80,10 +80,14 @@ of a goal, whose decision it records.
   It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option`, `no_recommendation` or
   `judgement` (`rest` on a judgement), `404 unknown_item`, or `409 not_open` for an item that is not an open to-do.
 - `POST /api/lina/work/items/{id}/reopen` opens again a to-do the person ended (`ended_by` person). Its state goes
-  back to `open`, its answer, its note and who ended it are cleared, and the change is one `todo` event. It passes the
-  owner-device gate and answers the item. A to-do an answer ended (`ended_by` agent) or the core ended (`ended_by`
-  core), and one that is open, are `409 not_reopenable` and nothing is written. An id that is not a to-do is
-  `404 unknown_item`.
+  back to `open`, its answer, its note and who ended it are cleared, and the change is one `todo` event. It answers
+  the item. A to-do an answer ended (`ended_by` agent) or the core ended (`ended_by` core), and one that is open,
+  are `409 not_reopenable` and nothing is written. An id that is not a to-do is `404 unknown_item`.
+
+Ending a to-do (`POST /api/lina/work/items/{id}/answer`) and opening it again follow one rule. Both take the session
+token, and neither passes the owner-device gate. With no owner devices set, both are allowed. With owner devices set,
+both are allowed from any device that holds the token. The core has no separate edit of a to-do. A message in the
+conversation that ends a to-do follows this rule.
 
 Who is told of the person's answer, by the kind of to-do:
 
@@ -94,12 +98,11 @@ Who is told of the person's answer, by the kind of to-do:
 | one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper: the same turn, in the keeper's conversation with the person |
 | one the person added | `opened_by` person | nobody |
 
-When the last call of a conversation's last completed turn opened one to-do with no choices, and that turn opened no
-other like it, the person's next message in that conversation ends the to-do as theirs, with their words, and the
-message is marked `native.answers` with the to-do's id (lina#1662). The turn runs with those words. A later message ends
-no to-do on its own: the agent records it with `todo_close` and source `this_turn`, and the stored answer is the
-person's words. When that turn opened two or more such to-dos, or its last call is not such an open, the core takes the
-message as no answer.
+A to-do an agent opened with `todo_open` ends by no message because of where it comes (lina#1790). The person ends
+it in the to-do view or by their answer on its card, or the agent that keeps it ends it with `todo_close` and source
+`this_turn` when the person's message answers it, and the stored answer is then the person's words. Only a question
+that nobody answered within the question limit ends by the person's next message in its conversation
+([questions.md](questions.md#when-nobody-answers)).
 
 An agent's `todo_close` says in `source` where the answer came from (lina#1756): `this_turn`, the person's message of
 this turn answers this to-do; `earlier`, something the person said or chose before; `evidence`, settled with no word of

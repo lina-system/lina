@@ -77,16 +77,33 @@ outside the task's folder.
 
 The claim's answer also carries `secrets`: for each entry of the task's `secrets` ([work.md](work.md#a-tasks-secrets)),
 in its order, its `item`, `env`, `file` and the value in base64, and an empty list for a task that names none. The core
-reads the values from the vault after the claim's commit, so a slow backend holds no lock. The read has 20 seconds,
-under the runner's 30 second request timeout, and a read that takes longer counts as the backend away. Then, under the
-claim, the core renews the run's lease and writes one row of the record for each value in one commit
-([work.md](work.md#the-record-of-secret-uses)). A claim that no longer holds the run, cancelled or lost during the
-read, gets nothing: the poll hands out no run and writes no row. When an entry cannot be read, the poll hands out no
-run either. With secrets off or the backend away, the same run goes back to `queued`, not before 5 minutes later, with
-cause `secrets: ...`. It is no new attempt, and a later poll tries it again. A missing item, two items of one title, a
-missing field, or a value shorter than 8 characters ends the run `unverified` with cause `secrets: ...`, and it waits
-for the goal's agent. The cause names the item, as `secrets: no item titled "<title>"` or
-`secrets: 2 items are titled "<title>"`. The runner does not use `secrets` yet (lina#1672).
+reads the values from the vault after the claim's commit, so a slow backend holds no lock. The read has 20 seconds, well
+under the runner's 5 minute wait for a poll's answer, and a read that takes longer counts as the backend away. Then,
+under the claim, the core renews the run's lease and writes one row of the record for each value in one commit
+([work.md](work.md#the-record-of-secret-uses)). A claim that no longer holds the run, cancelled or lost during the read,
+gets nothing: the poll hands out no run and writes no row. When an entry cannot be read, the poll hands out no run
+either. With secrets off or the backend away, the same run goes back to `queued`, not before 5 minutes later, with cause
+`secrets: ...`. It is no new attempt, and a later poll tries it again. A missing item, two items of one title, a missing
+field, or a value shorter than 8 characters ends the run `unverified` with cause `secrets: ...`, and it waits for the
+goal's agent. The cause names the item, as `secrets: no item titled "<title>"` or `secrets: 2 items are titled
+"<title>"`. The runner does not use `secrets` yet (lina#1672).
+
+A run starts with the files of the tasks its task comes after (lina#1759). The claim's answer carries `after`: each file
+of the last proven or accepted run of each task in the task's `after`, with that task's number, its name and its bytes.
+A large file comes as its pointer ([verify.md](verify.md#files)), which the run fetches with `lina-runner fetch` as
+below. The core reads the rows in the claim's transaction and the bytes after it commits, from the forge or from staging
+as the app's read does; a staged copy the forge pass dropped in between is read from the commit its row names now. A
+file it cannot read ends the run `unverified` with cause `after: the file <name> of task <n> was not read: ...`, and
+reads that take more than 2 minutes end it with `after: the files were not read within 120 s`; either way the poll hands
+out no run. The files are read before the secrets, so a run they end gets no secret and no row of a use. Once they are read, the core
+checks the claim again in a short transaction, with secrets or without, and hands out no run whose claim no longer holds,
+as one whose goal was stopped during the read. The runner
+waits 5 minutes for a poll's answer, 30 seconds for any other call. The brief names each file and the task it came from
+([goal.md](goal.md)). The runner writes each file to `work/after/<task>/<name>` with mode 0444, in a folder that holds
+its `.lina-runner` marker and a `.gitignore` of `*`, so git never sees the folder while a checkout's own `after/` stays
+in view. Before each run it removes `work/after/` only when the folder holds that marker and the checkout tracks nothing
+in it. Any other `work/after/` is left as it is, and a run that has files for it fails its set-up with `the checkout
+already holds after/`. A task handed to another agent, and the plain subagent's run, have no such files.
 
 A runner holds a run by its claim and a lease. `lina-core serve --lease <seconds>` sets the lease, 90 by default.
 A `running` run whose lease ran out is silent. Its row does not change, and its claim holds: the machine's next poll
@@ -134,6 +151,14 @@ and agy 1.5.20 document no such switch, and no version of aside was present to c
 named in `facts.user_setup` once its proof passes. The devices read shows that list as `userSetup`. The core still
 hands the tool a run, because the tool has no switch that keeps its sign-in, and the list is what the person sees.
 
+A run does its work in the foreground of the one process the runner started (lina#1783). claude 2.1.332 also starts
+with `--settings {"ultracode":false}` (`claude --help`: `--settings` loads settings for this run; `ultracode` is
+standing workflow orchestration). `--safe-mode` leaves that key on when the machine user's settings have it, and a
+workflow starts background agents that print mode stops after ten minutes, so the run ends with nothing written.
+codex-cli 0.172.0 `exec`, cursor-agent 2026.12.02 `-p` and agy 1.5.20 `-p` already run as that one process; their help
+at those versions shows no further switch, and no version of aside was present to check. Every run's rules say to do
+the work in this process and start no background helper.
+
 A run reads the public web with its tool's own search and page fetch, and nothing asks the person for it (lina#1696,
 checked with the versions above): claude runs with `--allowedTools WebSearch,WebFetch`, codex with
 `-c web_search="live"`, whose commands stay offline in the sandbox, and agy's search runs unasked in every mode. cursor-agent's
@@ -144,7 +169,10 @@ the day it was read, and that a run which needs the web on a machine that cannot
 blocked` and `needs: web`. The run's cause then ends `the run says it is blocked, needs web`.
 
 Each run delivers its own end report
-beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. When the tool exits with a code other
+beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`. The report's `line` is the tool's last
+non-empty line. When the core cannot read a result from a run of another kind than code, the cause carries what the
+runner saw, as data: how the tool ended, its exit code when it had one, and that line, then why the result could not
+be read. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a
 429, "usage limit", "rate limit", "too many requests", a quota exceeded) set `limit_until`: the ISO time after "reset"
 when one is given, else the time "reset", "try again" or "retry" in or after a number of seconds, minutes or hours,

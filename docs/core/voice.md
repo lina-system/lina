@@ -87,7 +87,7 @@ A set folder holds `persona.md`, the persona as `agent set --persona` would hold
     {"id": "greeting", "prompt": "…", "accepted": "…"},
     {"id": "tidy-notes", "prompt": "…", "accepted": "…", "taste": "You dislike tidying notes."}
   ],
-  "long": {"context_window": 4000, "turns": ["…", "…"]},
+  "long": {"context_window": 4000, "turns": ["…", "…"], "checks": [{"check": "repeat"}]},
   "answer_to_questions": "…"
 }
 ```
@@ -99,6 +99,7 @@ A set folder holds `persona.md`, the persona as `agent set --persona` would hold
   the new one against.
 - `compare` is the comparing model and its reasoning effort.
 - `checks` may be empty. `taste`, `long` and `answer_to_questions` are optional.
+- `long.checks` is optional. It names the checks on the whole long conversation ([The fixed checks](#the-fixed-checks)).
 - `answer_to_questions` is one line that answers every clarify question the agent asks ([The run](#the-run)).
 - A field the format does not name is refused, and so is a pattern that does not compile.
 
@@ -119,6 +120,14 @@ Sentences split at `.`, `?`, `!`, `…` and line ends; a run of marks and the qu
 sentence. A sentence that ends with `?` before its closing quotes is a question, and any other a statement. The ending
 is compared after the closing marks, quotes and spaces are stripped. An answer with no sentence of that kind holds
 the `register` check.
+
+`long.checks` names checks on the whole long conversation. The one such check is `repeat`, which has no fields. It
+holds when no two replies of the long conversation begin with the same sentence and no two end with the same one. It
+compares the replies with each other and holds no list of phrases. The replies are those of the scripted turns and of
+the situations asked after them. A failed turn has none, and a question or an approval is a card, not a reply, so it
+is left out. Here a sentence ends at `.`, `?`, `!` or `…` before a space or a line end, so `tides.md` ends none. A
+fenced code block is not read, and a piece with no letter, such as a list's `1.`, is no sentence. A reply with no
+sentence is skipped. The check does not change the exit code.
 
 ## The comparing model
 
@@ -191,7 +200,7 @@ situation's score or its failed mark. The error names no text of a situation.
   "agent": "wren",
   "total": {"score": 0.875, "chosen": 1, "positions": [1.0, 0.5],
             "after": {"score": 0.75, "chosen": 1, "positions": [1.0, 1.0]}, "complete": 1.0},
-  "long": {"compressions": 2, "first": 3},
+  "long": {"compressions": 2, "first": 3, "broken": []},
   "situations": [
     {"id": "greeting", "score": 1.0, "fixed": 1.0, "rubric": 1.0, "positions": [true, true], "choice": "new",
      "broken": [],
@@ -228,7 +237,9 @@ situation's score or its failed mark. The error names no text of a situation.
   complete, absent when no situation has a taste.
 - `long` is present only with a long conversation. `compressions` counts the compressions, each seen as a move of the
   long conversation's cut over one turn. `first` is the turn of the first one, counted from 1 over the scripted turns
-  and then the situations asked after them. It is absent when there is none.
+  and then the situations asked after them. It is absent when there is none. `broken` lists each check of
+  `long.checks` that did not hold, as its kind and its position in `long.checks`, counted from 0. It is absent when
+  the set names no such check.
 
 `<agent id>.json` holds numbers, booleans, ids, `new` or `accepted`, and check kinds. No answer, prompt, persona,
 rubric line, accepted answer, form, pattern, line of `answer_to_questions` or reply of the comparing model reaches it.
