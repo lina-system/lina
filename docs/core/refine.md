@@ -101,8 +101,8 @@ the pass gets its vector in it too.
 
 Its input is up to 32 rows the agent reads that have no vector of the embedding model, newest first, with at most
 100,000 characters of text together: user and assistant messages with text that are not forgotten, summaries, brain
-lines, and brain pages (title and compiled truth). Each text is cut to 24,000 characters. A message with another
-agent's id that is shared with every agent is left to that agent. It keeps no mark: what is due is the rows without
+lines, and brain pages (title and compiled truth). Each text is cut to 24,000 characters. A message shared with every
+agent has a shared vector, whichever agent's it is. It keeps no mark: what is due is the rows without
 a vector.
 
 `refine` is one request, `POST <base>/embeddings`, to magpie with the model `LINA_EMBEDDING_MODEL`

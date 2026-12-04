@@ -284,10 +284,23 @@ async fn on_one_connection_the_vector_leg_never_returns_another_agents_row_but_r
     let owner = owner(&database).await;
     insert(&owner, "a:peach", "a", "user", "복숭아 a의 것", false).await;
     insert(&owner, "*:peach", "*", "user", "복숭아 모두의 것", false).await;
+    // a's own message that is shared with every agent: b reads it, so b finds it by meaning too.
+    owner
+        .execute(
+            "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
+             VALUES ('a:plum', 'agent', 'a', 'user', 'agents', '자두 모두가 읽는 a의 것', 'x', now())",
+            &[],
+        )
+        .await
+        .unwrap();
     // One connection, so both scopes below run on the same backend process.
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let query = vector(&[1.0]);
-    for (uid, embedding) in [("a:peach", &query), ("*:peach", &vector(&[0.6, 0.8]))] {
+    for (uid, embedding) in [
+        ("a:peach", &query),
+        ("*:peach", &vector(&[0.6, 0.8])),
+        ("a:plum", &vector(&[0.0, 1.0])),
+    ] {
         let message: i64 = owner
             .query_one(
                 "SELECT message_id FROM memory.messages WHERE uid = $1",
@@ -329,6 +342,9 @@ async fn on_one_connection_the_vector_leg_never_returns_another_agents_row_but_r
             .unwrap()
     };
 
-    assert_eq!(read("b").await, ["msg:*:peach"]);
-    assert_eq!(read("a").await, ["msg:a:peach", "msg:*:peach"]);
+    assert_eq!(read("b").await, ["msg:*:peach", "msg:a:plum"]);
+    assert_eq!(
+        read("a").await,
+        ["msg:a:peach", "msg:*:peach", "msg:a:plum"]
+    );
 }
