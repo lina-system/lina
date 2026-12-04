@@ -17,6 +17,7 @@ pub fn read(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool) -> Facts 
         // Read before every poll.
         gpus: Vec::new(),
         permissions: Permissions::default(),
+        unconfined: Vec::new(),
         slots,
         gpu_slots,
         steady,

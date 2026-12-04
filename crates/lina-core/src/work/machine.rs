@@ -87,8 +87,9 @@ const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
 /// What a work machine has, sent whole with every poll (docs/design/work-machines.md). The runner reads `os`,
-/// `arch`, `cpus` and `memory` from the system at start, and `gpus` and `permissions` before every poll. The person
-/// sets `slots`, `gpu_slots`, `steady` and `fast_link` at join, and which GPUs are offered.
+/// `arch`, `cpus` and `memory` from the system at start, `gpus` and `permissions` before every poll, and `unconfined`
+/// from its tools' proofs. The person sets `slots`, `gpu_slots`, `steady` and `fast_link` at join, and which GPUs are
+/// offered.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Facts {
     pub os: Os,
@@ -104,6 +105,10 @@ pub struct Facts {
     /// Absent on a poll means none. A runner still sends the list before every poll.
     #[serde(default)]
     pub permissions: Permissions,
+    /// The tools that run without their sandbox, which the machine cannot start; only on a machine joined with
+    /// `--unconfined`. Absent means none: every tool runs confined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfined: Vec<String>,
     /// The runs the machine drives at once.
     pub slots: u32,
     /// The slots a batch GPU run holds. Absent on a poll reads as 1.
@@ -262,6 +267,9 @@ pub enum FailureKind {
     Timeout,
     /// The proof run ended and wrote no token.
     NoToken,
+    /// The machine cannot start the tool's sandbox, and its runner is not set to run it without one; `tail` is the
+    /// tool's own line that says so.
+    Sandbox,
     /// An older runner's report, or a word this core does not know.
     #[default]
     #[serde(other)]

@@ -263,15 +263,29 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         .filter(|said| !said.is_empty())
 }
 
-/// Whether `text` is one line and one sentence. A line end ends a sentence, and so does `.`, `?`, `!` or `…`.
+/// Whether `text` is one line and one sentence. A line end ends a sentence, and so does `.`, `?`, `!` or `…` with
+/// whitespace and more text after it and its closing marks; a period inside a token, as in `report.pdf`, ends nothing.
 pub(crate) fn sole_sentence(text: &str) -> bool {
     let text = text.trim();
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     if lines.next().is_none() || lines.next().is_some() {
         return false;
     }
-    let mut found = sentences(text);
-    found.next().is_some() && found.next().is_none()
+    let mut chars = text.chars().peekable();
+    while let Some(mark) = chars.next() {
+        if !ENDS.contains(&mark) {
+            continue;
+        }
+        while chars
+            .next_if(|next| ENDS.contains(next) || QUOTES.contains(next))
+            .is_some()
+        {}
+        // The text is trimmed, so whitespace after a mark has more text after it.
+        if chars.peek().is_some_and(|next| next.is_whitespace()) {
+            return false;
+        }
+    }
+    true
 }
 
 /// A regex, compiled when the set is parsed, so a bad one is a parse error.
@@ -352,5 +366,21 @@ mod tests {
         assert!(!sole_sentence(
             "The search made no progress. You should change the plan."
         ));
+    }
+
+    #[test]
+    fn a_period_inside_a_token_ends_no_sentence() {
+        for question in [
+            "Update the app to v1.2.3 tonight?",
+            "Send report.pdf to the accountant?",
+            "Move the site to example.com?",
+            "Keep the 3.5 kg box or the small one?",
+        ] {
+            assert!(sole_sentence(question), "{question}");
+        }
+        assert!(!sole_sentence(
+            "Keep the old backups after the move? If there is no answer, I will delete them in a week."
+        ));
+        assert!(!sole_sentence("Send report.pdf now? It is ready."));
     }
 }
