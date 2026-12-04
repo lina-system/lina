@@ -5,12 +5,14 @@
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
 use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -25,7 +27,11 @@ use crate::run_skills::{self, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
-use crate::work::{self, AfterRow, Claim, Claimed, End, NewRun, RunId, StartedBy};
+use crate::work::secrets::{self, Secrets, SecretsError, Used, Vault};
+use crate::work::{
+    self, AfterRow, Claim, Claimed, End, NewRun, RunId, SecretAction, SecretBy, SecretUse,
+    StartedBy,
+};
 use crate::{guidance, subagent, verify};
 
 #[derive(Deserialize)]
@@ -85,7 +91,26 @@ struct Given {
     after: Vec<AfterFile>,
     #[serde(skip)]
     after_rows: Vec<AfterRow>,
+    /// The vault items the task names, each with its value; empty for a task that names none.
+    secrets: Vec<Handed>,
 }
+
+/// One vault item of a run, as the runner sets it on the tool's process.
+#[derive(Serialize)]
+struct Handed {
+    item: String,
+    env: String,
+    file: bool,
+    /// The value in base64.
+    value: String,
+}
+
+/// How long a run waits for a vault that did not answer its claim before a poll tries it again.
+const SECRETS_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long the claim's read of the vault may take. It is under the runner's 30 second request timeout, so the runner
+/// has the poll's answer before it gives up, and never misses a run claimed for it.
+const READ_LIMIT: Duration = Duration::from_secs(20);
 
 const AGENT: &str = "SELECT goals.agent FROM work.runs AS runs
     JOIN work.tasks USING (task_id)
@@ -110,11 +135,14 @@ async fn agent_role(transaction: &Transaction<'_>, run: Uuid) -> Result<String, 
     Ok(role)
 }
 
+/// The claim's answer with no values yet, and the entries of the task's secrets, which [`handed`] reads after the
+/// claim's commit.
 async fn give(
     transaction: &Transaction<'_>,
     home: &FsPath,
-    claimed: Claimed,
-) -> Result<Option<Given>, StoreError> {
+    mut claimed: Claimed,
+) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
+    let entries = std::mem::take(&mut claimed.secrets);
     let skills = if claimed.skills.is_empty() {
         None
     } else {
@@ -136,7 +164,7 @@ async fn give(
         guidance::Task::Other
     };
     let after_rows = work::artifacts_after(transaction, claimed.task).await?;
-    Ok(Some(Given {
+    let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
         task: claimed.task.0,
@@ -145,9 +173,122 @@ async fn give(
         repo: claimed.repo,
         base: claimed.base,
         skills,
+        secrets: Vec::new(),
         after: Vec::new(),
         after_rows,
-    }))
+    };
+    Ok(Some((given, entries)))
+}
+
+/// The committed claim's answer with the values of its task's secrets. The vault is read with no transaction open, so a
+/// slow backend holds no lock, and each value is handed with its row of the record, written under the claim. None hands
+/// out no run: the vault did not give the values, or the claim no longer holds the run.
+async fn handed(
+    app: &App,
+    mut given: Given,
+    entries: &[secrets::Entry],
+) -> Result<Option<Given>, StoreError> {
+    if entries.is_empty() {
+        return Ok(Some(given));
+    }
+    let pairs: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|entry| (entry.item.as_str(), entry.field.as_str()))
+        .collect();
+    let vault = app.services.secrets.as_deref();
+    let read = read(vault, &pairs).await;
+    let (run, claim) = (RunId(given.run), Claim(given.claim));
+    let used = app
+        .services
+        .store
+        .shared(async |transaction| {
+            // The run may have been cancelled or lost while the vault was read. A renewed claim also has a whole lease
+            // again after the time the read took.
+            if !work::run_renew(transaction, run, claim, app.lease).await? {
+                return Ok(None);
+            }
+            let used = match read {
+                Ok(used) => used,
+                Err(error) => {
+                    unread(transaction, run, claim, error).await?;
+                    return Ok(None);
+                }
+            };
+            let vault = vault.expect("only a vault reads a value");
+            for (entry, used) in entries.iter().zip(&used) {
+                let row = SecretUse {
+                    action: SecretAction::Use(&entry.field),
+                    title: &entry.item,
+                    item: &used.item,
+                    vault: vault.name(),
+                    by: SecretBy::Run(run),
+                };
+                work::secret_use(transaction, row).await?;
+            }
+            Ok(Some(used))
+        })
+        .await?;
+    let Some(used) = used else {
+        return Ok(None);
+    };
+    given.secrets = entries
+        .iter()
+        .zip(used)
+        .map(|(entry, used)| Handed {
+            item: entry.item.clone(),
+            env: entry.env.clone(),
+            file: entry.file,
+            value: STANDARD.encode(used.value.open()),
+        })
+        .collect();
+    Ok(Some(given))
+}
+
+/// The vault's values of `pairs`, which pass as the backend away once they have taken [`READ_LIMIT`].
+async fn read(vault: Option<&Vault>, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
+    let vault = vault.ok_or(SecretsError::Off)?;
+    let late = || {
+        let seconds = READ_LIMIT.as_secs();
+        SecretsError::Away(format!("the vault did not answer within {seconds} seconds"))
+    };
+    tokio::time::timeout(READ_LIMIT, vault.r#use(pairs))
+        .await
+        .unwrap_or_else(|_| Err(late()))
+}
+
+/// A run whose secrets the vault did not give. Secrets off and a backend away may pass, so the same row waits in the
+/// queue, as a run at its tool's usage limit does; anything else waits for the goal's agent.
+async fn unread(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    error: SecretsError,
+) -> Result<(), StoreError> {
+    let until = SystemTime::now() + SECRETS_WAIT;
+    match error {
+        SecretsError::Away(line) => {
+            let cause = format!("secrets: {line}");
+            work::run_waits(transaction, run, claim, until, &cause).await?;
+        }
+        error @ SecretsError::Off => {
+            let cause = format!("secrets: {error}");
+            work::run_waits(transaction, run, claim, until, &cause).await?;
+        }
+        SecretsError::Missing(title) => {
+            let cause = format!("secrets: no item titled \"{title}\"");
+            work::run_unstarted(transaction, run, claim, &cause).await?;
+        }
+        error @ (SecretsError::NoField { .. }
+        | SecretsError::Doubled { .. }
+        | SecretsError::Taken(_)
+        | SecretsError::Unanswered(_)
+        | SecretsError::TooShort(_)
+        | SecretsError::NotWritten { .. }) => {
+            let cause = format!("secrets: {error}");
+            work::run_unstarted(transaction, run, claim, &cause).await?;
+        }
+    }
+    Ok(())
 }
 
 /// What the brief says of the files of the tasks the run's task comes after: which file came from which task.
@@ -414,7 +555,13 @@ async fn poll(
         .map_err(Refusal::store)?
         .ok_or_else(unauthorized)?;
     let run = match run {
-        Some(given) => fill(&app, given).await.map_err(Refusal::store)?,
+        // The files first: a run they end gets no secrets, and no use of one is recorded for it.
+        Some((given, entries)) => match fill(&app, given).await.map_err(Refusal::store)? {
+            Some(given) => handed(&app, given, &entries)
+                .await
+                .map_err(Refusal::store)?,
+            None => None,
+        },
         None => None,
     };
     Ok(Json(Answer {
@@ -443,7 +590,7 @@ async fn end(
                 // A reset in the past lets the run go again at once.
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
                 return Ok(Some(
-                    work::run_limited(transaction, run, claim, until).await?,
+                    work::run_waits(transaction, run, claim, until, "usage limit").await?,
                 ));
             }
             let end = End {
@@ -613,5 +760,27 @@ async fn lost(app: &App) {
         .await;
     if let Err(error) = lost {
         turn::report(&error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+    use crate::work::secrets::{SecretsError, StandIn, Vault};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_the_vault_holds_past_the_limit_is_the_backend_away() {
+        let vault = Vault::StandIn {
+            name: "tests".to_owned(),
+            items: StandIn::default(),
+        };
+        let Vault::StandIn { items, .. } = &vault else {
+            unreachable!("the vault is the stand-in");
+        };
+        let _held = items.hold().await;
+        assert!(matches!(
+            read(Some(&vault), &[("mail", "password")]).await,
+            Err(SecretsError::Away(line)) if line == "the vault did not answer within 20 seconds"
+        ));
     }
 }

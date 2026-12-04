@@ -38,6 +38,8 @@ HONCHO_PASSWORD = "lina-test-honcho"
 _FAST = ("-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_commit=off",
          "-c", "max_connections=1000")
 UNAVAILABLE_ENV = "LINA_TEST_PG_UNAVAILABLE"
+# The reason run_tests_parallel.py --no-store gives: a test that uses the store then fails, never skips.
+NO_STORE_REASON = "this run was started with --no-store"
 CLUSTER_ENV = "LINA_TEST_PG_DSN"
 # A folder is ``lina-test-pg-<pid>-<token>``. The pid is the test process that started it.
 _LOCAL_PREFIX = "lina-test-pg-"
@@ -453,8 +455,11 @@ def memory_store_sql():
 
 
 def skip_if_store_unavailable(item, report) -> None:
-    """Turn a failure caused by a missing test Postgres into a skip with one reason (never under CI)."""
+    """Turn a failure caused by a missing test Postgres into a skip with one reason (never under CI,
+    never in a run started with --no-store)."""
     if report.when == "teardown" or not report.failed or in_ci() or not PROCESS_STORE.refused_this_test:
+        return
+    if PROCESS_STORE.unavailable == NO_STORE_REASON:
         return
     report.outcome = "skipped"
     report.longrepr = (str(item.path), item.location[1] or 0,

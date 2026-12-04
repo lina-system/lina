@@ -177,6 +177,7 @@ async fn running(store: &Store, machine: MachineId) -> Claimed {
         tool: None,
         after: Vec::new(),
         needs: Default::default(),
+        secrets: Vec::new(),
     };
     store
         .shared(async |transaction| {

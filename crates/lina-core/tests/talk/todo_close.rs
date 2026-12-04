@@ -1,7 +1,7 @@
 //! A to-do the agent closes in the chat keeps the person's own words as its answer (lina#1662).
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, EndedBy, NewTodo, OpenedBy};
+use lina_core::work::{self, EndedBy, NewTodo, OpenedBy, Source};
 use serde_json::{Value, json};
 
 use crate::magpie::{Magpie, Reply};
@@ -24,7 +24,7 @@ async fn a_to_do_closed_in_the_chat_keeps_the_persons_words() {
         Reply::Calls(vec![(
             "call_close".into(),
             "todo_close".into(),
-            json!({"todo": asked.0, "answer": paraphrase}),
+            json!({"todo": asked.0, "answer": paraphrase, "source": "this_turn"}),
         )]),
         Reply::Stream(vec!["Noted.".into()], None),
     ]);
@@ -34,6 +34,8 @@ async fn a_to_do_closed_in_the_chat_keeps_the_persons_words() {
     let closed = item(&core, &asked.0.to_string()).await;
     assert_eq!(closed["todo"]["answer"], words);
     assert_eq!(closed["todo"]["note"], paraphrase);
+    assert_eq!(closed["todo"]["answered_by"], "agent");
+    assert_eq!(closed["todo"]["answer_source"], "this_turn");
 
     store
         .shared(async |transaction| {
@@ -41,7 +43,7 @@ async fn a_to_do_closed_in_the_chat_keeps_the_persons_words() {
                 transaction,
                 own,
                 None,
-                EndedBy::Agent { word: None },
+                EndedBy::Agent(Source::Evidence),
                 Some("Shipped the notes."),
             )
             .await
@@ -150,7 +152,7 @@ async fn a_later_message_is_recorded_by_todo_close() {
                 Reply::Calls(vec![(
                     "call_close".into(),
                     "todo_close".into(),
-                    json!({"todo": opened["todo"], "answer": paraphrase}),
+                    json!({"todo": opened["todo"], "answer": paraphrase, "source": "this_turn"}),
                 )])
             }
             _ => Reply::Stream(vec!["Noted.".into()], None),

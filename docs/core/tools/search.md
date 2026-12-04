@@ -5,7 +5,10 @@
 word matches a text that holds it as a substring after both are put in NFC and lower case, so two Korean characters
 match inside a compound word. One trailing Korean particle is removed from a word when two characters or more remain.
 Rows holding more of the words come first, then the newest. A call returns up to 10 hits, `limit` up to 50, each
-with its `ref` (`msg:<uid>`), kind, date, grade and a 240-character excerpt. Tool rows are not searched.
+with its `ref` (`msg:<uid>`), kind, date, grade and a 240-character excerpt. Tool rows are not searched. The
+description tells the model to search by the person's name and by the thing itself (a place, a project, a
+date), not by words for a kind of record such as profile or card, and to try other words before it says nothing is
+there, as the base text does.
 
 The agent's own summaries of older turns ([refine.md](../refine.md)) are searched beside its messages and ranked with
 them by the same rule. Such a hit has the ref `sum:<id>`, kind `sum`, the date the summary was made and its grade;

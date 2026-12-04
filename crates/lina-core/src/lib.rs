@@ -8,6 +8,7 @@ pub mod failure;
 pub mod forge;
 mod frames;
 mod goal;
+mod goal_end;
 mod guidance;
 pub mod hooks;
 pub mod large_files;
