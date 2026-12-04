@@ -6,7 +6,7 @@ The design is [secrets.md](../design/secrets.md). This file says what of it is b
 
 The interface is the `Secrets` trait in `crates/lina-core/src/work/secrets.rs`: `list`, `use`, `add`, `change`,
 `archive`, `delete` and `share`. A caller gives an item's title and a field's label. Only `use` returns values, each
-as a `Secret`, a type that cannot be printed, compared, serialised or logged.
+as a `Secret`, a type that cannot be printed, compared, serialised or logged, beside the id of its item.
 
 The trait has two backends:
 
@@ -14,9 +14,11 @@ The trait has two backends:
 - `StandIn` keeps its items in memory. Only tests build it.
 
 `lina-core serve` reads `--secrets <vault>` and `LINA_SECRETS_TOKEN` at start ([README.md](README.md#lina-core-serve)).
-With both, every turn reaches the vault as `Vault`, its name and its `Backend`: `Op` run with the core's `PATH` and
-`HOME`, or in a build with the `test-tools` feature the stand-in, so no test reaches a real vault. The
-[`secrets`](tools/secrets.md) tool calls it. The claim and `terminal` call it as they are built.
+With both, `serve` holds the vault as `Vault` (`crates/lina-core/src/work/secrets.rs`): the `op` backend, run with the
+core's `PATH` and `HOME`, or the stand-in in the integration tests, which a build with the `test-tools` feature reaches
+only when `LINA_CORE_STAND_IN` names a file of items. `terminal` reads an item through it for one command
+([terminal.md](tools/terminal.md)), and the [`secrets`](tools/secrets.md) tool lists and writes through it. The claim
+calls it as it is built.
 
 ## How `op` runs
 

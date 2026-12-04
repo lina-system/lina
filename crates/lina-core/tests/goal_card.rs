@@ -4,7 +4,7 @@
 mod support;
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, NewTodo, TaskId, TaskKind};
+use lina_core::work::{self, GoalId, NewTask, NewTodo, OpenedBy, TaskId, TaskKind};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -97,6 +97,7 @@ async fn open_goal(store: &Store, agent: &AgentId, title: &str) -> GoalId {
 async fn plan(store: &Store, goal: GoalId, title: &str) -> [TaskId; 1] {
     let task = NewTask {
         title: title.to_owned(),
+        purpose: title.to_owned(),
         done_when: format!("{title} is done"),
         kind: TaskKind::Other { doer: None },
         brief: format!("do {title}"),
@@ -164,6 +165,7 @@ async fn open_todo(store: &Store, agent: &AgentId, goal: GoalId, what: &str) {
         options: &[],
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Agent,
     };
     store
         .shared(async |transaction| work::todo_open(transaction, agent, new).await)

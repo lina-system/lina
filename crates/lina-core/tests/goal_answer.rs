@@ -5,7 +5,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewTask, NewTodo, Reading, Stand, TaskKind};
+use lina_core::work::{self, GoalId, NewTask, NewTodo, OpenedBy, Reading, Stand, TaskKind};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -113,6 +113,7 @@ fn todo<'a>(what: &'a str, key: &'a str) -> NewTodo<'a> {
         options: &[],
         due: None,
         judgement: false,
+        opened_by: OpenedBy::Agent,
     }
 }
 
@@ -147,6 +148,7 @@ async fn the_persons_answer_wakes_a_goal_that_reads_waiting() {
             .await?;
             let task = NewTask {
                 title: "Collect vendors".to_owned(),
+                purpose: "Collect vendors".to_owned(),
                 done_when: "Collect vendors: RESULT.md names notes.md".to_owned(),
                 kind: TaskKind::Other { doer: None },
                 brief: "Collect vendors, and upload notes.md.".to_owned(),

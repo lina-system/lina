@@ -33,8 +33,9 @@ const TASK: &str = "SELECT task_id FROM work.tasks WHERE goal_id = $1 AND n = $2
 const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
         ARRAY(SELECT coalesce(d.sentence, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')'
               FROM work.decisions d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
-        ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || '. Recommended: ' || w.recommend
-                     || '.' || coalesce(' (task ' || t.n || ')', '')
+        ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why
+                     || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.'
+                     || coalesce(' (task ' || t.n || ')', '')
               FROM work.todos w LEFT JOIN work.tasks t ON t.task_id = w.task_id
               WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
         (SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id)
@@ -101,15 +102,16 @@ const UNTOLD: &str = concat!(
                    WHERE last.state IN ('failed', 'interrupted')) < $4))"
 );
 
-/// The agent's goals as the work view shows them, or every agent's when it is the person's `lina_agent`, which watches
-/// all goals (lina#1416). The work tables carry no agent scope (0039), so the agent's own transaction reads every
-/// goal, and the views read no conversation. Detail is the stand's lines, which the agent is told.
+/// The agent's goals as the work view shows them, or every agent's when it is the person's `watch_agent`, which watches
+/// all goals (lina#1416, lina#1697). Unset, no agent watches them. The work tables carry no agent scope (0039), so the
+/// agent's own transaction reads every goal, and the views read no conversation. Detail is the stand's lines, which the
+/// agent is told.
 const GOALS: &str =
     "SELECT i.item_id, i.title, i.state, s.detail, i.line, coalesce(a.name, i.agent), w.watches
     FROM work.items i
     JOIN work.goal_stand s ON s.goal_id = i.item_id
     LEFT JOIN work.agents a ON a.id = i.agent
-    CROSS JOIN (SELECT EXISTS (SELECT FROM work.person WHERE lina_agent = $1) AS watches) w
+    CROSS JOIN (SELECT EXISTS (SELECT FROM work.person WHERE watch_agent = $1) AS watches) w
     WHERE i.kind = 'goal' AND (w.watches OR i.agent = $1)
     ORDER BY i.born, i.item_id";
 

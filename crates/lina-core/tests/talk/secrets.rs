@@ -21,14 +21,16 @@ const FROM_FILE: &str = "file-value-from-a-service";
 /// What the person typed and asked to have stored.
 const TYPED: &str = "typed-by-the-person";
 
-/// A core with its LINA_HOME at `home`, with secrets on against the stand-in.
+/// A core with its LINA_HOME at `home`, with secrets on against an empty stand-in read from a file in `home`.
 fn core_with_vault(database: &support::Database, magpie: &Magpie, home: &Path) -> Core {
+    let vault = home.join("vault.json");
+    fs::write(&vault, "{}").unwrap();
     Core::launch(
         database,
         magpie,
         &[
             ("LINA_HOME", home.to_str().unwrap()),
-            ("LINA_SECRETS_TOKEN", "synthetic-secrets-token"),
+            ("LINA_CORE_STAND_IN", vault.to_str().unwrap()),
         ],
         &["--secrets", VAULT],
     )

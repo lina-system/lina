@@ -811,6 +811,9 @@ fn with_secrets_a_turn_that_keeps_a_value_reads_the_writes_data_and_is_scored() 
     let folder = scratch("secrets");
     copy_fixture(&folder.join("set"));
     let output = folder.join("scores");
+    // An empty stand-in vault, read from this test's file.
+    let vault = folder.join("vault.json");
+    fs::write(&vault, "{}").unwrap();
 
     let ran = run_with(
         &["--secrets", "scratch-vault"],
@@ -818,7 +821,7 @@ fn with_secrets_a_turn_that_keeps_a_value_reads_the_writes_data_and_is_scored() 
         &magpie,
         &folder.join("set"),
         &output,
-        &[("LINA_SECRETS_TOKEN", "synthetic-secrets-token")],
+        &[("LINA_CORE_STAND_IN", vault.to_str().unwrap())],
     );
 
     assert!(
