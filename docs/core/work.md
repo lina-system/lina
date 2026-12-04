@@ -12,6 +12,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
 | `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation, whether it is a judgement, state `open` or `done` and the answer. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.decisions` | one decision of a goal: one sentence, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
+| `work.secret_uses` | one use or change of a secret by an agent: the action, the item's title and id, the field's label, the vault, and the run or the tool call it was for. Titles, labels and ids only; a row never changes ([below](#the-record-of-secret-uses)) |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
@@ -153,3 +154,18 @@ The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes o
 0, so a resumed goal has a fresh budget of wakes. `run_limited` moves a `running` run back to `queued` under its claim,
 with no claim or lease, `not_before` the time its tool's usage limit resets and cause `usage limit`: the same row waits
 for the reset, and no new attempt is made.
+
+## The record of secret uses
+
+Migration `0118_work_secret_uses.sql` adds `work.secret_uses` (lina#1667,
+[secrets.md](../design/secrets.md#what-is-recorded)). A row is one item an agent used or changed: `at`, `agent`,
+`action` (`use`, `add`, `change`, `archive`, `delete` or `share`), the `title` the caller gave, the backend's `item` id,
+the `field` label of a `use`, `add` or `change`, the `vault`, and `shared_with`, the addresses of a `share`. It names a
+`run_id` for a use at a claim, or else the tool call by `conversation_id` and `call_id`, since a call id is unique
+within its conversation only. A row holds no value, no hash of a value and no length of a value. `lina_app` may select
+and insert; a row never changes.
+
+`secret_use` is the one writer. It takes the agent from the run's goal, or from the call's row, so a call's transaction
+is bound to the call's agent; an unknown run or call is an error, and a use that has no row hands no value. It writes no
+event and takes no lock, since no screen reads the table. Nothing calls it yet: the claim, `terminal` and the `secrets`
+tool call it as they are built.
