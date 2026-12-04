@@ -456,6 +456,7 @@ async fn watch(
         leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
     };
     let mut report = ended(folder, tool, ending).await?;
+    report.line = report.line.map(|line| secrets::masked(secrets, &line));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
             tokio::select! {

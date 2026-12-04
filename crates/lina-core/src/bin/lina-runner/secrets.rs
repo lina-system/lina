@@ -120,6 +120,15 @@ pub fn mask(secrets: &[Handed]) -> Exact {
     Exact::labelled(values)
 }
 
+/// `line` as the log's mask leaves it: the tool's last line, which goes to the core. It is read from log.txt, where the
+/// tool can write past the mask of its output.
+pub fn masked(secrets: &[Handed], line: &str) -> String {
+    let mut mask = mask(secrets);
+    let mut bytes = mask.push(line.as_bytes());
+    bytes.extend(mask.end());
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Finds the first of the run's values in a stream fed a chunk at a time. It keeps the last bytes it was fed, one fewer
 /// than the longest value has, so a value split between two chunks at any byte is found.
 pub struct Search<'a> {

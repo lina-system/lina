@@ -218,7 +218,8 @@ values, before it leaves:
   a commit made during the check is not pushed unchecked. A check that cannot run pushes nothing and says so in
   `log.txt`. The runner's git runs no hook of the checkout, which the tool can write, and the push takes no tag
   along (`--no-follow-tags`), since the check reads no tag,
-- before the end report, the text of `RESULT.md` as the report would carry it,
+- before the end report, the text of `RESULT.md` as the report would carry it. The tool's last line, which the
+  report also carries (lina#1783), is read from `log.txt` and masked again, since the tool can write there itself,
 - before each upload, the file, by either path. The runner copies it to `tasks/<task id>/upload`, beside `work/`,
   searches the bytes as it copies them, and sends the copy on every try, so a write to the file after the search is
   not sent.
