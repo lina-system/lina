@@ -41,11 +41,14 @@ const REVISE: &str =
     WHERE todo_id = $1
     RETURNING goal_id";
 
-/// The to-do of the agent's with this question, open or ended by the agent with no answer of the person's; an open one
-/// first, then the latest ended.
+/// The to-do of the agent's with this question, open or ended by the agent with no answer of the person's, whose goal
+/// and task each agree with the call's ($2, $4): none on either side, or the same. An open one first, then the latest
+/// ended.
 const ASKED: &str = "SELECT todo_id FROM work.todos
-    WHERE keeper = $1 AND goal_id IS NOT DISTINCT FROM $2 AND what = $3 AND once_key IS NULL
-        AND recommend <> '' AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
+    WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND recommend <> ''
+        AND (goal_id IS NULL OR $2::uuid IS NULL OR goal_id = $2)
+        AND (task_id IS NULL OR $4::uuid IS NULL OR task_id = $4)
+        AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id
     LIMIT 1";
 
@@ -431,8 +434,9 @@ pub async fn todo_revise(
 }
 
 /// Asks again, in place, the question `new` puts when its keeper holds it open or ended it with no answer of the
-/// person's: that to-do takes `new`'s words and choices and is open, so the question keeps one card. None when there is
-/// no such to-do.
+/// person's, on the goal and task of `new` or none: that to-do takes `new`'s words and choices, its goal and task when it
+/// had none, becomes a judgement when `new` is one, and is open, so the question keeps one card. None when there is no
+/// such to-do.
 pub async fn todo_ask_again(
     transaction: &Transaction<'_>,
     keeper: &AgentId,
@@ -442,13 +446,30 @@ pub async fn todo_ask_again(
     let Some(row) = transaction
         .query_opt(
             ASKED,
-            &[&keeper.as_str(), &new.goal.map(|goal| goal.0), &new.what],
+            &[
+                &keeper.as_str(),
+                &new.goal.map(|goal| goal.0),
+                &new.what,
+                &new.task.map(|task| task.0),
+            ],
         )
         .await?
     else {
         return Ok(None);
     };
     let todo = TodoId(row.get(0));
+    // The revise that follows writes the event and marks the goal it now has changed.
+    transaction
+        .execute(
+            ADOPT,
+            &[
+                &todo.0,
+                &new.goal.map(|goal| goal.0),
+                &new.task.map(|task| task.0),
+                &new.judgement,
+            ],
+        )
+        .await?;
     let revision = Revision {
         what: new.what,
         why: new.why,
