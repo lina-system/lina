@@ -856,6 +856,7 @@ impl Server {
             target: redact::exact(&secrets, &format!("MCP server '{}'", self.name)),
             summary: redact::exact(&secrets, &summary),
             code: None,
+            data: None,
         })
     }
 
