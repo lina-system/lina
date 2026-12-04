@@ -204,7 +204,8 @@ blocked` and `needs: web`. The run's cause then ends `the run says it is blocked
 Each run delivers its own end report
 beside the polls. The report's `result` is the first 64 KiB of `work/RESULT.md`, which for a run with secrets the
 runner first searches for their values, as above. The report's `line` is the tool's last
-non-empty line. When the core cannot read a result from a run of another kind than code, the cause carries what the
+non-empty line, which for a run with secrets the runner masks as it masks the log, since the tool can write to
+`log.txt` itself. When the core cannot read a result from a run of another kind than code, the cause carries what the
 runner saw, as data: how the tool ended, its exit code when it had one, and that line, then why the result could not
 be read. When the tool exits with a code other
 than 0, or with none, the runner reads the last 16 KiB of what the run added to its log. Words of a usage limit there (a

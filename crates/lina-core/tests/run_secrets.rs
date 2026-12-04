@@ -384,6 +384,28 @@ async fn a_tag_the_tool_made_does_not_go_with_the_runner_s_push() {
     assert_eq!(lina_runner::git(&origin, &["tag", "--list"]), "");
 }
 
+/// Writes the value into log.txt itself, past the mask of the tool's output, as the last line there, and leaves no
+/// result. The wait lets what the tool printed before reach log.txt first.
+const PAST_THE_MASK: &str = r#"sleep 1
+printf '%s\n' "$MAIL_PASSWORD" >> ../log.txt
+"#;
+
+#[tokio::test]
+async fn the_tool_s_last_line_goes_to_the_core_without_a_value() {
+    let (database, store) = store("run_secrets_line").await;
+    let scratch = Scratch::new("secrets-line");
+    let (_, run) = queued(&store, TaskKind::Other { doer: None }, PAST_THE_MASK).await;
+    let token = machine(&store).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = core("run_secrets_line", &database, &magpie).await;
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner = Runner::start_at(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
+
+    let (cause, _) = reaches(&store, run, "unverified").await;
+    assert!(cause.contains("[secret MAIL_PASSWORD]"), "{cause}");
+    assert!(!cause.contains(PASSWORD), "{cause}");
+}
+
 #[tokio::test]
 async fn a_runner_that_starts_removes_the_secrets_an_earlier_one_left() {
     let scratch = Scratch::new("secrets-left");
