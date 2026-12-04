@@ -2,8 +2,9 @@
 
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
 answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Build 1 is built:
-the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Each section changes in
-the pull request that builds it.
+the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Build 7 is built: a
+task's `secrets`, `plan`'s refusals, `Given.secrets`, and the claim's read, its causes and its wait. Each section
+changes in the pull request that builds it.
 
 Where dev stands:
 
@@ -46,7 +47,7 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 | Operation | Takes | Returns | The person gets |
 | --- | --- | --- | --- |
 | `list` | nothing, or one title | the titles of the vault's items, or the field labels of that one item | nothing |
-| `use` | pairs of title and field | one `Secret` for each pair | nothing |
+| `use` | pairs of title and field | the item's id and one `Secret` for each pair | nothing |
 | `add` | a title and its fields, each with a source | the title | the write's data |
 | `change` | a title, one field and a source | the title | the write's data |
 | `archive` | a title | the title | the write's data |
@@ -55,8 +56,10 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 
 **No operation returns a value to a caller that can put it into a model request.** `list` returns titles and labels.
 The writes return the title they were given. `share` returns a link, which opens only for the addresses it names.
-`use` returns `Secret`, and its two callers are in the core: the claim (`give` in
-`crates/lina-core/src/serve/runner.rs`) and `terminal`. Neither hands the value back to its own caller.
+The core's callers reach the backend through `Vault`, in the same file. Its `use` takes the caller's transaction and
+who the use is for, refuses a value shorter than 8 characters, writes one row of the record for each pair, and returns
+the `Secret`s alone. Its two callers are in the core: the claim (`give` in `crates/lina-core/src/serve/runner.rs`)
+and `terminal`. Neither hands the value back to its own caller.
 
 **What a model can call.** One tool, `secrets`, with an `action`: `list`, `add`, `change`, `archive`, `delete` or
 `share`. It has no `use`. A model uses an item by naming it on a `terminal` call or on a task
@@ -152,8 +155,8 @@ the backend refuses shows on the first operation ([Failure](#failure)).
 `env` is the variable the tool reads, in capital letters, digits and `_`. With `file`, the variable holds the path of
 a file that holds the value, for a program that wants a key file. The task keeps the list in one new column,
 `work.tasks.secrets`, empty by default. `plan` refuses the list when secrets are off, when a title names no item or
-two, and on a task the core or an agent does itself, which uses [`terminal`](#a-conversation). The titles are checked
-again at the claim, because the vault may have changed.
+two, when an `env` is not such a name, and on a task the core or an agent does itself, which uses
+[`terminal`](#a-conversation). The titles are checked again at the claim, because the vault may have changed.
 
 **How the values reach the tool.**
 
@@ -210,6 +213,12 @@ and needs no value of its own to check with.
 LINA puts no value into a model request. A tool whose model prints the variable puts it into that tool's own request.
 The brief forbids it, and the mask and the check catch a value that is printed or written as it is. A value whose
 form was changed, encoded or split, passes both. The one vault and the token's permissions bound what can be lost.
+
+Built (lina#1671): `work.tasks.secrets`, `secrets` on `plan` with its refusals, `Given.secrets`, and the claim's read,
+its causes and its wait ([work.md](../core/work.md#a-tasks-secrets), [runner.md](../core/runner.md)). The runner does
+not use the values yet: steps 3 and 4, the mask of the log and the check are build 8. Until the op backend (build 2)
+is built, the core starts with secrets off whatever the flag and the token say, so `plan` refuses every task's
+`secrets` on an install.
 
 ## A conversation
 
@@ -421,13 +430,13 @@ result or the run's cause. No screen reads the table in the first cut. On its bu
 report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
-Nothing calls the writer yet.
+Built (lina#1671): its first caller, the claim's `use`.
 
 ## Failure
 
 | Case | How the core knows | A run | An agent in a conversation |
 | --- | --- | --- | --- |
-| Secrets are off | the flag or the token was missing at start | `plan` refuses the task's `secrets` | `Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.` |
+| Secrets are off | the flag or the token was missing at start | `plan` refuses the task's `secrets`; a claim waits as for the backend away, with the off line as its cause | `Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN.` |
 | The backend is away | `op` does not start, does not end within 30 seconds, or fails | the run stays queued, not before 5 minutes later, with cause `secrets: <the backend's line>` | `The secrets backend did not answer: <the backend's line>. Nothing was read.` |
 | The token is refused | the same failed call | the same wait, and the cause carries the backend's refusal | the same error, and the line carries the refusal |
 | An item is missing | the core's own reading of the list | the run ends `unverified` with cause `secrets: no item titled "<title>"` and waits for the goal's agent | `No item is titled "<title>" in this install's vault.` The command does not run |
@@ -437,7 +446,8 @@ request limit, and no exit code. So the core does not sort failures by their tex
 on, masked, and that line says which it is: no network, a refused token, or a limit with the time to wait. A waiting
 run is tried again by the next poll after its time, as a run that met its usage limit is. No agent is woken and no
 attempt is spent. A refused token stays refused until the operator replaces it, and the waiting runs go on once the
-core has started with the new one. For a limit, the wait is the time the backend's line names.
+core has started with the new one. For a limit, the wait is the time the backend's line names. As built, every wait
+is 5 minutes: the wait a limit's line names comes with the op backend that reads that line.
 
 **A write with no answer.** When a write was sent and `op` did not end in time, the agent reads `The secrets backend
 did not answer. "<title>" may or may not have been changed. List the vault to see.` The core sends nothing again.
