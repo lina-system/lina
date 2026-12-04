@@ -19,7 +19,11 @@ driver wakes its session.
 ## A turn stands alone
 
 A request of a goal turn is the system prompt and the rows of that turn only, so its conversation is never compressed
-([compress.md](compress.md)). Its first message, labelled
+([compress.md](compress.md)). The stored prompt carries the briefing ([talk.md](talk.md#the-briefing)) as it read when
+the goal was opened. When a goal turn starts, the core renders the fixed rules the agent may read; when the stored
+prompt does not hold them as rendered, it renders the whole prompt again, cards and persona too, and stores it before
+the turn's first request. A card that changed alone renders nothing: the session looks up what is new. The turn's first
+message, labelled
 `[LINA goal]` with speaker `gateway`, is the digest the core renders from the rows when it admits the turn: the title
 and direction; the reading of `work.goal_stand` with its detail lines; the goal's decisions in order, each once with
 who made it and the tier of a choice that has one, and a decision that holds a write's data as that data; the tasks in order with their done condition, state and runs (a run with a verdict on one line, a live run or
