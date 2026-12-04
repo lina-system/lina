@@ -648,7 +648,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 Duration::from_secs(60),
             )
             .await?;
-            work::run_claim(transaction, machine, &["codex".to_owned()], Duration::ZERO).await?;
+            work::run_claim(
+                transaction,
+                machine,
+                &["codex".to_owned()],
+                &[],
+                Duration::ZERO,
+            )
+            .await?;
             Ok(run)
         })
         .await
@@ -1367,7 +1374,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
                 work::machine_invite(transaction, "box", &AgentId::new("alpha"), "box", lease)
                     .await?;
             let tools = vec!["codex".to_owned()];
-            let claimed = work::run_claim(transaction, machine, &tools, lease)
+            let claimed = work::run_claim(transaction, machine, &tools, &[], lease)
                 .await?
                 .unwrap();
             assert_eq!(claimed.run, queued);

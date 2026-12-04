@@ -52,6 +52,9 @@ pub struct Needs {
     /// The least memory of the machine, in MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u64>,
+    /// The least memory of the one GPU the run holds, in MiB. A task with it is a batch GPU run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_memory: Option<u64>,
     /// Grants that must all hold on the machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<Grant>,

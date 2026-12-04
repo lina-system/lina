@@ -383,7 +383,7 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
                 Reply::Calls(vec![call(
                     "call_unknown",
                     "plan",
-                    task("claude", json!({"gpu_memory": 8000})),
+                    task("claude", json!({"cpus": 8})),
                 )]),
             ),
             (
@@ -407,7 +407,7 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let goal = asked(&magpie, "goal");
     let unknown = by_id_in(&goal[1].body, "call_unknown");
     assert!(
-        unknown["error"].as_str().unwrap().contains("gpu_memory"),
+        unknown["error"].as_str().unwrap().contains("cpus"),
         "{unknown}"
     );
     let subagent = by_id_in(&goal[2].body, "call_sub");

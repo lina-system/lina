@@ -199,7 +199,7 @@ async fn running(store: &Store, machine: MachineId) -> Claimed {
             };
             work::run_queue(transaction, tasks[0], new).await?;
             let tools = ["codex".to_owned()];
-            work::run_claim(transaction, machine, &tools, Duration::from_secs(60)).await
+            work::run_claim(transaction, machine, &tools, &[], Duration::from_secs(60)).await
         })
         .await
         .unwrap()
