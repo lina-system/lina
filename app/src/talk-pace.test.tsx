@@ -212,3 +212,59 @@ test("a reload or a window opened again in the middle draws the turn at once", a
   const view = await open(reloaded);
   expect(after(view.getByTestId("agent-talk"), "세 줄로 답해 주세요")).toEqual([ONE, TWO, THREE]);
 });
+
+test("a bubble shows once the next message starts, before the turn ends", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({
+    ok: true as const,
+    events: (async function* () {
+      // The core's order (lina#1470's mock): each message's `assistant.completed` comes only when the turn ends.
+      yield frame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: "u-late" });
+      yield frame("run.started", session);
+      yield frame("message.started", { ...session, message: { id: "a-1", role: "assistant" } });
+      yield frame("assistant.delta", { ...session, message_id: "a-1", delta: ONE });
+      yield frame("message.started", { ...session, message: { id: "a-2", role: "assistant" } });
+      yield frame("assistant.delta", { ...session, message_id: "a-2", delta: TWO });
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      yield frame("assistant.completed", { ...session, message_id: "a-1", content: ONE });
+      yield frame("assistant.completed", { ...session, message_id: "a-2", content: TWO });
+      yield frame("run.completed", { ...session, message_id: "a-2" });
+      yield frame("done", session);
+    })(),
+  }));
+  const view = await open(source);
+  view.send("늦게 끝나요");
+  const seen = await watch(view.getByTestId("agent-talk"), "늦게 끝나요", 9_000);
+  expect(seen.at(-1)?.shown).toEqual([ONE, "…"]);
+});
+
+test("a bubble said before a tool shows while the tool runs, the dots after it", async () => {
+  vi.useFakeTimers(TIMERS);
+  const source = new SyntheticSource();
+  vi.spyOn(source, "agentTalk").mockImplementation(async () => ({
+    ok: true as const,
+    events: (async function* () {
+      yield frame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: "u-tool" });
+      yield frame("run.started", session);
+      yield frame("message.started", { ...session, message: { id: "a-1", role: "assistant" } });
+      yield frame("assistant.delta", { ...session, message_id: "a-1", delta: ONE });
+      yield frame("tool.started", { ...session, call_id: "call-1", tool_name: "terminal", preview: "ls" });
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      yield frame("tool.completed", { ...session, call_id: "call-1", tool_name: "terminal", preview: "ls" });
+      yield frame("message.started", { ...session, message: { id: "a-2", role: "assistant" } });
+      yield frame("assistant.delta", { ...session, message_id: "a-2", delta: TWO });
+      yield frame("assistant.completed", { ...session, message_id: "a-1", content: ONE });
+      yield frame("assistant.completed", { ...session, message_id: "a-2", content: TWO });
+      yield frame("run.completed", { ...session, message_id: "a-2" });
+      yield frame("done", session);
+    })(),
+  }));
+  const view = await open(source);
+  view.send("찾아봐 주세요");
+  const root = view.getByTestId("agent-talk");
+  const during = await watch(root, "찾아봐 주세요", 9_000);
+  expect(during.at(-1)?.shown).toEqual([ONE, "…"]);
+  const rest = await watch(root, "찾아봐 주세요", 4_000);
+  expect(rest.at(-1)?.shown).toEqual([ONE, TWO]);
+});

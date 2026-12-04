@@ -134,7 +134,8 @@ export function applyAssistantFrame(bubbles: readonly TalkBubble[], event: TalkE
     const id = event.data.message.id;
     const ref = event.data.message.ref;
     const opened: TalkBubble = { id, text: "", open: true, ...(ref ? { ref } : {}) };
-    if (bubbles.length === 1 && bubbles[0].id === null && bubbles[0].text === "") return [opened];
+    const last = bubbles.at(-1);
+    if (last && last.id === null && last.text === "") return [...bubbles.slice(0, -1), opened];
     return [...bubbles, opened];
   }
   if (event.event !== "assistant.delta" && event.event !== "assistant.completed") return bubbles;
@@ -1524,6 +1525,15 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
             turn.approval = approval.request_id;
             store.approvalAsked(approval);
             turn.bubbles = turn.bubbles.filter((bubble) => bubble.text !== "").map((bubble) => ({ ...bubble, open: false }));
+            box.window?.redraw();
+            break;
+          }
+          case "tool.started": {
+            // The model's text before its tools is complete; each message's `assistant.completed` comes only at the turn's end (lina-app#478).
+            const fed = liveOwner.get(turn) ?? turn;
+            if (fed.state !== "streaming") break;
+            const closed = fed.bubbles.map((bubble) => (bubble.text ? { ...bubble, open: false } : bubble));
+            fed.bubbles = closed.some((bubble) => bubble.open) ? closed : [...closed, OPEN_BUBBLE];
             box.window?.redraw();
             break;
           }
