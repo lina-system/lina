@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_postgres::Row;
 
-use super::{Entry, Needs, Sharing, Tools};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn;
 
@@ -96,6 +96,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     }
                 }
             }),
+            // A call lists to-dos and goals, so it is neither of those steps.
+            step: Step::Other,
             preview: Box::new(|_| "open to-dos and goals".to_owned()),
             sharing: Box::new(|_| Sharing {
                 paths: Vec::new(),
