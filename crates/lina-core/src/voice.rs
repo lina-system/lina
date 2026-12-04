@@ -6,6 +6,7 @@ mod compare;
 mod guard;
 mod scores;
 mod set;
+mod transcript;
 mod turns;
 
 use std::fs;
@@ -30,6 +31,7 @@ use crate::work::secrets::{Account, Vault};
 use compare::Compare;
 use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
+use transcript::{Kind, Transcript};
 use turns::Said;
 
 /// The check runs one turn at a time.
@@ -55,6 +57,8 @@ pub struct Run {
     /// The vault a situation's writes reach, as `serve`'s `--secrets` names it; None answers every secrets operation
     /// `secrets_off`.
     pub secrets: Option<Account>,
+    /// Also write `<agent id>.turns.json`: each turn's messages as the person sees them, which are the agent's answers.
+    pub transcripts: bool,
 }
 
 /// Why a check ended without scores. A situation is named by its id, never by its text.
@@ -92,7 +96,8 @@ pub enum VoiceError {
     Io(#[from] io::Error),
 }
 
-/// Runs the check of `run` and writes `<output>/<agent id>.json`. Both folders are checked before anything is read,
+/// Runs the check of `run` and writes `<output>/<agent id>.json`, and with `transcripts` `<output>/<agent id>.turns.json`
+/// too, even when the check ends without scores. Both folders are checked before anything is read,
 /// connected or written. The check is the core of its store while it runs, so its store is a scratch one or one whose
 /// core is stopped.
 pub async fn check(run: Run) -> Result<(), VoiceError> {
@@ -122,18 +127,25 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         store,
         tool_limit: run.tool_limit,
     };
-    let (situations, long) = tokio::select! {
-        scored = score(&services, &owner, &persona, &set) => scored?,
+    let mut transcript = Transcript::new(run.transcripts);
+    let scored = tokio::select! {
+        scored = score(&services, &owner, &persona, &set, &mut transcript) => scored,
         lost = lock.lost() => return Err(lost.into()),
     };
+    let agent = set.agent.id.as_str();
+    if run.transcripts {
+        fs::create_dir_all(&run.output)?;
+        fs::write(
+            run.output.join(format!("{agent}.turns.json")),
+            transcript.text(),
+        )?;
+    }
+    let (situations, long) = scored?;
     let any = situations.iter().any(Situation::was_scored);
-    let scores = Scores::new(set.agent.id.as_str(), situations, long);
+    let scores = Scores::new(agent, situations, long);
     let text = serde_json::to_string_pretty(&scores).expect("scores are numbers and plain strings");
     fs::create_dir_all(&run.output)?;
-    fs::write(
-        run.output.join(format!("{}.json", set.agent.id.as_str())),
-        text + "\n",
-    )?;
+    fs::write(run.output.join(format!("{agent}.json")), text + "\n")?;
     if !any {
         return Err(VoiceError::Unscored);
     }
@@ -152,6 +164,7 @@ async fn score<'a>(
     owner: &Client,
     persona: &str,
     set: &'a Set,
+    transcript: &mut Transcript,
 ) -> Result<(Vec<Situation<'a>>, Option<Long>), VoiceError> {
     let tag = &Uuid::new_v4().simple().to_string()[..8];
     // One conversation is one agent row, so each fresh conversation is an agent of its own.
@@ -167,10 +180,9 @@ async fn score<'a>(
         let id = situation.id.as_str();
         let fresh = agent(&format!("fresh-{id}"));
         turns::make(owner, &fresh, &set.agent, persona, None).await?;
-        let Some(answer) = turns::ask(services, &fresh, &situation.prompt, line)
-            .await
-            .ok()
-        else {
+        let said = turns::ask(services, &fresh, &situation.prompt, line).await;
+        transcript.note(Some(id), Kind::Fresh, None, &said);
+        let Some(answer) = said.ok() else {
             situations.push(Situation::failed(id));
             continue;
         };
@@ -186,7 +198,9 @@ async fn score<'a>(
                 let tasted = agent(&format!("taste-{id}"));
                 let with_taste = format!("{}\n\n{taste}", persona.trim_end());
                 turns::make(owner, &tasted, &set.agent, &with_taste, None).await?;
-                match turns::ask(services, &tasted, &situation.prompt, line).await {
+                let said = turns::ask(services, &tasted, &situation.prompt, line).await;
+                transcript.note(Some(id), Kind::Taste, None, &said);
+                match said {
                     Ok(with) => compare
                         .complete(&situation.prompt, &with.messages, &answer.messages)
                         .await
@@ -205,16 +219,18 @@ async fn score<'a>(
     turns::make(owner, &conversation, &set.agent, persona, window).await?;
     let mut record = Long::default();
     for (index, words) in long.turns.iter().enumerate() {
-        turns::ask(services, &conversation, words, line)
-            .await
-            .map_err(|why| VoiceError::Long {
-                turn: index + 1,
-                why,
-            })?;
+        let said = turns::ask(services, &conversation, words, line).await;
+        transcript.note(None, Kind::Long, Some(index + 1), &said);
+        said.map_err(|why| VoiceError::Long {
+            turn: index + 1,
+            why,
+        })?;
         record.turned(turns::cut(owner, &conversation).await?);
     }
     for (situation, entry) in set.situations.iter().zip(&mut situations) {
-        let answer = match turns::ask(services, &conversation, &situation.prompt, line).await {
+        let said = turns::ask(services, &conversation, &situation.prompt, line).await;
+        transcript.note(Some(situation.id.as_str()), Kind::After, None, &said);
+        let answer = match said {
             Ok(said) => said,
             Err(_) => {
                 entry.after = Some(After::Failed(Failed::mark()));

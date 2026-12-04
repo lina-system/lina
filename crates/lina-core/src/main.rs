@@ -44,7 +44,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check <set folder> <output folder> [--secrets <vault>]";
+       lina-core voice check [--transcripts] [--secrets <vault>] <set folder> <output folder>";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -362,10 +362,14 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
 
 /// `lina-core voice check`: the environment and `--secrets` as `serve` reads them, and the owner's connection as
 /// `agent set` reads it.
-async fn voice_check(set: &str, output: &str, flags: &[&str]) -> Result<(), Error> {
-    let vault = match flags {
-        [] => None,
-        ["--secrets", vault] => Some(*vault),
+async fn voice_check(flags: &[&str], set: &str, output: &str) -> Result<(), Error> {
+    let (transcripts, vault) = match flags {
+        [] => (false, None),
+        ["--transcripts"] => (true, None),
+        ["--secrets", vault] => (false, Some(*vault)),
+        ["--transcripts", "--secrets", vault] | ["--secrets", vault, "--transcripts"] => {
+            (true, Some(*vault))
+        }
         _ => return Err(Error::Usage),
     };
     // Without the flag a check is the plain one, so only a flag with no token has a line to say.
@@ -384,6 +388,7 @@ async fn voice_check(set: &str, output: &str, flags: &[&str]) -> Result<(), Erro
         question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,
         secrets,
+        transcripts,
     };
     Ok(voice::check(run).await?)
 }
@@ -404,7 +409,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
-        ["voice", "check", set, output, flags @ ..] => voice_check(set, output, flags).await,
+        ["voice", "check", flags @ .., set, output] => voice_check(flags, set, output).await,
         _ => Err(Error::Usage),
     }
 }
