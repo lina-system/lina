@@ -82,7 +82,7 @@ const REQUEST: &str =
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1),
-        conversations.kind, agents.role
+        conversations.kind, agents.role, (SELECT name FROM work.person)
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -98,10 +98,10 @@ const PROMPT: &str =
 /// interrupted turn kept each result it stored, and a request drops its calls that have none (`answered`). A request
 /// stops at its own turn: the message of a later turn that waits behind it is not in it. It starts after the cut: the
 /// summary block stands for the turns up to it. A turn that stands alone (`$3`, a goal's) carries the rows of its own
-/// turn only, whatever the cut.
+/// turn only, whatever the cut. `ended` marks a row of a turn other than `$2`, whose tool results go out cut.
 const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
         extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
-        messages.native->'parts' AS parts
+        messages.native->'parts' AS parts, turns.turn_id <> $2 AS ended
     FROM memory.messages JOIN memory.turns USING (turn_id)
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
@@ -376,6 +376,8 @@ struct Context {
     tokens: Option<i64>,
     /// The agent's role, which decides the skills it is offered.
     role: String,
+    /// The person's display name, when the install has one.
+    person: Option<String>,
 }
 
 /// One model request as the store holds it: the system message, which is the stored prompt and the summary block, and
@@ -1019,6 +1021,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
                 tokens: row.get(5),
                 kind,
                 role,
+                person: row.get(8),
             })
         })
         .await
@@ -1264,7 +1267,7 @@ async fn compressed(services: &Services, turn: &Turn, window: i64) -> Result<boo
 }
 
 /// The next model request of the turn, from the conversation's row and its messages after the cut, with today's
-/// calendar in the agent's time zone first; a goal's turn has no summary block.
+/// calendar in the agent's time zone and the agent's setup first; a goal's turn has no summary block.
 async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt, StoreError> {
     let kind = context.kind;
     store
@@ -1289,7 +1292,11 @@ async fn request(store: &Store, turn: &Turn, context: &Context) -> Result<Prompt
                 _ => system,
             };
             Ok(Prompt {
-                system: format!("{}\n\n{system}", prompt::calendar(today, &context.timezone)),
+                system: format!(
+                    "{}\n{}\n\n{system}",
+                    prompt::calendar(today, &context.timezone),
+                    prompt::setup(&context.model, &context.effort, context.person.as_deref())
+                ),
                 messages: answered(messages),
                 stale: row.get(2),
             })
@@ -1371,7 +1378,11 @@ fn message(row: &Row) -> Message {
         },
         "tool" => Message::Tool {
             call: row.get("tool_call_id"),
-            content,
+            content: if row.get("ended") {
+                cut(content)
+            } else {
+                content
+            },
             parts: parts(),
         },
         _ => Message::Assistant {
@@ -1381,6 +1392,26 @@ fn message(row: &Row) -> Message {
                 .map_or_else(Vec::new, |Json(calls)| calls),
         },
     }
+}
+
+/// The characters of an ended turn's tool result a request carries. A result over it was read in its own turn and
+/// the reply holds what mattered, so later requests carry its start and a line to run the tool again. It is above the
+/// block a result too large for its round already became (`tools::budget`, a 1,500-character preview and its saved
+/// path), so that block and its path go out whole, and below the size of a web page or a long file.
+const ENDED_RESULT: usize = 3_000;
+
+/// The text a request carries of an ended turn's tool result: whole when it is within [`ENDED_RESULT`], else its
+/// first characters and a line naming how many were left out. A function of the stored text alone, so every later
+/// request sends the same bytes and the cached start of the conversation stays.
+fn cut(content: String) -> String {
+    let Some((end, _)) = content.char_indices().nth(ENDED_RESULT) else {
+        return content;
+    };
+    let left = content[end..].chars().count();
+    format!(
+        "{}\n[{left} more characters of this result were left out once its turn ended; run the tool again to read them]",
+        &content[..end]
+    )
 }
 
 /// Keeps of each assistant message only the calls that the tool messages right after it answer, and drops one left
