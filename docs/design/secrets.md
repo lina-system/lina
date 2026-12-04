@@ -57,10 +57,11 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 
 **No operation returns a value to a caller that can put it into a model request.** `list` returns titles and labels.
 The writes return the title they were given. `share` returns a link, which opens only for the addresses it names.
-The core's callers reach the backend through `Vault`, in the same file. Its `use` takes the caller's transaction and
-who the use is for, refuses a value shorter than 8 characters, writes one row of the record for each pair, and returns
-the `Secret`s alone. Its two callers are in the core: the claim (`give` in `crates/lina-core/src/serve/runner.rs`)
-and `terminal`. Neither hands the value back to its own caller.
+The core's callers reach the backend through `Vault`, in the same file. Its `read` takes no transaction, so a slow
+backend holds no lock of the store, and refuses a value shorter than 8 characters. It returns a `Read`, whose one way
+out is `record`: it takes the caller's transaction and who the use is for, writes one row of the record for each pair,
+and returns the `Secret`s alone. Its two callers are in the core: the claim (`handed` in
+`crates/lina-core/src/serve/runner.rs`) and `terminal`. Neither hands the value back to its own caller.
 
 **What a model can call.** One tool, `secrets`, with an `action`: `list`, `add`, `change`, `archive`, `delete` or
 `share`. It has no `use`. A model uses an item by naming it on a `terminal` call or on a task
@@ -161,14 +162,16 @@ two, when an `env` is not such a name, and on a task the core or an agent does i
 
 **How the values reach the tool.**
 
-1. At the claim, `give` reads each entry with `use`. A value shorter than 8 characters is refused, because it
+1. At the claim, the poll reads each entry with `use`. A value shorter than 8 characters is refused, because it
    cannot be told apart from ordinary text in a result. The limit protects the mask and the check. Its cost is
    that an agent cannot use an item whose value is a PIN or a short code, though it can still store one. Lifting
    the limit for a named item is not built. When an entry cannot be read, the run is not handed out
    ([Failure](#failure)).
 2. The claim's answer carries them in one new field, `Given.secrets`, beside `skills`: for each entry its `item`,
-   `env`, `file` and the value in base64. The core writes one row of the record for each entry in the claim's commit
-   and keeps no value after the answer is sent.
+   `env`, `file` and the value in base64. The core reads the values after the claim's commit, so a slow backend holds
+   no lock, and the read has 20 seconds, under the runner's 30 second request timeout. Then, under the claim, it writes
+   one row of the record for each entry, and keeps no value after the answer is sent. A claim cancelled or lost during
+   the read gets nothing.
 3. The runner sets each variable on the tool's process, on top of its own environment. For a `file` entry it writes
    `tasks/<task id>/secrets/<env>` with mode 0600 and sets the variable to that path. The folder is beside `work/`,
    not in it, so no checkout, push or artifact can hold it.
@@ -430,7 +433,7 @@ result or the run's cause. No screen reads the table in the first cut. On its bu
 report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
-Built (lina#1671): its first caller, the claim's `use`.
+Built (lina#1671): its first caller, the claim's `record`.
 
 ## Failure
 

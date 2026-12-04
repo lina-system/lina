@@ -18,10 +18,12 @@ The core reaches the backend through `Vault`, in the same file. With both, it is
 Without one, it is `Off`, and every operation answers `Secrets are off on this install. The operator starts the core
 with --secrets and LINA_SECRETS_TOKEN.`
 
-`Vault`'s `use` takes the caller's transaction. It refuses a value shorter than 8 characters, writes one row of the
-record for each pair with the item's id and the vault ([work.md](work.md#the-record-of-secret-uses)), and returns the
-values alone. It has two callers. The `plan` tool lists each title a task names, and the claim reads each entry with
-`use` ([work.md](work.md#a-tasks-secrets)). `terminal` and the `secrets` tool call it as they are built.
+`Vault`'s `read` takes no transaction, so a slow backend holds no lock of the store. It refuses a value shorter than 8
+characters and returns a `Read`, which holds the values. Its one way out is `record`: in the caller's transaction it
+writes one row of the record for each pair with the item's id and the vault
+([work.md](work.md#the-record-of-secret-uses)), and then returns the values alone. A `Read` that is dropped writes no
+row. `Vault` has two callers. The `plan` tool lists each title a task names, and the claim reads each entry with `read`
+and then `record` ([work.md](work.md#a-tasks-secrets)). `terminal` and the `secrets` tool call it as they are built.
 
 ## How `op` runs
 
