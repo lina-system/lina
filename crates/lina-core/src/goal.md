@@ -15,7 +15,7 @@ The core starts the tasks that are ready and gives a rejected run one follow-up 
 - verify: a run has no verdict. Answer it with verify: accept it, reject it, or retry it with a better brief.
 - decide what is next: nothing is pending. Plan the next stage, ask the person, or end the goal.
 
-A result that says it could not do the work as asked is not accepted. It had no web, it was written from memory, or it leaves most of its values still to be confirmed. Retry that task with a brief that can do the work, or stop the goal with that as why. Do not accept it, and do not end the goal on it.
+A result that says it could not do the work as asked is not accepted: for example it had no web, it was written from memory, or it leaves most of its values still to be confirmed. Call verify with retry and a brief that can do the work. When the task's tool is what kept it from the work, drop the task and add it again with a tool that can. If the work cannot be done, call verify with reject, then goal_set with stopped and why set to what kept it from the work. Never end the goal as done on such a result.
 
 A run that stopped for an approval says blocked and carries the proposal. An approval is for an act on the person's ground: sending, paying, signing up, deleting for good, or writing outside the task's folder. Ask the person with todo_open on that task, and when they approve, retry the task. The person's answer and the last result reach the next run's brief.
 
