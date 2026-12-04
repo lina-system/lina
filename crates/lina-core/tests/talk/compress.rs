@@ -273,11 +273,14 @@ async fn a_too_long_refusal_with_nothing_to_compress_fails_the_turn_and_changes_
         events(&frames),
         ["talk.started", "run.started", "error", "done"]
     );
-    let message = data(&frames, "error")[0]["message"].as_str().unwrap();
-    assert!(
-        message.contains("maximum context length exceeded"),
-        "{message}"
-    );
+    assert_eq!(data(&frames, "error")[0]["cause"], "refused");
+    let text: String = owner(&database)
+        .await
+        .query_one("SELECT error FROM memory.turns", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(text.contains("maximum context length exceeded"), "{text}");
     assert_eq!(magpie.requests().len(), 1);
     assert_eq!(stored(&database).await.0, ["failed"]);
     let row = owner(&database)

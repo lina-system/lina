@@ -10,11 +10,10 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
+use crate::failure::Failure;
 use crate::frames::Frame;
 use crate::store::AgentId;
-use crate::turn::{
-    Opener, Services, Target, Turn, insert_message, opening, pointing, send, stored,
-};
+use crate::turn::{Opener, Services, Target, Turn, insert_message, opening, pointing, send};
 
 /// A message that waits for a step of its conversation's turn.
 pub struct Steer {
@@ -70,7 +69,7 @@ impl Steers {
 /// first line of an owner's message and its images. A steer leaves the inbox only once its row is committed, so a store
 /// error fails the turn and the steers still wait, for the next turn. Each taken steer's stream then ends with a lone
 /// `done`.
-pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<(), String> {
+pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<(), Failure> {
     // Only the conversation's own task takes or pops its steers, so the ones read here are still first after the commit.
     let taken: Vec<(String, String, Vec<String>, Option<Uuid>)> =
         match services.steers.waiting().get(&turn.conversation) {
@@ -106,7 +105,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<()
             Ok(())
         })
         .await
-        .map_err(stored)?;
+        .map_err(Failure::store)?;
     for _ in &taken {
         let steer = services
             .steers

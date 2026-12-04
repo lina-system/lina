@@ -16,13 +16,14 @@ use tokio_postgres::types::{Json, ToSql};
 
 use crate::ask::todo::{APPROVE, REJECT, Todo};
 use crate::ask::{ApprovalAsk, Question, Verdict};
+use crate::failure::Failure;
 use crate::frames::{Frame, ToolCall};
 use crate::hooks::{At, Hooks};
 use crate::model::{Call, with_images};
 use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
-use crate::turn::{Reply, Services, Turn, insert_reply, report, send, stored, uid};
+use crate::turn::{Reply, Services, Turn, insert_reply, report, send, uid};
 
 const STAGE: &str =
     "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
@@ -129,7 +130,7 @@ impl Round {
         reply: &mut Reply,
         frames: &UnboundedSender<Frame>,
         open: &mut Vec<(Call, &'static str)>,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, Failure> {
         let parsed: Vec<Result<Value, serde_json::Error>> = reply
             .calls
             .iter()
@@ -203,7 +204,7 @@ impl Round {
                 Ok(earlier)
             })
             .await
-            .map_err(stored)?;
+            .map_err(Failure::store)?;
         let staged: Vec<bool> = earlier.iter().map(Option::is_none).collect();
         for ((.., answer), earlier) in calls.iter_mut().zip(earlier) {
             if earlier.is_some() {
@@ -261,7 +262,7 @@ impl Round {
                     Ok(())
                 })
                 .await
-                .map_err(stored)?;
+                .map_err(Failure::store)?;
         }
         // A call a steer kept from starting never ran, so no post_tool_call hook hears it.
         let started: Vec<AtomicBool> = runs.iter().map(|_| AtomicBool::new(false)).collect();
@@ -369,7 +370,7 @@ impl Round {
                 Ok(())
             })
             .await
-            .map_err(stored)?;
+            .map_err(Failure::store)?;
         open.clear();
         Ok(match (todo, halt) {
             (Some(_), _) => Outcome::Asked,
