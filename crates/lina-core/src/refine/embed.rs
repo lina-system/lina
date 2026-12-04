@@ -12,13 +12,12 @@ const ROWS: i64 = 32;
 const CHARS: i64 = 100_000;
 
 /// The rows with no vector of model `$1`, newest first, each cut to `$2` characters: at most `$3` of them, with at
-/// most `$4` characters together. Row-level security leaves what the agent reads. Another agent's message that is
-/// shared with every agent keeps that agent's vector, which this one cannot see, so it is left to its owner.
+/// most `$4` characters together. Row-level security leaves what the agent reads. A message shared with every agent
+/// gets the shared owner from `vec.put`, so every agent sees its vector and it is embedded once.
 const DUE: &str = "WITH raw AS (
         SELECT 'msg' AS kind, m.message_id AS item_id, m.content AS body, coalesce(m.ts, m.observed_at) AS at
         FROM memory.messages AS m
         WHERE m.role IN ('user', 'assistant') AND m.content <> '' AND m.forgotten_at IS NULL
-            AND (m.agent_id IS NULL OR m.agent_id = public.lina_current_agent())
         UNION ALL
         SELECT 'sum', s.summary_id, s.text, s.made_at FROM memory.summaries AS s
         UNION ALL

@@ -1,6 +1,7 @@
 -- The vector leg of the one search (lina#1030). The core embeds each row it reads that has no vector: a user or
 -- assistant message (kind msg), a summary (sum), a brain line (line) and a brain page (page). A vector takes its row's
--- owner, '*' for a shared row, is written only through vec.put or as the agent's own row, and goes with its row.
+-- owner, '*' for a shared row (a message with scope 'agents' too, whoever its agent), so every agent that reads the
+-- row reads its vector. It is written only through vec.put or as the agent's own row, and goes with its row.
 -- memory.search fuses the lexical hits with the vectors nearest to the embedded query by reciprocal rank. A chunk
 -- vector that stands for one whole message becomes that message's msg vector; the other old kinds stay unread.
 -- Rollback: DROP FUNCTION memory.search(text[], vector, text, integer); recreate memory.search as in
@@ -23,7 +24,8 @@ WITH moved AS (
     WHERE e.kind = 'chunk' AND e.item_id = c.chunk_id AND cardinality(c.message_ids) = 1 AND c.chunk_index IS NULL
         AND m.message_id = c.message_ids[1] AND (m.agent_id IS NOT NULL OR m.scope = 'agents')
         AND m.forgotten_at IS NULL
-    RETURNING m.message_id, coalesce(m.agent_id, '*') AS agent_id, e.model, e.dim, e.embedding, c.chunk_id
+    RETURNING m.message_id, CASE WHEN m.scope = 'agents' THEN '*' ELSE m.agent_id END AS agent_id, e.model, e.dim,
+        e.embedding, c.chunk_id
 )
 INSERT INTO vec.embeddings (kind, item_id, agent_id, model, dim, embedding)
 SELECT DISTINCT ON (moved.message_id, moved.model)
@@ -45,7 +47,8 @@ DECLARE
     row_owner text;
 BEGIN
     IF put.kind = 'msg' THEN
-        SELECT coalesce(m.agent_id, '*') INTO row_owner FROM memory.messages AS m
+        SELECT CASE WHEN m.scope = 'agents' THEN '*' ELSE m.agent_id END INTO row_owner
+        FROM memory.messages AS m
         WHERE m.message_id = put.item_id AND (m.agent_id = public.lina_current_agent() OR m.scope = 'agents')
             AND m.role IN ('user', 'assistant') AND m.forgotten_at IS NULL
         FOR SHARE;
