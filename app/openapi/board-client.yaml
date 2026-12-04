@@ -2366,7 +2366,7 @@ components:
     AgentCard:
       type: object
       additionalProperties: false
-      required: [id, name, specialty]
+      required: [id, name, specialty, model, reasoning_effort]
       properties:
         id:
           type: string
@@ -2377,6 +2377,16 @@ components:
         specialty:
           type: string
           description: What it is for, in the person's words; empty when unset.
+        model:
+          type: string
+          nullable: true
+          description: The model this agent runs on, null when none is set.
+        reasoning_effort:
+          type: string
+          nullable: true
+          description: >
+            The reasoning effort this agent runs on, null when no model is set.
+            When set, the effort is one of none, minimal, low, medium, high, xhigh, max.
         last_message_at:
           type: number
           description: >

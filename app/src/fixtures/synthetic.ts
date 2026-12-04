@@ -189,7 +189,11 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const rng = mulberry32(seed);
   const names = shuffle(rng, AGENT_NAMES).slice(0, options.delegatedTodos ? 4 : 3);
   const machines = shuffle(rng, MACHINE_NAMES).slice(0, 3);
-  const agents: AgentCard[] = names.map((name, index) => ({ id: `ag-${index + 1}`, name, specialty: "" }));
+  const agentModels: Pick<AgentCard, "model" | "reasoning_effort">[] = [
+    { model: "anthropic/model-a", reasoning_effort: "high" },
+    { model: "openai/model-c", reasoning_effort: "medium" },
+  ];
+  const agents: AgentCard[] = names.map((name, index) => ({ id: `ag-${index + 1}`, name, specialty: "", ...(agentModels[index] ?? { model: null, reasoning_effort: null }) }));
   const agentId = (index: number) => agents[index].id;
   const weekOffset = Math.min(2, daysToNextWeek(now) - 1);
   const delegate = options.delegatedTodos ? agentId(3) : undefined;

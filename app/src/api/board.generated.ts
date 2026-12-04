@@ -202,8 +202,12 @@ export interface components {
             id: string;
             /** @description Unix epoch seconds of the newest message in the person's conversation with this agent, the person's or the agent's, a message the agent sent by itself included. Absent when that conversation has no such message. */
             last_message_at?: number;
+            /** @description The model this agent runs on, null when none is set. */
+            model: string | null;
             /** @description Its display name, else its id. */
             name: string;
+            /** @description The reasoning effort this agent runs on, null when no model is set. When set, the effort is one of none, minimal, low, medium, high, xhigh, max. */
+            reasoning_effort: string | null;
             /** @description What it is for, in the person's words; empty when unset. */
             specialty: string;
         };
