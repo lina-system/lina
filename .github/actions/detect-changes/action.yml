@@ -35,6 +35,12 @@ outputs:
   ci_scripts:
     description: Run CI's own script tests (tests/ci).
     value: ${{ steps.classify.outputs.ci_scripts }}
+  core:
+    description: Run the Rust tests on Linux (a change outside app/).
+    value: ${{ steps.classify.outputs.core }}
+  app:
+    description: Run the app's jobs (app/ or docs/api/ schema changes).
+    value: ${{ steps.classify.outputs.app }}
   parity:
     description: Run the parity tests against the built Rust binaries.
     value: ${{ steps.classify.outputs.parity }}

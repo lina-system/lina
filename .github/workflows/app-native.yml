@@ -1,35 +1,35 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-name: Native
+name: App native
 
-# Build, test and lint the Rust workspace in native/ (lina-app#76) on macOS.
-# The toolchain comes from native/rust-toolchain.toml.
+# Build, test and lint the app's Rust workspace in app/native/ (lina-app#76) on macOS, for a
+# change to it. The toolchain comes from app/native/rust-toolchain.toml. Not a required check.
 
 on:
   pull_request:
     branches: [dev, main]
-    paths: ["native/**", ".github/workflows/native.yml"]
+    paths: ["app/native/**", ".github/workflows/app-native.yml"]
   push:
     branches: [dev]
-    paths: ["native/**", ".github/workflows/native.yml"]
+    paths: ["app/native/**", ".github/workflows/app-native.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.event.pull_request.number || github.ref }}
+  group: app-native-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   native:
-    name: Build, test and lint native/
+    name: Build, test and lint app/native/
     runs-on: macos-15
     timeout-minutes: 60
     defaults:
       run:
-        working-directory: native
+        working-directory: app/native
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
 
