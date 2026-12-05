@@ -1,0 +1,39 @@
+import { expect, test } from "vitest";
+import type { AgentTalkHistory } from "./api/client";
+import { keptLines, threadOf, withTurns, type Sent } from "./screens/talk";
+
+// lina-app#380: the answer to an agent's to-do keeps its place in the thread merge.
+
+type Message = AgentTalkHistory["messages"][number];
+const history = (messages: readonly Message[]): AgentTalkHistory => ({ agent: "dev", messages } as unknown as AgentTalkHistory);
+
+test("a stopped turn left in the outbox keeps the agent's reply to the answer after it", () => {
+  const stopped: Sent = { key: "t1", message: "배포 순서 정리해줘", bubbles: [{ id: "m_a1", text: "정리하는 중", open: false }], state: "stopped", id: "m_u1", after: null, prior: null, base: 0, from: 1, at: 100, replyAt: 101, told: true, ended: true };
+  const turn: Message[] = [
+    { role: "user", content: "배포 순서 정리해줘", timestamp: 100, id: "m_u1", state: "interrupted" },
+    { role: "assistant", content: "정리하는 중", timestamp: 101, id: "m_a1" },
+  ] as Message[];
+  const card = { role: "assistant", content: "", timestamp: 102, id: "m_c1", ref: { kind: "item", id: "todo-1" } } as Message;
+  const answer: Message[] = [
+    { role: "user", content: "Answer to todo-1: 금요일", timestamp: 103, id: "m_u2", answers: "todo-1", state: "complete" },
+    { role: "assistant", content: "금요일에 배포할게요.", timestamp: 104, id: "m_a2" },
+  ] as Message[];
+  // The answer drawn as its folded card, and not drawn because its card is already in the chat.
+  for (const messages of [[...turn, ...answer], [...turn, card, ...answer]]) {
+    const { lines } = withTurns(keptLines(history(messages)), 1, [stopped]);
+    expect(lines.filter((line) => line.text === "금요일에 배포할게요.")).toHaveLength(1);
+  }
+});
+
+test("a person's text message about an item does not stand for its card: the answer is drawn as its fold", () => {
+  const messages = [
+    { role: "user", content: "이 할 일 봐줘", timestamp: 100, id: "m_u1", ref: { kind: "item", id: "todo-1" }, state: "complete" },
+    { role: "assistant", content: "확인했어요.", timestamp: 101, id: "m_a1" },
+    { role: "user", content: "Answer to todo-1: 금요일", timestamp: 102, id: "m_u2", answers: "todo-1", state: "complete" },
+    { role: "assistant", content: "금요일에 배포할게요.", timestamp: 103, id: "m_a2" },
+  ] as Message[];
+  const { lines } = withTurns(keptLines(history(messages)), 1, []);
+  const cards = threadOf(lines, 200).flatMap((part) => (part.kind === "card" ? [part.line.ref.id] : []));
+  expect(cards).toEqual(["todo-1"]);
+  expect(lines.find((line) => line.id === "m_u1")?.text).toBe("이 할 일 봐줘");
+});

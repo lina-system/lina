@@ -1,0 +1,268 @@
+# Web Push to the owner's devices (lina#244, lina#1107). `lina-core serve` (crates/lina-core, docs/core/push.md) serves
+# every path behind the token check of /api/lina, and its sender pushes. crates/lina-core/tests/contract.rs checks the
+# served answers against these schemas, and crates/lina-core/tests/push.rs every decrypted push message against
+# PushMessage, so a shape change here and in the code land together.
+openapi: 3.0.3
+info:
+  title: LINA push API
+  version: 0.1.0
+  description: >
+    The core pushes to the owner's subscribed devices for one thing: a question to the person (`ask`), which is an
+    open to-do of the work record. Nothing else pushes. There are no quiet hours: a message goes out when the to-do opens
+    or changes; the device's Focus and Do Not Disturb decide when to stay silent. Every message is encrypted per
+    RFC 8291 (aes128gcm) and signed with the core's VAPID key (RFC 8292); the service worker receives one PushMessage
+    as JSON. One notification per to-do: its tag is `todo:<item id>`, a changed to-do is sent again under the same tag
+    (replace it), and when the to-do is answered a `close` message names the tag to close. A device that subscribes is
+    not sent what is already open, only what changes from then on. Nothing marks a notice read: a to-do is open or
+    answered.
+servers:
+  - url: /api/lina
+paths:
+  /push/key:
+    get:
+      operationId: getPushKey
+      summary: Whether push is set up, and the public VAPID key to subscribe with (applicationServerKey).
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The key view. `ETag` is set; a matching `If-None-Match` answers 304.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushKey"
+        "304":
+          description: Not changed since the given ETag.
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
+  /push/subscriptions:
+    post:
+      operationId: savePushSubscription
+      summary: Add or refresh this device's subscription (idempotent by endpoint).
+      description: >
+        The body is the browser's `PushSubscription.toJSON()`. The endpoint must be `https` on a known push service
+        host (Apple, Google, Mozilla, Microsoft).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubscriptionRequest"
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionResult"
+        "400":
+          description: >
+            The body is malformed, the endpoint is refused, or the keys are not a P-256 key and 16-byte secret
+            (`invalid_subscription`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
+        "500":
+          description: The store failed (`store_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
+        "503":
+          description: Push is not set up on this core, which has no VAPID key (`push_off`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
+  /push/subscriptions/remove:
+    post:
+      operationId: removePushSubscription
+      summary: Remove this device's subscription.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RemoveRequest"
+      responses:
+        "200":
+          description: Removed, or there was none for this endpoint (`removed` false).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoveResult"
+        "400":
+          description: The body is malformed (`invalid_subscription`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
+        "401":
+          description: The session token is missing or wrong (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
+        "500":
+          description: The store failed (`store_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreError"
+components:
+  parameters:
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      required: false
+      schema:
+        type: string
+  schemas:
+    PushKey:
+      type: object
+      additionalProperties: false
+      required: [version, enabled, publicKey]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        enabled:
+          type: boolean
+          description: False when the core has no VAPID key; then nothing is sent and subscribing answers 503.
+        publicKey:
+          type: string
+          nullable: true
+          description: base64url of the uncompressed P-256 public key (65 bytes); null when push is off.
+          pattern: "^[A-Za-z0-9_-]{87}$"
+    SubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [endpoint, keys]
+      properties:
+        endpoint:
+          type: string
+          maxLength: 2048
+        expirationTime:
+          type: integer
+          nullable: true
+          description: Milliseconds since the epoch; past it the core forgets the subscription.
+        keys:
+          type: object
+          required: [p256dh, auth]
+          properties:
+            p256dh:
+              type: string
+            auth:
+              type: string
+    SubscriptionResult:
+      type: object
+      additionalProperties: false
+      required: [ok, id, created]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        created:
+          type: boolean
+          description: False when this endpoint was already stored and is now refreshed.
+    RemoveRequest:
+      type: object
+      additionalProperties: false
+      required: [endpoint]
+      properties:
+        endpoint:
+          type: string
+    RemoveResult:
+      type: object
+      additionalProperties: false
+      required: [ok, removed]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        removed:
+          type: boolean
+    PushMessage:
+      description: What the service worker receives (the decrypted payload).
+      oneOf:
+        - $ref: "#/components/schemas/ShowMessage"
+        - $ref: "#/components/schemas/CloseMessage"
+    ShowMessage:
+      type: object
+      additionalProperties: false
+      required: [v, type, tag, kind, target, at, title, body]
+      properties:
+        v:
+          type: integer
+          enum: [1]
+        type:
+          type: string
+          enum: [show]
+        tag:
+          type: string
+          description: The notification tag, `todo:<item id>`.
+        kind:
+          type: string
+          enum: [ask, reply, blocked, question]
+          description: The core sends only `ask`. The other three are the Python relay's, until it goes.
+        target:
+          type: string
+          description: The item id of the to-do, to open.
+        at:
+          type: integer
+          description: Seconds since the epoch of the to-do's last change, the item's `since`.
+        title:
+          type: string
+          maxLength: 300
+          description: The to-do's title, as every view names the item.
+        body:
+          type: string
+          maxLength: 300
+          description: The keeping agent's name, then ` · ` and the goal's title when the to-do has a goal.
+    CloseMessage:
+      type: object
+      additionalProperties: false
+      required: [v, type, tag]
+      properties:
+        v:
+          type: integer
+          enum: [1]
+        type:
+          type: string
+          enum: [close]
+        tag:
+          type: string
+    Error:
+      type: object
+      description: Served by the Python relay until it goes; the core answers CoreError. No path of this file declares it.
+      required: [detail]
+      properties:
+        detail:
+          type: string
+    CoreError:
+      type: object
+      description: Every refusal of the core, on every path of this file (build 5 contract design, open point 8).
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
