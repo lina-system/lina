@@ -172,7 +172,7 @@ async fn the_reshape_moves_the_timeline_into_lines_and_gives_a_line_citing_a_sto
  {
     let database = support::database("brain_reshape");
     let owner = owner(&database).await;
-    // The newest memory.search reads brain.lines, the channel sources (0168) point at it and the roster trigger (0168)
+    // The newest memory.search reads brain.lines, the channel sources (0172) point at it and the roster trigger (0172)
     // reads brain.pages.person, so they go before the table and the column do.
     owner
         .batch_execute(

@@ -128,7 +128,7 @@ wiki) and `compiled_at` (when the page's text was last written), with one page f
 imported by Python keeps its id; a new page takes one from the sequence `brain.page_ids`. A page has a file (`path`)
 only when it is shared. `person` is the rows-only page (`brain.person_page`). Migration `0136_page_marked_person.sql`
 adds `marked_person`, the file's mark, which is not unique, and clears the index mark so the next pass fills it.
-Migration `0168_channel_roster.sql` adds `roster_person`, the `roster.people` row of the page's person. A store
+Migration `0172_channel_roster.sql` adds `roster_person`, the `roster.people` row of the page's person. A store
 trigger fills it on each insert and update from `marked_person`, or `person` when there is no mark. `owner` names the
 owner row, `roster:<n>` names row n, and any other mark names none. A line carries the row through its page.
 Deleting a page leaves the roster as it was, and deleting a roster row sets `roster_person` to NULL
@@ -138,7 +138,7 @@ Deleting a page leaves the roster as it was, and deleting a roster row sets `ros
 | --- | --- |
 | `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by` and `made_at` |
 | `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id` and the owner |
-| `brain.line_channel_sources` | the channel message a line was drawn from: `line_id` and a `message_id` of `channel.messages` (0168) |
+| `brain.line_channel_sources` | the channel message a line was drawn from: `line_id` and a `message_id` of `channel.messages` (0172) |
 
 `brain.pages`, `brain.lines` and `brain.line_sources` carry the agent policy and a policy that shows every agent the
 shared rows. The migration moves the rows of `brain.timeline` into lines: one for each text of a page, the first
