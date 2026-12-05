@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use crate::forge::{self, Forge as _, Git};
 use crate::large_files::Pointer;
 use crate::store::{Store, StoreError};
-use crate::work::{self, Claim, RunId};
+use crate::work::{self, Artifact, Claim, RunId};
 
 /// The most `<home>/artifacts` holds in all (docs/design/storage-by-address.md, The forge away).
 pub const STAGING_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
@@ -130,6 +131,68 @@ pub async fn keep(
             work::artifact_add(transaction, run, Some(claim), name, &sha256, size, false).await
         })
         .await?)
+}
+
+/// Why the bytes of a file that is not large were not read.
+#[derive(Debug, thiserror::Error)]
+pub enum Unread {
+    #[error("its staged copy is gone")]
+    Missing,
+    #[error("the forge that holds it cannot be read: {0}")]
+    Forge(String),
+}
+
+/// The bytes of the run's file `name`, which is not large: from the forge once its row names a commit, from the staging
+/// folder before.
+pub async fn read(
+    home: &Path,
+    forge: Option<&Git>,
+    run: RunId,
+    name: &str,
+    artifact: &Artifact,
+) -> Result<Vec<u8>, Unread> {
+    match (&artifact.commit, forge) {
+        (Some(commit), Some(forge)) => {
+            let path = forge::path(artifact.goal, name);
+            forge
+                .read(&commit.repo, Some(&commit.id), &path)
+                .await
+                .map_err(|error| Unread::Forge(error.to_string()))
+        }
+        (Some(_), None) => Err(Unread::Forge("the core runs with no --forge".to_owned())),
+        (None, _) => {
+            let path = blob(home, run, &artifact.sha256);
+            // A file read may be slow, so it leaves the async threads alone.
+            tokio::task::spawn_blocking(move || std::fs::read(path))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(Unread::Missing)
+        }
+    }
+}
+
+/// [`read`] of a row read earlier. The forge pass may commit the file and drop its staged copy after that row was read,
+/// so a staged copy that is gone sends the read to the commit the row names now.
+pub async fn read_settled(
+    store: &Store,
+    home: &Path,
+    forge: Option<&Git>,
+    run: RunId,
+    name: &str,
+    artifact: &Artifact,
+) -> Result<Result<Vec<u8>, Unread>, StoreError> {
+    let unread = match read(home, forge, run, name, artifact).await {
+        Err(unread @ Unread::Missing) if artifact.commit.is_none() => unread,
+        read => return Ok(read),
+    };
+    let now = store
+        .shared(async |transaction| work::artifact(transaction, run, name).await)
+        .await?;
+    Ok(match now {
+        Some(now) if now.commit.is_some() => read(home, forge, run, name, &now).await,
+        _ => Err(unread),
+    })
 }
 
 #[cfg(test)]
