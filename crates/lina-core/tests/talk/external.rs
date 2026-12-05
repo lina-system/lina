@@ -437,6 +437,69 @@ async fn a_kept_message_becomes_one_external_line_on_the_page_of_its_who() {
     );
 }
 
+/// Two shared pages that match `who` equally leave the line on no page, with its `who`, and make none; an alias
+/// of one page finds it.
+#[tokio::test]
+async fn a_who_two_pages_match_keeps_its_who_and_makes_no_page() {
+    const TIDE: &str = "The tide keeper rings the bell at noon.";
+    const FLAGS: &str = "The tide warden sets the flags at dawn.";
+    let database = support::database("external_tie");
+    alpha(&database);
+    for (slug, path, title) in [
+        ("tide-a", "a.md", "Tide Keeper"),
+        ("tide-b", "b.md", "tide  KEEPER"),
+    ] {
+        owner(&database)
+            .await
+            .execute(
+                "INSERT INTO brain.pages (slug, path, type, title, compiled_truth)
+                 VALUES ($1, $2, 'person', $3, '')",
+                &[&slug, &path, &title],
+            )
+            .await
+            .unwrap();
+    }
+    let spool = spool("external_tie");
+    append(
+        &spool,
+        1,
+        message(json!({"text": "The tide keeper rings at noon."})),
+    );
+    keep(&database, &spool);
+    let first = uid("1");
+
+    let magpie = Magpie::start(vec![item(&first, "Tide keeper", "2026-01-09", TIDE)]);
+    let _core = Core::start(&database, &magpie);
+    extracted(&database).await;
+
+    assert_eq!(
+        lines(&database).await,
+        [
+            (
+                None,
+                Some("Tide keeper".to_owned()),
+                "external".to_owned(),
+                TIDE.to_owned(),
+                vec![format!("messages:{first}")],
+            ),
+            (
+                Some("tide-a".to_owned()),
+                None,
+                "external".to_owned(),
+                FLAGS.to_owned(),
+                vec![format!("messages:{second}")],
+            ),
+        ]
+    );
+    let pages: i64 = owner(&database)
+        .await
+        .query_one("SELECT count(*) FROM brain.pages", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(pages, 2);
+}
+
 /// A message the Python extract already wrote a line for is not asked again: the store holds its item.
 #[tokio::test]
 async fn a_message_python_already_extracted_is_not_asked_again() {

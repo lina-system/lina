@@ -5,9 +5,9 @@
 //! becomes memory text. A message is asked at most three times; then it is recorded and the mark moves past it. A
 //! message the model refuses as too long is read once from its first part, or recorded and passed when that part is
 //! still too long. A valid item is one line, graded external by the store from its source, on the one shared person
-//! page whose title is `who`, or a line about `who` with no page. The mark is one shared row, so whichever agent's
-//! pass reaches a message first does the work once with its own model. The loop runs at core start and after each
-//! turn; `lina-core keep` is another process and does not wake it, so a kept message waits for the next of those.
+//! page `brain.page_for` finds for `who` by folded title or alias, or a line about `who` when it finds none or two.
+//! The mark is one shared row, so whichever agent's pass reaches a message first does the work once with its own
+//! model. The loop runs at core start and after each turn; `lina-core keep` is another process and does not wake it, so a kept message waits for the next of those.
 //! A channel message (`lina-core keep channels`, lina#1468) takes the same path with its own mark: only a live one, in
 //! a room the person writes in, so a channel's backlog costs no model call. Its line is graded external with the
 //! message as its channel source.
@@ -54,16 +54,13 @@ const NEXT: &str = "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''
 const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text, n.date, n.origin
     FROM channel.extract_next($1) AS n";
 
-/// The line on the one shared person page whose title is `$1` once folded, or about `$1` when no page or several
-/// have it, made by the function `$add` from the message `$4` given as `$source`. The Rust index keeps no alias table,
-/// so the title is the name.
+/// The line on the shared person page `brain.page_for` finds for `$1` (by folded title or alias), or about `$1` when
+/// it finds none or several: it makes no page. Made by the function `$add` from the message `$4` given as `$source`.
 macro_rules! line {
     ($add:literal, $source:literal) => {
         concat!(
             "WITH page AS (
-        SELECT CASE WHEN count(*) = 1 THEN min(p.slug) END AS slug
-        FROM brain.pages AS p
-        WHERE p.agent_id = '*' AND p.type = 'person' AND memory.fold(p.title) = memory.fold($1)
+        SELECT brain.page_for('person', $1, '{}', false, false) AS slug
     )
     SELECT ",
             $add,
