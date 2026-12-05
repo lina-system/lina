@@ -63,8 +63,12 @@ the request. A conversation runs one turn at a time. A turn row starts `queued`,
 before it has ended, and ends `complete`, `failed` or `interrupted`. A message that arrives while a turn runs steers
 that turn, or waits behind it when the owner marks it 'after this' ([A message while a turn
 runs](#a-message-while-a-turn-runs)). The owner's message is written when the turn is queued and stays
-when the turn fails, so the next request carries it. A reply splits into messages at a line that holds only
-`[next]`; the marker is not stored, and each message is one row, written when the turn completes. The core writes
+when the turn fails, so the next request carries it. A reply splits into messages at each `[next]` outside a
+code span or a code block, wherever it stands in a line; the marker is not stored. In a turn the person opened in
+their conversation with the agent, a blank line also ends the message, except inside a code block, between the items
+of one list or the rows of one table, before an indented line that carries a list on, and after a heading. A goal's
+turn, a routine's turn and a turn a goal's end queues split at `[next]` only (`crates/lina-core/src/split.rs`). No
+message is empty or starts or ends with whitespace. Each message is one row, written when the turn completes. The core writes
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
 `GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)), and never a row the
 core wrote for the model alone, a goal's digest, a note (`native.note`, [goal.md](goal.md)) or the first message of
