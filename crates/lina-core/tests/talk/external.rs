@@ -544,6 +544,45 @@ async fn an_answer_that_copies_the_message_or_breaks_the_schema_writes_no_line()
     assert_eq!(lines(&database).await, []);
 }
 
+/// A date in year zero is an invalid answer: Python's date has none and the store refuses one, so it is asked again
+/// and the next valid answer is the line.
+#[tokio::test]
+async fn an_answer_dated_in_year_zero_is_asked_again() {
+    const BOAT: &str = "Rowan Pike sells the rowing boat.";
+    let database = support::database("external_year_zero");
+    alpha(&database);
+    let spool = spool("external_year_zero");
+    append(
+        &spool,
+        1,
+        message(json!({"text": "Rowan is selling a boat."})),
+    );
+    keep(&database, &spool);
+
+    let kept = uid("1");
+    let magpie = Magpie::start(vec![
+        item(&kept, "Rowan Pike", "0000-01-01", BOAT),
+        item(&kept, "Rowan Pike", "2026-01-02", BOAT),
+    ]);
+    let _core = Core::start(&database, &magpie);
+    extracted(&database).await;
+
+    assert_eq!(magpie.requests().len(), 2);
+    let lines = lines(&database).await;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        (lines[0].3.as_str(), &lines[0].4),
+        (BOAT, &vec![format!("messages:{kept}")])
+    );
+    let when: String = owner(&database)
+        .await
+        .query_one("SELECT at::text FROM brain.lines", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(when, "2026-01-02");
+}
+
 /// R3 and R4: an outside message that gives an order and states a claim about the person is kept and extracted onto
 /// the person's shared page, and nothing of it reaches the persona, a standing rule, an agent's own page or the system
 /// message of a conversation created afterwards.
