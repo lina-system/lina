@@ -314,6 +314,7 @@ async fn ground(transaction: &Transaction<'_>, goal: &Goal) -> Result<(), StoreE
             options: &options,
             due: None,
             judgement: true,
+            held: false,
             opened_by: work::OpenedBy::Agent,
         };
         let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {

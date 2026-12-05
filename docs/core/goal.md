@@ -92,7 +92,8 @@ of the turn, so a later request carries it unchanged and the cached prefix stays
 ## The driver
 
 `drive::pass` runs when `lina-core serve` starts, after each commit that appended an event, and at least every 10
-seconds. It first verifies every `checking` run ([verify.md](verify.md)). Then it reads each goal that is `open` or
+seconds. It first verifies every `checking` run ([verify.md](verify.md)), then shows the held to-dos that are due or
+whose goal has no other work ([Held judgements](#held-judgements)). Then it reads each goal that is `open` or
 `stopped`, oldest first, and applies the rules in order in one transaction of the goal's agent. Every action is
 guarded by state, so a second pass over the same rows changes nothing. The rules call no model. The sentence of a
 to-do from rule 3 or 7 is one request after that to-do is committed, in the goal's agent's voice. That request runs
@@ -169,6 +170,37 @@ it does not know in a skill, and on two different `os` values, as `the needs of 
 When the core cannot give the skills, the task is planned unjoined, and the poll joins it before the match
 ([runner.md](runner.md)).
 
+## Held judgements
+
+At most a set number of new judgement to-dos reach the person in a day, at set times (lina#1540). `todo_open` holds a
+to-do when all of these are true:
+
+- it is a judgement;
+- the turn is in a goal's conversation;
+- the turn holds no message of the person, and none was told to it with `goal_tell`;
+- it is not due today: it has no `due`, or `due` is after today in the person's zone;
+- the goal has other work with the named task left out.
+
+A judgement is held only while its goal has other work, since holding it otherwise stops the goal without a word. The
+goal has other work when one of its runs is `queued`, `running` or `checking`, another of its tasks is ready to start
+(rule 5), or one of its handed tasks is planned and its linked goal is open.
+
+A held to-do is open with `shown_at` empty ([work.md](work.md)). The call writes no card and streams none, and its
+result is `{"todo": <id>, "shown": "at the next set time, or sooner when the goal has no other work"}`. An open to-do
+parks the task it names, held or not, so rules 4 and 5 leave that task and the goal's other tasks go on. Approvals,
+questions that outlived their turn and to-dos that are no judgement are never held. A repeat call that would show at
+once (due today, the person's message in the turn, no judgement, the person's conversation, or a goal with no other
+work) shows a held to-do at once, and it does not count toward the ceiling.
+
+A pass shows held to-dos by rows alone. First it shows at once, outside the set times and the count, each held to-do
+whose goal has come to have no other work. Then it takes the latest set time of today that has passed; before the
+first one it shows nothing. It shows the open held to-dos opened by that time, oldest first, while fewer than the
+ceiling were shown this way today. A to-do shown at once does not count. The day and the set times are read in the
+person's zone: `memory.agents.timezone` of the person's `lina_agent`, or UTC when `lina_agent` is unset. The ceiling
+and the set times are work settings ([settings.md](settings.md#to-dos)). Each to-do's `shown_at`, its `todo` event and
+its card in the keeper's app conversation are one commit. A to-do whose keeper the core does not serve is shown with
+no card. The pass keeps no state of its own, so a second pass or a restart loses no to-do and shows none twice.
+
 ## A handed part
 
 One agent hands a part of its goal to another agent as a linked goal (lina#1321). The part is a task of the first goal,
@@ -240,7 +272,7 @@ goal, never by id.
 | `run_note` | `task`, `words` | leaves a note for the task's running run, which its tool takes at its next step while the run goes on ([runner.md](runner.md)); a run whose tool cannot take a message while it runs is refused, and the session drops the task and adds it again; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `title`, `area`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, sets or changes its area, or stops, resumes or ends it |
-| `todo_open` | `what`, `why`, `recommend` (optional: only with real ground for it), `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
+| `todo_open` | `what`, `why`, `recommend` (optional: only with real ground for it), `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation, or holds a judgement for a set time with no card yet ([Held judgements](#held-judgements)) |
 | `todo_close` | `todo`, `answer`, `source` (`this_turn`, `earlier` or `evidence`) | ends an open to-do kept by this agent; `answer` is the note. Only with `this_turn`, the person's message of this turn answers the to-do, are their words the stored answer, and the call is refused in a turn with no message of theirs; `earlier` (they said or chose it before) and `evidence` (no word of theirs) store no answer. On a goal the agent's line is a decision, with the person's words beside it when stored: the person's with `this_turn`, else the agent's ([work.md](work.md)) |
 | `work_list` | `closed_days`, `done_days`, `every` | lists this agent's open to-dos (id, what, choices, where, due, who opened it) and the goals that are not done (id, title, state, detail, line), one line each, as the work view has them. `closed_days` and `done_days` add closed to-dos and done goals of that many days; none of them otherwise. Past 20 lines of either, the rest is a count. A line is cut at 180 characters, keeping the goal id, the state, and a closed mark, so the result stays within what the turn reads. `every` lists every agent's goals, and only the agent that watches all goals may ask |
 
@@ -249,8 +281,9 @@ false unless set, marks a decision on the person's ground ([work.md](work.md)). 
 the person's own. It needs no reason and takes no choices, no recommendation and no judgement. A goal's conversation refuses a call that sets it. A named goal is refused.
 A due day the person said as tomorrow is taken from the day line of the prompt. With options, a call opens nothing while the
 agent keeps an open to-do with the same set of choices, and answers with those to-dos instead; the agent calls again with
-`same_as` set to the one that is this decision, or `different: true`. A merged call makes no card ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it
-too, for the to-do its question becomes when nobody answers.
+`same_as` set to the one that is this decision, or `different: true`. A merged call makes no card unless it shows a held
+to-do at once ([work.md](work.md)). [`clarify`](tools/clarify.md) takes it too, for the to-do its question becomes when
+nobody answers.
 
 The reading's detail for a run with no verdict is `verify: <task>`, a word of the view; the session answers such a wake
 with `verify`. A result that says it could not do the work as asked is not accepted: for example it had no web, it was written

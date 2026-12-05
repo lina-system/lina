@@ -195,6 +195,7 @@ async fn an_unknown_goal_is_refused_and_nothing_is_written() {
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Person,
                 },
             )

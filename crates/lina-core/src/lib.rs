@@ -4,6 +4,7 @@ pub mod brain;
 mod briefing;
 mod compress;
 mod drive;
+pub use drive::show_held;
 mod events;
 pub mod failure;
 pub mod forge;

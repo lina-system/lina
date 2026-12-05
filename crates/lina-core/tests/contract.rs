@@ -412,6 +412,7 @@ async fn ask(
         options: &options,
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     store
@@ -1664,6 +1665,7 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     let asked = store
@@ -2213,6 +2215,7 @@ async fn rest_never_ends_a_judgement_and_the_person_s_answer_to_one_is_a_tier_3_
         options: &[],
         due: None,
         judgement: true,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     let deposit = store

@@ -411,6 +411,23 @@ components:
               type: object
               additionalProperties:
                 $ref: "#/components/schemas/Device"
+        todos:
+          type: object
+          additionalProperties: false
+          description: New judgement to-dos of goal sessions that wait for a set time.
+          properties:
+            ceiling:
+              type: integer
+              minimum: 1
+              description: How many are shown at set times in one day of the person's time zone. Five when unset.
+            times:
+              type: array
+              description: The set times in the person's time zone. 09:00 and 18:00 when unset.
+              minItems: 1
+              maxItems: 24
+              items:
+                type: string
+                pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
         worker:
           type: object
           additionalProperties: false
