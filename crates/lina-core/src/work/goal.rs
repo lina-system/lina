@@ -73,7 +73,8 @@ const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = w
 
 /// The title each goal has now. The Desk names a goal's folder from this, so a rename shows on the next tree read.
 /// `work.goal_titles` keeps the titles a goal leaves.
-const FOLDERS: &str = "SELECT goal_id, title, area, extract(epoch FROM created_at)::bigint, state = 'done'
+const FOLDERS: &str =
+    "SELECT goal_id, title, area, extract(epoch FROM created_at)::bigint, state = 'done'
     FROM work.goals";
 
 /// A new open goal of `agent` in `conversation`, a conversation of kind `goal` the caller made.

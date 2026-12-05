@@ -13,7 +13,13 @@ work).
 
 [`docs/api/desk-client.yaml`](../api/desk-client.yaml) declares ten paths under `/api/lina`, each behind the token:
 
-- `GET /desk/tree`: every folder and file at the head of each Desk repository. A folder whose path is a goal's id also carries that id and the goal's current title.
+- `GET /desk/tree`: every folder and file at the head of each Desk repository. A file carries its size, for a large
+  file the size its pointer names, and the time and author of the last commit that changed it; a folder carries the
+  newest of those times under it. The core reads them in one `ls-tree` and one `log` of the first parents per
+  repository, on two clones made at once. A folder whose path is a goal's id carries the goal's id, current
+  title, start and state (`open` or `done`). Each goal has its folder in its area's repository, or the inbox's, from
+  the moment it is opened: one that holds no file yet is listed from the store, changed at the goal's start, and
+  nothing is committed for it. The path stays the goal's id when the goal is renamed or moves to another area.
 - `GET /desk/file`: a file's bytes at the head or at a commit, typed by its extension. A pointer is answered
   `application/vnd.lina.large-file+json`, `{sha256, size, url, expires_at}`, with a GET signed for `--large-files-app`
   (or `--large-files` when unset) for one hour without calling the store, or `503 large_files_off` on a core with no

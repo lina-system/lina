@@ -25,9 +25,9 @@ use super::large_files::{
 };
 use super::{App, Refusal, query};
 use crate::artifacts;
-use crate::forge::{self, Change, Entry, EntryKind, Forge as _, ForgeError, Git};
+use crate::forge::{self, Author, Change, Forge as _, ForgeError, Git, Listed, ListedKind};
 use crate::large_files::{Bucket, For, Pointer};
-use crate::work;
+use crate::work::{self, GoalFolder};
 
 const MAX_HITS: usize = 200;
 
@@ -232,19 +232,59 @@ pub(super) fn media_type(path: &str) -> &'static str {
         .map_or("application/octet-stream", |(_, media)| media)
 }
 
-/// A repository in the contract's `DeskRepo` shape. A folder whose path is a goal's id also carries that goal and the
-/// title it has now.
-fn listed(repo: &str, entries: &[Entry], titles: &HashMap<Uuid, String>) -> Value {
+/// An author as `/desk/history` and `/desk/tree` name one: a commit by the core is the agents'.
+fn author(author: &Author) -> Value {
+    let kind = if author.is_core() { "agent" } else { "person" };
+    json!({"kind": kind, "name": author.name})
+}
+
+/// A repository in the contract's `DeskRepo` shape. A folder whose path is a goal's id also carries that goal, and
+/// each goal of this repository whose folder holds no file yet is listed as an empty folder changed at its start.
+fn listed(repo: &str, mut entries: Vec<Listed>, goals: &HashMap<Uuid, GoalFolder>) -> Value {
+    for folder in goals.values() {
+        let id = folder.goal.to_string();
+        if forge::repo(folder.area.as_deref()) != repo
+            || entries.iter().any(|entry| entry.path == id)
+        {
+            continue;
+        }
+        // git lists a folder's own path with a `/` after it when it orders the root's names.
+        let key = format!("{id}/");
+        let at = entries
+            .iter()
+            .position(|entry| root_name(entry) > key)
+            .unwrap_or(entries.len());
+        let empty = Listed {
+            path: id,
+            changed_at: folder.started_at,
+            kind: ListedKind::Folder,
+        };
+        entries.insert(at, empty);
+    }
     let entries: Vec<Value> = entries
         .iter()
         .map(|entry| {
-            let kind = match entry.kind {
-                EntryKind::Folder => "folder",
-                EntryKind::File => "file",
-            };
-            let mut value = json!({"path": entry.path, "kind": kind});
-            if let Some(goal) = folder_goal(entry, titles) {
-                value["goal"] = goal;
+            let mut value = json!({"path": entry.path, "changed_at": entry.changed_at});
+            match &entry.kind {
+                ListedKind::Folder => {
+                    value["kind"] = json!("folder");
+                    if let Some(goal) = Uuid::parse_str(&entry.path)
+                        .ok()
+                        .and_then(|id| goals.get(&id))
+                    {
+                        value["goal"] = json!({
+                            "id": goal.goal,
+                            "title": goal.title,
+                            "started_at": goal.started_at,
+                            "state": if goal.done { "done" } else { "open" },
+                        });
+                    }
+                }
+                ListedKind::File { size, changed_by } => {
+                    value["kind"] = json!("file");
+                    value["size"] = json!(size);
+                    value["changed_by"] = author(changed_by);
+                }
             }
             value
         })
@@ -252,48 +292,50 @@ fn listed(repo: &str, entries: &[Entry], titles: &HashMap<Uuid, String>) -> Valu
     json!({"repo": repo, "entries": entries})
 }
 
-/// The goal a folder belongs to, when its path is that goal's id.
-fn folder_goal(entry: &Entry, titles: &HashMap<Uuid, String>) -> Option<Value> {
-    if !matches!(entry.kind, EntryKind::Folder) {
-        return None;
+/// The first name of an entry's path as git orders the root: a folder's with a `/` after it.
+fn root_name(entry: &Listed) -> String {
+    match entry.path.split_once('/') {
+        Some((root, _)) => format!("{root}/"),
+        None if matches!(entry.kind, ListedKind::Folder) => format!("{}/", entry.path),
+        None => entry.path.clone(),
     }
-    let id = Uuid::parse_str(&entry.path).ok()?;
-    let title = titles.get(&id)?;
-    Some(json!({"id": id, "title": title}))
 }
 
-async fn goal_titles(app: &App) -> Result<HashMap<Uuid, String>, Refusal> {
+async fn goal_folders(app: &App) -> Result<HashMap<Uuid, GoalFolder>, Refusal> {
     let rows = app
         .services
         .store
-        .shared(async |transaction| work::goal_titles_now(transaction).await)
+        .shared(async |transaction| work::goal_folders(transaction).await)
         .await
         .map_err(Refusal::store)?;
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .into_iter()
+        .map(|folder| (folder.goal, folder))
+        .collect())
 }
 
 async fn tree(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
     let forge = forge(&app)?;
-    let titles = goal_titles(&app).await?;
+    let goals = goal_folders(&app).await?;
     let mut areas_listed = Vec::new();
     for area in areas(&app).await? {
         let repo = forge::repo(Some(&area));
-        let entries = match forge.tree(repo).await {
+        let entries = match forge.listing(repo).await {
             Ok(entries) => entries,
             // A name kept after the last goal left, whose repository was never created.
             Err(error) if forge::repository_absent(&error) => continue,
             Err(error) => return Err(refused(error)),
         };
-        areas_listed.push(json!({"area": area, "repos": [listed(repo, &entries, &titles)]}));
+        areas_listed.push(json!({"area": area, "repos": [listed(repo, entries, &goals)]}));
     }
-    let inbox = forge.tree(forge::INBOX).await.map_err(refused)?;
+    let inbox = forge.listing(forge::INBOX).await.map_err(refused)?;
     let mut body = json!({
         "areas": areas_listed,
-        "inbox": listed(forge::INBOX, &inbox, &titles),
+        "inbox": listed(forge::INBOX, inbox, &goals),
     });
     if brain_present(&app).await? {
-        let entries = forge.tree(forge::BRAIN).await.map_err(refused)?;
-        body["brain"] = listed(forge::BRAIN, &entries, &titles);
+        let entries = forge.listing(forge::BRAIN).await.map_err(refused)?;
+        body["brain"] = listed(forge::BRAIN, entries, &goals);
     }
     Ok(Json(body))
 }
@@ -389,15 +431,10 @@ async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, R
         .map_err(refused)?
         .into_iter()
         .map(|version| {
-            let kind = if version.author.is_core() {
-                "agent"
-            } else {
-                "person"
-            };
             json!({
                 "commit": version.commit,
                 "at": version.at,
-                "author": {"kind": kind, "name": version.author.name},
+                "author": author(&version.author),
                 "message": version.message,
             })
         })

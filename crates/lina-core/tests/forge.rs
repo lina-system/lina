@@ -20,7 +20,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use lina_core::artifacts;
-use lina_core::forge::{self, Author, Change, Entry, Forge, ForgeError, Git, Hit, Version, Writes};
+use lina_core::forge::{
+    self, Author, Change, Entry, Forge, ForgeError, Git, Hit, ListedKind, Version, Writes,
+};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::verify;
 use lina_core::work::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
@@ -1150,4 +1152,81 @@ async fn a_file_saved_in_the_area_with_no_row_moves_when_the_area_changes() {
     );
     assert_eq!(at_head(&forge_folder, "album", goal, "plan.txt"), None);
     assert_eq!(at_head(&forge_folder, "album", goal, "notes.md"), None);
+}
+
+/// The Desk's listing reads each file's size and last change in one `ls-tree` and one `log` pass, so on 2,000 files and
+/// 200 commits it takes at most half again the time of the bare tree (lina#1918). Each is timed five times, in turn,
+/// and the medians are compared.
+#[tokio::test]
+async fn the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree() {
+    let root = folder("listing-time");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["album"]);
+    let bare = forge_folder.join("album.git");
+    git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+    let work = root.join("work");
+    git(&root, &["clone", "--quiet", bare.to_str().unwrap(), "work"]);
+    for file in 0..2000 {
+        let folder = work.join(format!("part{}", file / 100));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join(format!("file{file}.md")),
+            format!("file {file}\n"),
+        )
+        .unwrap();
+    }
+    let commit = |message: &str| {
+        git(
+            &work,
+            &[
+                "-c",
+                "user.name=Someone",
+                "-c",
+                "user.email=someone@example.com",
+                "commit",
+                "--quiet",
+                "--all",
+                "--message",
+                message,
+            ],
+        );
+    };
+    git(&work, &["add", "--all"]);
+    commit("first");
+    for n in 1..200 {
+        for k in 0..5 {
+            let file = (n * 37 + k * 401) % 2000;
+            let path = work.join(format!("part{}/file{file}.md", file / 100));
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.extend(format!("change {n}\n").as_bytes());
+            fs::write(path, bytes).unwrap();
+        }
+        commit(&format!("change {n}"));
+    }
+    git(&work, &["push", "--quiet", "origin", "HEAD"]);
+
+    let listed = forge.listing("album").await.unwrap();
+    let files = listed
+        .iter()
+        .filter(|entry| matches!(entry.kind, ListedKind::File { .. }))
+        .count();
+    assert_eq!(files, 2000);
+    let (mut bare_times, mut listing_times) = (Vec::new(), Vec::new());
+    for _ in 0..5 {
+        let started = Instant::now();
+        forge.tree("album").await.unwrap();
+        bare_times.push(started.elapsed());
+        let started = Instant::now();
+        forge.listing("album").await.unwrap();
+        listing_times.push(started.elapsed());
+    }
+    bare_times.sort();
+    listing_times.sort();
+    let (bare_tree, listing) = (bare_times[2], listing_times[2]);
+    eprintln!("median of five: tree {bare_tree:?}, listing {listing:?}");
+    assert!(
+        listing <= bare_tree * 3 / 2,
+        "the listing took {listing:?}, the tree {bare_tree:?}"
+    );
 }

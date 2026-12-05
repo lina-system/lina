@@ -327,44 +327,29 @@ impl Git {
     }
 
     /// Every folder and file at the head of the default branch of `repo`, in git's path order, with each file's size
-    /// and last change; none while it is empty. Two clones run at once: one of every commit and tree for one `log`
-    /// pass, and one of the head's contents for one `ls-tree` with sizes, so no file costs a call of its own.
+    /// and last change; none while it is empty. Two clones run at once, each with its one read: one of every commit and
+    /// tree for one `log` pass, and one of the head's contents for one `ls-tree` with sizes, so no file costs a call of
+    /// its own. A commit that lands between the two clones gives them different heads, and the listing is read again.
     pub async fn listing(&self, repo: &str) -> Result<Vec<Listed>, ForgeError> {
         let url = self.url(repo);
-        self.scratched(async |scratch| {
-            let (history, contents) = (scratch.join("history"), scratch.join("contents"));
-            tokio::fs::create_dir(&history).await?;
-            tokio::fs::create_dir(&contents).await?;
-            let ((history, head), (contents, contents_head)) = tokio::try_join!(
-                clone(&history, &url, NO_CONTENTS),
-                clone(&contents, &url, "--depth=1"),
-            )?;
-            let Some(head) = head else {
-                return Ok(Vec::new());
-            };
-            // A commit landed between the two clones: the contents are read at the head the history has.
-            if contents_head.as_ref() != Some(&head) {
-                let args = ["fetch", "--quiet", "--depth", "1", "--no-tags", "--", &url, &head];
-                git(&contents, &args, None, &[]).await?;
+        loop {
+            let read = self
+                .scratched(async |scratch| {
+                    let (history, contents) = (scratch.join("history"), scratch.join("contents"));
+                    tokio::fs::create_dir(&history).await?;
+                    tokio::fs::create_dir(&contents).await?;
+                    let ((head, log), (contents_head, files)) =
+                        tokio::try_join!(changes(&history, &url), head_files(&contents, &url))?;
+                    if head != contents_head {
+                        return Ok(None);
+                    }
+                    listed(files, &log).map(Some)
+                })
+                .await?;
+            if let Some(listed) = read {
+                return Ok(listed);
             }
-            let log_args = [
-                "log",
-                "--first-parent",
-                "--diff-merges=first-parent",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                "--format=%x01%at%x1f%an%x1f%ae",
-                &head,
-            ];
-            let ls_tree_args = ["ls-tree", "-r", "-t", "-l", "-z", &head];
-            let (listed, log) = tokio::try_join!(
-                git(&contents, &ls_tree_args, None, &[]),
-                git(&history, &log_args, None, &[]),
-            )?;
-            listing(&contents, &listed, &log).await
-        })
-        .await
+        }
     }
 }
 
@@ -381,7 +366,9 @@ async fn pointers_among(dir: &Path, objects: &str) -> Result<HashMap<String, Poi
         let header = String::from_utf8_lossy(&rest[..end]);
         let (object, size) = header
             .split_once(' ')
-            .and_then(|(object, rest)| Some((object, rest.rsplit(' ').next()?.parse::<usize>().ok()?)))
+            .and_then(|(object, rest)| {
+                Some((object, rest.rsplit(' ').next()?.parse::<usize>().ok()?))
+            })
             .ok_or_else(|| ForgeError::Git("cat-file".to_owned(), header.to_string()))?;
         let bytes = rest
             .get(end + 1..end + 1 + size)
@@ -394,11 +381,53 @@ async fn pointers_among(dir: &Path, objects: &str) -> Result<HashMap<String, Poi
     Ok(pointers)
 }
 
-/// [`Git::listing`] from an `ls-tree -r -t -l -z` of the head, read in `contents`, and a `log --name-only -z` of the
-/// head whose commits start with `\x01<at>\x1f<name>\x1f<email>`, newest first.
-async fn listing(contents: &Path, listed: &[u8], log: &[u8]) -> Result<Vec<Listed>, ForgeError> {
+/// A blob of this many bytes can be a pointer: only the digits of the size it names change a pointer's length.
+fn pointer_sized(bytes: u64) -> bool {
+    let length = |size| {
+        Pointer {
+            sha256: Sha256([0; 32]),
+            size,
+        }
+        .bytes()
+        .len() as u64
+    };
+    (length(0)..=length(u64::MAX)).contains(&bytes)
+}
+
+/// The head of a clone of `url` made in `dir` with every commit and tree, and the `log --name-only -z` of the head
+/// whose commits start with `\x01<at>\x1f<name>\x1f<email>`, newest first; None and nothing while the branch is unborn.
+async fn changes(dir: &Path, url: &str) -> Result<(Option<String>, Vec<u8>), ForgeError> {
+    let (dir, head) = clone(dir, url, NO_CONTENTS).await?;
+    let Some(head) = head else {
+        return Ok((None, Vec::new()));
+    };
+    let args = [
+        "log",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        "--format=%x01%at%x1f%an%x1f%ae",
+        &head,
+    ];
+    let log = git(&dir, &args, None, &[]).await?;
+    Ok((Some(head), log))
+}
+
+/// The head of a shallow clone of `url` made in `dir`, and each folder and file at it, in git's path order, with each
+/// file's size: for a pointer, the size of the file it points to. A folder's size is 0.
+async fn head_files(
+    dir: &Path,
+    url: &str,
+) -> Result<(Option<String>, Vec<(String, EntryKind, u64)>), ForgeError> {
+    let (dir, head) = clone(dir, url, "--depth=1").await?;
+    let Some(head) = head else {
+        return Ok((None, Vec::new()));
+    };
+    let listed = git(&dir, &["ls-tree", "-r", "-t", "-l", "-z", &head], None, &[]).await?;
     // `<mode> <type> <object> <size>\t<path>`, the size padded with spaces and `-` for a folder.
-    let entries: Vec<(String, EntryKind, String, Option<u64>)> = listed
+    let entries: Vec<(String, EntryKind, String, u64)> = listed
         .split(|byte| *byte == 0)
         .filter_map(|entry| {
             let entry = String::from_utf8_lossy(entry);
@@ -411,22 +440,33 @@ async fn listing(contents: &Path, listed: &[u8], log: &[u8]) -> Result<Vec<Liste
                 _ => return None,
             };
             let object = fields.next()?.to_owned();
-            let size = fields.next()?.parse().ok();
+            let size = fields.next()?.parse().unwrap_or_default();
             Some((path.to_owned(), kind, object, size))
         })
         .collect();
     let small: String = entries
         .iter()
-        .filter(|(_, _, _, size)| size.is_some_and(|size| size <= POINTER_MAX))
+        .filter(|(_, kind, _, size)| matches!(kind, EntryKind::File) && pointer_sized(*size))
         .map(|(_, _, object, _)| format!("{object}\n"))
         .collect();
-    let pointers = pointers_among(contents, &small).await?;
+    let pointers = pointers_among(&dir, &small).await?;
+    let files = entries
+        .into_iter()
+        .map(|(path, kind, object, size)| {
+            let size = pointers.get(&object).map_or(size, |pointer| pointer.size);
+            (path, kind, size)
+        })
+        .collect();
+    Ok((Some(head), files))
+}
 
+/// [`Git::listing`] from the head's folders and files of [`head_files`] and the head's log of [`changes`].
+fn listed(entries: Vec<(String, EntryKind, u64)>, log: &[u8]) -> Result<Vec<Listed>, ForgeError> {
     // The newest commit that changed each file of the head. Walking the first parents and diffing each merge with its
     // first parent, every file of the head is named by some commit.
     let mut changes: HashMap<&str, Option<(i64, Author)>> = entries
         .iter()
-        .filter(|(_, kind, _, _)| matches!(kind, EntryKind::File))
+        .filter(|(_, kind, _)| matches!(kind, EntryKind::File))
         .map(|(path, ..)| (path.as_str(), None))
         .collect();
     let mut commit: Option<(i64, &str, &str)> = None;
@@ -434,7 +474,8 @@ async fn listing(contents: &Path, listed: &[u8], log: &[u8]) -> Result<Vec<Liste
     for token in log.split('\0') {
         if let Some(header) = token.strip_prefix('\x01') {
             let mut fields = header.splitn(3, '\x1f');
-            let (Some(at), Some(name), Some(email)) = (fields.next(), fields.next(), fields.next()) else {
+            let (Some(at), Some(name), Some(email)) = (fields.next(), fields.next(), fields.next())
+            else {
                 return Err(ForgeError::Git("log".to_owned(), header.to_owned()));
             };
             let at = at
@@ -471,7 +512,7 @@ async fn listing(contents: &Path, listed: &[u8], log: &[u8]) -> Result<Vec<Liste
     }
     Ok(entries
         .iter()
-        .map(|(path, kind, object, size)| {
+        .map(|(path, kind, size)| {
             if matches!(kind, EntryKind::Folder) {
                 return Listed {
                     path: path.clone(),
@@ -485,7 +526,7 @@ async fn listing(contents: &Path, listed: &[u8], log: &[u8]) -> Result<Vec<Liste
                 path: path.clone(),
                 changed_at: *at,
                 kind: ListedKind::File {
-                    size: pointers.get(object).map_or(size.unwrap_or_default(), |pointer| pointer.size),
+                    size: *size,
                     changed_by: author.clone(),
                 },
             }
