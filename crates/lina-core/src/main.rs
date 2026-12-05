@@ -113,6 +113,10 @@ enum Error {
     },
     #[error("no open linking to-do holds the pair {0}")]
     NoPair(i32),
+    #[error(
+        "the pair {0} would put two accounts answered as different people under one person; answer it different or later"
+    )]
+    Apart(i32),
     #[error("the account {account} of channel {channel} is linked to no person")]
     NoLink { channel: String, account: String },
     #[error("the check found rows or pointers with nothing behind them")]
