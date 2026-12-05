@@ -29,7 +29,7 @@ are the only writers, each holding its rule:
 | `brain.confirm_line(line, by)` | sets `confirmed_by` of an external line, shared or the caller's, to the message `by`. `by` is not forgotten, and is either the person's message to the calling agent, or a kept external message (source `messages`) from another conversation than every source of the line. It refuses any other line or message |
 | `brain.set_compiled(page, text)` | writes `compiled_truth` of a page that is shared or the caller's, and sets `compiled_at`. It refuses any other page |
 
-Migration `0167_nightly_batch.sql` adds the last two. Deleting the message that confirmed a line clears its
+Migration `0173_nightly_batch.sql` adds the last two. Deleting the message that confirmed a line clears its
 `confirmed_by`.
 
 ## The index
@@ -117,8 +117,10 @@ Lines already on an install are not rewritten.
 
 The JSON is read between the answer's first `{` and its last `}`; a conclusion with an empty text is dropped, and so
 is one that holds a secret: one the redactor of file content would mask ([refine.md](refine.md)). With none left
-the verify request is not made. A request that fails writes one line to the core's standard error and
-leaves the batch for the next wake. An answer that is not that shape gives no conclusion, and the mark moves on.
+the verify request is not made. A request the model refuses as too long is tried once more on the first 24,000
+characters of the person's text. One that is still too long is recorded in `memory.refine_passed` and the mark moves,
+so the turns after it are read. A request that fails for another reason writes one line to the core's standard error
+and leaves the batch for the next wake. An answer that is not that shape gives no conclusion, and the mark moves on.
 
 `store`, in one transaction, adds each conclusion with `brain.add_line` on the person page of `'owner'`: the shared
 one when it is about `person`, else the agent's private one. Its sources are the cited messages of the batch, or

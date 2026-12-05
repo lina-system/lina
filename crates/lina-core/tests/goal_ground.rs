@@ -1,6 +1,7 @@
 //! At a goal's end, each tier-3 decision the agent made becomes one judgement to-do. A tier-2 decision opens none.
 //! A second end and a restart open no second to-do. `keep` ends the to-do. `change` and the person's own words each
-//! start one turn in the agent's conversation (lina#1542).
+//! start one turn in the agent's conversation (lina#1542). A tier-3 decision `plan` records carries what it rests on,
+//! which becomes its to-do's reason, and the to-do's item names the decision (lina#1836).
 
 use lina_mock_magpie as magpie;
 mod server;
@@ -27,6 +28,9 @@ const DOOR: &str = "The door faces south.";
 const ROOF: &str = "The roof stays tin.";
 const PAINT: &str = "Use the cheap paint.";
 const GREEN: &str = "Paint the door green.";
+const FENCE: &str = "The fence stays low.";
+const GATE: &str = "The gate stays shut.";
+const BECAUSE: &str = "The neighbour's dog runs loose.";
 
 fn session(request: &Request) -> &'static str {
     let tools = request.body["tools"].as_array();
@@ -133,6 +137,7 @@ async fn open_goal(name: &str) -> (Database, Store, GoalId, Vec<(i64, &'static s
                         tier: Some(tier),
                         todo: None,
                         message: None,
+                        why: None,
                     },
                 )
                 .await
@@ -179,6 +184,7 @@ async fn app_turns(store: &Store) -> Vec<String> {
 struct Opened {
     id: Uuid,
     what: String,
+    why: String,
     recommend: String,
     once_key: String,
     options: Vec<String>,
@@ -191,7 +197,7 @@ async fn todos(store: &Store) -> Vec<Opened> {
         .shared(async |transaction| {
             let rows = transaction
                 .query(
-                    "SELECT todo_id, what, recommend, once_key, options, judgement, state
+                    "SELECT todo_id, what, why, recommend, once_key, options, judgement, state
                      FROM work.todos ORDER BY created_at, todo_id",
                     &[],
                 )
@@ -201,11 +207,12 @@ async fn todos(store: &Store) -> Vec<Opened> {
                 .map(|row| Opened {
                     id: row.get(0),
                     what: row.get(1),
-                    recommend: row.get(2),
-                    once_key: row.get(3),
-                    options: row.get(4),
-                    judgement: row.get(5),
-                    state: row.get(6),
+                    why: row.get(2),
+                    recommend: row.get(3),
+                    once_key: row.get(4),
+                    options: row.get(5),
+                    judgement: row.get(6),
+                    state: row.get(7),
                 })
                 .collect())
         })
@@ -280,6 +287,34 @@ async fn answer(core: &Core, todo: Uuid, body: Value) -> (StatusCode, Value) {
     (status, json)
 }
 
+async fn read(core: &Core, item: Uuid) -> Value {
+    let response = reqwest::Client::new()
+        .get(format!("{}/work/items/{item}", api(core)))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
+}
+
+/// The agent's decisions of the goal, in the order they were recorded.
+async fn agent_decisions(store: &Store, goal: GoalId) -> Vec<String> {
+    store
+        .shared(async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT sentence FROM work.decisions
+                     WHERE goal_id = $1 AND origin = 'agent' ORDER BY decision_id",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await
+        .unwrap()
+}
+
 fn joined(requests: &[Request]) -> String {
     requests
         .iter()
@@ -330,6 +365,7 @@ async fn a_tier_3_decision_becomes_one_to_do_when_the_goal_ends() {
         assert!(todo.judgement);
         assert_eq!(todo.options, ["keep", "change"]);
         assert_eq!(todo.recommend, "keep");
+        assert_eq!(todo.why, "");
         assert_eq!(todo.once_key, format!("decision:{id}"));
         assert_eq!(todo.state, "open");
         assert_eq!(cards(&store, todo.id).await, 1);
@@ -407,5 +443,72 @@ async fn a_tier_3_decision_becomes_one_to_do_when_the_goal_ends() {
     passes().await;
     assert_eq!(asked(&magpie, "goal").len(), 3);
     assert_eq!(todos(&store).await.len(), 3);
+    drop(core);
+}
+
+#[tokio::test]
+async fn a_tier_3_decision_rests_on_its_why_and_its_to_do_names_it() {
+    let (database, store, goal, earlier) = open_goal("goal_ground_why").await;
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "goal",
+                call(
+                    "plan",
+                    json!({"decided": [{"said": FENCE, "tier": 2}, {"said": GATE, "tier": 3}]}),
+                ),
+            ),
+            (
+                "goal",
+                call(
+                    "plan",
+                    json!({"decided": [{"said": GATE, "tier": 3, "why": BECAUSE}]}),
+                ),
+            ),
+            ("goal", call("goal_set", done())),
+            ("goal", text(FINISH)),
+            ("app", text(TOLD)),
+        ],
+    );
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    until("the end was not told", async || {
+        app_turns(&store).await == ["complete"]
+    })
+    .await;
+
+    let refused = joined(&asked(&magpie, "goal")[1..2]);
+    assert!(
+        refused.contains("a tier-3 decided entry needs why"),
+        "{refused}"
+    );
+    assert_eq!(
+        agent_decisions(&store, goal).await,
+        [SHED, PAINT, DOOR, ROOF, GATE]
+    );
+
+    let opened = todos(&store).await;
+    let gate = opened.iter().find(|todo| todo.what == GATE).unwrap();
+    assert_eq!(gate.why, BECAUSE);
+    let shed = opened.iter().find(|todo| todo.what == SHED).unwrap();
+    assert_eq!(shed.why, "");
+
+    let gate_id: i64 = gate.once_key["decision:".len()..].parse().unwrap();
+    let item = read(&core, gate.id).await;
+    assert_eq!(item["todo"]["decision"], gate_id, "{item}");
+    assert_eq!(item["todo"]["reason"], BECAUSE, "{item}");
+    assert!(item["todo"].get("once_key").is_none(), "{item}");
+    let item = read(&core, shed.id).await;
+    assert_eq!(item["todo"]["decision"], earlier[0].0, "{item}");
+
+    let added = reqwest::Client::new()
+        .post(format!("{}/work/items", api(&core)))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"agent": "alpha", "text": "Buy milk"}))
+        .send()
+        .await
+        .unwrap();
+    let added: Value = added.json().await.unwrap();
+    assert!(added["todo"].get("decision").is_none(), "{added}");
     drop(core);
 }

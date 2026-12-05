@@ -303,11 +303,15 @@ impl Embed for Embedding {
                 .await
                 .ok()
                 .flatten();
-            return Err(fail(failure(
+            let message = failure(
                 &format!("magpie returned HTTP {}", status.as_u16()),
                 error_message(body.as_ref().unwrap_or(&Value::Null)),
                 &self.key,
-            )));
+            );
+            if too_long(status.as_u16(), body.as_ref().unwrap_or(&Value::Null)) {
+                return Err(ModelError::TooLong { message });
+            }
+            return Err(fail(message));
         }
         let mut answer: Embedded = response
             .json()

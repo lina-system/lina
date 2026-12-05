@@ -71,6 +71,8 @@ INSERT INTO memory.schema_migrations (version, name) VALUES ('0117', '0117_todo_
 - `POST /api/lina/push/subscriptions/remove` of [`docs/api/push-client.yaml`](../api/push-client.yaml) ([push.md](push.md))
 - `PATCH /api/lina/work/settings` of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([settings.md](settings.md))
 - `POST /api/lina/work/settings/rollback` of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([settings.md](settings.md))
+- `POST /api/lina/pairings`, `POST /api/lina/pair`, `GET /api/lina/pairings` and `POST /api/lina/pairings/{id}/remove`
+  of [`docs/api/settings-client.yaml`](../api/settings-client.yaml) ([pairing.md](pairing.md))
 - `GET /api/lina/person/avatar` of [`docs/api/board-client.yaml`](../api/board-client.yaml) ([settings.md](settings.md))
 - `POST /api/lina/runner/poll`, `POST /api/lina/runner/runs/{run}/end` and
   `PUT /api/lina/runner/runs/{run}/artifacts/{name}` of [`docs/api/runner.yaml`](../api/runner.yaml), with a machine
@@ -132,8 +134,8 @@ compared, serialised or logged. Its backend runs the command-line program `op` a
 the core reaches the vault through that backend (`terminal`, [`secrets`](tools/secrets.md), the `plan` tool and the
 claim); a build with the `test-tools` feature reaches the stand-in that keeps its items in memory in its place only when `LINA_CORE_STAND_IN`
 names a file of its items, as the integration tests do.
-Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN`, else it is answered
-`401 unauthorized`.
+Every request to the talk paths carries `X-Hermes-Session-Token` equal to `LINA_APP_TOKEN` or to the token of a
+paired device ([pairing.md](pairing.md)), else it is answered `401 unauthorized`.
 `--cors-origin <origin>` answers CORS for that one origin on the talk route, `POST /api/lina/events/ticket` and the
 events socket only. The value is the origin as the browser sends it (`http` or `https`, an ASCII host, optional port). A
 matching `OPTIONS` is answered `204` and does not pass the token check. A real request from that origin still passes
@@ -156,10 +158,12 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
 - [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
 - [notices.md](notices.md): the one-line notices an agent tells the person, their sentence, and their read
+- [pairing.md](pairing.md): pairing a device with its own app token, taking one back, and the token check
 - [point.md](point.md): messages that point at a work item or a report, and who writes them
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [compress.md](compress.md): when a turn compresses its conversation, and what a compression writes
+- [redact.md](redact.md): what `file_content` masks
 - [refine.md](refine.md): the refine loop off the turn path, the nightly batch, the summary, extract, promote,
   consolidate and embed refiners and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports

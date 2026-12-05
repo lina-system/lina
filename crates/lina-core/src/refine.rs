@@ -49,6 +49,11 @@ pub trait Refiner: Send + Sync {
         batch: &Self::Batch,
     ) -> impl Future<Output = Option<Self::Output>> + Send;
 
+    /// How many rows of `output` were passed over. The loop adds these up and reports the count for the pass.
+    fn passed(&self, _output: &Self::Output) -> u32 {
+        0
+    }
+
     /// The output rows and the new mark, in one transaction.
     fn store(
         &self,
@@ -148,47 +153,81 @@ async fn batch(services: &Services) {
 }
 
 /// Refines the agent's inputs of one refiner until it has none. A store error ends the agent's pass, so a store that
-/// fails is not asked again until the next wake.
+/// fails is not asked again until the next wake. Rows passed over in the pass are counted on the core's standard error.
 async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
+    let mut passed = 0;
     loop {
         match step(services, agent, refiner).await {
-            Ok(true) => {}
-            Ok(false) => return,
+            Ok(advance) if advance.more => passed += advance.passed,
+            Ok(_) => break,
             Err(error) => {
                 eprintln!(
                     "lina-core: the {} refiner stopped for agent {}",
                     R::NAME,
                     agent.as_str()
                 );
-                return turn::report(&error);
+                turn::report(&error);
+                break;
             }
         }
     }
+    if passed > 0 {
+        eprintln!("lina-core: the {} refiner passed over {passed}", R::NAME);
+    }
 }
 
-/// One input refined and stored; false when the refiner had none or left it for a later pass.
+/// One input. `more` is false when the refiner had none or left this input for a later pass.
+pub struct Advance {
+    pub more: bool,
+    pub passed: u32,
+}
+
+/// One input refined and stored. `more` is false when the refiner had none or left it for a later pass.
 pub async fn step<R: Refiner>(
     services: &Services,
     agent: &AgentId,
     refiner: &R,
-) -> Result<bool, StoreError> {
+) -> Result<Advance, StoreError> {
     let Some(batch) = services
         .store
         .scoped(agent, async |transaction| refiner.next(transaction).await)
         .await?
     else {
-        return Ok(false);
+        return Ok(Advance {
+            more: false,
+            passed: 0,
+        });
     };
     let Some(output) = refiner.refine(&services.model, &batch).await else {
-        return Ok(false);
+        return Ok(Advance {
+            more: false,
+            passed: 0,
+        });
     };
+    let passed = refiner.passed(&output);
     services
         .store
         .scoped(agent, async move |transaction| {
             refiner.store(transaction, batch, output).await
         })
         .await?;
-    Ok(true)
+    Ok(Advance { more: true, passed })
+}
+
+const NOTE: &str = "INSERT INTO memory.refine_passed (refiner, subject, reason) VALUES ($1, $2, $3)
+    ON CONFLICT (refiner, subject) DO NOTHING";
+
+/// Records one row a refiner passed over, or read only in part, and why.
+pub(super) async fn note(
+    transaction: &Transaction<'_>,
+    refiner: &str,
+    subject: &str,
+    reason: &str,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(NOTE, &[&refiner, &subject, &reason])
+        .await?;
+    Ok(())
 }
 
 /// One call of the agent's model with one user message and no tools, in one attempt. Nobody reads the text as it

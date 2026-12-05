@@ -28,7 +28,7 @@ fire row and no event. A run that fails or that a restart cuts off is not repeat
 | `keep` | `*/5 * * * *`, `UTC` | runs [`lina-core keep`](keep.md) on the spool of `serve --spool` |
 | `nightly` | `0 3 * * *`, `UTC` | wakes the refine loop for [the nightly batch](refine.md#the-nightly-batch) |
 
-Migration `0167_nightly_batch.sql` adds the column and the two rows, both `on`. `routine set` does not change them.
+Migration `0173_nightly_batch.sql` adds the column and the two rows, both `on`. `routine set` does not change them.
 The store owner changes a time with one `UPDATE` of `cron`, `zone` and `next_due`. The tick does not recompute
 `next_due` from a new `cron` before it fires, so the statement gives the next time itself:
 

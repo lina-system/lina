@@ -614,6 +614,7 @@ pub async fn todo_close(
                 tier: row.get::<_, bool>(2).then_some(3),
                 todo: Some(todo),
                 message,
+                why: None,
             };
             decision_add(transaction, goal, decision).await?;
         }
