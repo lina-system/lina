@@ -181,8 +181,16 @@ async fn running(store: &Store, machine: MachineId) -> Claimed {
     };
     store
         .shared(async |transaction| {
-            let goal = work::goal_open(transaction, &alpha, conversation, "Ship it", "do it", None)
-                .await?;
+            let goal = work::goal_open(
+                transaction,
+                &alpha,
+                conversation,
+                "Ship it",
+                "do it",
+                None,
+                None,
+            )
+            .await?;
             let tasks = work::plan_change(transaction, goal, &[task], &[]).await?;
             let new = NewRun {
                 brief: "go",
@@ -191,7 +199,7 @@ async fn running(store: &Store, machine: MachineId) -> Claimed {
             };
             work::run_queue(transaction, tasks[0], new).await?;
             let tools = ["codex".to_owned()];
-            work::run_claim(transaction, machine, &tools, Duration::from_secs(60)).await
+            work::run_claim(transaction, machine, &tools, &[], Duration::from_secs(60)).await
         })
         .await
         .unwrap()

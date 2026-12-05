@@ -1,4 +1,5 @@
 mod agent;
+mod keep;
 mod machine_invite;
 mod migrate;
 mod person;
@@ -34,6 +35,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
+       lina-core keep <spool file>
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
@@ -50,7 +52,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check [--transcripts] <set folder> <output folder> [--all-tools on|off]";
+       lina-core voice check [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -81,6 +83,8 @@ enum Error {
         effort: String,
         levels: String,
     },
+    #[error("the gateway does not list the model {0}")]
+    Unlisted(String),
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -91,6 +95,8 @@ enum Error {
     MigrationBelow(&'static str, String),
     #[error("{0}")]
     Storage(String),
+    #[error("the spool line at byte {offset} breaks a rule: {rule}")]
+    Spool { offset: u64, rule: &'static str },
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
     #[error(transparent)]
@@ -134,10 +140,15 @@ fn magpie() -> Result<Magpie, Error> {
     let key = required("MAGPIE_API_KEY")?;
     let base_url =
         env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
-    Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))
+    let magpie =
+        Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))?;
+    Ok(match env::var("LINA_EMBEDDING_MODEL") {
+        Ok(model) => magpie.with_embedding_model(model),
+        Err(_) => magpie,
+    })
 }
 
-/// The reasoning efforts the gateway lists for each model; none when it cannot be read, so every effort is taken.
+/// The gateway's model list, when it can be read. Unread, `agent set` refuses nothing about the model or its effort.
 async fn levels() -> agent::Levels {
     let Ok(magpie) = magpie() else {
         return agent::Levels::default();
@@ -405,31 +416,42 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     }
 }
 
-fn voice_args<'a>(args: &'a [&'a str]) -> Result<(&'a str, &'a str, bool, bool), Error> {
+fn voice_args<'a>(
+    args: &'a [&'a str],
+) -> Result<(&'a str, &'a str, bool, bool, Option<&'a str>), Error> {
     let mut transcripts = false;
     let mut all_tools = false;
+    let mut vault = None;
     let mut folders = Vec::new();
     let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
         match arg {
             "--transcripts" => transcripts = true,
             "--all-tools" => all_tools = switch(args.next().ok_or(Error::Usage)?)?,
+            "--secrets" => vault = Some(args.next().ok_or(Error::Usage)?),
             other => folders.push(other),
         }
     }
     match folders.as_slice() {
-        [set, output] => Ok((set, output, transcripts, all_tools)),
+        [set, output] => Ok((set, output, transcripts, all_tools, vault)),
         _ => Err(Error::Usage),
     }
 }
 
-/// `lina-core voice check`: the environment as `serve` reads it, and the owner's connection as `agent set` reads it.
+/// `lina-core voice check`: the environment and `--secrets` as `serve` reads them, and the owner's connection as
+/// `agent set` reads it.
 async fn voice_check(
     set: &str,
     output: &str,
     transcripts: bool,
     all_tools: bool,
+    name: Option<&str>,
 ) -> Result<(), Error> {
+    // Without the flag a check is the plain one, so only a flag with no token has a line to say.
+    let secrets = match name {
+        Some(_) => vault(name)?,
+        None => None,
+    };
     let run = voice::Run {
         set: PathBuf::from(set),
         output: PathBuf::from(output),
@@ -440,6 +462,7 @@ async fn voice_check(
         question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,
         all_tools,
+        secrets,
         transcripts,
     };
     Ok(voice::check(run).await?)
@@ -459,6 +482,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             };
             agent::set(&mut owner_client().await?, id, &settings, &levels).await
         }
+        ["keep", spool] => keep::keep(&mut owner_client().await?, spool).await,
         ["person", "set", flags @ ..] => {
             let set = person::Set::parse(flags)?;
             person::set(&mut owner_client().await?, &set).await
@@ -470,8 +494,8 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
         ["turn", "failure", id] => turn_failure::print(&owner_client().await?, id).await,
         ["voice", "check", args @ ..] => {
-            let (set, output, transcripts, all_tools) = voice_args(args)?;
-            voice_check(set, output, transcripts, all_tools).await
+            let (set, output, transcripts, all_tools, vault) = voice_args(args)?;
+            voice_check(set, output, transcripts, all_tools, vault).await
         }
         _ => Err(Error::Usage),
     }

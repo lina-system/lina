@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use uuid::Uuid;
 
+use crate::briefing;
 use crate::prompt;
 use crate::refine::{self, summary::Summary};
 use crate::store::{AgentId, StoreError};
@@ -67,6 +68,7 @@ pub async fn compress(
                 agent_row.get("display_name"),
                 agent_row.get("specialty"),
                 agent_row.get("persona"),
+                &briefing::render(transaction, agent).await?,
             );
             let nodes = transaction.query(NODES, &[&conversation]).await?;
             let block = (!nodes.is_empty()).then(|| {

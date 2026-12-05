@@ -3,10 +3,13 @@
 Design for lina#1637. The issue's Decided section is taken as settled and is not argued here. Each section below
 answers one item of the issue's Done when, in its order, as data, rules and the reason for each. Build 1 is built:
 the interface, its stand-in, the token's flag and variable, and the four names in `BLOCKED`. Build 2 is built: the
-`op` backend and `lina-core secrets check` ([what is built](../core/secrets.md)). Build 4 is built: `secrets` on
-`terminal`, with the mask of exact values moved to `redact`. Build 7 is built: a task's `secrets`, `plan`'s refusals,
-`Given.secrets`, and the claim's read, its causes and its wait. Each section changes in the pull request that builds
-it.
+`op` backend and `lina-core secrets check` ([what is built](../core/secrets.md)). Build 3 is built: the record of
+secret uses. Build 4 is built: `secrets` on `terminal`, with the mask of exact values moved to `redact`. Build 5 is
+built: the `secrets` tool with `list`, `add`, `change` and `archive`, which reaches the vault through the `op`
+backend. Build 6 is built: its `delete` and `share`, each after an approval. Build 7 is built: a task's `secrets`,
+`plan`'s refusals, `Given.secrets`, and the claim's read, its causes and its wait. Build 8 is built: the runner's
+variables and files, the brief's lines, the masked log, the check before a push, an upload and the end report with
+`leak`, and the folders removed at start. Each section changes in the pull request that builds it.
 
 Where dev stands:
 
@@ -19,10 +22,12 @@ Where dev stands:
   The output is masked for the values of `secrets` before it is cut, and by pattern after
   (`crates/lina-core/src/redact.rs`). The mask of exact values is `exact` there, and the MCP servers use it too.
 - The file tools refuse the credential stores of the LINA home (`file_policy.rs`, `write_policy.rs`).
-- A work machine's runner starts the tool with the runner's whole environment, writes the tool's output straight to
-  `tasks/<task id>/log.txt`, and never removes that file. It pushes the tool's commits while the run goes and uploads
-  the files `RESULT.md` names. A file over 8 MiB never passes through the core ([runner.md](../core/runner.md),
-  [`runner.yaml`](../api/runner.yaml)).
+- A work machine's runner starts the tool with the runner's whole environment and the variables of the run's
+  secrets, and names each item in the brief. It writes the tool's output to `tasks/<task id>/log.txt`, through its
+  mask of the values for a run with secrets, and never removes that file. It pushes the tool's commits while the run
+  goes and uploads the files `RESULT.md` names, and for a run with secrets searches each push, each upload and
+  `RESULT.md` for the values first. A file over 8 MiB never passes through the core
+  ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.yaml)).
 - The approval exists. A tool call asks, the person answers in the app, and the question and its answer are stored on
   the call ([questions.md](../core/questions.md)). The tier of a decision is stored in `work.decisions`
   ([work.md](../core/work.md)).
@@ -51,17 +56,17 @@ backend's command-line program `op` as a child process, and one stand-in for tes
 | --- | --- | --- | --- |
 | `list` | nothing, or one title | the titles of the vault's items, or the field labels of that one item | nothing |
 | `use` | pairs of title and field | one `Secret` for each pair, with its item's id | nothing |
-| `add` | a title and its fields, each with a source | the title | the write's data |
-| `change` | a title, one field and a source | the title | the write's data |
-| `archive` | a title | the title | the write's data |
-| `delete` | a title | the title | an approval first |
-| `share` | a title, addresses, a time | a link | an approval first |
+| `add` | a title and its fields, each with a source | the item's id | the write's data |
+| `change` | a title, one field and a source | the item's id | the write's data |
+| `archive` | a title | the item's id | the write's data |
+| `delete` | a title | the item's id | an approval first |
+| `share` | a title, addresses, a time, whether the link opens once | the item's id and a link | an approval first |
 
 **No operation returns a value to a caller that can put it into a model request.** `list` returns titles and labels.
-The writes return the title they were given. `share` returns a link, which opens only for the addresses it names.
-`use` returns `Secret` beside the item's id, which is no secret and which the record stores. Its two callers are in
-the core: the claim (`handed` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Both reach the backend through
-`Vault`, in the same file. Neither hands the value back to its own caller.
+`add`, `change`, `archive` and `delete` return the item's id. `share` returns it beside a link, which opens only for
+the addresses it names. `use` returns `Secret` beside the item's id, which is no secret and which the record stores.
+Its two callers are in the core: the claim (`handed` in `crates/lina-core/src/serve/runner.rs`) and `terminal`. Both
+reach the backend through `Vault`, in the same file. Neither hands the value back to its own caller.
 
 **What a model can call.** One tool, `secrets`, with an `action`: `list`, `add`, `change`, `archive`, `delete` or
 `share`. It has no `use`. A model uses an item by naming it on a `terminal` call or on a task
@@ -104,6 +109,17 @@ child may repeat a value in another.
 **No cache.** Each `use` is one list and one read for each item. A read by id costs one request against the token's
 limit, where a read by name costs three. A cache of values would be a second place a value lives. A cache of titles
 would go stale when another install writes ([The vault's edge](#the-vaults-edge)).
+
+Built (lina#1669): the `secrets` tool with `list`, `add`, `change` and `archive`, and the three sources, with `concealed` on
+`text` ([tools/secrets.md](../core/tools/secrets.md)). It is offered in a conversation and in a goal's
+session, also when secrets are off. `delete` and `share` came with lina#1670 ([The two
+approvals](#the-two-approvals)). The trait's `add`, `change` and `archive` return the item's id to the core, which the
+record needs and only the backend knows; the tool gives the caller the title in the write's data. A turn reaches the
+vault as `Vault`, which has one variant for each backend: an install started with `--secrets` and `LINA_SECRETS_TOKEN`
+reaches its vault through `op`, and a build with the `test-tools` feature reaches the stand-in in its place only when
+`LINA_CORE_STAND_IN` names a file of its items. Through `op` a call on a title two items carry answers `2 items are
+titled "<title>"`; the stand-in keeps one item for each title. An `add` asks `op` for the new item's JSON and returns
+its id.
 
 ## The token
 
@@ -174,10 +190,13 @@ two, when an `env` is not such a name, and on a task the core or an agent does i
    one row of the record for each entry, and keeps no value after the answer is sent. A claim cancelled or lost during
    the read gets nothing.
 3. The runner sets each variable on the tool's process, on top of its own environment. For a `file` entry it writes
-   `tasks/<task id>/secrets/<env>` with mode 0600 and sets the variable to that path. The folder is beside `work/`,
-   not in it, so no checkout, push or artifact can hold it.
-4. The brief gains one line for each entry: `SERVICE_TOKEN holds the item "<title>". Use it. Never print it and never
-   write it to a file.` The brief holds names only, so it may be stored and passed as an argument as today.
+   `tasks/<task id>/secrets/<env>` with mode 0600, in a folder with mode 0700, and sets the variable to that file's
+   absolute path, as the tool starts in `work/`. The folder is beside `work/`, not in it, so no checkout, push or
+   artifact can hold it. A run with no `file` entry makes no folder.
+4. The brief gains one line for each entry, after the lines of its skills: `SERVICE_TOKEN holds the item "<title>".
+   Use it. Never print it and never write it to a file.`, and for a `file` entry `SERVICE_KEY_FILE holds the path of a
+   file that holds the item "<title>". Use it. Never print the file and never copy it.` The brief holds names only, so
+   it may be stored and passed as an argument as today.
 
 The values travel in the poll's answer, the channel that already carries the machine token with every request. Every
 joined machine may be handed a value, because a work machine is the person's own, joined with a code the person typed.
@@ -186,29 +205,54 @@ joined machine may be handed a value, because a work machine is the person's own
 
 | Where | Until |
 | --- | --- |
-| the runner's memory | the core has answered the run's end report |
+| the runner's memory | the run's drive has ended, before its end report is sent; the copy of the tool's output, until every process that holds its pipe has closed it |
 | the tool's environment | the tool's process group is gone |
 | `tasks/<task id>/secrets/` | the tool's process group is gone, before any upload |
 
 Nothing else on the machine holds a value. A runner that starts removes every `secrets` folder under `tasks/` before
-its first poll. It holds no value yet, so no run of its own can need one, and a folder a crash left is gone.
+its first poll, and stops when it cannot. It holds no value yet, so no run of its own can need one, and a folder a
+crash left is gone. A process the tool started that left its group may hold the pipe of the tool's output open: the
+runner then waits 5 seconds for the output and goes on, and the copy keeps the mask's values until that process closes
+the pipe.
 
-**How the log is kept free.** For a run with secrets, the tool's output passes through the runner on its way to
-`log.txt`. The runner replaces each exact value with `[secret SERVICE_TOKEN]` before a byte is written. A value of
-several lines is also masked line by line, for each line of 8 characters or more. `log.txt` stays on the machine and
-is never uploaded, and the tail the runner reads for the words of a usage limit is the masked one.
+**How the log is kept free.** For a run with secrets, the tool's standard output and error pass through one pipe to
+the runner on their way to `log.txt`. The runner replaces each exact value with `[secret SERVICE_TOKEN]` before a byte
+is written. A value of several lines is also masked line by line, for each line of 8 characters or more; a line is what
+lies between two newlines. Once the tool's process group is gone the runner removes `secrets/` and then waits at most
+5 seconds for the rest of the output. `log.txt` stays on the machine and is never uploaded, and the tail the runner
+reads for the words of a usage limit is the masked one. A run without secrets writes to `log.txt` directly, as before.
 
 **How the result and the files are kept free.** The runner checks everything that leaves the machine for the exact
 values, before it leaves:
 
-- before every push, the commits not yet pushed, their messages and their changes,
-- before the end report, the text of `RESULT.md`,
-- before each upload, the file, by either path.
+- before every push, the periodic ones and the last: the runner resolves the branch to one commit, reads every git
+  object that commit has and origin's tips do not, commits, trees and blobs (`git rev-list --objects --ignore-missing
+  <commit> --stdin`, with the tips on standard input, into `git cat-file --batch`), and pushes exactly that commit as
+  `<commit>:refs/heads/<branch>`, so a commit made during the check is not pushed unchecked. The tips come from one
+  `git ls-remote origin`, at the address the push goes to, in the same copy of the checkout's git the push uses, and a
+  tip the machine does not hold leaves nothing out. Nothing under `refs/remotes` is read for it: the premise "origin
+  already has this" has to come from origin, not from refs the tool can write in its checkout. When origin cannot be
+  asked, the push is not tried, and `log.txt` gets what git printed, then `lina-runner: the push was not made: it could
+  not be checked for the run's secrets: git ls-remote failed`. A run without secrets makes no `ls-remote`; a run with
+  secrets makes one for each push that has a commit to send. A check that cannot run pushes nothing and says so in
+  `log.txt`. The runner's git runs no hook of the checkout, which the tool can write, and the push takes no tag
+  along (`--no-follow-tags`), since the check reads no tag. The check and the push run in the runner's
+  own copy of the checkout's git, without its config, hooks, grafts and replace refs (lina#1797), and read every
+  object as it is stored (`GIT_NO_REPLACE_OBJECTS=1`, `GIT_GRAFT_FILE=/dev/null`): a push sends the stored object
+  whatever a replace ref of the checkout shows in its place,
+- before the end report, the text of `RESULT.md` as the report would carry it. The tool's last line, which the
+  report also carries (lina#1783), is read from `log.txt` and masked again, since the tool can write there itself,
+- before each upload, the file, by either path. The runner copies it to `tasks/<task id>/upload`, beside `work/`,
+  searches the bytes as it copies them, and sends the copy on every try, so a write to the file after the search is
+  not sent.
 
-When it finds one, the runner pushes and uploads nothing more for the run. Its end report carries no result and one
-new field, `leak`, with the item's title and the file's name. The core then ends the run `unverified` with cause
-`secrets: the value of "<title>" was in <file>`, and the run waits for the goal's agent, as a run whose skill is
-missing does. Nothing left the machine, so the item need not be changed.
+When it finds one, the runner pushes and uploads nothing more for the run, and a value a push finds while the tool
+runs stops the tool at once. Its end report carries no result and no `limit_until`, and one new field, `leak`, with
+the item's title and what held the value: `RESULT.md`; the file's name as `RESULT.md` gives it; for a push, the blob's
+path in the repository, `the message of commit <first 12 hex digits of its id>` for a commit, or `a file name in
+<folder>` (`a file name` for the top folder) for a tree. The core then ends the run `unverified` with cause
+`secrets: the value of "<title>" was in <file>`, verifies nothing, and the run waits for the goal's agent, as a run
+whose skill is missing does. Nothing left the machine, so the item need not be changed.
 
 The check is on the work machine because that is the one place every outgoing byte passes. A push and a large file
 never reach the core, and the runner already holds the values. So the core stores nothing the runner has not checked,
@@ -221,8 +265,14 @@ form was changed, encoded or split, passes both. The one vault and the token's p
 
 Built (lina#1671): `work.tasks.secrets`, `secrets` on `plan` with its refusals, `Given.secrets`, and the claim's read,
 its causes and its wait ([work.md](../core/work.md#a-tasks-secrets), [runner.md](../core/runner.md)). The claim reads
-after its commit, for 20 seconds at most, and then writes the rows under the claim. The runner does not use the values
-yet: steps 3 and 4, the mask of the log and the check are build 8.
+after its commit, for 20 seconds at most, and then writes the rows under the claim.
+
+Built (lina#1672): steps 3 and 4, the mask of the log, the check and the folders removed at start, in
+`crates/lina-core/src/bin/lina-runner/secrets.rs` (`clear`, `hand`, `brief_note`, `mask`, `search`, `snapshot`), `drive.rs` (the
+pipe and its copy, the stop, the check of `RESULT.md`, the searched copy of each upload), `folder.rs` (the check before a push),
+`protocol.rs` (`Handed` and `Leak`) and `main.rs` beside them. The mask is `Exact::labelled` in
+`crates/lina-core/src/redact.rs`, and the core's end of `leak` is `end` in `crates/lina-core/src/serve/runner.rs`
+([runner.md](../core/runner.md)).
 
 ## A conversation
 
@@ -319,9 +369,28 @@ this and nothing else:
   model's rows and the person's hold a sentence, as today, and the core's row holds the data. The goal's item gives
   `data` beside `sentence` ([`work-client.yaml`](../api/work-client.yaml)), and the finish report lists the row when
   lina#1539 is built.
-- **When the notice of lina#1533 is built,** the same data is a notice.
+- **In a goal's session** the same data is also a notice (lina#1655, [notices.md](../core/notices.md)). A write in a
+  conversation writes none, since the agent's reply tells the person.
 
 No to-do and no card.
+
+Built (lina#1669): the three writes as actions of the `secrets` tool. A write's data is the tool's result in every
+conversation. In a goal's session the same transaction also writes it as a decision of the goal with origin `agent`
+and tier 2: migration `0143_work_decision_data.sql` adds `work.decisions.data`, lets `sentence` be null and holds a
+row to exactly one of the two, and the goal's item gives `data` beside `sentence`. The record's rows are written in
+that transaction after the backend answered: one for each field of an `add`, one for the field of a `change` and one
+for an `archive`. A `file` is removed after a write that was made and stays after a refusal, so an agent whose title
+was taken can choose another and call again with the same file. The base text's line is `report-20`, and the
+situation `vault-item` of the invented voice set makes an `add` when the check is given a vault
+([voice.md](../core/voice.md)). A write `op` did not answer within 30 seconds, and an `add` whose answer holds no
+id, give the line for a write with no answer; the core sends nothing again, writes no record and no decision, and a
+`file` stays. The `op` backend sends one write of a core at a time, so two writes of one item, from one reply or from
+two conversations, do not lose each other's field ([secrets.md](../core/secrets.md#how-op-runs)). The refusal of an
+item with a passkey is not built (lina#1666).
+
+Built (lina#1655): in a goal's session the transaction of the decision also writes the write's data as a notice of
+kind `secret_write` about the goal, whose sentence the agent writes after it commits. A write in a conversation writes
+no notice.
 
 **How an archived item or an earlier version is brought back, and by whom.** By a person, in the backend's own app or
 site, and by nobody else. An archived item is restored from the archive there. An earlier version is restored from the
@@ -385,6 +454,15 @@ the question's limit, the question becomes a to-do that is a judgement, with no 
 After a yes and the backend's answer, the core writes the row of the record with the call's id. After a no nothing is
 written but the answer.
 
+Built (lina#1670): `delete` and `share` as actions of the `secrets` tool, each asked by an approval with its code as
+`action_summary` and `code`, the title as `target`, and `data`
+([tools/secrets.md](../core/tools/secrets.md#delete-and-share)). `data` is on the `approval.request` frame and the
+`Approval` item, is stored in the call's `question`, and is on the history's `approval` entry. After a yes and the
+backend's answer the core writes one row of the record, and no decision of a goal. The trait's `delete` returns the
+item's id, and its `share` takes `once` and returns the item's id and the link; through `op` a share that opens once
+adds `--view-once`. A `share` with no address, or with an empty one, is refused before the vault. No store migration
+is needed.
+
 ## The vault's edge
 
 **One named vault for an install.** `lina-core serve --secrets <vault>` names it, by the vault's name or id. It is a
@@ -440,7 +518,8 @@ result or the run's cause. No screen reads the table in the first cut. On its bu
 report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
-`terminal` calls the writer (lina#1668). The claim calls it after its read, under the claim (lina#1671).
+`terminal` calls the writer for a `use` (lina#1668), the claim after its read, under the claim (lina#1671), and the
+`secrets` tool for `add`, `change` and `archive` (lina#1669), and for `delete` and `share` after a yes (lina#1670).
 
 ## Failure
 

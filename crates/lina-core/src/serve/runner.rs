@@ -23,7 +23,8 @@ use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
 use crate::large_files::Pointer;
 use crate::run_after::{self, AfterFile};
-use crate::run_skills::{self, Skills};
+use crate::run_result::RunResult;
+use crate::run_skills::{self, Folder, Skills};
 use crate::skills;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
@@ -49,6 +50,10 @@ struct Joined {
 struct Poll {
     /// The runner's free slots; with none it takes no run.
     room: u32,
+    /// The offered GPUs no run, proof or leftover process of the runner is on. An older runner sends none, so it gets
+    /// no batch run.
+    #[serde(default)]
+    free_gpus: Vec<u32>,
     /// The tools that passed their proof run.
     tools: Vec<String>,
     claims: Vec<Held>,
@@ -70,8 +75,16 @@ struct Answer {
     run: Option<Given>,
     /// The run of each sent claim that no longer holds it.
     stop: Vec<Uuid>,
+    /// The notes left for the runs whose claims this poll renewed, each handed once.
+    notes: Vec<Note>,
     /// The lease in seconds, which paces the runner's polls.
     lease: f64,
+}
+
+#[derive(Serialize)]
+struct Note {
+    run: Uuid,
+    words: String,
 }
 
 #[derive(Serialize)]
@@ -93,6 +106,8 @@ struct Given {
     after_rows: Vec<AfterRow>,
     /// The vault items the task names, each with its value; empty for a task that names none.
     secrets: Vec<Handed>,
+    /// The GPU a batch run holds, by its index on the machine; None for any other run.
+    gpu: Option<u32>,
 }
 
 /// One vault item of a run, as the runner sets it on the tool's process.
@@ -135,11 +150,53 @@ async fn agent_role(transaction: &Transaction<'_>, run: Uuid) -> Result<String, 
     Ok(role)
 }
 
+/// What the poll's read of the skills folder found before the match.
+enum Read {
+    /// No queued run names a skill, so the folder was not read.
+    Needless,
+    /// The folder, read once: every queued run's task is joined at its version.
+    Folder(Folder),
+    /// The folder could not be read, so no task's needs could be joined; the claim leaves out runs that name skills.
+    Unread,
+}
+
+/// Joins again, before the match reads them, the needs of each queued run's task that was joined at another version of
+/// the skills folder than the one read now (docs/design/work-machines.md#what-a-task-needs). A refused join, or skills
+/// the run could not be given, end the run `unverified` with cause `skills: ...`. The folder it read is the one the
+/// claimed run is given, so a run is given only the files its needs were joined at.
+async fn rejoin(transaction: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError> {
+    let waiting = work::runs_with_skills(transaction).await?;
+    if waiting.is_empty() {
+        return Ok(Read::Needless);
+    }
+    let Ok(folder) = Folder::read(&home.join("skills")) else {
+        return Ok(Read::Unread);
+    };
+    let stale = waiting
+        .into_iter()
+        .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()));
+    for run in stale {
+        let role = agent_role(transaction, run.run.0).await?;
+        let joined = folder
+            .gather(&run.skills, |_, text| skills::role_may_start(text, &role))
+            .map_err(|error| error.to_string())
+            .and_then(|given| run_skills::join(&run.needs.own, run.tool.as_deref(), &given));
+        match joined {
+            Ok(needs) => work::task_needs_set(transaction, run.task, &needs).await?,
+            Err(refusal) => {
+                work::run_unjoined(transaction, run.run, &format!("skills: {refusal}")).await?;
+            }
+        }
+    }
+    Ok(Read::Folder(folder))
+}
+
 /// The claim's answer with no values yet, and the entries of the task's secrets, which [`handed`] reads after the
-/// claim's commit.
+/// claim's commit. Its skills come from `folder` when the poll read it.
 async fn give(
     transaction: &Transaction<'_>,
     home: &FsPath,
+    folder: Option<&Folder>,
     mut claimed: Claimed,
 ) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
     let entries = std::mem::take(&mut claimed.secrets);
@@ -147,9 +204,13 @@ async fn give(
         None
     } else {
         let role = agent_role(transaction, claimed.run.0).await?;
-        match run_skills::gather(&home.join("skills"), &claimed.skills, |_, text| {
-            skills::role_may_start(text, &role)
-        }) {
+        let may_start = |_: &str, text: &str| skills::role_may_start(text, &role);
+        let gathered = match folder {
+            Some(folder) => folder.gather(&claimed.skills, may_start),
+            None => Folder::read(&home.join("skills"))
+                .and_then(|folder| folder.gather(&claimed.skills, may_start)),
+        };
+        match gathered {
             Ok(skills) => Some(skills),
             Err(error) => {
                 let cause = format!("skills: {error}");
@@ -176,6 +237,7 @@ async fn give(
         secrets: Vec::new(),
         after: Vec::new(),
         after_rows,
+        gpu: claimed.gpu,
     };
     Ok(Some((given, entries)))
 }
@@ -446,6 +508,52 @@ struct Report {
     /// When the tool's usage limit resets, in epoch seconds: the run hit it, and waits for the reset to run again.
     #[serde(default)]
     limit_until: Option<i64>,
+    /// A value of the run's secrets the runner found in what it was about to send. It then sent nothing more.
+    #[serde(default)]
+    leak: Option<Leak>,
+    /// The tool's last non-empty line. An older runner sends none.
+    #[serde(default)]
+    line: Option<String>,
+}
+
+/// Where a runner found a value of its run's secrets.
+#[derive(Deserialize)]
+struct Leak {
+    /// The item's title.
+    item: String,
+    /// What held the value: RESULT.md, a file of the run, or a part of a commit.
+    file: String,
+}
+
+const KIND: &str =
+    "SELECT t.kind FROM work.runs r JOIN work.tasks t USING (task_id) WHERE r.run_id = $1";
+
+/// What a run stores as its cause. A task of another kind than code whose result the core cannot read carries what
+/// the runner saw, as data: how the tool ended, its exit code when it had one, and its last line. Anything else keeps
+/// the end's own word.
+fn recorded_cause(kind: &str, report: &Report) -> String {
+    let readable = report
+        .result
+        .as_deref()
+        .and_then(RunResult::parse)
+        .is_some();
+    let line = report
+        .line
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .replace('\0', "");
+    if kind == "code" || readable || line.is_empty() {
+        return report.cause.as_str().to_owned();
+    }
+    let mut cause = report.cause.as_str().to_owned();
+    if let Some(code) = report.exit_code {
+        cause.push(' ');
+        cause.push_str(&code.to_string());
+    }
+    cause.push_str(": ");
+    cause.push_str(&line);
+    cause
 }
 
 /// How often the lapsed leases are looked for, and the plain subagent's queued runs started.
@@ -528,7 +636,7 @@ async fn poll(
     Json(poll): Json<Poll>,
 ) -> Result<Json<Answer>, Refusal> {
     let token = bearer(&headers)?;
-    let (stop, run) = app
+    let (stop, notes, run) = app
         .services
         .store
         .shared(async |transaction| {
@@ -537,31 +645,60 @@ async fn poll(
             };
             work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
             work::machine_tools(transaction, machine, &poll.failing).await?;
-            let mut stop = Vec::new();
+            let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 let renewed =
                     work::run_renew(transaction, RunId(held.run), Claim(held.claim), app.lease)
                         .await?;
-                if !renewed {
+                if renewed {
+                    kept.push(held.run);
+                } else {
                     stop.push(held.run);
                 }
             }
+            let notes: Vec<Note> = work::run_notes_hand(transaction, &kept)
+                .await?
+                .into_iter()
+                .map(|(run, words)| Note { run, words })
+                .collect();
             let mut claimed = None;
+            let mut folder = None;
             if poll.room > 0 && !poll.tools.is_empty() {
-                claimed = work::run_claim(transaction, machine, &poll.tools, app.lease).await?;
+                let (tools, free, lease) = (&poll.tools, &poll.free_gpus, app.lease);
+                claimed = match rejoin(transaction, &app.services.home).await? {
+                    Read::Needless => {
+                        work::run_claim(transaction, machine, tools, free, lease).await?
+                    }
+                    Read::Folder(read) => {
+                        folder = Some(read);
+                        work::run_claim(transaction, machine, tools, free, lease).await?
+                    }
+                    Read::Unread => {
+                        work::run_claim_without_skills(transaction, machine, tools, free, lease)
+                            .await?
+                    }
+                };
                 // The leases ran on while the core was down, so no run is taken before every runner had a whole lease
                 // to poll again.
                 if claimed.is_none() && app.started.elapsed() >= app.lease {
-                    claimed =
-                        work::run_take(transaction, machine, &poll.tools, app.hold, app.lease)
-                            .await?;
+                    claimed = work::run_take(
+                        transaction,
+                        machine,
+                        &poll.tools,
+                        &poll.free_gpus,
+                        app.hold,
+                        app.lease,
+                    )
+                    .await?;
                 }
             }
             let run = match claimed {
-                Some(claimed) => give(transaction, &app.services.home, claimed).await?,
+                Some(claimed) => {
+                    give(transaction, &app.services.home, folder.as_ref(), claimed).await?
+                }
                 None => None,
             };
-            Ok(Some((stop, run)))
+            Ok(Some((stop, notes, run)))
         })
         .await
         .map_err(Refusal::store)?
@@ -579,6 +716,7 @@ async fn poll(
     Ok(Json(Answer {
         run,
         stop,
+        notes,
         lease: app.lease.as_secs_f64(),
     }))
 }
@@ -598,6 +736,15 @@ async fn end(
                 return Ok(None);
             }
             let (run, claim) = (RunId(run), Claim(report.claim));
+            if let Some(leak) = &report.leak {
+                let cause = format!(
+                    "secrets: the value of \"{}\" was in {}",
+                    leak.item, leak.file
+                );
+                return Ok(Some(
+                    work::run_unstarted(transaction, run, claim, &cause).await?,
+                ));
+            }
             if let Some(until) = report.limit_until {
                 // A reset in the past lets the run go again at once.
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
@@ -605,8 +752,14 @@ async fn end(
                     work::run_waits(transaction, run, claim, until, "usage limit").await?,
                 ));
             }
+            let kind = transaction
+                .query_opt(KIND, &[&run.0])
+                .await?
+                .map(|row| row.get::<_, String>(0))
+                .unwrap_or_default();
+            let stored = recorded_cause(&kind, &report);
             let end = End {
-                cause: report.cause.as_str(),
+                cause: &stored,
                 exit_code: report.exit_code,
                 result: report.result.as_deref(),
                 head: report.head.as_deref(),
@@ -619,8 +772,8 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    // A run that waits for its tool's reset ended nothing to verify.
-    if report.limit_until.is_some() {
+    // A run that waits for its tool's reset, or whose runner found a value, ended nothing to verify.
+    if report.limit_until.is_some() || report.leak.is_some() {
         return Ok(StatusCode::NO_CONTENT);
     }
     // So the verification does not wait for the tick.

@@ -7,6 +7,7 @@
 #   hang         when present, `item edit` reads nothing and never ends
 #   refuse       when present, `item create` and `item edit` fail with a line that repeats their input three ways:
 #                as JSON with \u escapes, as HTML and quoted
+# `item create` answers with the item it made, as `--format json` asks.
 # It appends each call's arguments to `calls` and its environment's names to `env`.
 
 dir=$(dirname "$0")
@@ -84,6 +85,7 @@ case "$1 $2" in
     id="created$(wc -l <"$dir/calls" | tr -d ' ')"
     sent=$(cat)
     printf '{"id":"%s",%s\n' "$id" "${sent#?}" >"$dir/items/$id"
+    cat "$dir/items/$id"
     ;;
 "item edit")
     held "$@"

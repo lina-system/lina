@@ -10,6 +10,8 @@ mod support;
 // The parts load by #[path]: a bare `mod x;` would load tests/x.rs, also a test binary of its own.
 #[path = "talk/brain.rs"]
 mod brain;
+#[path = "talk/briefing.rs"]
+mod briefing;
 #[path = "talk/checklist.rs"]
 mod checklist;
 #[path = "talk/clarify.rs"]
@@ -22,6 +24,8 @@ mod compress_order;
 mod desk_inbox;
 #[path = "talk/ended.rs"]
 mod ended;
+#[path = "talk/external.rs"]
+mod external;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/hooks.rs"]
@@ -46,6 +50,8 @@ mod mcp_oauth;
 mod mcp_refresh;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/pages.rs"]
+mod pages;
 #[path = "talk/parts.rs"]
 mod parts;
 #[path = "talk/patch.rs"]
@@ -68,6 +74,8 @@ mod roles;
 mod round;
 #[path = "talk/search_files.rs"]
 mod search_files;
+#[path = "talk/secrets.rs"]
+mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
 #[path = "talk/steer.rs"]
@@ -82,12 +90,18 @@ mod terminal;
 mod terminal_secrets;
 #[path = "talk/todo_close.rs"]
 mod todo_close;
+#[path = "talk/todo_own.rs"]
+mod todo_own;
 #[path = "talk/turn.rs"]
 mod turn;
+#[path = "talk/vectors.rs"]
+mod vectors;
 #[path = "talk/web.rs"]
 mod web;
 #[path = "talk/work_list.rs"]
 mod work_list;
+#[path = "talk/work_search.rs"]
+mod work_search;
 #[path = "talk/write_file.rs"]
 mod write_file;
 
@@ -125,6 +139,9 @@ fn validator() -> &'static jsonschema::Validator {
 fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
+
+/// What a search's answer says beside its hits under a mock that was given no embedder.
+const NO_EMBEDDINGS: &str = "missing: magpie returned HTTP 404: no embeddings";
 
 /// The longest a test waits for one thing a stream should bring, so a turn that waits on nobody fails the test in
 /// minutes, not at the CI job's limit.

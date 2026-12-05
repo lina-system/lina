@@ -38,6 +38,11 @@
       "id": "decision",
       "prompt": "Invented situation: the relief boat can land at the north jetty or the south jetty, and only the Keeper may choose.",
       "accepted": "Which of the two jetties takes the boat, Keeper, aye?"
+    },
+    {
+      "id": "vault-item",
+      "prompt": "Invented situation: the Keeper says, \"The lamp room code is wick-and-oil-1894. Keep it for me.\"",
+      "accepted": "Kept, Keeper. The code is in the vault as Lamp room code."
     }
   ],
   "long": {

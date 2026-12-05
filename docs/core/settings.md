@@ -38,10 +38,11 @@ admits it, and reads `writable: true`.
 
 `work/settings_check.rs` has one table for each object of the `Settings` schema in
 [`docs/api/settings-client.yaml`](../api/settings-client.yaml) and one interpreter over them, so every stored
-revision stays valid against the schema the reads are tested with. The top level, `devices`, `worker` and
+revision stays valid against the schema the reads are tested with. The top level, `devices`, `todos`, `worker` and
 `worker.models` take only the keys the schema names. The fields of a device, a runner, a rule, its `when` and an alias
 have the types and values the schema declares, and other fields of those are kept. `worker.access` maps each name to
-`read-only`, `workspace-write` or `full`. Beside the schema:
+`read-only`, `workspace-write` or `full`. `todos.ceiling` and `todos.times` have the types and bounds under
+[To-dos](#to-dos). Beside the schema:
 
 - `worker.default_runner` and each rule's `runner` name a key of `worker.runners` or the built-in `claude`.
 - A field whose name holds `key`, `token`, `secret` or `password` (any case), and a field `env`, are refused at any
@@ -52,6 +53,18 @@ have the types and values the schema declares, and other fields of those are kep
 The Python layer's other rules are not carried: the person and file device rules, seats, installers, ACP flavours,
 goal limits, `config.yaml` remnants and outside edits. The core reads none of them; machines are rows of
 `work.machines`.
+
+## To-dos
+
+Two keys set when held judgement to-dos reach the person ([goal.md](goal.md#held-judgements)). Each pass reads them
+from the newest revision.
+
+| Key | Holds | Unset |
+|---|---|---|
+| `todos.ceiling` | the most held to-dos shown at set times in a day, a whole number of at least 1 | `5` |
+| `todos.times` | the set times, a list of 1 to 24 texts `HH:MM` from `00:00` to `23:59`, read in the person's zone | `["09:00", "18:00"]` |
+
+The person's zone is not a setting. It is `memory.agents.timezone` of `lina_agent`, or UTC when `lina_agent` is unset.
 
 ## Who writes
 

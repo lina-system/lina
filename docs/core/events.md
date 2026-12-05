@@ -20,7 +20,8 @@ The core appends one event to `memory.events` (migration `0037_core_events.sql`)
 as `complete` or `failed`, or as `interrupted` by a stop, and in the one that writes a pointing message
 ([point.md](point.md)): `{source: "talk", kind: "message", id: <agent>}`. A report adds
 `{source: "reports", kind: "created", id: <the report>}`. Each function of the work record appends a `work` event
-([work.md](work.md)). A settings write appends `{source: "settings", kind: "revised" | "rolled_back", id: "r<rev>"}`
+([work.md](work.md)), a notice's of kind `notice` ([notices.md](notices.md#events)).
+A settings write appends `{source: "settings", kind: "revised" | "rolled_back", id: "r<rev>"}`
 in the transaction of the new revision, and none when it changes nothing ([settings.md](settings.md)). The store
 wakes every socket after each commit, so no write path can forget to; a wake with nothing new costs one indexed read.
 The table has no `agent_id`, because the owner's app reads every agent's changes; `lina_app` can read and add rows but

@@ -17,8 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Check, Claim, End, GoalId, NewTask, NewTodo, OpenedBy, Reading, RunId, Stand, TaskId,
-    TaskKind,
+    self, Check, Claim, End, GoalId, NewTask, NewTodo, OpenedBy, Reading, RunId, SettingsEdit,
+    SettingsWrite, Stand, TaskId, TaskKind,
 };
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
@@ -157,9 +157,16 @@ async fn goal(store: &Store, title: &str, tasks: Vec<NewTask>) -> (GoalId, Uuid,
         .unwrap();
     store
         .shared(async |transaction| {
-            let goal =
-                work::goal_open(transaction, &agent, conversation, title, "do it well", None)
-                    .await?;
+            let goal = work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                title,
+                "do it well",
+                None,
+                None,
+            )
+            .await?;
             let tasks = if tasks.is_empty() {
                 Vec::new()
             } else {
@@ -277,6 +284,25 @@ async fn goal_state(store: &Store, goal: GoalId) -> String {
         goal.0,
     )
     .await
+}
+
+/// The states of the turns of alpha's conversations other than a goal's.
+async fn app_turns(store: &Store) -> Vec<String> {
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query(
+                    "SELECT t.state FROM memory.turns t JOIN memory.conversations c USING (conversation_id)
+                     WHERE c.kind <> 'goal' ORDER BY t.seq",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .await
+        .unwrap()
 }
 
 /// Whether no turn of the conversation is queued or running.
@@ -515,7 +541,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
                 "app",
                 call(
                     "goal_open",
-                    json!({"title": "Find chair vendors", "direction": "Five office chair vendors."}),
+                    json!({"title": "Find chair vendors", "purpose": "Chairs to choose from", "direction": "Five office chair vendors."}),
                 ),
             ),
             ("app", text("The goal is open.")),
@@ -572,7 +598,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
                 "app",
                 call(
                     "goal_open",
-                    json!({"title": "Find chair vendors", "direction": "Five office chair vendors, with prices."}),
+                    json!({"title": "Find chair vendors", "purpose": "Chairs with a price", "direction": "Five office chair vendors, with prices."}),
                 ),
             ),
             ("app", text("The goal is open; its session plans it.")),
@@ -1159,6 +1185,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
                 options: &[],
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
@@ -1497,6 +1524,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
                 options: &[],
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &AgentId::new("alpha"), new).await
@@ -1555,6 +1583,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Agent,
                 };
                 opened.push(work::todo_open(transaction, &AgentId::new("alpha"), new).await?);
@@ -1572,6 +1601,7 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     let magpie = Magpie::keyed(
         session,
         vec![
+            ("app", text("The goal is stopped.")),
             ("app", close(a.0, "500 euros", "this_turn")),
             ("app", text("I noted the budget.")),
             ("goal", close(b.0, "Berlin", "evidence")),
@@ -1580,6 +1610,11 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     reads(&store, goal, Reading::Stopped, &[why]).await;
+    // A stopped goal is told in the keeper's chat (lina#1758). The message waits until that turn has ended.
+    until("the end was not told", async || {
+        app_turns(&store).await == ["complete"]
+    })
+    .await;
     talk(&core, "The budget is 500 euros.").await;
 
     // The conversation session ended A as the agent's, and that answer wakes the stopped goal's session.
@@ -2047,4 +2082,128 @@ async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(asked(&magpie, "goal").len(), 2);
+}
+
+#[tokio::test]
+async fn a_goal_opened_at_the_ceiling_is_not_woken_until_a_judgement_is_answered() {
+    let (database, store) = store("goal_ceiling").await;
+    let by = json!({"kind": "cli", "principal": "owner", "device": "local"});
+    let patch = json!({"todos": {"ceiling": 1}});
+    let written = store
+        .shared(async |transaction| {
+            let newest = work::settings_revision(transaction, None).await?.unwrap();
+            work::settings_write(
+                transaction,
+                &newest.etag(),
+                SettingsEdit::Patch(&patch),
+                &by,
+                false,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(written, SettingsWrite::Written { .. }));
+    let judgement = store
+        .shared(async |transaction| {
+            let new = NewTodo {
+                goal: None,
+                task: None,
+                what: "Which wood?",
+                why: "The finish waits on it.",
+                recommend: "",
+                material: "",
+                once_key: None,
+                options: &[],
+                due: None,
+                judgement: true,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            };
+            work::todo_open(transaction, &AgentId::new("alpha"), new).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let (carrier, _, _) = one_task(&store).await;
+    let (gate, held) = mpsc::channel();
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                call(
+                    "goal_open",
+                    json!({"title": "Paint the door", "purpose": "A painted door", "direction": "Paint the hall door."}),
+                ),
+            ),
+            ("app", text("The goal is open.")),
+            (
+                "goal",
+                Reply::Gated(vec!["The plan can wait.".to_owned()], held),
+            ),
+        ],
+    );
+    // The sender stays. Dropping it ends the reply, and the driver would wake the session again.
+    let _gate = gate;
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    until("the carrier goal was not driven", async || {
+        live(&store, carrier).await >= 1
+    })
+    .await;
+
+    talk(&core, "Paint the hall door.").await;
+    let paint: Uuid = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT goal_id FROM work.goals WHERE title = 'Paint the door'",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    let paint = GoalId(paint);
+    let item = get(&core, &format!("/work/items/{}", paint.0)).await;
+    assert_eq!(item["state"], "not_started");
+    assert_eq!(
+        item["detail"],
+        json!(["judgement to-dos are at the ceiling"])
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(asked(&magpie, "goal").is_empty());
+    let conversation: Uuid = one(
+        &store,
+        "SELECT conversation_id FROM work.goals WHERE goal_id = $1",
+        paint.0,
+    )
+    .await;
+    let turns: i64 = one(
+        &store,
+        "SELECT count(*) FROM memory.turns WHERE conversation_id = $1",
+        conversation,
+    )
+    .await;
+    assert_eq!(turns, 0);
+
+    let answered = reqwest::Client::new()
+        .post(format!("{}/work/items/{}/answer", api(&core), judgement.0))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"text": "Oak."}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), StatusCode::OK);
+    until("the held goal was not woken", async || {
+        asked(&magpie, "goal").len() == 1
+    })
+    .await;
+    reads(&store, paint, Reading::Running, &["plan"]).await;
+    let woken = asked(&magpie, "goal");
+    let messages = messages(&woken[0]);
+    let digest = content(&messages[0]);
+    assert!(digest.contains("Paint the door"), "{digest}");
+    assert!(digest.contains("Why you are woken: plan"), "{digest}");
 }

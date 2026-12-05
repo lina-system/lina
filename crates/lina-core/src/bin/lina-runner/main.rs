@@ -11,9 +11,13 @@ mod folder;
 mod gpus;
 mod large;
 mod limit;
+mod notes;
 mod permissions;
 mod protocol;
+mod seal;
+mod secrets;
 mod skills;
+mod slots;
 mod upkeep;
 
 use std::collections::HashMap;
@@ -23,7 +27,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use lina_core::runner_tools;
@@ -37,6 +41,7 @@ use disk::Full;
 use drive::Limits;
 use fetch::FetchError;
 use protocol::{CallError, Core, Failing, Given, Held, Report};
+use slots::Batch;
 use upkeep::{Every, Kept, Note};
 
 const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
@@ -80,6 +85,8 @@ enum Error {
     Write(io::Error),
     #[error(transparent)]
     Fetch(#[from] FetchError),
+    #[error("could not remove the secrets an earlier run left: {0}")]
+    Secrets(io::Error),
 }
 
 /// state.json of the runner's folder.
@@ -129,6 +136,10 @@ struct Holding {
     stop: oneshot::Sender<()>,
     /// The tool the core named, which an update leaves alone while the run holds it.
     tool: Option<String>,
+    /// The GPU of a batch run.
+    gpu: Option<u32>,
+    /// The notes for the run, on their way to its tool.
+    notes: mpsc::UnboundedSender<String>,
 }
 
 struct Runner {
@@ -144,6 +155,8 @@ struct Runner {
     unconfined: bool,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
+    /// The batch drives whose GPU may still be in use, held or not.
+    batches: Vec<Batch>,
     /// The folder was over the disk limit at the last measure.
     full: bool,
     /// The last drive of each task. The task's next run starts when it is over, so a tool that is still being stopped
@@ -189,6 +202,13 @@ impl Runner {
             takes.map(|kept| kept.tool.name).collect(),
             self.tools.iter().filter_map(Kept::failing).collect(),
         )
+    }
+
+    /// The offered GPUs that no held run, proof or batch drive is on.
+    fn free_gpus(&mut self) -> Vec<u32> {
+        let held = self.held.values().filter_map(|holding| holding.gpu);
+        let proofs = self.tools.iter().filter_map(Kept::gpu);
+        slots::free_gpus(&self.facts.gpus, held.chain(proofs), &mut self.batches)
     }
 
     /// Measures the folder and drops what it may, before a poll that could bring a run. False while what is left is
@@ -245,15 +265,12 @@ impl Runner {
             .filter(|kept| kept.reads_user())
             .map(|kept| kept.tool.name.to_owned())
             .collect();
-        self.facts.gpus = gpus::read(self.offered.as_deref(), self.facts.memory).await;
-        let mut room = self
-            .facts
-            .slots
-            .saturating_sub(u32::try_from(self.held.len()).unwrap_or(u32::MAX));
+        let mut room = slots::room(&self.facts, self.held.values().map(|holding| holding.gpu));
         // With no room the poll still renews the leases of what is held.
         if room > 0 && !self.fits().await {
             room = 0;
         }
+        let free_gpus = self.free_gpus();
         let (names, failing) = self.standing();
         let claims: Vec<Held> = self
             .held
@@ -265,7 +282,7 @@ impl Runner {
             .collect();
         let answer = match self
             .core
-            .poll(&self.facts, room, &names, &failing, &claims)
+            .poll(&self.facts, room, &free_gpus, &names, &failing, &claims)
             .await
         {
             Ok(answer) => answer,
@@ -278,6 +295,12 @@ impl Runner {
             // Forgotten with no report: its claim no longer holds the run.
             if let Some(holding) = self.held.remove(&run) {
                 let _ = holding.stop.send(());
+            }
+        }
+        for noted in answer.notes {
+            // A note for a run no longer held is dropped, and so is one for a tool that takes none.
+            if let Some(holding) = self.held.get(&noted.run) {
+                let _ = holding.notes.send(noted.words);
             }
         }
         if let Some(given) = answer.run {
@@ -298,29 +321,45 @@ impl Runner {
             claim: given.claim,
         };
         let (stop, mut stopped) = oneshot::channel();
+        let (notes, noted) = mpsc::unbounded_channel();
         self.held.insert(
             run,
             Holding {
                 claim: given.claim,
                 stop,
                 tool: given.tool.clone(),
+                gpu: given.gpu,
+                notes,
             },
         );
         let (folder, limits) = (self.folder.clone(), self.limits);
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
         self.drives.retain(|_, drive| !drive.is_finished());
+        let (gpu, group) = (given.gpu, Arc::new(OnceLock::new()));
+        let led = Arc::clone(&group);
         let drive = tokio::spawn(async move {
+            let ties = drive::Ties {
+                led: &led,
+                notes: noted,
+            };
             if let Some(before) = before {
                 let _ = before.await;
             }
             if let Some(report) =
-                drive::drive(&core, &folder, given, tool, limits, &mut stopped).await
+                drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await
             {
                 // A task of its own: the task's next run waits for this drive, not for the report.
                 tokio::spawn(deliver(core, held, report, stopped, reported));
             }
         });
+        if let Some(gpu) = gpu {
+            self.batches.push(Batch {
+                gpu,
+                drive: drive.abort_handle(),
+                group,
+            });
+        }
         self.drives.insert(task, drive);
         eprintln!("lina-runner: took run {run} of task {task}");
     }
@@ -333,6 +372,9 @@ impl Runner {
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
         loop {
+            // Read before the round, so a proof that waits for a GPU is given one before the poll can give it to a run.
+            self.facts.gpus = gpus::read(self.offered.as_deref(), self.facts.memory).await;
+            let free = self.free_gpus();
             let busy: Vec<&str> = self
                 .held
                 .values()
@@ -341,6 +383,10 @@ impl Runner {
             upkeep::round(
                 &mut self.tools,
                 &busy,
+                upkeep::Gpus {
+                    offered: &self.facts.gpus,
+                    free,
+                },
                 &self.folder,
                 self.every,
                 self.unconfined,
@@ -564,11 +610,13 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
         unconfined: state.unconfined,
         tools,
         held: HashMap::new(),
+        batches: Vec::new(),
         full: false,
         drives: HashMap::new(),
         reported,
         notes,
     };
+    secrets::clear(folder).map_err(Error::Secrets)?;
     runner.serve(reports, noted).await;
     Ok(())
 }

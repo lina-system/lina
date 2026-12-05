@@ -80,6 +80,7 @@ fn new_todo<'a>(
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     }
 }
@@ -141,6 +142,7 @@ async fn a_session_that_closes_its_own_question_leaves_no_answer_and_asks_again_
                 conversation,
                 "Find chair vendors",
                 "do it well",
+                None,
                 None,
             )
             .await?;

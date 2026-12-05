@@ -21,21 +21,21 @@ const LINE: usize = 180;
 
 const WATCHES: &str = "SELECT EXISTS (SELECT FROM work.person WHERE watch_agent = $1)";
 
+/// A to-do held for a set time is open to its keeper before it is on the person, so these read its state.
 const TODOS: &str = "SELECT i.item_id::text, i.title, w.options,
         CASE WHEN g.goal_id IS NULL THEN 'your conversation'
              ELSE 'goal \"' || g.title || '\" (' || g.goal_id::text || ')'
                   || coalesce(', task ' || t.n::text, '') END,
-        to_char(i.due, 'YYYY-MM-DD'), w.opened_by, i.on_person, count(*) OVER ()
+        to_char(i.due, 'YYYY-MM-DD'), w.opened_by, w.state = 'open', count(*) OVER ()
     FROM work.items i
     JOIN work.todos w ON w.todo_id = i.item_id
     LEFT JOIN work.goals g ON g.goal_id = i.goal_id
     LEFT JOIN work.tasks t ON t.task_id = i.task_id
     WHERE i.kind = 'todo' AND i.agent = $1
-      AND (i.on_person
-           OR ($2::int IS NOT NULL AND NOT i.on_person
-               AND i.since >= now() - make_interval(days => $2::int)))
-    ORDER BY NOT i.on_person,
-             CASE WHEN i.on_person THEN extract(epoch FROM i.born)
+      AND (w.state = 'open'
+           OR ($2::int IS NOT NULL AND i.since >= now() - make_interval(days => $2::int)))
+    ORDER BY w.state <> 'open',
+             CASE WHEN w.state = 'open' THEN extract(epoch FROM i.born)
                   ELSE -extract(epoch FROM i.since) END,
              i.item_id
     LIMIT 20";

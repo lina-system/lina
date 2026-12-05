@@ -67,6 +67,7 @@ async fn goal(store: &Store, titles: &[&str]) -> (GoalId, Vec<TaskId>) {
                 "Paint the room",
                 "do it well",
                 None,
+                None,
             )
             .await?;
             let tasks = work::plan_change(transaction, goal, &tasks, &[]).await?;
@@ -88,6 +89,7 @@ fn shade(goal: GoalId, task: Option<TaskId>, judgement: bool) -> NewTodo<'static
         options: &[],
         due: None,
         judgement,
+        held: false,
         opened_by: OpenedBy::Agent,
     }
 }

@@ -19,10 +19,14 @@ use uuid::Uuid;
 const NO_MACHINE: &str = "   run 1: queued; no machine can take it";
 const QUEUED: &str = "   run 1: queued";
 
-/// The goal session's requests offer `plan`; every other request is the conversation's.
+/// The goal session's requests offer `plan` and the conversation's its other tools; the request for the sentence of a
+/// notice offers none.
 fn session(request: &Request) -> &'static str {
     let tools = request.body["tools"].as_array();
-    if tools.is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan")) {
+    if tools.is_none_or(Vec::is_empty) {
+        "sentence"
+    } else if tools.is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan"))
+    {
         "goal"
     } else {
         "app"
@@ -121,6 +125,7 @@ async fn goal(store: &Store, tasks: Vec<NewTask>) -> (GoalId, Uuid) {
                 conversation,
                 "Find chair vendors",
                 "do it well",
+                None,
                 None,
             )
             .await?;

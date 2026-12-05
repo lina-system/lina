@@ -280,6 +280,7 @@ impl Setup {
             options: &[],
             due: None,
             judgement: false,
+            held: false,
             opened_by: OpenedBy::Person,
         };
         self.store

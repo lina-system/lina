@@ -9,6 +9,8 @@ mod decision;
 mod goal;
 mod line;
 mod machine;
+mod note;
+mod notice;
 mod plan;
 mod push;
 mod read;
@@ -28,14 +30,15 @@ use crate::events;
 use crate::store::{StoreError, Transaction};
 
 pub use artifact::{
-    AfterRow, Artifact, Commit, Touch, areas, artifact, artifact_accept, artifact_add,
-    artifact_claim_holds, artifact_lookup, artifacts_after,
+    AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
+    artifact_add, artifact_claim_holds, artifact_lookup, artifacts_after,
 };
-pub use decision::{Decision, Origin, decision_add};
+pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
-    Marked, goal_area, goal_done, goal_done_by_person, goal_open, goal_rename, goal_resume,
-    goal_stop, goal_titles_now, goal_wake,
+    AreaSet, Marked, Renamed, goal_area, goal_area_by_person, goal_done, goal_done_by_person,
+    goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_titles_now,
+    goal_wake,
 };
 pub use line::line_set;
 pub use machine::{
@@ -43,7 +46,12 @@ pub use machine::{
     machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
     machine_tools,
 };
-pub use plan::{Needs, NewTask, TaskKind, plan_change};
+pub use note::{Noted, run_note, run_notes_hand};
+pub use notice::{
+    Notice, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say, notices_owed,
+    notices_read_through,
+};
+pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use push::{
     Owed, Subscription, push_gone, push_owed, push_shown, push_subscribe, push_unsubscribe,
 };
@@ -53,9 +61,10 @@ pub use read::{
 };
 pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
 pub use run::{
-    Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, run_cancel_silent, run_check,
-    run_claim, run_end, run_lost, run_queue, run_renew, run_start, run_take, run_unstarted,
-    run_verdict, run_waits, runs_lapsed,
+    Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, WithSkills, run_cancel_silent,
+    run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_queue, run_renew,
+    run_start, run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_lapsed,
+    runs_with_skills, task_needs_set,
 };
 pub use secret_use::{SecretAction, SecretBy, SecretUse, secret_use};
 pub use settings::{
@@ -64,8 +73,8 @@ pub use settings::{
 };
 pub use todo::{
     Answer, Answered, EndedBy, Held, NewTodo, OpenedBy, Reopened, Revision, Same, Source,
-    todo_answer, todo_ask_again, todo_close, todo_held, todo_line, todo_open, todo_reopen,
-    todo_revise, todo_same,
+    goal_busy, todo_answer, todo_ask_again, todo_close, todo_held, todo_line, todo_open,
+    todo_release, todo_reopen, todo_revise, todo_same, todo_show, todos_due, todos_idle,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +95,9 @@ pub struct MachineId(pub Uuid);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoutineId(pub Uuid);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticeId(pub Uuid);
+
 /// The token of one claim of a run; only its holder may end the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Claim(pub Uuid);
@@ -99,6 +111,7 @@ enum Kind {
     Todo,
     Machine,
     Routine,
+    Notice,
 }
 
 impl Kind {
@@ -110,6 +123,7 @@ impl Kind {
             Kind::Todo => "todo",
             Kind::Machine => "machine",
             Kind::Routine => "routine",
+            Kind::Notice => "notice",
         }
     }
 }

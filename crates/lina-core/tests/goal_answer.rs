@@ -113,6 +113,7 @@ fn todo<'a>(what: &'a str, key: &'a str) -> NewTodo<'a> {
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     }
 }
@@ -143,6 +144,7 @@ async fn the_persons_answer_wakes_a_goal_that_reads_waiting() {
                 conversation,
                 "Find chair vendors",
                 "do it well",
+                None,
                 None,
             )
             .await?;

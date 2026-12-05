@@ -22,13 +22,13 @@ use crate::{DEFAULT_LARGE_FILES_REGION, Error, home, required};
 /// A pointer is under this, so only smaller blobs of a history are read.
 const POINTER_BELOW: usize = 200;
 
-const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
-
 const NEWEST: &str =
     "SELECT greatest((SELECT max(at) FROM memory.events), (SELECT max(state_at) FROM work.runs))";
 
-const ROWS: &str = "SELECT run_id, name, repo, commit, sha256, bytes, large FROM work.artifacts
-    ORDER BY run_id, name";
+const ROWS: &str = "SELECT a.run_id, a.name, a.repo, a.commit, a.sha256, a.bytes, a.large,
+        r.state IN ('rejected', 'cancelled')
+    FROM work.artifacts a JOIN work.runs r USING (run_id)
+    ORDER BY a.run_id, a.name";
 
 struct Flags<'a> {
     forge: &'a str,
@@ -71,14 +71,20 @@ struct Row {
     sha256: Vec<u8>,
     bytes: i64,
     large: bool,
+    /// Its run was rejected or cancelled, so the removal pass removes its file while it has no commit.
+    ended: bool,
 }
 
 /// What the check reads of the DB.
 struct Db {
     newest: Option<SystemTime>,
     areas: Vec<String>,
+    /// Areas a goal names now. An inventory name that is not among them may have no repository.
+    current: Vec<String>,
     rows: Vec<Row>,
 }
+
+const CURRENT_AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL";
 
 async fn read_db(dsn: &str) -> Result<Db, Error> {
     let mut config: Config = dsn.parse().map_err(|_| Error::Connect)?;
@@ -86,10 +92,12 @@ async fn read_db(dsn: &str) -> Result<Db, Error> {
     let (client, connection) = config.connect(NoTls).await.map_err(|_| Error::Connect)?;
     tokio::spawn(connection);
     let newest = client.query_one(NEWEST, &[]).await?.get(0);
-    let areas = client.query(AREAS, &[]).await?;
+    let current = client.query(CURRENT_AREAS, &[]).await?;
+    let areas = client.query(lina_core::work::AREA_REPOS, &[]).await?;
     let rows = client.query(ROWS, &[]).await?;
     Ok(Db {
         newest,
+        current: current.iter().map(|row| row.get(0)).collect(),
         areas: areas.iter().map(|row| row.get(0)).collect(),
         rows: rows
             .iter()
@@ -100,6 +108,7 @@ async fn read_db(dsn: &str) -> Result<Db, Error> {
                 sha256: row.get(4),
                 bytes: row.get(5),
                 large: row.get(6),
+                ended: row.get(7),
             })
             .collect(),
     })
@@ -265,7 +274,12 @@ async fn read_repo(url: &str, dir: &Path, name: String) -> Result<Repo, ForgeErr
 
 /// The Desk repositories the forge has: the inbox, the brain repository when the forge has it, and the areas. Their
 /// clones are in `scratch`.
-async fn read_forge(url: &str, areas: &[String], scratch: &Path) -> Result<Vec<Repo>, Error> {
+async fn read_forge(
+    url: &str,
+    areas: &[String],
+    current: &[String],
+    scratch: &Path,
+) -> Result<Vec<Repo>, Error> {
     let areas = areas
         .iter()
         .map(String::as_str)
@@ -279,7 +293,12 @@ async fn read_forge(url: &str, areas: &[String], scratch: &Path) -> Result<Vec<R
         let dir = scratch.join(n.to_string());
         match read_repo(&url.replace("{repo}", name), &dir, name.to_owned()).await {
             Ok(repo) => repos.push(repo),
-            Err(error) if name == forge::BRAIN && forge::repository_absent(&error) => {}
+            // The brain is optional, and so is an area the last goal left before its repository existed.
+            // The inbox is not: a Desk that holds only the inbox must still be read.
+            Err(error)
+                if forge::repository_absent(&error)
+                    && name != forge::INBOX
+                    && (name == forge::BRAIN || !current.iter().any(|one| one == name)) => {}
             Err(error) => return Err(Error::Storage(format!("the forge: {name}: {error}"))),
         }
     }
@@ -287,9 +306,14 @@ async fn read_forge(url: &str, areas: &[String], scratch: &Path) -> Result<Vec<R
 }
 
 /// [`read_forge`] in a scratch folder of the LINA home, where the forge's other clones are, removed however it ended.
-async fn clone_forge(url: &str, areas: &[String], home: &Path) -> Result<Vec<Repo>, Error> {
+async fn clone_forge(
+    url: &str,
+    areas: &[String],
+    current: &[String],
+    home: &Path,
+) -> Result<Vec<Repo>, Error> {
     let scratch = home.join("forge").join(Uuid::new_v4().to_string());
-    let repos = read_forge(url, areas, &scratch).await;
+    let repos = read_forge(url, areas, current, &scratch).await;
     let _ = std::fs::remove_dir_all(&scratch);
     repos
 }
@@ -351,7 +375,8 @@ fn epoch(seconds: i64) -> String {
 }
 
 /// The rows whose commit the forge lacks, and the rows with no commit whose file is neither staged nor, for a large
-/// file, in the store. Staging is not backed up, so a restore can lose it.
+/// file, in the store. Staging is not backed up, so a restore can lose it. A rejected or cancelled run's file with no
+/// commit is left out: the removal pass removes it on purpose.
 fn lost_rows(rows: &[Row], repos: &[Repo], held: &Held, home: &Path) -> Result<Vec<String>, Error> {
     let files = held.keys(Bucket::Files);
     let mut lost = Vec::new();
@@ -360,6 +385,7 @@ fn lost_rows(rows: &[Row], repos: &[Repo], held: &Held, home: &Path) -> Result<V
             Some((repo, commit)) => repos
                 .iter()
                 .any(|had| had.name == *repo && had.commits.contains(commit)),
+            None if row.ended => true,
             None if row.large => {
                 files.contains(&(hex(&row.sha256).as_str(), row.bytes.cast_unsigned()))
             }
@@ -453,7 +479,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     let home = home()?;
     // The DB first and the store last: an object arrives before the row or the pointer that names it.
     let db = read_db(&dsn).await?;
-    let repos = clone_forge(flags.forge, &db.areas, &home).await?;
+    let repos = clone_forge(flags.forge, &db.areas, &db.current, &home).await?;
     let held = match &store {
         Some(store) => Held::list(store).await?,
         None => Held::default(),

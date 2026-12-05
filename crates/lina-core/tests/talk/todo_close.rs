@@ -72,6 +72,7 @@ async fn open(store: &Store, agent: &AgentId, what: &str) -> lina_core::work::To
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Person,
                 },
             )
@@ -82,63 +83,53 @@ async fn open(store: &Store, agent: &AgentId, what: &str) -> lina_core::work::To
         .unwrap()
 }
 
-/// The last call of the turn opened this one plain to-do, so the next message ends it with the person's words.
+/// The last call of the turn opened a plain to-do. The person's next message is about something else, and the to-do
+/// stays open with no answer (lina#1790).
 #[tokio::test]
-async fn a_plain_to_do_is_answered_by_the_next_message() {
+async fn the_next_message_does_not_end_a_plain_to_do() {
     let database = support::database("talk_plain_next");
     alpha(&database);
-    let words = "The garden, please.";
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![(
             "call_open".into(),
             "todo_open".into(),
-            plain("Which garden?"),
+            plain("Call the plumber tomorrow"),
         )]),
-        Reply::Stream(vec!["Which garden?".into()], None),
+        Reply::Stream(vec!["I'll remind you.".into()], None),
         Reply::Stream(vec!["Noted.".into()], None),
     ]);
     let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "Book the party.").await;
+    post(&core, "alpha", "Remind me to call the plumber tomorrow.").await;
     let open = on_person(&core).await;
     assert_eq!(open.len(), 1, "{open:?}");
-    let id = open[0]["id"].clone();
+    let id = open[0]["id"].as_str().unwrap().to_owned();
 
-    post(&core, "alpha", words).await;
+    post(&core, "alpha", "Go with the blue cover for the report.").await;
 
-    let closed = item(&core, id.as_str().unwrap()).await;
-    assert_eq!(closed["todo"]["answer"], words);
-    assert_eq!(closed["todo"]["note"], Value::Null);
-    assert_eq!(closed["todo"]["answered_by"], "person");
-    let marked = marked(&core).await;
-    assert_eq!(marked.len(), 1, "{marked:?}");
-    assert_eq!(marked[0]["role"], "user");
-    assert_eq!(marked[0]["answers"], id);
-    assert_eq!(magpie.requests().len(), 3);
-    assert!(
-        magpie.requests()[2].body.to_string().contains(words),
-        "the turn did not run with the person's words"
-    );
+    let open = on_person(&core).await;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0]["id"], id.as_str());
+    assert_eq!(item(&core, &id).await["todo"]["answer"], Value::Null);
+    assert!(marked(&core).await.is_empty());
 }
 
-/// A message after that one does not end an open to-do. The agent's close stores the person's words.
+/// The person's next message answers the plain to-do the last call opened. The agent closes it with `this_turn`, and
+/// the to-do keeps the person's words.
 #[tokio::test]
-async fn a_later_message_is_recorded_by_todo_close() {
+async fn the_agent_closes_a_plain_to_do_the_next_message_answers() {
     let database = support::database("talk_plain_later");
     alpha(&database);
     let words = "The garden, please.";
-    let paraphrase = "He chose the garden.";
+    let paraphrase = "They chose the garden.";
     let mut step = 0;
     let magpie = Magpie::answering(move |request| {
         step += 1;
         match step {
-            1 => Reply::Calls(vec![
-                (
-                    "call_open".into(),
-                    "todo_open".into(),
-                    plain("Which garden?"),
-                ),
-                ("call_list".into(), "skills_list".into(), json!({})),
-            ]),
+            1 => Reply::Calls(vec![(
+                "call_open".into(),
+                "todo_open".into(),
+                plain("Which garden?"),
+            )]),
             2 => Reply::Stream(vec!["Asked.".into()], None),
             3 => {
                 let opened: Value = serde_json::from_str(
@@ -170,31 +161,7 @@ async fn a_later_message_is_recorded_by_todo_close() {
     assert_eq!(closed["todo"]["answer"], words);
     assert_eq!(closed["todo"]["note"], paraphrase);
     assert_eq!(closed["todo"]["answered_by"], "agent");
-    assert!(marked(&core).await.is_empty());
-}
-
-/// Two plain to-dos opened in the last turn stay open. The core takes neither message as an answer.
-#[tokio::test]
-async fn two_plain_to_dos_opened_together_are_left_open() {
-    let database = support::database("talk_plain_two");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![
-            ("call_a".into(), "todo_open".into(), plain("Which garden?")),
-            ("call_b".into(), "todo_open".into(), plain("Which day?")),
-        ]),
-        Reply::Stream(vec!["Both.".into()], None),
-        Reply::Stream(vec!["Which one?".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "Book the party.").await;
-    assert_eq!(on_person(&core).await.len(), 2);
-
-    post(&core, "alpha", "The garden, please.").await;
-
-    let open = on_person(&core).await;
-    assert_eq!(open.len(), 2, "{open:?}");
-    assert!(open.iter().all(|todo| todo["todo"]["answer"].is_null()));
+    assert_eq!(closed["todo"]["answer_source"], "this_turn");
     assert!(marked(&core).await.is_empty());
 }
 

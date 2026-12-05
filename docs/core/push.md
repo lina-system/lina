@@ -41,8 +41,9 @@ need the token, as every path does.
 
 ## What pushes
 
-Only a question to the person: each open to-do of the work record, which is each row of `work.items` with
-`on_person`. One SQL read builds every wanted message whole: the tag `todo:<item id>`, the kind `ask`, the item id as
+Only a question to the person: each open to-do of the work record that is shown, which is each row of `work.items`
+with `on_person`. A held judgement is not pushed until a pass shows it ([goal.md](goal.md#held-judgements)).
+One SQL read builds every wanted message whole: the tag `todo:<item id>`, the kind `ask`, the item id as
 the target, the item's `since` as `at`, the item's title, and as the body the keeping agent's name, then ` · ` and the
 goal's title when the to-do has a goal. Title and body are cut to 300 characters. A change of the to-do changes its
 message, so it is sent again under the same tag; an answered to-do is no longer wanted, so its tag gets a `close`.

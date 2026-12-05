@@ -9,7 +9,6 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from shutil import which
 from time import monotonic
 from typing import Literal
 
@@ -19,7 +18,7 @@ from hermes_state_store import StoreUnavailableError
 from tests._fixtures.memory_store import PROCESS_STORE
 from tests.tui_gateway import _rust_tool_bridge_ws as dashboard
 from tests.tui_gateway._parity_network_guard import build_network_guard, guarded_arm
-from tests.tui_gateway._turn_host_parity_support import ROOT, SID, TIMEOUT, Json, ModelServer
+from tests.tui_gateway._turn_host_parity_support import SID, TIMEOUT, Json, ModelServer, turn_host_binary
 from tests.tui_gateway.test_turn_host_parity import _config
 from tests.waiting import wait_until
 
@@ -217,7 +216,7 @@ def settle_within_budget(
 
 
 def rust_binary() -> Path:
-    return Path(which("lina-turn-host") or ROOT / "target/debug/lina-turn-host").resolve(strict=True)
+    return turn_host_binary()
 
 
 def probe_receipts(home: Path) -> list[Json]:

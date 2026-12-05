@@ -11,6 +11,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::briefing;
 use crate::drive::LIMITS;
 use crate::failure::Failure;
 use crate::prompt;
@@ -23,15 +24,21 @@ const CONVERSATION: &str =
     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
     VALUES ($1, $2, 'goal', $3)";
 
+const STORED: &str = "SELECT system_prompt FROM memory.conversations WHERE conversation_id = $1";
+
+const RENDERED: &str =
+    "UPDATE memory.conversations SET system_prompt = $2 WHERE conversation_id = $1";
+
 const OF_CONVERSATION: &str =
     "SELECT goal_id, agent, title, state FROM work.goals WHERE conversation_id = $1";
 
 const TASK: &str = "SELECT task_id FROM work.tasks WHERE goal_id = $1 AND n = $2";
 
 /// The digest's read of the goal: its reading, its decisions in order, each with who made it, the open to-dos, and
-/// the limits used. Runs count as the run limit counts them: the ones that moved since the goal last opened.
+/// the limits used. A decision that holds the data of a write reads as that data, so the session reads its own write.
+/// Runs count as the run limit counts them: the ones that moved since the goal last opened.
 const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
-        ARRAY(SELECT d.sentence || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')'
+        ARRAY(SELECT coalesce(d.sentence, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')'
               FROM work.decisions d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
         ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why
                      || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.'
@@ -206,7 +213,8 @@ const LIVE_TODOS: &str = concat!(
 );
 
 /// What the person answered of agent `$1`'s goals' to-dos since conversation `$2`'s last note, else since its latest
-/// turn other than turn `$3`; none when there is neither. A to-do of no goal has its own answer turn.
+/// turn other than turn `$3`; none when there is neither. A to-do of no goal is absent: empty text starts no turn,
+/// and any other answer is its own turn.
 const ANSWERED_APP: &str = concat!(
     todos!(
         answered_line!(),
@@ -219,8 +227,9 @@ const ANSWERED_APP: &str = concat!(
     " ORDER BY w.state_at, w.todo_id"
 );
 
-/// The readings of the watcher's account, in its order; a done goal is left out.
-const READINGS: [&str; 4] = ["running", "waiting", "stuck", "stopped"];
+/// The readings of the watcher's account, in its order; a done goal is left out. `not_started` is a goal
+/// held while the open judgement to-dos are at the ceiling.
+const READINGS: [&str; 5] = ["not_started", "running", "waiting", "stuck", "stopped"];
 
 /// The goal and to-do lines the conversation's last note carried.
 const SEEN: &str = "SELECT native #> '{note,goals}', native #> '{note,todos}' FROM memory.messages
@@ -244,7 +253,13 @@ pub struct Goal {
 }
 
 /// Opens a goal of `agent` with its conversation; the driver admits its first wake. Caller's transaction is scoped to
-/// the agent. `row` is the agent row of turn::agent. `task` is the handed task a linked goal carries.
+/// the agent. `row` is the agent row of turn::agent. `task` is the handed task a linked goal carries. `purpose` is
+/// why the person wants it, in their terms, or none. `area` is the goal's area, or none when its files live in the
+/// inbox.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the goal's agent row, and the title, direction, task, purpose and area it opens with"
+)]
 pub async fn open(
     transaction: &Transaction<'_>,
     agent: &AgentId,
@@ -252,22 +267,64 @@ pub async fn open(
     title: &str,
     direction: &str,
     task: Option<TaskId>,
+    purpose: Option<&str>,
+    area: Option<&str>,
 ) -> Result<GoalId, StoreError> {
-    let system = prompt::goal_system(
-        agent.as_str(),
-        row.get("display_name"),
-        row.get("specialty"),
-        row.get("persona"),
-    );
+    let system = system(transaction, agent, row).await?;
     let conversation = Uuid::new_v4();
     transaction
         .execute(CONVERSATION, &[&conversation, &agent.as_str(), &system])
         .await?;
-    let goal = work::goal_open(transaction, agent, conversation, title, direction, None).await?;
+    let goal = work::goal_open(
+        transaction,
+        agent,
+        conversation,
+        title,
+        direction,
+        area,
+        purpose,
+    )
+    .await?;
     if let Some(task) = task {
         work::goal_link(transaction, goal, task).await?;
     }
     Ok(goal)
+}
+
+/// The prompt a goal's conversation of the agent stores, as it renders now.
+async fn system(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+) -> Result<String, StoreError> {
+    Ok(prompt::goal_system(
+        agent.as_str(),
+        row.get("display_name"),
+        row.get("specialty"),
+        row.get("persona"),
+        &briefing::render(transaction, agent).await?,
+    ))
+}
+
+/// A goal session is never compressed, so before a turn's first request its stored prompt is rendered again when it does
+/// not hold the fixed rules as they are now. A card that changed alone renders nothing.
+pub(crate) async fn keep_rules(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+) -> Result<(), StoreError> {
+    let stored = transaction.query_one(STORED, &[&turn.conversation]).await?;
+    let rules = briefing::rules(transaction, &turn.agent).await?;
+    if briefing::holds_rules(stored.get(0), &rules) {
+        return Ok(());
+    }
+    let Some(row) = turn::agent(transaction, &turn.agent).await? else {
+        return Ok(());
+    };
+    let system = system(transaction, &turn.agent, &row).await?;
+    transaction
+        .execute(RENDERED, &[&turn.conversation, &system])
+        .await?;
+    Ok(())
 }
 
 pub async fn of_conversation(

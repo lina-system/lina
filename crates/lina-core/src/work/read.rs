@@ -52,11 +52,13 @@ macro_rules! item_select {
             'conversation_id', i.conversation_id, 'due', i.due,
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
+                        'purpose', g.purpose,
+                        'area', g.area,
                         'direction', g.direction,
-                        'decided', ARRAY(SELECT d.sentence FROM work.decisions d WHERE d.goal_id = g.goal_id
-                            ORDER BY d.decision_id),
+                        'decided', ARRAY(SELECT d.sentence FROM work.decisions d
+                            WHERE d.goal_id = g.goal_id AND d.sentence IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(json_build_object(
-                                    'sentence', d.sentence, 'origin', d.origin, 'tier', d.tier)
+                                    'sentence', d.sentence, 'data', d.data, 'origin', d.origin, 'tier', d.tier)
                                 ORDER BY d.decision_id)
                             FROM work.decisions d WHERE d.goal_id = g.goal_id), '[]'),
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
@@ -70,6 +72,7 @@ macro_rules! item_select {
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state,
+                                'line', r.line,
                                 'no_machine', ",
             no_machine!(),
             ",
@@ -162,7 +165,15 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         ARRAY(SELECT jsonb_array_elements_text(
             CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
         ARRAY(SELECT jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END))
+            CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END)),
+        (SELECT coalesce(json_agg(json_build_object(
+                'index', g->'index', 'memory', g->'memory',
+                'busy', EXISTS (SELECT 1 FROM work.runs r
+                                WHERE r.machine_id = m.machine_id AND r.state = 'running'
+                                  AND r.gpu = (g->>'index')::bigint))
+                ORDER BY (g->>'index')::bigint), '[]')
+            FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort
@@ -185,20 +196,23 @@ const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
 pub struct Item(serde_json::Value);
 
 impl Item {
-    /// The row as the SELECT built it, with each run's result read down to its line: what the run says stands, which
-    /// the brief's rules have it write in the person's language; null when it left no result the core can read. The app
-    /// writes a run from its state and this line, so neither the cause nor the tool reaches it.
     fn read(mut row: serde_json::Value) -> Self {
         let runs = row
             .pointer_mut("/task/runs")
             .and_then(serde_json::Value::as_array_mut);
         for run in runs.into_iter().flatten() {
+            let kept = run
+                .get("line")
+                .and_then(serde_json::Value::as_str)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned);
             let result = run.as_object_mut().and_then(|run| run.remove("result"));
-            let line = result
+            let stands = result
                 .as_ref()
                 .and_then(serde_json::Value::as_str)
-                .and_then(RunResult::parse);
-            run["line"] = line.map(|result| result.stands).into();
+                .and_then(RunResult::parse)
+                .map(|result| result.stands);
+            run["line"] = kept.or(stands).into();
         }
         Self(row)
     }
@@ -268,6 +282,9 @@ pub struct Machine {
     /// first poll.
     #[serde(rename = "userSetup")]
     pub user_setup: Vec<String>,
+    /// Its offered GPUs from the last poll, each `{index, memory, busy}`, built by the SELECT; busy while a batch run
+    /// holds it. Empty before the first poll.
+    pub gpus: serde_json::Value,
 }
 
 /// A to-do raised with a once_key, or one an agent opened outside a goal: who keeps it, what it asks and its key.
@@ -284,6 +301,8 @@ pub struct Told {
 /// Where a goal stands, read from its rows (W6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
+    /// No task and no wake, while the open judgement to-dos are at the ceiling.
+    NotStarted,
     /// The goal's agent has the move.
     Running,
     /// Something else has the move: a run, a check, a to-do.
@@ -297,7 +316,7 @@ pub enum Reading {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub reading: Reading,
-    /// What the agent has to do, or one line for each thing pending, or the reason a goal stopped.
+    /// What the agent has to do, one line for each thing pending, why a goal has not started, or the reason it stopped.
     pub detail: Vec<String>,
     /// The goal's last change.
     pub since: SystemTime,
@@ -312,6 +331,7 @@ pub async fn stand(
         return Ok(None);
     };
     let reading = match row.get::<_, &str>(0) {
+        "not_started" => Reading::NotStarted,
         "running" => Reading::Running,
         "waiting" => Reading::Waiting,
         "stopped" => Reading::Stopped,
@@ -429,6 +449,7 @@ pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, Sto
             fast_link: row.get(12),
             unconfined: row.get(13),
             user_setup: row.get(14),
+            gpus: row.get(15),
         })
         .collect())
 }

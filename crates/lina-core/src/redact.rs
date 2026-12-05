@@ -12,27 +12,39 @@ pub const SECRET: &str = "«redacted-secret»";
 
 /// `text` with every occurrence of each of `values`, in the order given, as [`SECRET`]; an empty value masks nothing.
 pub fn exact(values: &[String], text: &str) -> String {
-    let (masked, _) = masked(values, text.as_bytes(), true);
+    let values: Vec<(&str, &str)> = values
+        .iter()
+        .map(|value| (value.as_str(), SECRET))
+        .collect();
+    let (masked, _) = masked(&values, text.as_bytes(), true);
     String::from_utf8(masked).expect("whole UTF-8 values replaced in UTF-8 text leave UTF-8")
 }
 
 /// The exact mask for output that arrives in pieces, split at any byte.
 #[derive(Default)]
 pub struct Exact {
-    /// Longest first, so a value that holds another is masked whole.
-    values: Vec<Vec<u8>>,
+    /// Each value with what it becomes, longest value first, so a value that holds another is masked whole.
+    values: Vec<(Vec<u8>, Vec<u8>)>,
     held: Vec<u8>,
 }
 
 impl Exact {
-    /// A mask for each of these values; an empty one masks nothing.
+    /// A mask for each of these values, each of which becomes [`SECRET`]; an empty one masks nothing.
     pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut values: Vec<Vec<u8>> = values
+        Self::labelled(
+            values
+                .into_iter()
+                .map(|value| (value.as_bytes().to_vec(), SECRET.as_bytes().to_vec())),
+        )
+    }
+
+    /// A mask for each value that writes the value's own mask in its place; an empty value masks nothing.
+    pub fn labelled(values: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>) -> Self {
+        let mut values: Vec<(Vec<u8>, Vec<u8>)> = values
             .into_iter()
-            .filter(|value| !value.is_empty())
-            .map(|value| value.as_bytes().to_vec())
+            .filter(|(value, _)| !value.is_empty())
             .collect();
-        values.sort_by_key(|value| Reverse(value.len()));
+        values.sort_by_key(|(value, _)| Reverse(value.len()));
         Self {
             values,
             held: Vec::new(),
@@ -59,20 +71,25 @@ impl Exact {
     }
 }
 
-/// `text` with each place where a value starts, the first of `values` that does, as [`SECRET`], and how many bytes of
-/// it were read. Unless `end`, more text may follow, so the scan stops where a value may start but the text ends first.
-fn masked(values: &[impl AsRef<[u8]>], text: &[u8], end: bool) -> (Vec<u8>, usize) {
+/// `text` with each place where a value starts, the first of `values` that does, as that value's mask, and how many
+/// bytes of it were read. Unless `end`, more text may follow, so the scan stops where a value may start but the text
+/// ends first.
+fn masked(
+    values: &[(impl AsRef<[u8]>, impl AsRef<[u8]>)],
+    text: &[u8],
+    end: bool,
+) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(text.len());
     let mut at = 0;
     'scan: while at < text.len() {
         let rest = &text[at..];
-        for value in values
+        for (value, mask) in values
             .iter()
-            .map(AsRef::as_ref)
-            .filter(|value| !value.is_empty())
+            .map(|(value, mask)| (value.as_ref(), mask.as_ref()))
+            .filter(|(value, _)| !value.is_empty())
         {
             if rest.starts_with(value) {
-                out.extend_from_slice(SECRET.as_bytes());
+                out.extend_from_slice(mask);
                 at += value.len();
                 continue 'scan;
             }
@@ -161,6 +178,31 @@ impl KeyBlocks {
         };
         std::mem::replace(&mut self.line, next)
     }
+}
+
+/// The whole-text form of [`KeyBlocks`], for a text held in memory: every line a private key block touches becomes
+/// [`KEY_MASK`], and every other line stays as it is. Lines are split at and joined by `\n`.
+pub fn key_blocks(text: &str) -> String {
+    let mut keys = KeyBlocks::default();
+    let mut lines = Vec::new();
+    // The first line of the block still open, masked only when its END comes.
+    let mut start = None;
+    for line in text.split('\n') {
+        keys.read(line.as_bytes());
+        match keys.end_line() {
+            KeyLine::Clear => lines.push(line),
+            KeyLine::Inside => {
+                start.get_or_insert(lines.len());
+                lines.push(line);
+            }
+            KeyLine::Closes => {
+                let from = start.take().unwrap_or(lines.len());
+                lines[from..].fill(KEY_MASK);
+                lines.push(KEY_MASK);
+            }
+        }
+    }
+    lines.join("\n")
 }
 
 /// Known credential prefixes and the body each one takes. The prefix is the label a mask keeps.
@@ -323,6 +365,75 @@ pub fn holds_secret(text: &str) -> bool {
     prefixed(text) != text
 }
 
+/// URL parameter names whose value is a credential, matched decoded and lower-cased; `_SENSITIVE_QUERY_PARAMS` of
+/// agent/redact.py.
+const SENSITIVE_URL_PARAMS: &[&str] = &[
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "token",
+    "api_key",
+    "apikey",
+    "client_secret",
+    "password",
+    "auth",
+    "jwt",
+    "session",
+    "secret",
+    "key",
+    "code",
+    "signature",
+    "x-amz-signature",
+    "x-goog-signature",
+    "sig",
+];
+
+/// A parameter: the delimiter, the name, and the value up to the next delimiter, space, quote or angle bracket.
+static URL_PARAM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s"'<>]*)"#).unwrap());
+
+/// The userinfo of an absolute or network-path URL: everything between `//` and the `@` before the host.
+static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//[^/\s?#@]+@").unwrap());
+
+/// `text` with the value of every credential-named URL parameter as `***` and every URL userinfo as `***:***`; the
+/// delimiters, names, hosts, paths and other parameters stay byte for byte. This is `_redact_strict_url_credentials`
+/// of agent/redact.py with its masks, so a text the Python intake masked reads the same masked here.
+pub fn url_credentials(text: &str) -> String {
+    let text = URL_PARAM.replace_all(text, |caps: &Captures| {
+        if SENSITIVE_URL_PARAMS.contains(&canonical_url_param_name(&caps[2]).as_str()) {
+            format!("{}{}=***", &caps[1], &caps[2])
+        } else {
+            caps[0].to_owned()
+        }
+    });
+    URL_USERINFO.replace_all(&text, "//***:***@").into_owned()
+}
+
+/// A parameter name decoded as Python's `unquote_plus` decodes it, up to three rounds until it stops changing, and
+/// case-folded; a hyphenated name outside the set is read with `_` for `-`.
+fn canonical_url_param_name(name: &str) -> String {
+    let mut decoded = name.to_owned();
+    for _ in 0..3 {
+        // A decoded `&` or `=` is a character of the name, not a separator for the form parser.
+        let escaped = decoded.replace('&', "%26").replace('=', "%3D");
+        let next: String = url::form_urlencoded::parse(escaped.as_bytes())
+            .map(|(name, _)| name.into_owned())
+            .collect();
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    // Python folds with `casefold`, which also writes `ß` as `ss` and `ſ` as `s`; no other fold reaches a letter of
+    // a name in the set.
+    let folded = decoded.to_lowercase().replace('ß', "ss").replace('ſ', "s");
+    if SENSITIVE_URL_PARAMS.contains(&folded.as_str()) {
+        folded
+    } else {
+        folded.replace('-', "_")
+    }
+}
+
 fn prefixed(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -406,6 +517,28 @@ mod tests {
             assert_eq!(
                 read,
                 format!("id: {SECRET} ok").as_bytes(),
+                "split at {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_value_is_masked_with_its_own_label_at_every_split() {
+        let output = b"a=mail-pass-7f3k b=mail-key-90xq";
+
+        for split in 0..=output.len() {
+            let mut mask = Exact::labelled([
+                (
+                    b"mail-pass-7f3k".to_vec(),
+                    b"[secret MAIL_PASSWORD]".to_vec(),
+                ),
+                (b"mail-key-90xq".to_vec(), b"[secret MAIL_KEY]".to_vec()),
+            ]);
+            let mut read = mask.push(&output[..split]);
+            read.extend(mask.push(&output[split..]));
+            read.extend(mask.end());
+            assert_eq!(
+                read, b"a=[secret MAIL_PASSWORD] b=[secret MAIL_KEY]",
                 "split at {split}"
             );
         }

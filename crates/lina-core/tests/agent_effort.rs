@@ -1,6 +1,7 @@
-//! An agent's reasoning effort against the levels the gateway lists for its model (lina#1721): `agent set` refuses an
-//! effort the model does not take and names the levels it takes, takes any effort when the gateway lists no levels
-//! or cannot be read, and `agent list` marks a stored effort the model does not take.
+//! An agent's model and reasoning effort against the gateway's model list (lina#1721, lina#1784): `agent set` refuses
+//! a model the list does not hold when the list can be read, refuses an effort the model does not take and names the
+//! levels it takes, takes any effort when the gateway lists no levels or cannot be read, and `agent list` marks a
+//! stored model the list does not hold and a stored effort its model does not take.
 
 #[expect(
     dead_code,
@@ -117,11 +118,6 @@ fn agent_set_takes_any_effort_when_the_gateway_names_no_levels_or_cannot_be_read
             "max",
         ],
     ));
-    succeeds(&lina_core(
-        &database,
-        &base,
-        &["agent", "set", "b", "--model", "unlisted"],
-    ));
     let closed = {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}/v1", listener.local_addr().unwrap())
@@ -134,7 +130,54 @@ fn agent_set_takes_any_effort_when_the_gateway_names_no_levels_or_cannot_be_read
     let list = succeeds(&lina_core(&database, &base, &["agent", "list"]));
     assert_eq!(
         list,
-        "a\tplain\tmax\nb\tunlisted\tmedium\n\
+        "a\tplain\tmax\n\
          c\tpicky\tmedium\tnot taken by its model, which takes low, high, xhigh\n"
+    );
+}
+
+#[test]
+fn agent_set_refuses_a_model_the_gateway_does_not_list_and_list_marks_one_already_stored() {
+    let database = support::database("agent_model_unlisted");
+    let base = gateway();
+    let refused_set = lina_core(
+        &database,
+        &base,
+        &["agent", "set", "a", "--model", "unlisted"],
+    );
+    assert_eq!(
+        refused(&refused_set),
+        "lina-core: the gateway does not list the model unlisted\n"
+    );
+    assert_eq!(
+        succeeds(&lina_core(&database, &base, &["agent", "list"])),
+        ""
+    );
+    succeeds(&lina_core(
+        &database,
+        &base,
+        &["agent", "set", "a", "--model", "plain"],
+    ));
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/v1", listener.local_addr().unwrap())
+    };
+    succeeds(&lina_core(
+        &database,
+        &closed,
+        &["agent", "set", "b", "--model", "unlisted"],
+    ));
+    let effort = lina_core(
+        &database,
+        &base,
+        &["agent", "set", "b", "--reasoning-effort", "high"],
+    );
+    assert_eq!(
+        refused(&effort),
+        "lina-core: the gateway does not list the model unlisted\n"
+    );
+    let list = succeeds(&lina_core(&database, &base, &["agent", "list"]));
+    assert_eq!(
+        list,
+        "a\tplain\tmedium\nb\tunlisted\tmedium\tnot listed by the gateway\n"
     );
 }

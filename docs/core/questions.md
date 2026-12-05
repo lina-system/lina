@@ -31,9 +31,14 @@ limit: 600 seconds, ten minutes, unless `lina-core serve --question-limit <secon
   in canonical JSON. A decision for other content is answered 409, the request stays pending, and nothing runs.
 - The answer to a clarify question goes to the call, and the call's result carries it to the model.
 - `target` and `action_summary` have secrets masked, in the frame, in the list and in the history alike. `code`
-  names the terminal danger rule that asked, and is absent otherwise. The codes are the `code` enum of `Approval` in
-  [`docs/api/approval-client.yaml`](../api/approval-client.yaml). `expires_at` is the Unix
-  time the wait ends: when the approval was asked plus the question limit.
+  names the terminal danger rule that asked, or is `secret_delete` or `secret_share`, and is absent otherwise. The
+  codes are the `code` enum of `Approval` in [`docs/api/approval-client.yaml`](../api/approval-client.yaml).
+  `expires_at` is the Unix time the wait ends: when the approval was asked plus the question limit.
+- A `delete` and a `share` of the [`secrets`](tools/secrets.md#delete-and-share) tool always ask, and no setting lets
+  one through. For them the core writes no words for the card. `target` is the item's title, `action_summary` and
+  `code` are `secret_delete` or `secret_share`, and `data` holds the named values the app lays out beside the agent
+  that asks: `title` and `vault`, and for a share also `addresses`, `expires_in` and `once`. `data` never holds a
+  field's label or a value. No other approval carries `data`.
 
 `GET /api/lina/approvals` lists the pending approvals in the order they were asked. A pending clarify question is
 on the talk stream only.
@@ -83,7 +88,7 @@ In the transaction that stores the round's results, the question becomes the per
 keeps its words, its choices and its `recommend` as the to-do's recommendation, and one marked `judgement` becomes a
 judgement; an approval keeps its `action_summary`, masked as the app was shown it, with the options `approve` and
 `reject`, and no recommendation, and is a judgement: what it asks cannot be undone or reaches outside, so it is the
-person's ground. The daily ceiling on to-dos, when it is built, does not hold an approval back. Its
+person's ground. The daily ceiling on judgements never holds an approval back ([goal.md](goal.md#held-judgements)). Its
 `once_key` is `question:<conversation>:<approval|clarify>:<content_version>`, so the same call left unanswered twice
 in one conversation is one open to-do.
 
@@ -111,17 +116,17 @@ stream, the form is declined, and no to-do is made ([mcp.md](mcp.md#what-a-serve
 ## In the history
 
 When a round puts a question to the person, the call's row in `memory.tool_calls` keeps `question` (its kind, words,
-options and recommendation, and for an approval its target and code) and `asked_at`. The answer adds `answer` and
-`answered_at`. No message is stored. A call that an approval given on its to-do lets run is not asked, so it keeps
+options and recommendation, and for an approval its target, code and `data`) and `asked_at`. The answer adds `answer`
+and `answered_at`. No message is stored. A call that an approval given on its to-do lets run is not asked, so it keeps
 nothing. A form an MCP server sends during its call is not kept either.
 
 Both history reads of the talk routes ([talk.md](talk.md#how-a-turn-is-stored)) show one entry for each kept
 question, after the assistant message that carries its call. Its `role` is `clarify` or `approval`, its `id` the call
 id, its `content` the question's words or the approval's masked `action_summary`, and its `timestamp` the time it was
-asked. An approval entry also carries `target`, masked as the open approval showed it, and `code` when a terminal
-danger rule asked. A clarify entry has neither, and so does an approval kept before these fields were stored. The
-entry's `question` holds `options`, `recommend`, `state`, `answer`, `answered_by` and `answered_at`
-([`docs/api/talk-client.yaml`](../api/talk-client.yaml) `AgentTalkHistory`).
+asked. An approval entry also carries `target`, masked as the open approval showed it, `code` when the approval has
+one, and `data` when the approval carried it. A clarify entry has none of the three. An approval kept before `target`
+and `code` were stored has neither. The entry's `question` holds `options`, `recommend`, `state`, `answer`,
+`answered_by` and `answered_at` ([`docs/api/talk-client.yaml`](../api/talk-client.yaml) `AgentTalkHistory`).
 
 | `state` | When |
 | --- | --- |

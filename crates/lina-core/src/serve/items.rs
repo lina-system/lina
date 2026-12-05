@@ -1,9 +1,10 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
-//! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, opening again a to-do
-//! the person ended, cancelling a silent run, adding an item and answering a to-do, which for a question that became
-//! the person's to-do (crate::ask::todo)
-//! or a to-do an agent opened outside a goal, and for each to-do of that kind the answer also ends as the same
-//! decision, starts the turn that carries the answer.
+//! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, renaming a goal,
+//! giving a goal an area, opening again a to-do the person ended, cancelling a silent run, adding an item and
+//! answering a to-do, which for a question that became the person's to-do (crate::ask::todo), a decision a goal's end
+//! opened, or a to-do an agent opened outside a goal, and for each to-do of that kind the answer also ends as the same
+//! decision, starts the turn that carries the answer. `keep` on a decision's to-do ends it and starts no turn. Empty
+//! text on a to-do an agent opened outside a goal ends it and starts no turn.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
@@ -24,12 +25,12 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::{App, Refusal, query, talk};
-use crate::ask::todo::{APPROVE, Key, Kind};
+use crate::ask::todo::{APPROVE, KEEP, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
 use crate::work::{
-    self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Reopened, RunId,
-    TodoId,
+    self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
+    Reopened, RunId, TodoId,
 };
 
 /// How many finished items a list holds when it names no `limit`.
@@ -42,6 +43,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/work/items/{id}", get(one))
         .route("/work/items/{id}/answer", post(answer))
         .route("/work/items/{id}/done", post(done))
+        .route("/work/items/{id}/title", post(title))
+        .route("/work/items/{id}/area", post(area))
         .route("/work/items/{id}/reopen", post(reopen))
         .route("/runs/{run}/cancel", post(cancel))
 }
@@ -151,6 +154,18 @@ struct NewItem {
     due: Option<String>,
 }
 
+/// The contract's `NewTitle`. A body that does not parse is an empty title.
+#[derive(Default, Deserialize)]
+struct NewTitle {
+    title: Option<String>,
+}
+
+/// The contract's `NewArea`. A body that does not parse is an empty area.
+#[derive(Default, Deserialize)]
+struct NewArea {
+    area: Option<String>,
+}
+
 /// The contract's `Answer`: exactly one of three bodies, each with no other field, so a null or a stray field is not
 /// read as absent.
 #[derive(Deserialize)]
@@ -241,6 +256,7 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
                 options: &[],
                 due,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Person,
             };
             let todo = work::todo_open(transaction, &agent, new)
@@ -359,6 +375,93 @@ async fn done(
     Ok(Json(item).into_response())
 }
 
+fn unknown_goal() -> Refusal {
+    Refusal::new(StatusCode::NOT_FOUND, "unknown_item", "no goal has this id")
+}
+
+/// The person renames a goal. An empty title is refused before the store, and the earlier title stays.
+async fn title(
+    State(app): State<Arc<App>>,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, Refusal> {
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_goal())?;
+    let Json(new) = Json::<NewTitle>::from_bytes(&body).unwrap_or_default();
+    let title = new.title.unwrap_or_default();
+    let title = title.trim().to_owned();
+    if title.is_empty() {
+        return Err(bad_request("empty_title", "the title is empty"));
+    }
+    let item = app
+        .services
+        .store
+        .shared(async |transaction| {
+            Ok(
+                match work::goal_rename_by_person(transaction, GoalId(id), &title).await? {
+                    Renamed::Changed | Renamed::Unchanged => {
+                        Ok(work::item(transaction, id, app.hold)
+                            .await?
+                            .expect("a goal is an item"))
+                    }
+                    Renamed::Unknown => Err(unknown_goal()),
+                },
+            )
+        })
+        .await
+        .map_err(Refusal::store)??;
+    Ok(Json(item).into_response())
+}
+
+/// The person gives a goal an area, or changes the area it has. An empty area is refused before the store,
+/// and so are the names `inbox` and `brain`: `inbox` is where a goal with no area keeps its files, and
+/// `brain` is the wiki repository.
+async fn area(
+    State(app): State<Arc<App>>,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, Refusal> {
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_goal())?;
+    let Json(new) = Json::<NewArea>::from_bytes(&body).unwrap_or_default();
+    let area = new.area.unwrap_or_default();
+    let area = area.trim().to_owned();
+    if area.is_empty() {
+        return Err(bad_request("empty_area", "the area is empty"));
+    }
+    if area == crate::forge::INBOX || area == crate::forge::BRAIN {
+        let message = if area == crate::forge::INBOX {
+            "inbox is the repository of a goal with no area"
+        } else {
+            "brain is the wiki repository, not an area"
+        };
+        return Err(bad_request("reserved_area", message));
+    }
+    let item = app
+        .services
+        .store
+        .shared(async |transaction| {
+            Ok(
+                match work::goal_area_by_person(transaction, GoalId(id), &area).await? {
+                    AreaSet::Changed | AreaSet::Unchanged => {
+                        Ok(work::item(transaction, id, app.hold)
+                            .await?
+                            .expect("a goal is an item"))
+                    }
+                    AreaSet::Unknown => Err(unknown_goal()),
+                    AreaSet::NotOpen => Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "not_open",
+                        "the goal is not open",
+                    )),
+                },
+            )
+        })
+        .await
+        .map_err(Refusal::store)??;
+    Ok(Json(item).into_response())
+}
+
 /// The person cancels a run whose machine is silent; its task's next attempt is queued at once.
 async fn cancel(
     State(app): State<Arc<App>>,
@@ -380,10 +483,12 @@ async fn cancel(
 }
 
 /// Answers a to-do in its keeper's scope. Each to-do the answer ends that is a question that became the person's to-do,
-/// or a to-do the keeper opened outside a goal, gets a new turn of the owner's that carries its answer, in the
-/// conversation its key names or else in the keeper's conversation, in the same commit; the turn joins its
-/// conversation's queue as a talk turn does. With the keeper no longer served, the answer starts no turn. An approval
-/// given here lets the call it was asked for run once without asking again.
+/// a decision a goal's end opened, or a to-do the keeper opened outside a goal, gets a new turn of the owner's that
+/// carries its answer, in the conversation its key names or else in the keeper's conversation, in the same commit; the
+/// turn joins its conversation's queue as a talk turn does. `keep` on a decision's to-do ends it and starts no turn.
+/// Empty text on a to-do the keeper opened outside a goal ends it and starts no turn. With the keeper no longer
+/// served, the answer starts no turn. An approval given here lets the call it was asked for run once without asking
+/// again.
 async fn answer_todo(
     app: &Arc<App>,
     todo: TodoId,
@@ -405,25 +510,43 @@ async fn answer_todo(
                 let Some(told) = work::todo_told(transaction, ended).await? else {
                     continue;
                 };
-                // A once_key that names no question is the core's own raise, which no agent waits on.
+                // A once_key that names no question and no decision is the core's own raise, which no agent waits on.
                 let key = match told.once_key.as_deref().map(Key::parse) {
                     None => None,
                     Some(None) => continue,
                     Some(key) => key,
                 };
-                if let (true, Some(key), Answer::Option(APPROVE)) = (ended == todo, &key, answer)
-                    && key.kind == Kind::Approval
+                if matches!(
+                    (&key, answer),
+                    (Some(Key::Decision { .. }), Answer::Option(KEEP))
+                ) {
+                    continue;
+                }
+                if key.is_none() && matches!(answer, Answer::Text("")) {
+                    continue;
+                }
+                if let (
+                    true,
+                    Some(Key::Question {
+                        kind: Kind::Approval,
+                        conversation,
+                        content_version,
+                    }),
+                    Answer::Option(APPROVE),
+                ) = (ended == todo, &key, answer)
                 {
                     grant = Some((
-                        key.conversation,
-                        key.content_version.clone(),
+                        *conversation,
+                        content_version.clone(),
                         told.what.clone(),
                     ));
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
-                    Some(key) => key.conversation,
-                    None => turn::app_conversation(transaction, keeper, row).await?,
+                    Some(Key::Question { conversation, .. }) => *conversation,
+                    Some(Key::Decision { .. }) | None => {
+                        turn::app_conversation(transaction, keeper, row).await?
+                    }
                 };
                 let words = format!(
                     "My answer to \"{}\": {}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",

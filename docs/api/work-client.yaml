@@ -1,6 +1,7 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
 # task and a to-do on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
-# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /work/items/{id}/reopen, POST /runs/{run}/cancel, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
+# GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /work/items/{id}/reopen, POST /runs/{run}/cancel, GET /notices,
+# POST /notices/{id}/read, POST /notices/read, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -15,7 +16,10 @@ info:
     comes back as If-None-Match while nothing changed. Errors are `{error: {code, message}}`. Times are Unix epoch
     seconds. The person adds an item with POST /work/items, answers a to-do with POST /work/items/{id}/answer, and
     opens again a to-do they ended with POST /work/items/{id}/reopen. Every change they make is one event on the
-    events socket. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
+    events socket. A notice is one line an agent tells the person, never a to-do and never a card: GET /notices reads
+    them, POST /notices/{id}/read marks one read, and POST /notices/read marks every notice written at or before one
+    of them. A new notice, its sentence when it comes, and a read mark are
+    each one event `{source: work, kind: notice, id: <the notice>}` on the events socket. A mark through one notice is one event, whose id is that notice. The schemas of the Python work API (goals, work cards, the inbox and reports) stay until their tests go.
 servers:
   - url: /api/lina
 paths:
@@ -186,7 +190,11 @@ paths:
         refused, and `rest` on another to-do of its goal leaves it open. The core writes `answered_by` as `person`. It
         answers the items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a
         question became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn
-        in the conversation that asked, which carries the answer; the response is the same.
+        in the conversation that asked, which carries the answer; the response is the same. A to-do a goal's end opened
+        for an agent's tier-3 decision (`once_key` `decision:<id>`) starts that turn in the agent's conversation when
+        the answer is `change` or the person's own words. `keep` ends it and starts none. A to-do an agent opened
+        outside a goal (no goal, no `once_key`, `opened_by` agent) starts that turn in the keeper's conversation when
+        the answer is an option or non-empty text. Empty text ends it and starts no turn.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
@@ -282,6 +290,119 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /work/items/{id}/title:
+    post:
+      operationId: renameGoal
+      summary: The person renames a goal.
+      description: >
+        Gives the goal this title and keeps the earlier one, as the agent's `goal_set` does. The title is trimmed.
+        The same title again writes nothing. An empty title is refused. Nothing is written on a refusal. It passes
+        the owner-device gate, answers the goal's item, and a change is one `work` event.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewTitle"
+      responses:
+        "200":
+          description: The goal's item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "400":
+          description: "`empty_title`: the title is empty."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_item`: the id is not a uuid, or no goal has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work/items/{id}/area:
+    post:
+      operationId: setGoalArea
+      summary: The person gives a goal an area.
+      description: >
+        Gives the open goal this area, a new name or one a goal already has. The area is trimmed.
+        The same area again writes nothing. An empty area is refused, and so are the names `inbox`
+        and `brain`. A goal that is not open keeps the area it has. Nothing is written on a refusal. It
+        passes the owner-device gate, answers the goal's item, and a change is one `work` event.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewArea"
+      responses:
+        "200":
+          description: The goal's item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "400":
+          description: "`empty_area`: the area is empty. `reserved_area`: the area is `inbox` or `brain`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_item`: the id is not a uuid, or no goal has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`not_open`: the goal is not open, and the area would change."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /work/items/{id}/reopen:
     post:
       operationId: reopenItem
@@ -357,6 +478,133 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: "`not_silent`: the run is not silent, or no run has this id; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /notices:
+    get:
+      operationId: listNotices
+      summary: Up to 100 notices, newest first, and how many are unread.
+      description: >
+        A notice is one line an agent tells the person (lina#1655). The agent's own word holds its sentence from the
+        start; a core event's notice holds its data at once and the agent's sentence when it comes. Without `before`,
+        the newest 100. With `before`, the 100 older than that notice, in the same order (`at`, then the id), so two
+        notices written at the same time are neither skipped nor repeated. `unread` counts every unread notice, not
+        only those in the answer. It takes the session token and does not pass the owner-device gate.
+      parameters:
+        - name: before
+          in: query
+          required: false
+          description: The id of a notice. The read is the 100 notices older than it. Without it, the newest 100.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The notices.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoticeList"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_notice`: `before` is not a uuid, or no notice has it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be read; never an empty list."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /notices/read:
+    post:
+      operationId: markNoticesRead
+      summary: The person marks read every unread notice written at or before one of them.
+      description: >
+        The body is `{"through": "<notice id>"}`. Every unread notice whose `at` is at or before that notice's is
+        marked, including one written at the same time, and the answer is the new `unread`. A notice written after it
+        stays unread. The mark is one `work` event of kind `notice`, whose id is the through notice, not one event per
+        notice. A mark that changes nothing writes nothing. It takes the session token and does not pass the
+        owner-device gate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [through]
+              properties:
+                through:
+                  type: string
+                  format: uuid
+                  description: The notice. Every unread notice written at or before it is marked.
+      responses:
+        "200":
+          description: How many notices are unread after the mark.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoticeUnread"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            `unknown_notice`: `through` is not a uuid, the body has no `through`, or no notice has the id. Nothing is
+            written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /notices/{id}/read:
+    post:
+      operationId: markNoticeRead
+      summary: The person marks one notice read.
+      description: >
+        The mark is one `work` event of kind `notice`. A notice read already is answered the same, and nothing is
+        written. It takes the session token and does not pass the owner-device gate.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: The notice, read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notice"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_notice`: the id is not a uuid, or no notice has it."
           content:
             application/json:
               schema:
@@ -1237,6 +1485,70 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/CoreReportSummary"
+    Notice:
+      type: object
+      additionalProperties: false
+      description: >
+        One line an agent tells the person; never a to-do and never a card.
+      required: [id, agent, kind, sentence, data, item_id, at, read]
+      properties:
+        id:
+          type: string
+          format: uuid
+        agent:
+          type: string
+          description: The agent that tells it.
+        kind:
+          type: string
+          enum: [word, secret_write, tool_failing]
+          description: >
+            `word`: the agent's own line, from its goal's session. `secret_write`: the agent wrote a secret in a goal's
+            session. `tool_failing`: tools began to fail their proof on a machine the agent keeps.
+        sentence:
+          type: string
+          description: >
+            The agent's sentence, in the person's language. "" while a core event's sentence has not come, and when it
+            never came; the app then shows the notice from its `kind` and `data`.
+        data:
+          type: object
+          nullable: true
+          description: >
+            Null for `word`. For `secret_write`, the write as the goal's decision holds it: `{action, title, vault}`
+            with `fields` (the labels written) for `add` and `change`, or `restorable` for `archive`. For
+            `tool_failing`, `{machine, tools}`: the machine's name and each tool that began to fail, `{tool, kind,
+            exit_code}`, by tool name, where `kind` is how its proof failed (as a runner's failure on GET /devices)
+            and `exit_code` an integer or null.
+        item_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The item the notice is about (the goal of its session), or null.
+        at:
+          type: integer
+          description: When it was written.
+        read:
+          type: boolean
+          description: Whether the person marked it read.
+    NoticeList:
+      type: object
+      additionalProperties: false
+      required: [notices, unread]
+      properties:
+        notices:
+          type: array
+          items:
+            $ref: "#/components/schemas/Notice"
+        unread:
+          type: integer
+          description: How many notices are unread, of all of them, not only of the 100 read.
+    NoticeUnread:
+      type: object
+      additionalProperties: false
+      required: [unread]
+      properties:
+        unread:
+          type: integer
+          description: How many notices are unread after the mark, of all of them.
     ReportVersion:
       type: object
       additionalProperties: false
@@ -1441,6 +1753,22 @@ components:
           format: date
           nullable: true
           description: YYYY-MM-DD.
+    NewTitle:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          type: string
+          description: The goal's new title. Trimmed, and not empty. The earlier title stays.
+    NewArea:
+      type: object
+      additionalProperties: false
+      required: [area]
+      properties:
+        area:
+          type: string
+          description: The goal's area. Trimmed, and not empty. The same area again writes nothing.
     Answer:
       description: Exactly one of an option, the person's words, or the rest as recommended.
       oneOf:
@@ -1543,14 +1871,22 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [direction, decided, decisions, tasks_verified, tasks_planned, waits]
+          required: [purpose, area, direction, decided, decisions, tasks_verified, tasks_planned, waits]
           properties:
+            purpose:
+              type: string
+              nullable: true
+              description: Why the person wants the goal, in their terms. Null when the goal was opened before this field, and on a linked goal.
+            area:
+              type: string
+              nullable: true
+              description: The goal's area. Null when the goal is in the inbox.
             direction:
               type: string
-              description: Where the goal is headed, as the person set it.
+              description: The working direction for the goal's session.
             decided:
               type: array
-              description: The sentences of `decisions`, kept until the app reads `decisions`.
+              description: The sentences of `decisions`, kept until the app reads `decisions`. A row that holds data has none.
               items:
                 type: string
             decisions:
@@ -1559,11 +1895,36 @@ components:
               items:
                 type: object
                 additionalProperties: false
-                required: [sentence, origin, tier]
+                required: [sentence, data, origin, tier]
                 properties:
                   sentence:
                     type: string
-                    description: What was decided, in one sentence.
+                    nullable: true
+                    description: What was decided, in one sentence; null when the row holds data.
+                  data:
+                    type: object
+                    nullable: true
+                    description: The data of a write the core made; null when the row holds a sentence.
+                    required: [action, title, vault]
+                    properties:
+                      action:
+                        type: string
+                        enum: [add, change, archive]
+                        description: What the write did to the item.
+                      title:
+                        type: string
+                        description: The item's title.
+                      fields:
+                        type: array
+                        description: The labels of the fields an add made, or of the one field a change set.
+                        items:
+                          type: string
+                      vault:
+                        type: string
+                        description: The install's vault.
+                      restorable:
+                        type: boolean
+                        description: True on an archive, which the person can bring back in the vault's own app.
                   origin:
                     type: string
                     enum: [person, agent, default]
@@ -1830,7 +2191,8 @@ components:
           type: boolean
           description: >
             True when the run is queued, a machine would take it, and none joined can. A machine that lacks what the
-            task needs (`os`, `memory`, `permissions`, `steady`, `fast_link`) cannot.
+            task needs (`os`, `memory`, `gpu_memory`, `permissions`, `steady`, `fast_link`) cannot. For `gpu_memory` a
+            machine has it when it offers a GPU that large, busy or not.
         silent_since:
           type: integer
           nullable: true
@@ -1841,8 +2203,9 @@ components:
           type: string
           nullable: true
           description: >
-            What the run says stands, in the person's language: `stands` of its RESULT.md. Null when it left no result
-            the core reads; the run is then its state alone. Neither its cause nor its tool is handed.
+            The sentence the task said while this run was running. When the run kept none, what its RESULT.md says
+            stands, in the person's language. Null when it kept none and left no result the core reads; the run is then
+            its state alone. Neither its cause nor its tool is handed.
         machine:
           type: string
           nullable: true
