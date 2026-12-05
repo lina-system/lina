@@ -6,6 +6,7 @@
 //! wakes it when that conversation has been quiet for an hour.
 
 pub mod embed;
+pub mod extract;
 pub mod person;
 pub mod summary;
 
@@ -98,7 +99,8 @@ async fn pass(services: &Services) {
     for agent in &agents {
         drain(services, agent, &summary::Summary::LOOP).await;
         drain(services, agent, &person::Person).await;
-        // After the two above, so what they made in this pass gets its vector in it too.
+        drain(services, agent, &extract::Extract).await;
+        // After the three above, so what they made in this pass gets its vector in it too.
         drain(services, agent, &embed::Vectors(&services.embed)).await;
     }
 }

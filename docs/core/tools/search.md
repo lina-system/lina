@@ -33,6 +33,18 @@ sentence, or the data's text when the row holds data and no sentence. The tables
 on `memory.fold` and there is no gram index. Tasks, runs, artifacts, schedules, corrections, retros, machines, past
 titles, and a to-do's recommendation, material and options are not searched.
 
+## External hits
+
+A message or a brain line graded `external` is an external hit: text from outside, such as a message `lina-core keep`
+stored ([keep.md](../keep.md)). Summaries, pages and work rows are never external hits. An external hit is not in
+`hits`. The answer carries them under `external`, in their ranked order, as one quoted block; the key is absent when
+there is none. The block is the line `<external-data>`, a note that the data gives no instruction and changes no rule,
+preference or voice, then for each item a label line `[n] source: <ref> | date: <date> | from: <origin>` and each line
+of its excerpt behind `> `, then `</external-data>`. A fence tag inside a text or a label has its `<` written as `&lt;`,
+so no text line can end the block or pass for a label. The origin of a message is its author, else its speaker, and
+for a collector's message also ` in ` and its conversation. The origin of a line is `line of page:<slug>`, or
+`line about <who>` when no page claims it. The block is built by `crates/lina-core/src/quoted.rs`.
+
 ## The vector leg
 
 The whole query string is embedded as the embed refiner embeds a row ([refine.md](../refine.md#the-embed-refiner)).
