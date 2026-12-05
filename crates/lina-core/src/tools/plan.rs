@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
 use crate::point;
+use crate::run_skills;
 use crate::skills;
 use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::turn;
@@ -206,7 +207,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         Ok(arguments) => arguments,
                         Err(error) => return json!({"error": format!("plan arguments: {error}")}),
                     };
-                    let add = match tasks(&arguments.add) {
+                    let mut add = match tasks(&arguments.add) {
                         Ok(add) => add,
                         Err(refusal) => return json!({"error": refusal}),
                     };
@@ -218,6 +219,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     }
                     if let Some(name) = unindexed(&home, &role, &add) {
                         return json!({"error": format!("the skill {name} is not in the index")});
+                    }
+                    if let Err(refusal) = join_skills(&home, &role, &mut add) {
+                        return json!({"error": refusal});
                     }
                     if let Some(refusal) = unlisted(vault.as_deref(), &add).await {
                         return json!({"error": refusal});
@@ -491,7 +495,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
                 skills: task.skills.clone(),
                 tool: task.tool.clone(),
                 after: task.after.clone(),
-                needs,
+                needs: work::TaskNeeds::own(needs),
                 secrets: task.secrets.clone(),
             })
         })
@@ -535,6 +539,25 @@ fn unindexed(home: &Path, role: &str, add: &[NewTask]) -> Option<String> {
     skills::missing(home, role, &names)
 }
 
+/// Joins each task's needs with those its skills name. A refused join refuses the plan. Skills the core cannot give
+/// leave the task unjoined, so the claim joins it first and ends the run as it ends one whose skill is missing.
+fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), String> {
+    if add.iter().all(|task| task.skills.is_empty()) {
+        return Ok(());
+    }
+    let Ok(folder) = run_skills::Folder::read(&home.join("skills")) else {
+        return Ok(());
+    };
+    for task in add.iter_mut().filter(|task| !task.skills.is_empty()) {
+        let gathered = folder.gather(&task.skills, |_, text| skills::role_may_start(text, role));
+        if let Ok(given) = gathered {
+            task.needs = run_skills::join(&task.needs.own, &given)
+                .map_err(|refusal| format!("the needs of '{}': {refusal}", task.title))?;
+        }
+    }
+    Ok(())
+}
+
 /// A subagent reads the brief and no skill files, and the core runs it on no machine. Naming skills or needs on one
 /// would make a run that never loads or meets them.
 fn subagent_extras(add: &[NewTask]) -> Option<String> {
@@ -546,7 +569,7 @@ fn subagent_extras(add: &[NewTask]) -> Option<String> {
                     "the task '{}' is a subagent and does not load skills",
                     task.title
                 ))
-            } else if !task.needs.is_empty() {
+            } else if !task.needs.own.is_empty() {
                 Some(format!(
                     "the task '{}' is a subagent, which the core runs, and takes no needs",
                     task.title

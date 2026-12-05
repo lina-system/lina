@@ -28,8 +28,9 @@ as 1.
 When `facts` differ from `work.machines.facts`, the core stores them and appends one `work` event of kind `machine`, so
 the devices read follows. The devices read shows `os`, `arch`, `cpus`, `memory`, `steady` and `fast_link` from that
 object, null before the first poll, `unconfined`, empty then and whenever no tool runs unconfined, and `userSetup`,
-empty then and whenever no proved tool still reads the machine user's own files; it does not show
-`permissions` or `gpus` yet. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
+empty then and whenever no proved tool still reads the machine user's own files, and `gpus`, each offered GPU as
+`{index, memory, busy}`, empty before the first poll; `busy` is true while a `running` run of that machine has that GPU.
+It does not show `permissions` yet. Its `cap` and the `no_machine` rule read `slots` there, 0 before the first poll.
 
 Each poll also names in `failing` the tools that failed their proof run, each with `kind`, `exit_code` and `tail`
 ([`runner.yaml`](../api/runner.yaml)). The core rebuilds `work.machines.failing` from that list:
@@ -46,9 +47,31 @@ A task may say what it needs from a machine ([goal.md](goal.md)). The claim and 
 joined needs against these facts with `work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays
 queued.
 
+A run whose task's joined needs have `gpu_memory` is a batch GPU run. For the `no_machine` rule a machine has that need
+when it offers a GPU that large, busy or not. `run_claim` and `run_take` also ask for a free one. Of the GPUs the poll
+names in `free_gpus`, the claim gives the run the smallest that fits, writes its index on `work.runs.gpu` and sends it
+in the answer as `gpu`. A run holds one GPU. A batch run with no free GPU that fits keeps its place in the queue, and
+the machine is handed the next ordinary run. A batch run starts on one free slot and holds `gpu_slots` of its machine's
+slots. The runner's `room` is `slots`, less 1 for each ordinary run it holds, less `gpu_slots` for each batch run it
+holds, and never below 0.
+
+A GPU is free when the runner holds no run on it, the drive of the run given it has ended, and no process of the process
+group its tool led is still alive. The runner holds a run until its end report is in. A stopped run's slots are free at
+once, its GPU only when that group is gone. The core trusts `free_gpus` as it trusts `room` and leaves no GPU out
+because of its own rows. So a machine that comes back still driving a batch run, or still holding a result it has not
+handed in, keeps that GPU out of `free_gpus`, and the core hands it no second run. A poll without `free_gpus` gets no
+batch run. The runner proves no tool on a GPU yet.
+
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim,
-  only one whose task's joined needs the facts of this same poll meet. A renewal moves no state and appends no event.
+  only one whose task's joined needs the facts of this same poll meet, a batch run only with a GPU of this poll's
+  `free_gpus` that fits. A renewal moves no state and appends no event.
+  Under `notes` it hands out the notes the goal session left for the runs it renewed (`run_note`, [goal.md](goal.md)),
+  each once, from `work.run_notes`. The runner writes each to its run's tool as a user message on standard input, and
+  the tool takes it at its next step, so a note cuts no tool call and the run keeps its claim. Only a tool whose row
+  has `notes` takes one: claude, started with `--input-format stream-json --output-format stream-json --verbose`, gets
+  its brief as the first message, and the runner closes its input at the first `result` event. A note that comes after
+  that is logged in `log.txt` as not handed. A tool that cannot take a message while it runs gets no note.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not
@@ -58,9 +81,11 @@ queued.
   goal's agent. It is answered `204`, and a stale claim still `409 stale_claim`.
 - `POST /runs/{run}/large-artifacts/{name}` records a file over 8 MiB of a `running` run under its claim, with the
   file's sha256 and size. It answers `202` with a signed PUT of the large-file store when the store does not hold the
-  object, and `204` once it does and the row is written ([verify.md](verify.md#files)).
-- `GET /large-files/{sha256}` answers a signed GET of that object in the store's first bucket, for one hour. It needs
-  no claim, since a download changes no run.
+  object, and `204` once it does and the row is written ([verify.md](verify.md#files)). It refuses a size of 8 MiB or
+  less with `422 small_file`, a size over 5 GiB with `413 too_large`, and an unreachable store with
+  `502 large_files_error`.
+- `GET /large-files/{sha256}` answers a signed GET of that object in the store's first bucket, never `brain`, signed
+  for `--large-files` (not `--large-files-app`) for one hour. It needs no claim, since a download changes no run.
 
 On a core with no large-file store both answer `503 large_files_off`.
 
@@ -78,6 +103,16 @@ excludes it from the checkout and names it in the brief. Before it writes, the r
 folder, only the `lina-` folders it rendered itself (each holds a `.lina-runner` marker) and the checkout does not
 track. It refuses a run whose skill collides with a folder that is left or that the checkout tracks. Nothing is written
 outside the task's folder.
+
+A skill's frontmatter may carry `needs:`, with the same keys as a task's needs ([goal.md](goal.md)). `plan` joins them
+into the task's needs and keeps the folder's version as `skills` ([work.md](work.md)). A poll with a free slot and a
+tool compares that version, before the match, with the folder as it is now. For each queued run whose task names skills
+and holds another version, or none, it joins the task's needs again from `own` and the skills as they are now, and
+writes them on the task, with a `task` work event when `joined` changed, so a client reads `no_machine` again. The run
+it claims is given the skills of that same read of the folder. When the join is refused, or the skills cannot be given,
+the queued run ends `unverified` with cause `skills: ...` and waits for the goal's agent. A refused join's cause names
+the skill. A task that names no skills keeps no version and is never joined again. When the folder cannot be read, as
+while a file of it is replaced, the poll claims no run whose task names skills, and a later poll reads it again.
 
 The claim's answer also carries `secrets`: for each entry of the task's `secrets` ([work.md](work.md#a-tasks-secrets)),
 in its order, its `item`, `env`, `file` and the value in base64, and an empty list for a task that names none. The core
@@ -155,24 +190,31 @@ renews the lease, and its uploads and end report are accepted.
 For the hold after the lease ran out, no other machine may take the run. The hold is the larger of
 `lina-core serve --hold <seconds>`, 1800 by default, and the time the run had been running when its lease ran out, and
 never more than 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it,
-when its facts meet the task's needs. In one commit the silent run is rejected with cause `lost` and the task's next
-attempt runs under the poll's new claim.
+when its facts meet the task's needs and, for a batch run, a GPU of its `free_gpus` fits. The take does not join the
+needs again: it matches the needs the task holds. In one commit the silent run is rejected with cause `lost` and the
+task's next attempt runs under the poll's new claim.
 The first machine's poll then lists the claim under `stop`, and its upload or end report is answered
 `409 stale_claim`. No run is taken before one lease after the core started: the leases ran on while the core was down,
 so a runner gets a whole lease to poll again.
 
 Past `--hold`, the item read gives the run `silent_since`, the time of its machine's last poll. The person may then
-cancel it with `POST /runs/{run}/cancel`: it becomes `cancelled` with cause `lost`, and the next attempt is queued.
+cancel it with `POST /api/lina/runs/{run}/cancel` behind the owner-device gate. It answers `204`, moves the run to
+`cancelled` with cause `lost` (which counts as no attempt of the task), and queues the next attempt in the same
+transaction. A run that is not silent is answered `409 not_silent`.
 
 A run with no machine, the plain subagent's, is not held. Every 10 seconds, first one lease after the core started,
 the core rejects such a run whose lease ran out with cause `lost` and queues its task's next attempt, in one commit.
 
 A runner that cannot reach the core lets the tool finish and keeps the result in the task's folder. It retries each
-upload, then the end report, until the core answers.
+upload, then the end report, until the core answers. A large file's upload waits for the core too, because it needs a
+signed address from the core. A runner that was restarted and no longer has its claim may take the run after the hold
+and continue in the task's folder.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
 `state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
-coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only.
+coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. It starts a batch run's tool with
+`CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<index>`, so the tool sees the run's GPU only, numbered as
+`nvidia-smi` numbers it.
 
 The tool table (`crates/lina-core/src/runner_tools.rs`) was checked on Linux with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.11.30 and
 2026.12.02, and agy 1.5.23 (lina#1636). Each tool runs without prompts. codex runs in its `workspace-write` sandbox,

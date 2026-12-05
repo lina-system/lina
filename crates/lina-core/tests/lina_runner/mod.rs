@@ -34,9 +34,23 @@ const GIT: [(&str, &str); 6] = [
 /// script stops before them. A user-level instruction file at `$HOME/.claude/CLAUDE.md` is obeyed, by writing its text
 /// into `RESULT.md` after the brief, unless the start carries `--safe-mode`. Every sleep a test writes in a brief is
 /// 20 seconds at most.
+///
+/// With `--input-format` it takes messages while it runs, as claude does. The brief is the content of the first JSON
+/// line on standard input, and the content of each later one is added to `../notes.txt` as a line, as it comes. Once
+/// the script ended it writes a result event with the last line the script printed, or `done`, and exits with the
+/// script's status after its input is closed.
 pub const STAND_IN: &str = r#"#!/bin/sh
 echo "args: $*"
-brief=$(cat)
+events=
+case " $* " in
+  *" --input-format "*)
+    events=1
+    IFS= read -r first
+    brief=$(printf '%s\n' "$first" |
+      perl -MJSON::PP -e 'binmode STDOUT, ":utf8"; print decode_json(scalar <STDIN>)->{message}{content}')
+    ;;
+  *) brief=$(cat) ;;
+esac
 marker=
 case " $* " in
   *" --safe-mode "*) ;;
@@ -46,10 +60,48 @@ case " $* " in
     fi
     ;;
 esac
-if [ -z "$marker" ]; then
-  exec /bin/sh -ec "${brief%%Rules of this run:*}"
+script=${brief%%Rules of this run:*}
+if [ -n "$events" ]; then
+  # A command in the background gets no input unless it is named.
+  exec 3<&0
+  perl -MJSON::PP -e '
+    while (my $line = <STDIN>) {
+      (my $words = decode_json($line)->{message}{content}) =~ s/\n/ /g;
+      open my $notes, ">>:utf8", "../notes.txt" or die;
+      print $notes "$words\n";
+    }' <&3 &
+  reader=$!
+  # The script runs in a subshell, so its $$ is still the tool that leads the group. What it prints goes through a file
+  # beside the stand-in, which a process left running holds without holding up the end.
+  said=$0.said.$$
+  : > "$said"
+  exec 4< "$said"
+  perl -MJSON::PP -e '
+    my ($said, $ended) = ("");
+    until ($ended) {
+      $ended = !-e $ARGV[0];
+      while (sysread STDIN, my $chunk, 65536) { syswrite STDOUT, $chunk; $said .= $chunk }
+      select undef, undef, undef, 0.05 unless $ended;
+    }
+    syswrite STDOUT, "\n" if $said =~ /[^\n]\z/;
+    my $last = (grep { /\S/ } split /\n/, $said)[-1] // "done";
+    utf8::decode($last);
+    syswrite STDOUT, encode_json({type => "result", subtype => "success", result => $last}) . "\n";
+  ' "$said" <&4 3<&- 4<&- &
+  relay=$!
+  (set -e; eval "$script") < /dev/null >> "$said" 2>&1 3<&- 4<&-
+  status=$?
+  rm "$said"
+  wait "$relay"
+  [ -z "$marker" ] || printf '%s\n' "$marker" >> RESULT.md
+  # The reader ends when the input is closed.
+  wait "$reader"
+  exit $status
 fi
-/bin/sh -ec "${brief%%Rules of this run:*}"
+if [ -z "$marker" ]; then
+  exec /bin/sh -ec "$script"
+fi
+/bin/sh -ec "$script"
 status=$?
 printf '%s\n' "$marker" >> RESULT.md
 exit $status
