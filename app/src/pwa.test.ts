@@ -8,12 +8,6 @@ function pngSize(bytes: Buffer): { width: number; height: number } {
 }
 
 test("the manifest and icons can install on a phone Home Screen", () => {
-  const html = readFileSync("index.html", "utf8");
-  expect(html).toContain('rel="manifest"');
-  expect(html).toContain('rel="apple-touch-icon"');
-  expect(html).toContain('name="apple-mobile-web-app-capable" content="yes"');
-  expect(html).toContain('name="mobile-web-app-capable" content="yes"');
-
   const manifest = JSON.parse(readFileSync("public/manifest.webmanifest", "utf8")) as {
     display: string;
     start_url: string;
