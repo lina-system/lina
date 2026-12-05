@@ -62,7 +62,8 @@ paths:
         it ends unverified with cause `secrets: ...`. The read of the vault has 20 seconds, and a read that takes longer
         counts as the backend away. It also
         carries the files of the tasks its task comes after, read before the secrets; when one of them cannot be read,
-        the run ends unverified with cause `after: ...` and this poll hands out no run.
+        the run ends unverified with cause `after: ...` and this poll hands out no run. The answer also carries the
+        notes left for the runs whose claims the poll renewed.
       requestBody:
         required: true
         content:
@@ -515,7 +516,7 @@ components:
           format: uuid
     PollAnswer:
       type: object
-      required: [run, stop, lease]
+      required: [run, stop, notes, lease]
       properties:
         run:
           nullable: true
@@ -527,6 +528,21 @@ components:
           items:
             type: string
             format: uuid
+        notes:
+          type: array
+          description: >
+            The notes the goal session left for the held runs since the last poll, in the order they were left. Each is
+            handed once. The runner gives each to its run's tool, which takes it at its next step. A tool that cannot
+            take a message while it runs gets none.
+          items:
+            type: object
+            required: [run, words]
+            properties:
+              run:
+                type: string
+                format: uuid
+              words:
+                type: string
         lease:
           type: number
           description: The core's lease in seconds, which paces the runner's polls.

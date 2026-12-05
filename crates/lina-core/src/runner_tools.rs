@@ -49,6 +49,9 @@ pub struct Tool {
     /// on a signed-in machine yet (open point 4 of the build 3 design: proven by asking the tool to name a rendered
     /// skill).
     pub skills: Option<&'static str>,
+    /// Added to a run's arguments when the tool takes messages on stdin while it runs, one JSON line each, and writes
+    /// JSON lines; None for a tool that cannot take a message while it runs, which gets no note (lina#1404).
+    pub notes: Option<&'static [&'static str]>,
     /// What the program always needs of a machine, joined into the needs of every task that names it. A tool whose row
     /// has needs takes only the runs that name it.
     pub needs: Needs,
@@ -104,6 +107,15 @@ pub const TOOLS: &[Tool] = &[
         skills: Some(".claude/skills"),
         needs: Needs::NONE,
         proof: None,
+        // From `claude --help` of 2.1.332, checked with a run: a user message sent while a tool call runs is taken at
+        // the next step, after that call ends. The tool reads until stdin closes, and stream-json in needs it out.
+        notes: Some(&[
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ]),
     },
     Tool {
         name: "codex",
@@ -135,6 +147,7 @@ pub const TOOLS: &[Tool] = &[
         skills: Some(".agents/skills"),
         needs: Needs::NONE,
         proof: None,
+        notes: None,
     },
     Tool {
         name: "cursor",
@@ -174,6 +187,7 @@ pub const TOOLS: &[Tool] = &[
         skills: Some(".cursor/skills"),
         needs: Needs::NONE,
         proof: None,
+        notes: None,
     },
     Tool {
         name: "antigravity",
@@ -211,6 +225,7 @@ pub const TOOLS: &[Tool] = &[
         skills: Some(".agent/skills"),
         needs: Needs::NONE,
         proof: None,
+        notes: None,
     },
     Tool {
         name: "aside",
@@ -226,6 +241,7 @@ pub const TOOLS: &[Tool] = &[
         skills: None,
         needs: Needs::NONE,
         proof: None,
+        notes: None,
     },
     // A GPU program for the tests: a stand-in installed under this name runs its brief as a shell script.
     #[cfg(feature = "test-tools")]
@@ -251,6 +267,7 @@ pub const TOOLS: &[Tool] = &[
             brief: "printf 'made\\n' > made.txt",
             file: "made.txt",
         }),
+        notes: None,
     },
 ];
 
@@ -286,6 +303,13 @@ impl Tool {
             self.web
         }
     }
+}
+
+/// Whether the tool `name` takes a note while it runs. A name that is not a row, such as a plain subagent, does not.
+pub fn takes_notes(name: &str) -> bool {
+    TOOLS
+        .iter()
+        .any(|tool| tool.name == name && tool.notes.is_some())
 }
 
 /// Whether the tool `name` reads the public web on a machine that runs it unconfined. A name that is not a row does
