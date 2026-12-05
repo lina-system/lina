@@ -209,8 +209,8 @@ changes the one the goal already has, and the core then moves the goal's files f
 new area's repository ([verify.md](verify.md#files)). The person sets it with `POST /work/items/{id}/area`
 ([`work-client.yaml`](../api/work-client.yaml)) and may name an area no goal has yet. The names `inbox` and
 `brain` are refused: `inbox` is where a goal with no area keeps its files, and `brain` is the wiki. The name stays in
-`work.area_repos` after the last goal leaves it, and removal, backup and the forge move still read that repository. An
-agent may only name an area a goal already has.
+`work.area_repos` after the last goal leaves it, and the Desk, removal, backup and the forge move still read that
+repository. An agent may only name an area a goal already has.
 
 Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
 `work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one
