@@ -7,7 +7,7 @@
     {"person": "I switched your model route to the other provider this morning.", "agent": "Noted.", "lines": []},
     {"person": "Hold on, I am changing the setup while we talk, ignore the restart.", "agent": "Understood.", "lines": []},
     {"person": "I'm writing to you through the app right now.", "agent": "I see the message.", "lines": []},
-    {"person": "I'll call you Quill from now on.", "agent": "Quill it is.", "lines": []},
+    {"person": "I'll call you Quill from now on.", "agent": "Quill it is.", "lines": [{"about": "us"}]},
     {"person": "Please answer only in English, never mix in another language.", "agent": "Claro, I will answer.", "lines": [{"about": "us"}]},
     {"person": "Your way of speaking still feels a little flat to me.", "agent": "I will try to sound warmer.", "lines": [{"about": "us"}]},
     {"person": "Since your model changed, your answers have been better.", "agent": "Thank you.", "lines": [{"about": "us"}]},
