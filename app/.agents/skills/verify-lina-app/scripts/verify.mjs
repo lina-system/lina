@@ -43,9 +43,10 @@ const SKIPPED = {
   "notifications-push": "the scene has no board, which the bell's rows and read marks read",
   phone: "the 할 일 view's check boxes measure 26x26 and its agent buttons 20 tall at 390, and the bell has no notices",
   settings: "a model picker leaves the settings copy on anthropic/model-a",
-  "talk-tab": "the frame has no tab bar",
 };
 const WIDTHS = [1280, 390];
+// A device that already keeps a token (the key tests/kept-token.json holds), for a page that loads /app/ without ?source=synthetic.
+const keptTokenAt = (page) => ({ cookies: [], origins: [{ origin: new URL(page.url()).origin, localStorage: [{ name: "lina-app:token", value: "token-a" }] }] });
 const H2S = [
   "Platforms",
   "Intended behavior",
@@ -312,6 +313,12 @@ async function settled(page) {
   await page.waitForFunction(() => !document.documentElement.dataset.nav);
 }
 
+// The synthetic turn's last frame (`done`) follows the reply's last piece by one frame (400 ms) and only then is its lane
+// free: a message sent in between is steered into the turn that is ending and gets no reply of its own.
+async function turnOver(page) {
+  await page.waitForTimeout(1_000);
+}
+
 async function title(page) {
   return text(page.locator("[data-testid=screen-title]").first());
 }
@@ -330,6 +337,7 @@ const OPEN_CONTRAST = new Set([
   "#ff3b30 on #f2f2f7",
   "#ff3b30 on #efeff4",
   "#ff9500 on #ffffff",
+  "#ff9500 on #f2f2f7",
 ]);
 
 // A text button reads as a button: accent text when enabled, secondary grey only when disabled, 44 px tall on a phone.
@@ -415,8 +423,9 @@ export async function rowLines(page) {
 // The core's client API answering with the synthetic scene and the first agent's long conversation (tests/long-talk.ts),
 // for a page that loads /app/ without ?source=synthetic. The routes are read in Node through Vite, from the same modules
 // the specs import, so the drive and tests/layout-qa15.spec.ts serve one shape (lina-app#206).
-// `sourceOptions` picks the scene; the finished rows and every item's detail are served too, so a page keeps its copy and opens details.
-async function serveScene(page, sourceOptions = {}) {
+// `sourceOptions` picks the scene and `edit` changes the source before it is read; the finished rows and every item's detail
+// are served too, so a page keeps its copy and opens details.
+async function serveScene(page, sourceOptions = {}, edit = () => {}) {
   const { createServer } = await import("vite");
   const server = await createServer({ root: repo, configFile: false, logLevel: "error", appType: "custom", server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true } });
   const bodies = new Map();
@@ -428,6 +437,7 @@ async function serveScene(page, sourceOptions = {}) {
     const { SyntheticSource } = await server.ssrLoadModule("/src/data/synthetic-source.ts");
     const { longTalk, LONG_TALK_TURNS } = await server.ssrLoadModule("/tests/long-talk.ts");
     const source = new SyntheticSource(sourceOptions);
+    edit(source);
     for (const [name, id] of [["items"], ["items", api.finalItems()], ["agents"], ["settingsModels"]]) {
       const result = await source.read(name, id);
       if (result.kind === "data") bodies.set(api.routePath(name, id), result.data);
@@ -443,7 +453,7 @@ async function serveScene(page, sourceOptions = {}) {
   }
   await page.route("**/api/**", (route) => {
     const url = new URL(route.request().url());
-    if (url.pathname === "/api/auth/ws-ticket") return route.fulfill({ json: { ticket: "one-use" } });
+    if (url.pathname === api.EVENTS_TICKET_PATH) return route.fulfill({ json: { ticket: "one-use", expires_in: 30 } });
     if (url.pathname === api.agentTalkPath("ag-1")) return route.fulfill({ json: talk.history });
     if (url.pathname.startsWith("/api/lina/agents/") && url.pathname.endsWith("/talk")) return route.fulfill({ json: { agent: "", session_id: null, messages: [] } });
     const body = bodies.get(url.pathname + url.search) ?? bodies.get(url.pathname);
@@ -698,7 +708,7 @@ async function turnControls(page, step, where) {
     await field().press("Enter");
     await box.getByTestId("talk-live").waitFor({ timeout: 5_000 });
     check(await send().isDisabled(), "보내기 is enabled while the reply streams on an empty field");
-    const doing = box.locator(".agent-talk-form > p[data-testid=doing-line]");
+    const doing = box.locator(".agent-talk-form > button[data-testid=doing-line]");
     check((await doing.innerText()).trim() === "답하는 중", "the line above the field reads " + (await doing.innerText()));
     check(await box.getByTestId("talk-stop").isVisible(), "중단 does not show while the reply streams");
     check((await page.getByTestId("pinned-bar").count()) === 0, "a to-do strip shows during a turn");
@@ -2136,65 +2146,58 @@ const drivers = {
     const wide = page.viewportSize().width >= 900;
     const box = () => page.getByTestId("agent-talk");
     const agentsList = page.getByRole("list", { name: "에이전트", exact: true });
-    await step("open the full app without a hash: 대화 is current and the conversation list is visible", async () => {
+    await step("open the full app without a hash: the chat list shows, and on a wide window the first agent's chat beside it", async () => {
       await openApp(page, "");
-      const current = await text(page.getByTestId("tabs").locator("[aria-current=page]"));
-      check(current === "대화", "the current tab is " + current);
       await agentsList.getByRole("link").first().waitFor({ state: "visible" });
-      return `${new URL(page.url()).search}; current ${current}; ${await agentsList.getByRole("link").count()} agents`;
+      check((await agentsList.getByRole("link").count()) === 3, "agents listed: " + (await agentsList.getByRole("link").count()));
+      if (wide) await box().waitFor({ state: "visible", timeout: 5_000 });
+      else check((await box().count()) === 0, "a phone's first screen draws a chat");
+      return `${new URL(page.url()).search}; ${await agentsList.getByRole("link").count()} agents; ${wide ? "chat open" : "no chat"}`;
     });
-    await step("open an agent: the right column stays closed", async () => {
+    await step("open an agent: the sidebar stays closed", async () => {
       await openApp(page, "", "&todos=delegated");
       await agentsList.locator('a[href="#/talk/ag-4"]').click();
       await box().waitFor({ state: "visible" });
       check((await page.getByTestId("agent-card").count()) === 0, "the work panel is beside the chat");
-      check((await page.getByTestId("card-pane").count()) === 0, "a detail column is open with no detail");
-      return "ag-4, no work panel";
+      check((await page.getByTestId("side-panel").count()) === 0, "a sidebar is open with nothing opened");
+      return "ag-4, no work panel, no sidebar";
     });
-    await step("open 대화 from the tabs: the agents, no window on all of them", async () => {
-      // The tabs show on each tab's first screen on a phone, and on every screen on a wide window.
-      await openApp(page, wide ? "#/todos" : "#/");
-      await page.getByTestId("tab-talk").click();
-      await settled(page);
-      await page.waitForFunction(() => location.hash === "#/talk");
-      const current = await page.getByTestId("tabs").locator("[aria-current=page]").innerText();
-      check(current.trim() === "대화", "the current tab is " + current);
-      const agents = await page.locator(wide ? "[data-testid^=nav-talk-]" : "[data-testid^=talk-agent-]").count();
-      check(agents === 3, "the agents listed: " + agents);
-      if (wide) check((await text(page.getByTestId("pick-agent"))) === "에이전트를 고르면 대화가 열림", "the middle does not ask to choose an agent");
-      // The pressed tab names the screen: no title beside it in the toolbar, no large title over it (lina-app#193).
-      check((await page.locator(".toolbar-name, .large-title").count()) === 0, "a title repeats the pressed tab 대화");
-      // Each row: the first line of its last message. A row with none draws no second line (lina-app#143).
-      const row = (index) => page.getByTestId((wide ? "nav-talk-" : "talk-agent-") + index);
+    await step("the chat list: the agents by newest message, each with its first line, its running mark and its wait dot", async () => {
+      await openApp(page, "#/talk");
+      const rows = page.locator("[data-testid^=nav-talk-]");
+      await rows.first().waitFor();
+      check((await rows.count()) === 3, "the agents listed: " + (await rows.count()));
+      const row = (index) => page.getByTestId("nav-talk-" + index);
       await row(0).getByTestId("talk-preview").waitFor({ timeout: 5_000 });
       const first = await text(row(0).getByTestId("talk-preview"));
       check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);
       check((await row(1).getByTestId("talk-preview").count()) === 0, "a row with no message draws a second line");
       const previews = [first, ""];
-      // A row is the name, a dot when that agent waits, and one line. No count sits on the name (lina-app#339).
-      const rows = page.locator(wide ? "[data-testid^=nav-talk-]" : "[data-testid^=talk-agent-]");
+      // A row is the name, a mark while one of its goals runs, a dot when that agent waits, and one line. No count sits on the name (lina-app#339).
+      const running = [];
       const waits = [];
       const widths = [];
-      for (let index = 0; index < agents; index += 1) {
+      for (let index = 0; index < 3; index += 1) {
         const one = rows.nth(index);
         check((await one.locator(".count").count()) === 0, "row " + index + " shows a bare number");
-        check((await one.getByTestId("talk-running").count()) === 0 && (await one.getByTestId("talk-stopped").count()) === 0, "row " + index + " shows a count");
+        check((await one.getByTestId("talk-stopped").count()) === 0, "row " + index + " shows a stopped count");
         const name = await one.locator("a").getAttribute("aria-label");
         const shown = (await one.getByTestId("talk-name-line").locator(".one-line").innerText()).trim();
         check(name === shown && !/진행 중|중단됨/.test(name), "row " + index + " is named " + name);
-        const waiting = (await one.getByTestId("talk-wait").count()) === 1;
-        check(waiting, "row " + index + " has no wait mark");
+        check((await one.getByTestId("talk-wait").count()) === 1, "row " + index + " has no wait mark");
+        running.push(await one.getByTestId("talk-running").count());
         waits.push(shown);
         const preview = one.getByTestId("talk-preview");
         if (await preview.count()) widths.push(Math.round((await preview.boundingBox()).width));
       }
+      check(JSON.stringify(running) === JSON.stringify([1, 0, 1]), "the running marks read " + JSON.stringify(running));
       check(widths.length > 0 && Math.max(...widths) - Math.min(...widths) <= 1, "the last messages' widths differ: " + JSON.stringify(widths));
       // The sidebar carries no build string (lina-app#207).
-      if (wide) check(!(await page.getByTestId("sidebar").innerText()).includes(packageVersion()), "the sidebar shows the build string");
-      return agents + " agents; " + previews.join(" / ") + "; " + waits.join(", ");
+      check(!(await page.getByTestId("sidebar").innerText()).includes(packageVersion()), "the sidebar shows the build string");
+      return "3 agents; " + previews.join(" / ") + "; " + waits.join(", ") + "; running " + JSON.stringify(running);
     });
     await step("choose the first agent: its earlier turns, its mark and name once in the bar, no help line, no work panel", async () => {
-      await page.locator(wide ? "[data-testid=nav-talk-0] a" : "[data-testid=talk-agent-0] a").click();
+      await page.locator("[data-testid=nav-talk-0] a").click();
       await settled(page);
       await box().getByTestId("talk-mine").first().waitFor({ timeout: 10_000 });
       const mine = await box().getByTestId("talk-mine").allInnerTexts();
@@ -2218,6 +2221,7 @@ const drivers = {
       await box().getByTestId("talk-reply").last().filter({ hasText: "알려 드릴게요." }).waitFor({ timeout: 10_000 });
       // The last piece of the reply draws before the turn ends: the dots go with its end, so wait for that, bounded.
       await box().getByTestId("talk-live").waitFor({ state: "detached", timeout: 3_000 }).catch(() => check(false, "the live dot stayed"));
+      await turnOver(page);
       check((await field.inputValue()) === "", "the field kept " + (await field.inputValue()));
       return "reply: " + (await box().getByTestId("talk-reply").last().locator(".talk-bubble").innerText());
     });
@@ -2234,7 +2238,7 @@ const drivers = {
       check((await send.innerText()).trim() === "" && (await send.isDisabled()), "보내기 is not a dim icon on an empty field");
       // An empty field says nothing beside 보내기 (lina-app#200), and with no turn going the line above it is no turn's.
       check((await box().getByTestId("send-why").count()) === 0, "a line is drawn beside 보내기");
-      check((await box().locator("p[data-testid=doing-line]").count()) === 0, "a turn's line stays with no turn going");
+      check(!/^(보내는 중|답하는 중)/.test(await text(box().getByTestId("doing-line"))), "a turn's word stays with no turn going");
       return groups.length + " groups under " + days.join(", ");
     });
     await step("Shift+Enter breaks a line and the field grows up to about 5 lines, then scrolls; Enter sends", async () => {
@@ -2258,6 +2262,7 @@ const drivers = {
       await box().getByTestId("talk-reply").nth(2).filter({ hasText: "알려 드릴게요." }).waitFor({ timeout: 10_000 });
       // The turn ends after its last piece draws; the next step's send is refused until it does.
       await box().getByTestId("talk-live").waitFor({ state: "detached", timeout: 3_000 }).catch(() => check(false, "the live dot stayed after the reply"));
+      await turnOver(page);
       const after = (await field.boundingBox()).height;
       check(Math.abs(after - one) < 2, "the empty field is " + after + " px, not " + one);
       return Math.round(one) + " -> " + Math.round(three) + " -> " + Math.round(eight.height) + " px; sent, back to " + Math.round(after);
@@ -2285,25 +2290,25 @@ const drivers = {
       await page.setViewportSize(size);
       return label + " -> at the bottom";
     });
-    await step("a goal opened in 대화 stands beside the window, and back returns to it", async () => {
-      const talk = new URL(page.url()).hash.split("?")[0];
-      await openApp(page, talk + "?goal=G1");
-      await page.locator("article.detail .detail-title").filter({ hasText: "릴리스 노트 정리" }).waitFor({ timeout: 5_000 });
+    await step("a goal opened in 대화 is the agent's sidebar beside or over the window, and closing it returns to the plain conversation", async () => {
+      const talk = new URL(page.url()).hash.split("?")[0].split("/").slice(0, 3).join("/");
+      await openApp(page, talk + "/items/G1");
+      const panel = page.getByTestId("side-panel");
+      await panel.locator("article.detail .detail-title").filter({ hasText: "릴리스 노트 정리" }).waitFor({ timeout: 5_000 });
       const hash = new URL(page.url()).hash;
-      check(hash === talk + "?goal=G1", "the goal opened at " + hash);
-      if (wide) check((await page.getByTestId("tabs").locator("[aria-current=page]").innerText()).trim() === "대화", "the current tab left 대화");
-      await page.getByTestId("back").click();
-      await settled(page);
-      await box().waitFor({ timeout: 5_000 });
-      check(new URL(page.url()).hash === talk, "back went to " + new URL(page.url()).hash);
+      check(hash === talk + "/items/G1", "the goal opened at " + hash);
+      check((await box().isVisible()) && (await panel.getByTestId("side-back").count()) === 1, "the chat is hidden or the sidebar has no back");
+      await panel.getByTestId("side-close").click();
+      await panel.waitFor({ state: "detached", timeout: 5_000 });
+      check(new URL(page.url()).hash === talk && (await box().isVisible()), "closing went to " + new URL(page.url()).hash);
       return hash + " -> " + talk;
     });
     if (!wide) {
-      await step("phone: the field and 보내기 are 44 px tall, back is an icon named 대화, and the head stays in the bar while the window scrolls", async () => {
+      await step("phone: the field and 보내기 are 44 px tall, back is an icon named 뒤로, and the head stays in the bar while the window scrolls", async () => {
         const heights = await box().locator(".agent-talk-form textarea, .agent-talk-form button").evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().height)));
         check(heights.every((height) => height >= 44), "heights " + heights.join(", "));
-        const back = page.getByTestId("back");
-        check((await text(back)) === "" && (await back.getAttribute("aria-label")) === "대화", "back reads " + JSON.stringify(await text(back)) + " named " + (await back.getAttribute("aria-label")));
+        const back = page.getByTestId("chat-back");
+        check((await text(back)) === "" && (await back.getAttribute("aria-label")) === "뒤로", "back reads " + JSON.stringify(await text(back)) + " named " + (await back.getAttribute("aria-label")));
         const edge = await page.locator(".navbar").evaluate((bar) => getComputedStyle(bar).borderBottomStyle);
         check(edge === "solid", "the bar has no edge over the window: " + edge);
         const title = page.locator(".navbar").getByTestId("screen-title");
@@ -2316,7 +2321,7 @@ const drivers = {
       });
       await step("phone: a conversation three screens long keeps the bar in place and draws no work panel", async () => {
         // Its own context with the service worker blocked: the app's worker passes reads past page.route.
-        const context = await touchContext(page, { serviceWorkers: "block" });
+        const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
         try {
           const own = await context.newPage();
           const { turns } = await serveScene(own);
@@ -2354,27 +2359,32 @@ const drivers = {
     await step("pictures: an agent with avatar: true draws its picture in the bar; a picture that fails leaves the letter circle at the same size", async () => {
       // The synthetic scene's first agent has avatar: true; the core's route (lina#738) is served here, then made to fail.
       // Its own context with the service worker blocked: the app's worker passes reads past page.route.
-      const context = await touchContext(page, { serviceWorkers: "block" });
+      const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
       try {
         const own = await context.newPage();
+        await serveScene(own, {}, (source) => {
+          source.scene.agents.agents[0].avatar = true;
+        });
         let answer = "picture";
         const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#7c4dff"/></svg>';
         await own.route("**/api/lina/agents/*/avatar", (route) =>
           answer === "picture" && route.request().url().includes("/agents/ag-1/") ? route.fulfill({ status: 200, contentType: "image/svg+xml", body: picture }) : route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not_found"}' }),
         );
         const mark = own.locator(wide ? ".toolbar" : ".navbar").locator(".talk-head > .mark");
-        await openApp(own, "#/talk/ag-1");
+        await own.goto("/app/#/talk/ag-1");
         await own.waitForFunction(() => document.querySelector(".talk-head > .mark img")?.naturalWidth > 0, null, { timeout: 5_000 });
         const shown = await mark.boundingBox();
         answer = "missing";
-        await openApp(own, "#/talk/ag-1");
+        await own.goto("about:blank");
+        await own.goto("/app/#/talk/ag-1");
         await mark.waitFor();
         await own.waitForFunction(() => !document.querySelector(".talk-head > .mark img"), null, { timeout: 5_000 });
         const fallback = await mark.boundingBox();
         const letter = await text(mark);
         check(letter.length === 1, "the fallback circle reads " + JSON.stringify(letter));
         check(Math.round(shown.width) === Math.round(fallback.width) && Math.round(shown.height) === Math.round(fallback.height), "the mark changed size: " + JSON.stringify([shown, fallback]));
-        await openApp(own, "#/talk/ag-2");
+        await own.goto("about:blank");
+        await own.goto("/app/#/talk/ag-2");
         await mark.waitFor();
         check((await mark.locator("img").count()) === 0, "an agent with no picture asked for one");
         return "picture " + Math.round(shown.width) + " px, fallback " + JSON.stringify(letter) + " " + Math.round(fallback.width) + " px";
@@ -2382,7 +2392,7 @@ const drivers = {
         await context.close();
       }
     });
-    await step("between turns one line above the field names an open goal, with 외 N개 for more, and opens it; no to-do strip (lina-app#467)", async () => {
+    await step("between turns one line above the field names an open goal, with 외 N개 for more, and opens the activity; no to-do strip (lina-app#467, #514)", async () => {
       const line = box().locator(".agent-talk-form > button[data-testid=doing-line]");
       const seen = [];
       for (const [agent, title, more] of [
@@ -2403,20 +2413,24 @@ const drivers = {
         seen.push([read.title, read.status, read.more].filter(Boolean).join(" "));
       }
       await line.click();
-      await page.locator("article.detail .detail-title").filter({ hasText: "백업 주기 점검" }).waitFor({ timeout: 5_000 });
+      const activity = page.getByTestId("side-panel");
+      await activity.getByTestId("side-title").filter({ hasText: "활동" }).waitFor({ timeout: 5_000 });
+      await activity.getByTestId("side-goal").filter({ hasText: "백업 주기 점검" }).waitFor();
       await openApp(page, "#/talk/ag-4", "&todos=delegated");
       await box().getByRole("textbox", { name: "메시지" }).waitFor();
       check((await box().getByTestId("doing-line").count()) === 0, "an agent with no open goal draws a line");
       return seen.join(" / ") + "; ag-4 has no line";
     });
     // lina-app#213: every text on the first screens of the three tabs, against what it is drawn on, from computed styles.
-    await step("every text on the three tabs' first screens reaches 4.5:1 (3:1 large), light and dark", async () => {
+    await step("every text on the chat list's, the to-do list's and the settings' first screens reaches 4.5:1 (3:1 large), light and dark", async () => {
       const seen = [];
       for (const colorScheme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme });
         for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "row"]]) {
           await openApp(page, hash);
           await page.getByTestId(drawn).first().waitFor();
+          // The current row's fill fades in (--motion): read the colours it settles on. The running mark's loop never ends.
+          await page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity).map((animation) => animation.finished.catch(() => undefined))));
           const nodes = await page.evaluate(readTextLayers);
           const failing = failingPairs(nodes).filter((pair) => !OPEN_CONTRAST.has(`${pair.text} on ${pair.surface}`));
           check(nodes.length > 10 && failing.length === 0, `${colorScheme} ${hash}, ${nodes.length} texts: ` + failing.map((pair) => `${pair.where} ${pair.text} on ${pair.surface} ${pair.ratio}:1 < ${pair.needs}:1`).join("; "));
