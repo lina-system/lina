@@ -182,8 +182,9 @@ reached, a limit, any other refusal) writes one line to the core's standard erro
 mark, for a later pass.
 
 `store`, in one transaction, adds a valid item with `brain.add_line`, dated `when`, with the message as its one
-source, so the store grades it `external`. It lands on the shared person page whose title equals `who` after
-`memory.fold`, when exactly one such page exists. Otherwise it is a line about `who` with no page. Then the mark
+source, so the store grades it `external`. It lands on the shared person page `brain.page_for` finds for `who`, by
+folded title or alias ([brain.md](brain.md#finding-a-page)), when it finds exactly one. Otherwise it is a line about
+`who` with no page. Then the mark
 moves to the message. A channel message's item takes the same page rule through `brain.add_channel_line`, which
 grades the line `external` and records the message in `brain.line_channel_sources`. Then the channel mark moves.
 

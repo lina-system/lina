@@ -37,9 +37,9 @@ pub use artifact::{
 pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
-    AreaSet, Marked, Renamed, goal_area, goal_area_by_person, goal_done, goal_done_by_person,
-    goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_titles_now,
-    goal_wake,
+    AreaSet, GoalFolder, Marked, Renamed, goal_area, goal_area_by_person, goal_done,
+    goal_done_by_person, goal_folders, goal_open, goal_rename, goal_rename_by_person, goal_resume,
+    goal_stop, goal_wake,
 };
 pub use line::line_set;
 pub use machine::{
@@ -65,8 +65,8 @@ pub use read::{
     machines, person, stand, todo_keeper, todo_told, todos_raised,
 };
 pub use routine::{
-    Due, Fire, Job, JobDue, RoutineChange, job_fire, jobs_due, routine_fire, routine_set,
-    routines_due,
+    Automation, Due, Fire, Fired, Job, JobDue, Move, RoutineChange, automation, automations,
+    job_fire, jobs_due, routine_fire, routine_move, routine_run, routine_set, routines_due,
 };
 pub use run::{
     Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, WithSkills, run_cancel_silent,

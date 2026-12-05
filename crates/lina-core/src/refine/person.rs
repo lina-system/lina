@@ -101,9 +101,10 @@ fn wait_sql() -> String {
     )
 }
 
-/// The person page is the shared one, or the agent's own when `$1`.
-const LINE: &str =
-    "SELECT brain.add_line(brain.person_page('owner', $1), NULL, $2::text::date, $3, $4)";
+/// The person page is the shared one, or the agent's own when `$1`, as `brain.page_for` finds or makes it by the
+/// person code alone.
+const LINE: &str = "SELECT brain.add_line(brain.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL,
+    $2::text::date, $3, $4)";
 
 const MARK: &str =
     "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('person', $1, $2)

@@ -70,6 +70,12 @@ async fn core(name: &str, database: &Database, magpie: &Magpie) -> String {
             login: String::new(),
             tailscale: "tailscale".into(),
         },
+        owner_store: lina_core::store::OwnerStore::connect(
+            database.owner_dsn().parse().unwrap(),
+            2,
+        )
+        .await
+        .unwrap(),
         question_limit: Duration::from_secs(600),
         secrets: Some(Arc::new(vault)),
         servers,

@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod artifacts;
 mod ask;
 pub mod brain;
@@ -33,6 +34,7 @@ pub mod run_skills;
 pub mod runner_tools;
 pub mod serve;
 pub mod skills;
+mod sources;
 mod speech;
 mod split;
 mod steer;
