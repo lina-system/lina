@@ -36,6 +36,7 @@ const USAGE: &str = "usage: lina-core migrate
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
        lina-core keep <spool file>
+       lina-core keep channels <export file>
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
@@ -97,6 +98,8 @@ enum Error {
     Storage(String),
     #[error("the spool line at byte {offset} breaks a rule: {rule}")]
     Spool { offset: u64, rule: &'static str },
+    #[error("line {line} of the export breaks a rule: {rule}")]
+    Export { line: usize, rule: &'static str },
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
     #[error(transparent)]
@@ -481,6 +484,9 @@ async fn run(args: &[&str]) -> Result<(), Error> {
                 agent::Levels::default()
             };
             agent::set(&mut owner_client().await?, id, &settings, &levels).await
+        }
+        ["keep", "channels", export] => {
+            keep::channels::keep(&mut owner_client().await?, export).await
         }
         ["keep", spool] => keep::keep(&mut owner_client().await?, spool).await,
         ["person", "set", flags @ ..] => {
