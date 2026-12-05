@@ -632,8 +632,9 @@ async fn poll(
             let Some(machine) = work::machine_by_token(transaction, token).await? else {
                 return Ok(None);
             };
-            work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
+            // machine_tools reads tools as the set that was working, before this poll replaces it.
             work::machine_tools(transaction, machine, &poll.failing).await?;
+            work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 let renewed =

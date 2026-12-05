@@ -48,6 +48,7 @@ pub use machine::{
     machine_tools,
 };
 pub use note::{Noted, run_note, run_notes_hand};
+pub(crate) use notice::notice_reference;
 pub use notice::{
     Notice, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say, notices_owed,
     notices_read_through,

@@ -36,6 +36,7 @@ mod steer;
 pub mod store;
 mod subagent;
 pub mod tick;
+mod tool_notice;
 mod tools;
 mod turn;
 pub mod verify;
