@@ -32,7 +32,7 @@ work record has none ([work.md](work.md)). `lina_app` can read, add and change r
 | `word` | the [`notice`](tools/notice.md) tool, in a goal's session | null; the agent's line is the sentence | the session's goal |
 | `secret_write` | a write of the [`secrets`](tools/secrets.md) tool in a goal's session, in the transaction of its decision | the write's data, as the goal's decision holds it: `{action, title, vault}` with `fields` for `add` and `change`, or `restorable` for `archive` | the session's goal |
 | `tool_failing` | a runner's poll that names a tool which was working on that machine and is failing now ([runner.md](runner.md)), one notice for the poll, of the machine's keeper | `{machine, tools}`: the machine's name and each tool that stopped, `{tool, kind, exit_code, since}`, by tool name, with no `tail`. `since` is the epoch second it began to fail | null |
-| `channel_failing` | the goal driver's pass for `lina_agent`, from `channel.notices_due` ([channels.md](channels.md#passes)), one notice for one failed pass of a channel and machine | `{channel, machine, code}` | null |
+| `channel_failing` | the goal driver's pass for `lina_agent`, from `channel.notices_due` ([channels.md](channels.md#passes)), one notice for one failed pass of a channel and machine | `{channel, machine, code, held}`; `held` is true when the channel refused the reader and reading stops until the person lifts the hold ([channels.md](channels.md#the-hold)) | null |
 | `channel_silent` | the goal driver's pass for `lina_agent`, from `channel.notices_due`, one notice for one silence of a channel | `{channel, since}`: the channel's name and the epoch second its silence began | null |
 
 A secrets write in a conversation writes no notice: the agent's reply tells the person. A tool that was never
@@ -73,9 +73,10 @@ reference, the machine, each tool with the UTC day of its `since`, and `sign in 
 `no_token`. It carries no exit code, no tail, and no other kind. The same check keeps the reply.
 
 A `channel_failing` or `channel_silent` notice is asked and built like a `tool_failing` notice. It has the core's own
-prompt, which asks for one sentence naming the channel, the machine when there is one, and what happened. The message
-is the reference, the channel, the machine and the code with its `_` as spaces for `channel_failing`, or the UTC day
-the channel was last read for `channel_silent`. The same check keeps the reply.
+prompt, which asks for one sentence naming the channel, the machine when there is one, and what happened. The message is
+the reference, the channel, the machine and the code with its `_` as spaces for `channel_failing` (and the line `on
+hold: until the person lifts it` when `held`), or the UTC day the channel was last read for `channel_silent`. The same
+check keeps the reply.
 
 So a notice's `sentence` is in one of three states: null, owed and not yet asked; `''`, asked once and nothing kept,
 or the one request still running; and the sentence. With `lina-core serve --goal-driver off` nothing claims a notice,
@@ -123,8 +124,13 @@ from its data, in the language of the same reference:
 | English | `{channel} on {machine} could not be read: {code}.` | `{channel} has not been read since {day}.` |
 | Korean | `{machine}에서 {channel} 채널을 읽지 못했습니다: {code}.` | `{day}부터 {channel} 채널을 읽지 못했습니다.` |
 
+A `channel_failing` notice with `held` true reads that the channel refused the reader and reading stops until the person
+lifts the hold, for example English `{channel} on {machine} refused the reader: {code}. Reading stops until you lift the
+hold.` and Korean `{machine}에서 {channel} 채널이 읽기를 거부했습니다: {code}. 보류를 풀 때까지 읽지 않습니다.` The prompt
+asks the model to say so when a line says so.
+
 The code is spoken with `_` as spaces, and `{day}` is the UTC `YYYY-MM-DD` of `since`. The other three languages read the
-same two sentences in their own words.
+same sentences in their own words, the held one included.
 
 - `POST /api/lina/notices/{id}/read` marks the notice read (`notice_read`) and answers it. A notice read already is
   answered the same and nothing is written. An id that is not a uuid, or that no notice has, is

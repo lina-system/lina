@@ -40,6 +40,8 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core keep channels leave-out <channel> <account> <room>
        lina-core keep channels pass <channel> <machine> <at> <messages>
        lina-core keep channels failed <channel> <machine> <at> <code>
+       lina-core keep channels held <channel> <machine>
+       lina-core keep channels lift <channel> <machine>
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
@@ -501,6 +503,12 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         }
         ["keep", "channels", "failed", channel, machine, at, code] => {
             keep::passes::failed(&owner_client().await?, channel, machine, at, code).await
+        }
+        ["keep", "channels", "held", channel, machine] => {
+            keep::passes::held(&owner_client().await?, channel, machine).await
+        }
+        ["keep", "channels", "lift", channel, machine] => {
+            keep::passes::lift(&owner_client().await?, channel, machine).await
         }
         ["keep", "channels", "leave-out", channel, account, room] => {
             keep::channels::leave_out(&mut owner_client().await?, channel, account, room).await
