@@ -49,7 +49,7 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
          WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
         g.wakes,
         (SELECT m.message_id FROM memory.messages m
-         WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native ->> 'opened' = g.goal_id::text
+         WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native -> 'opened' ? g.goal_id::text
          ORDER BY m.message_id DESC LIMIT 1)
     FROM work.goals g JOIN work.goal_stand s USING (goal_id)
     WHERE g.goal_id = $1";

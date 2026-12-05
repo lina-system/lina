@@ -40,8 +40,8 @@ eight messages the conversation's history shows; and what the person said about 
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
 
-The digest names the person's messages a decision of theirs can cite (lina#1858). `goal_open` marks the person's latest
-message of its turn with `native.opened`, the goal's id, so the direction line reads `Direction, the person's from
+The digest names the person's messages a decision of theirs can cite (lina#1858). `goal_open` adds the goal's id to
+`native.opened`, the list of goals the person's latest message of its turn opened, so the direction line reads `Direction, the person's from
 message <id>: <direction>`; a goal opened with no message of the person, and a handed part, read `Direction:
 <direction>`. Each of the person's words under `The person said about this goal:`, in the digest and in the note,
 reads `message <id>: <words>`.

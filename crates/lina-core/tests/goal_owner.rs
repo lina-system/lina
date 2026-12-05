@@ -12,7 +12,7 @@ use lina_core::store::{AgentId, Store};
 use lina_core::work::{self, GoalId};
 use magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
-use server::{Core, GOAL_DRIVER_ON};
+use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 use uuid::Uuid;
 
@@ -25,6 +25,7 @@ const DRAWER: &str = "The drawer stays shallow.";
 const HANDLE: &str = "The handle is brass.";
 const LACQUER: &str = "Lacquer the top.";
 const BECAUSE: &str = "The buyer asked for a hard finish.";
+const SHELF: &str = "The shelf holds the books.";
 const REFUSAL: &str = "a decided entry by the person needs the message they said it in";
 
 fn session(request: &Request) -> &'static str {
@@ -357,5 +358,115 @@ async fn a_citation_that_is_not_the_person_s_is_refused_and_nothing_is_written()
         joined(&requests[2])
     );
     assert_eq!(decisions(&opened.store, opened.goal).await, []);
+    drop(core);
+}
+
+/// The id the digest's direction line names, which is the message the goal was opened from; none is named when the goal
+/// kept no link to it.
+fn named_message(digest: &str) -> i64 {
+    let named = digest
+        .split_once("from message ")
+        .and_then(|(_, rest)| rest.split(':').next()?.parse().ok());
+    named.unwrap_or(i64::MAX)
+}
+
+/// One person message asks for two goals and the turn opens both: each goal keeps its link to the message.
+#[tokio::test]
+async fn two_goals_opened_from_one_message_each_cite_it() {
+    let database = support::database("goal_owner_two");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let goals = [
+        ("Make the desk", "Cut the oak.", OAK),
+        ("Make the shelf", "Cut the pine.", SHELF),
+    ];
+    let magpie = Magpie::answering(move |request| {
+        let tools = request.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .count();
+        if session(request) == "app" {
+            return match goals.get(tools) {
+                Some((title, direction, _)) => call(
+                    "goal_open",
+                    json!({"title": title, "purpose": "A piece of furniture", "direction": direction}),
+                ),
+                None => text(TOLD),
+            };
+        }
+        let digest = joined(request);
+        let Some((_, _, said)) = goals
+            .iter()
+            .find(|(title, ..)| digest.contains(&format!("Goal: {title}")))
+        else {
+            panic!("{digest}")
+        };
+        if tools > 0 {
+            return text("Planned.");
+        }
+        let by =
+            json!({"said": said, "tier": 3, "by": "person", "message": named_message(&digest)});
+        planned(json!([by]))
+    });
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    let response = reqwest::Client::new()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Make me a desk and a shelf."}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("event: run.completed")
+    );
+    until("a goal was not planned", async || {
+        asked(&magpie, "goal").len() >= 4
+    })
+    .await;
+
+    let said: i64 = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT message_id FROM memory.messages WHERE role = 'user' AND speaker = 'owner'",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    for (title, direction, sentence) in goals {
+        let digest = asked(&magpie, "goal")
+            .iter()
+            .map(joined)
+            .find(|digest| digest.contains(&format!("Goal: {title}")))
+            .unwrap();
+        assert!(
+            digest.contains(&format!(
+                "Direction, the person's from message {said}: {direction}"
+            )),
+            "{digest}"
+        );
+        let goal: Uuid = store
+            .shared(async |transaction| {
+                Ok(transaction
+                    .query_one("SELECT goal_id FROM work.goals WHERE title = $1", &[&title])
+                    .await?
+                    .get(0))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            decisions(&store, GoalId(goal)).await,
+            [(sentence.to_owned(), "person".to_owned(), Some(said))]
+        );
+    }
     drop(core);
 }

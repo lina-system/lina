@@ -41,7 +41,7 @@ const PROVEN: &str = "SELECT DISTINCT k FROM work.machines m,
 const CITED: &str = "SELECT message_id FROM memory.messages
     WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner'
       AND CASE WHEN $2::bigint IS NULL THEN turn_id = $3
-          ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native ->> 'opened' = $5) END
+          ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
     ORDER BY message_id DESC LIMIT 1";
 
 const UNCITED: &str = "a decided entry by the person needs the message they said it in: give its id from the digest, \
