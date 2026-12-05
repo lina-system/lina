@@ -16,6 +16,10 @@ section (`crates/lina-core/src/goal.md`, the same for every agent), the goal row
 conversation ([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the
 driver wakes its session. `purpose` is why the person wants it, stored on the goal, and the item read returns it.
 
+Opening with an area a goal already has puts the goal there. An area no goal has is refused, and nothing is written.
+Naming no area leaves the goal in the inbox. `goal_set` sets or changes an open goal's area the same way, and does not
+create one.
+
 ## A turn stands alone
 
 A request of a goal turn is the system prompt and the rows of that turn only, so its conversation is never compressed
@@ -217,7 +221,7 @@ goal, never by id.
 
 | Tool | Takes | Does |
 | --- | --- | --- |
-| `goal_open` | `title`, `purpose`, `direction` | opens a goal with its conversation and its one card, as above |
+| `goal_open` | `title`, `purpose`, `direction`, `area` | opens a goal with its conversation and its one card, as above |
 | `goal_tell` | `goal` | points the person's latest message of the turn at a goal of this agent that is not done; when those words are a decision the person already made, the session records it and opens no to-do; writes no message |
 | `search` | `query`, `limit` | the same search a conversation turn has, over this agent's own rows, the shared rows, and every agent's goals, to-dos and decisions in the work record ([tools/search.md](tools/search.md)) |
 | `open` | `ref`, `at` | the text behind a search hit, the same read a conversation turn has ([tools/open.md](tools/open.md)) |
@@ -227,7 +231,7 @@ goal, never by id.
 | `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`, `needs`, `secrets`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), and returns the tasks it added; a skill name that is not in the index, any skill or need on a subagent task, any need on a handed part, an unknown need or value, and `secrets` the vault does not answer for or that a subagent task or a handed part names ([work.md](work.md#a-tasks-secrets)) are refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
-| `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
+| `goal_set` | `title`, `area`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, sets or changes its area, or stops, resumes or ends it |
 | `todo_open` | `what`, `why`, `recommend` (optional: only with real ground for it), `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
 | `todo_close` | `todo`, `answer`, `source` (`this_turn`, `earlier` or `evidence`) | ends an open to-do kept by this agent; `answer` is the note. Only with `this_turn`, the person's message of this turn answers the to-do, are their words the stored answer, and the call is refused in a turn with no message of theirs; `earlier` (they said or chose it before) and `evidence` (no word of theirs) store no answer. On a goal the agent's line is a decision, with the person's words beside it when stored: the person's with `this_turn`, else the agent's ([work.md](work.md)) |
 | `work_list` | `closed_days`, `done_days`, `every` | lists this agent's open to-dos (id, what, choices, where, due, who opened it) and the goals that are not done (id, title, state, detail, line), one line each, as the work view has them. `closed_days` and `done_days` add closed to-dos and done goals of that many days; none of them otherwise. Past 20 lines of either, the rest is a count. A line is cut at 180 characters, keeping the goal id, the state, and a closed mark, so the result stays within what the turn reads. `every` lists every agent's goals, and only the agent that watches all goals may ask |

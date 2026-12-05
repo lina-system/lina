@@ -2,7 +2,8 @@
 //! or of the inbox's for a goal with no area, in one commit that each artifact row names; a failed commit leaves the
 //! staged copy and the rows for the next pass, a second pass makes no second commit, and the read path returns the same
 //! bytes from the forge once the staged copy is gone. When a goal with no area gets one (lina#1408), its files move from
-//! the inbox repository to the area's in one commit, and one commit takes them out of the inbox's tree.
+//! the inbox repository to the area's in one commit, and one commit takes them out of the inbox's tree. When that
+//! area changes, the same move takes the files from the area they are in (lina#1548).
 
 use lina_mock_magpie as magpie;
 #[expect(
@@ -1012,4 +1013,68 @@ async fn a_goal_whose_newer_files_went_straight_to_the_area_keeps_both_versions(
         assert_eq!((repo.as_str(), commit.as_str()), ("inbox", inbox.as_str()));
     }
     readable(&store, &forge, goal, run).await;
+}
+
+#[tokio::test]
+async fn changing_a_goals_area_moves_its_files_to_the_new_areas_repository_in_one_commit() {
+    let database = support::database("forge_move_area");
+    let root = folder("move-area");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album", "shelf"]);
+    let (store, goal, run) = proven(&database, &home, Some("album")).await;
+    let paths: Vec<String> = FILES
+        .iter()
+        .map(|(name, _)| format!("{}/{name}", goal.0))
+        .collect();
+
+    forge::drive(&store, &home, &forge).await;
+    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
+    let source = commits(&forge_folder, "album")[0].clone();
+    assert!(commits(&forge_folder, "inbox").is_empty());
+
+    let given = shared(&store, async |transaction| {
+        work::goal_area(transaction, goal, "shelf").await
+    });
+    assert!(given.await);
+    forge::drive(&store, &home, &forge).await;
+
+    let shelf = commits(&forge_folder, "shelf");
+    assert_eq!(shelf.len(), 1, "one commit in shelf");
+    assert_eq!(changed(&forge_folder, "shelf", &shelf[0]), paths);
+    let moved = message(&forge_folder, "shelf", &shelf[0]);
+    assert!(moved.contains("from album"), "{moved}");
+    assert!(moved.contains(&source), "{moved}");
+    for ((_, bytes), path) in FILES.iter().zip(&paths) {
+        let shown = git(
+            &forge_folder.join("shelf.git"),
+            &["show", &format!("HEAD:{path}")],
+        );
+        assert_eq!(&shown, bytes);
+    }
+    let album = commits(&forge_folder, "album");
+    assert_eq!(album.len(), 2, "one commit in album removes the folder");
+    assert_eq!(album[1], source);
+    assert_eq!(changed(&forge_folder, "album", &album[0]), paths);
+    assert!(message(&forge_folder, "album", &album[0]).contains(&shelf[0]));
+    let album_dir = forge_folder.join("album.git");
+    let tree = git(&album_dir, &["ls-tree", "HEAD", "--", &goal.0.to_string()]);
+    assert!(tree.is_empty(), "the old area's tree holds no goal folder");
+    for ((_, bytes), path) in FILES.iter().zip(&paths) {
+        let shown = git(&album_dir, &["show", &format!("{}:{path}", album[1])]);
+        assert_eq!(&shown, bytes, "the earlier version of {path}");
+    }
+    for (_, repo, commit) in placed(&store, run).await {
+        assert_eq!(
+            (repo.as_str(), commit.as_str()),
+            ("shelf", shelf[0].as_str())
+        );
+    }
+    assert!(commits(&forge_folder, "inbox").is_empty());
+
+    forge::drive(&store, &home, &forge).await;
+    assert_eq!(commits(&forge_folder, "shelf").len(), 1);
+    assert_eq!(commits(&forge_folder, "album").len(), 2);
+    assert!(commits(&forge_folder, "inbox").is_empty());
 }

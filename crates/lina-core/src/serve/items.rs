@@ -1,7 +1,8 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
 //! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, renaming a goal,
-//! opening again a to-do the person ended, cancelling a silent run, adding an item and answering a to-do, which for a
-//! question that became the person's to-do (crate::ask::todo) or a to-do an agent opened outside a goal, and for each
+//! giving a goal an area, opening again a to-do the person ended, cancelling a silent run, adding an item and
+//! answering a to-do, which for a question that became the person's to-do (crate::ask::todo) or a to-do an agent
+//! opened outside a goal, and for each
 //! to-do of that kind the answer also ends as the same decision, starts the turn that carries the answer.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -27,8 +28,8 @@ use crate::ask::todo::{APPROVE, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
 use crate::work::{
-    self, Answer, Answered, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed, Reopened,
-    RunId, TodoId,
+    self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
+    Reopened, RunId, TodoId,
 };
 
 /// How many finished items a list holds when it names no `limit`.
@@ -42,6 +43,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/work/items/{id}/answer", post(answer))
         .route("/work/items/{id}/done", post(done))
         .route("/work/items/{id}/title", post(title))
+        .route("/work/items/{id}/area", post(area))
         .route("/work/items/{id}/reopen", post(reopen))
         .route("/runs/{run}/cancel", post(cancel))
 }
@@ -155,6 +157,12 @@ struct NewItem {
 #[derive(Default, Deserialize)]
 struct NewTitle {
     title: Option<String>,
+}
+
+/// The contract's `NewArea`. A body that does not parse is an empty area.
+#[derive(Default, Deserialize)]
+struct NewArea {
+    area: Option<String>,
 }
 
 /// The contract's `Answer`: exactly one of three bodies, each with no other field, so a null or a stray field is not
@@ -395,6 +403,45 @@ async fn title(
                             .expect("a goal is an item"))
                     }
                     Renamed::Unknown => Err(unknown_goal()),
+                },
+            )
+        })
+        .await
+        .map_err(Refusal::store)??;
+    Ok(Json(item).into_response())
+}
+
+/// The person gives a goal an area, or changes the area it has. An empty area is refused before the store.
+async fn area(
+    State(app): State<Arc<App>>,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, Refusal> {
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_goal())?;
+    let Json(new) = Json::<NewArea>::from_bytes(&body).unwrap_or_default();
+    let area = new.area.unwrap_or_default();
+    let area = area.trim().to_owned();
+    if area.is_empty() {
+        return Err(bad_request("empty_area", "the area is empty"));
+    }
+    let item = app
+        .services
+        .store
+        .shared(async |transaction| {
+            Ok(
+                match work::goal_area_by_person(transaction, GoalId(id), &area).await? {
+                    AreaSet::Changed | AreaSet::Unchanged => {
+                        Ok(work::item(transaction, id, app.hold)
+                            .await?
+                            .expect("a goal is an item"))
+                    }
+                    AreaSet::Unknown => Err(unknown_goal()),
+                    AreaSet::NotOpen => Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "not_open",
+                        "the goal is not open",
+                    )),
                 },
             )
         })

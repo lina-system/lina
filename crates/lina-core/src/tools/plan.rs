@@ -396,7 +396,7 @@ async fn takers(
 
 /// Opens the taker's linked goal for the handed task, written as the taker's own rows, and the goal's one card in the
 /// app conversation of the agent that hands it. The brief is the goal's direction and the done condition its first
-/// decision, both in the handing agent's words. Its purpose is none.
+/// decision, both in the handing agent's words. Its purpose is none, and it is given no area.
 async fn hand(
     transaction: &Transaction<'_>,
     own: &AgentId,
@@ -412,6 +412,7 @@ async fn hand(
         &task.title,
         &task.brief,
         Some(id),
+        None,
         None,
     )
     .await?;
