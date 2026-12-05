@@ -111,17 +111,30 @@ fn removed_nothing(from: &str, why: &str) {
 /// The pointers of the inbox and of every area, and of the brain repository.
 async fn read_forge(store: &Store, forge: &Git) -> Named {
     let files = async {
-        let areas = store
-            .shared(async |transaction| work::areas(transaction).await)
+        let (current, repos) = store
+            .shared(async |transaction| {
+                Ok((
+                    work::areas(transaction).await?,
+                    work::area_repos(transaction).await?,
+                ))
+            })
             .await
             .map_err(|error| format!("the store could not be read: {error}"))?;
         let mut named = HashSet::new();
-        for repo in [forge::INBOX.to_owned()].into_iter().chain(areas) {
-            let pointers = forge
-                .pointers(&repo)
-                .await
-                .map_err(|error| format!("{repo} could not be read: {error}"))?;
-            named.extend(pointers.iter().map(|pointer| pointer.sha256));
+        let inbox = forge
+            .pointers(forge::INBOX)
+            .await
+            .map_err(|error| format!("{} could not be read: {error}", forge::INBOX))?;
+        named.extend(inbox.iter().map(|pointer| pointer.sha256));
+        for repo in repos {
+            match forge.pointers(&repo).await {
+                Ok(pointers) => named.extend(pointers.iter().map(|pointer| pointer.sha256)),
+                // A name the last goal left, whose repository was never created, names nothing.
+                Err(error)
+                    if forge::repository_absent(&error)
+                        && !current.iter().any(|one| one == &repo) => {}
+                Err(error) => return Err(format!("{repo} could not be read: {error}")),
+            }
         }
         Ok(named)
     };

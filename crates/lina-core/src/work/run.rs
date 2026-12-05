@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::{
     Claim, GoalId, Kind, MachineId, RunId, TaskId, TaskNeeds, event, lock, secrets, touch,
 };
+use crate::runner_tools;
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The `verified_by` of a run the core verified itself.
@@ -26,15 +27,16 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
 /// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run, and a false $5
 /// leaves out every run whose task names skills. The task's joined needs are read against the facts the same poll
 /// stored, and a batch run, whose needs have `gpu_memory`, also against the free GPUs $6 the poll named: it takes the
-/// smallest that fits, and waits in its place while none does.
+/// smallest that fits, and waits in its place while none does. A run that names no tool gets $7, the machine's first
+/// tool whose row has no needs, and a machine with no such tool is not given it.
 const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
-        lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now(),
+        lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
         gpu = work.gpu_for(m.facts, task.needs->'joined', $6)
     FROM work.tasks task, work.machines m
     WHERE r.run_id = (
         SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id), work.machines f
         WHERE f.machine_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
-          AND (q.tool IS NULL OR q.tool = ANY ($2))
+          AND (q.tool = ANY ($2) OR (q.tool IS NULL AND $7::text IS NOT NULL))
           AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
           AND ($4::uuid IS NULL OR q.run_id = $4)
@@ -63,7 +65,7 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
 
 /// The queued runs whose task names skills, with the task's needs: the claim joins them again first when the skills
 /// folder changed since.
-const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs FROM work.runs r JOIN work.tasks t USING (task_id)
+const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
 
 /// A row only when the joined needs changed, which is what the match and the `no_machine` reading read.
@@ -87,12 +89,13 @@ const LAPSED: &str =
 /// The silent run the machine $3 with the tools $1 may take, the oldest lease first. Its hold is over: the larger of $2
 /// seconds and the time it had been running when its lease ran out, so more work at stake is waited for longer, and at
 /// most 12 hours, the runner's default wall time. Its task's needs are matched as the claim matches them, a GPU among
-/// the free ones $4 included, so a machine that could not take the next attempt leaves the silent run held.
+/// the free ones $4 included, so a machine that could not take the next attempt leaves the silent run held. A run that
+/// names no tool needs $5, the machine's first tool whose row has no needs.
 const OPEN: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool
     FROM work.runs r JOIN work.tasks t USING (task_id), work.machines m
     WHERE m.machine_id = $3 AND r.state = 'running' AND r.machine_id IS NOT NULL
-      AND (t.tool IS NULL OR t.tool = ANY ($1))
+      AND (t.tool = ANY ($1) OR (t.tool IS NULL AND $5::text IS NOT NULL))
       AND work.machine_has(m.facts, t.needs->'joined')
       AND (t.needs->'joined'->>'gpu_memory' IS NULL OR work.gpu_for(m.facts, t.needs->'joined', $4) IS NOT NULL)
       AND r.lease_until < now()
@@ -205,6 +208,8 @@ pub struct WithSkills {
     pub task: TaskId,
     pub skills: Vec<String>,
     pub needs: TaskNeeds,
+    /// The task's tool, whose row is joined first.
+    pub tool: Option<String>,
 }
 
 /// A running run whose lease ran out, with what queues its task's next attempt.
@@ -389,7 +394,16 @@ pub async fn run_take(
     lock(transaction).await?;
     let free = indexes(free_gpus);
     let Some(row) = transaction
-        .query_opt(OPEN, &[&tools, &hold.as_secs_f64(), &machine.0, &free])
+        .query_opt(
+            OPEN,
+            &[
+                &tools,
+                &hold.as_secs_f64(),
+                &machine.0,
+                &free,
+                &plain(tools),
+            ],
+        )
         .await?
     else {
         return Ok(None);
@@ -409,6 +423,15 @@ pub async fn run_take(
         true,
     )
     .await
+}
+
+/// The first of `tools` whose row has no needs: the one a run that names no tool is given, so a tool with needs takes
+/// only the runs that name it.
+fn plain(tools: &[String]) -> Option<&str> {
+    tools
+        .iter()
+        .map(String::as_str)
+        .find(|&tool| runner_tools::needs(tool).is_empty())
 }
 
 /// The claim of the oldest queued run the machine may take, or of `only` that one.
@@ -433,6 +456,7 @@ async fn claim_queued(
                 &only,
                 &skills,
                 &free,
+                &plain(tools),
             ],
         )
         .await?;
@@ -593,6 +617,7 @@ pub async fn runs_with_skills(
             task: TaskId(row.get(1)),
             skills: row.get(2),
             needs: row.get::<_, Json<TaskNeeds>>(3).0,
+            tool: row.get(4),
         })
         .collect())
 }

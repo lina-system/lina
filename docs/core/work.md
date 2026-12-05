@@ -6,7 +6,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | Table | What it holds |
 | --- | --- |
 | `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
-| `work.goals` | one goal of an agent, with its own conversation: title, `purpose` (why the person wants the goal, in their terms; null when the goal was opened before that field, and on a linked goal), direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
+| `work.goals` | one goal of an agent, with its own conversation: title, `purpose` (why the person wants the goal, in their terms; null when the goal was opened before that field, and on a linked goal), `area` (null when the goal's files live in the inbox), direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
 | `work.tasks` | one task of a goal, numbered `n` in the goal: `purpose` (what it is for, in the person's words; null when the task was planned before that field) and done-when (the check a run is verified by), kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, the `secrets` its run needs ([below](#a-tasks-secrets)), state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
 | `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done`. `line` is the sentence the task said while that run was running; null when it said none |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
@@ -14,6 +14,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.decisions` | one decision of a goal: one sentence, or the `data` of a write the core made, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.secret_uses` | one use or change of a secret by an agent: the action, the item's title and id, the field's label, the vault, and the run or the tool call it was for. Titles, labels and ids only; a row never changes ([below](#the-record-of-secret-uses)) |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
+| `work.area_repos` | one area repository the core still reads after the last goal leaves it (migration `0163_area_repos.sql`). A row is never removed |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
 | `work.routines` | one routine of an agent, a timed prompt, or a job of the core ([routines.md](routines.md#core-jobs)): cron, time zone, state `on` or `off` and the next time it is due |
@@ -202,6 +203,14 @@ Each title the goal leaves is one row that never changes, and opening a goal wri
 writer. The person renames through `POST /work/items/{id}/title`
 ([`work-client.yaml`](../api/work-client.yaml)). When the new title differs, it inserts the old title as the next
 `n`, sets the goal's title, and appends one `goal` event. The same title again writes nothing.
+
+An open goal's `area` names the repository its files live in. Null means the inbox. `goal_area` sets that area or
+changes the one the goal already has, and the core then moves the goal's files from the repository they are in to the
+new area's repository ([verify.md](verify.md#files)). The person sets it with `POST /work/items/{id}/area`
+([`work-client.yaml`](../api/work-client.yaml)) and may name an area no goal has yet. The names `inbox` and
+`brain` are refused: `inbox` is where a goal with no area keeps its files, and `brain` is the wiki. The name stays in
+`work.area_repos` after the last goal leaves it, and the Desk, removal, backup and the forge move still read that
+repository. An agent may only name an area the person already has, and the refusal names them.
 
 Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
 `work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one

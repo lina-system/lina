@@ -7,16 +7,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::goal_open::unknown_area;
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::ask::todo::{CHANGE, KEEP};
 use crate::goal::{self, Goal};
 use crate::point;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
-use crate::work;
+use crate::work::{self, GoalId};
 
 /// Every result is the goal's state or a refusal that lists what is left.
 const BUDGET: usize = 4_000;
+
+const NOW: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
 
 /// Decisions the agent made on the person's ground, in the order they were recorded. A row with no sentence has
 /// nothing to quote.
@@ -39,6 +42,7 @@ struct Arguments {
     #[serde(default)]
     state: Option<State>,
     title: Option<String>,
+    area: Option<String>,
     why: Option<String>,
     line: Option<String>,
     #[serde(default)]
@@ -67,6 +71,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             description: "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and \
                 cancels its runs on the way, open resumes a stopped goal, done ends it when every task is done or \
                 dropped and every run has a verdict. title is the goal's new title, and the earlier title stays. \
+                One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. \
                 Before done, write your finish report to the person yourself; done takes your one line on what now \
                 stands, and what worked and what failed in how the goal went."
                 .to_owned(),
@@ -75,6 +80,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "properties": {
                     "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
                     "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
+                    "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area."},
                     "why": {"type": "string", "description": "For stopped: why the goal stops"},
                     "line": {"type": "string", "description": "For done: one sentence for the person on what now stands"},
                     "worked": {"type": "array", "items": {"type": "string"}, "description": "For done: what worked in how the goal went, one line each"},
@@ -87,6 +93,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 args["state"]
                     .as_str()
                     .or_else(|| args["title"].as_str())
+                    .or_else(|| args["area"].as_str())
                     .unwrap_or_default()
                     .to_owned()
             }),
@@ -110,8 +117,18 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         }
                         *title = trimmed.to_owned();
                     }
-                    if arguments.state.is_none() && arguments.title.is_none() {
-                        return json!({"error": "goal_set needs a state or a title"});
+                    if let Some(area) = arguments.area.as_mut() {
+                        let trimmed = area.trim();
+                        if trimmed.is_empty() {
+                            return json!({"error": "goal_set needs an area"});
+                        }
+                        *area = trimmed.to_owned();
+                    }
+                    if arguments.state.is_none()
+                        && arguments.title.is_none()
+                        && arguments.area.is_none()
+                    {
+                        return json!({"error": "goal_set needs a state, a title, or an area"});
                     }
                     let blank = |text: &Option<String>| text.as_deref().is_none_or(|text| text.trim().is_empty());
                     match arguments.state {
@@ -135,6 +152,69 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
+async fn area_now(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Option<String>, StoreError> {
+    Ok(transaction.query_one(NOW, &[&goal.0]).await?.get(0))
+}
+
+/// A refusal, and the call has written nothing. None when the call may write.
+async fn refused(
+    transaction: &Transaction<'_>,
+    goal: &Goal,
+    arguments: &Arguments,
+) -> Result<Option<Value>, StoreError> {
+    if let Some(area) = arguments.area.as_deref() {
+        let known = work::area_repos(transaction).await?;
+        if !known.iter().any(|one| one == area) {
+            return Ok(Some(json!({"error": unknown_area(area, &known)})));
+        }
+        let current = area_now(transaction, goal.id).await?;
+        if current.as_deref() != Some(area) && goal.state != "open" {
+            return Ok(Some(
+                json!({"error": format!("the goal is {}", goal.state)}),
+            ));
+        }
+    }
+    match &arguments.state {
+        Some(State::Stopped) if goal.state != "open" => Ok(Some(
+            json!({"error": format!("the goal is {}", goal.state)}),
+        )),
+        Some(State::Open) if goal.state != "stopped" => Ok(Some(
+            json!({"error": format!("the goal is {}", goal.state)}),
+        )),
+        Some(State::Done) => cannot_end(transaction, goal).await,
+        _ => Ok(None),
+    }
+}
+
+/// Why the goal cannot end, or none when [`work::goal_done`] would take it.
+async fn cannot_end(
+    transaction: &Transaction<'_>,
+    goal: &Goal,
+) -> Result<Option<Value>, StoreError> {
+    if goal.state != "open" {
+        return Ok(Some(
+            json!({"error": format!("the goal is {}", goal.state)}),
+        ));
+    }
+    let left: Vec<String> = transaction
+        .query(LEFT, &[&goal.id.0])
+        .await?
+        .iter()
+        .map(|row| row.get(2))
+        .collect();
+    if left.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(json!({"error": format!(
+        "The goal is not done yet: {}. Verify each run that waits for a verdict, and finish or drop each planned \
+         task first.",
+        left.join("; ")
+    )})))
+}
+
 async fn set(
     transaction: &Transaction<'_>,
     conversation: Uuid,
@@ -143,30 +223,41 @@ async fn set(
     let Some(goal) = goal::of_conversation(transaction, conversation).await? else {
         return Ok(json!({"error": "this conversation holds no goal"}));
     };
-    // A refused state change writes nothing, so the title stays too.
-    let mut answer = match &arguments.state {
+    // A refused area or state writes nothing, so a title in the same call stays too.
+    if let Some(error) = refused(transaction, &goal, arguments).await? {
+        return Ok(error);
+    }
+    let mut answer = json!({});
+    if let Some(area) = arguments.area.as_deref() {
+        let current = area_now(transaction, goal.id).await?;
+        if current.as_deref() != Some(area) && !work::goal_area(transaction, goal.id, area).await? {
+            return Ok(json!({"error": format!("the goal is {}", goal.state)}));
+        }
+        answer["area"] = json!(area);
+    }
+    match &arguments.state {
         Some(State::Stopped) => {
             let why = arguments.why.as_deref().unwrap_or_default().trim();
             if !work::goal_stop(transaction, goal.id, why).await? {
                 return Ok(json!({"error": format!("the goal is {}", goal.state)}));
             }
-            json!({"goal": "stopped"})
+            answer["goal"] = json!("stopped");
         }
         Some(State::Open) => {
             if !work::goal_resume(transaction, goal.id).await? {
                 return Ok(json!({"error": format!("the goal is {}", goal.state)}));
             }
-            json!({"goal": "open"})
+            answer["goal"] = json!("open");
         }
         Some(State::Done) => {
-            let answer = done(transaction, &goal, arguments).await?;
-            if answer.get("error").is_some() {
-                return Ok(answer);
+            let ended = done(transaction, &goal, arguments).await?;
+            if ended.get("error").is_some() {
+                return Ok(ended);
             }
-            answer
+            answer["goal"] = json!("done");
         }
-        None => json!({}),
-    };
+        None => {}
+    }
     if let Some(title) = arguments.title.as_deref() {
         work::goal_rename(transaction, goal.id, title).await?;
         answer["title"] = json!(title);
@@ -180,6 +271,9 @@ async fn done(
     goal: &Goal,
     arguments: &Arguments,
 ) -> Result<Value, StoreError> {
+    if let Some(error) = cannot_end(transaction, goal).await? {
+        return Ok(error);
+    }
     let line = goal::one_line(arguments.line.as_deref().unwrap_or_default());
     if !work::goal_done(
         transaction,
@@ -190,20 +284,10 @@ async fn done(
     )
     .await?
     {
-        if goal.state != "open" {
-            return Ok(json!({"error": format!("the goal is {}", goal.state)}));
+        if let Some(error) = cannot_end(transaction, goal).await? {
+            return Ok(error);
         }
-        let left: Vec<String> = transaction
-            .query(LEFT, &[&goal.id.0])
-            .await?
-            .iter()
-            .map(|row| row.get(2))
-            .collect();
-        return Ok(json!({"error": format!(
-            "The goal is not done yet: {}. Verify each run that waits for a verdict, and finish or drop each planned \
-             task first.",
-            left.join("; ")
-        )}));
+        return Ok(json!({"error": format!("the goal is {}", goal.state)}));
     }
     ground(transaction, goal).await?;
     Ok(json!({"goal": "done"}))
