@@ -79,8 +79,8 @@ function Activity({ agent }: { agent: string }) {
               <button type="button" class="row-button" onClick={() => open({ kind: "item", id: goal.id })}>
                 <span class="lines">
                   <span class="title wrap-line">{goal.title}</span>
+                  <span class="sub wrap-line">{cardFor(goal.item).status}</span>
                 </span>
-                <span class="sub one-line goal-status">{cardFor(goal.item).status}</span>
               </button>
             </li>
           ))}
