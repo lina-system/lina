@@ -88,7 +88,8 @@ session token and do not pass the owner-device gate.
 
 A `word` or a `secret_write` whose sentence is null or `''` reads with `sentence` `""`. A `tool_failing` notice
 whose sentence is null or `''` reads with the sentence the core builds from its data, in the language of the same
-reference. An empty reference is English. The tools are named in order, joined by `, `. The day is the earliest
+reference. The read loads that reference in the agent's own transaction, which is what can see the person's words.
+An empty reference is English. The tools are named in order, joined by `, `. The day is the earliest
 `since`, as UTC `YYYY-MM-DD`, and it is left out when no tool has `since`. A sign-in is named only for a tool whose
 `kind` is `no_token`, for every such tool, or by name when only some of them are.
 
