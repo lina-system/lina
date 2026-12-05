@@ -48,7 +48,7 @@ pub async fn compress(
     window: i64,
 ) -> Result<bool, StoreError> {
     let refiner = Summary::compressing(conversation, window);
-    while refine::step(services, agent, &refiner).await? {}
+    while refine::step(services, agent, &refiner).await?.more {}
     services
         .store
         .scoped(agent, async |transaction| {

@@ -2,17 +2,18 @@
 //! tools reads one kept message (`lina-core keep`), shown inside the quoted block, and answers with one item of a
 //! fixed schema: who, when, what, and the message's ref. The validator carries from hermes_cli/brain/extract.py: an
 //! answer off the schema, or one that repeats 40 characters of the message, writes nothing, so raw outside text never
-//! becomes memory text. A message is asked at most three times; then the mark moves past it. A valid item is one line,
-//! graded external by the store from its source, on the one shared person page whose title is `who`, or a line about
-//! `who` with no page. The mark is one shared row, so whichever agent's pass reaches a message first does the work
-//! once with its own model. The loop runs at core start and after each turn; `lina-core keep` is another process and
-//! does not wake it, so a kept message waits for the next of those.
+//! becomes memory text. A message is asked at most three times; then it is recorded and the mark moves past it. A
+//! message the model refuses as too long is read once from its first part, or recorded and passed when that part is
+//! still too long. A valid item is one line, graded external by the store from its source, on the one shared person
+//! page whose title is `who`, or a line about `who` with no page. The mark is one shared row, so whichever agent's
+//! pass reaches a message first does the work once with its own model. The loop runs at core start and after each
+//! turn; `lina-core keep` is another process and does not wake it, so a kept message waits for the next of those.
 
 use chrono::{Datelike as _, NaiveDate};
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::model::Model;
+use crate::model::{Model, ModelError};
 use crate::quoted::{self, Quoted};
 use crate::refine::{self, Refiner};
 use crate::store::{AgentId, StoreError, Transaction};
@@ -91,11 +92,31 @@ pub struct Item {
     what: String,
 }
 
+/// What one message gave.
+pub enum Outcome {
+    /// A line from the whole message.
+    Line(Item),
+    /// A line from the message's first part. The model would not take the whole.
+    Cut(Item),
+    /// No line. The mark moves and the reason is recorded.
+    Passed(&'static str),
+}
+
+/// The model refused the message as longer than its context.
+const TOO_LONG: &str = "too long for the model";
+/// Three answers could not be read.
+const UNREADABLE: &str = "the answer could not be read";
+
+/// Whether `attempts` finished this message or the message should be read from its first part.
+enum Attempt {
+    Done(Option<Outcome>),
+    Again,
+}
+
 impl Refiner for Extract {
     const NAME: &'static str = "extract";
     type Batch = Batch;
-    /// None: no valid answer in three tries, so only the mark moves.
-    type Output = Option<Item>;
+    type Output = Outcome;
 
     /// An agent the core does not serve has none.
     async fn next(&self, transaction: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
@@ -118,46 +139,42 @@ impl Refiner for Extract {
         }))
     }
 
-    /// A failed call leaves the message for a later pass.
-    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Option<Item>> {
-        let system = format!("{RULES}\n\n{SHAPE}");
-        let input = quoted::block(&[Quoted {
-            source: &batch.reference,
-            date: &batch.date,
-            origin: &batch.origin,
-            text: &batch.text,
-        }]);
-        for _ in 0..ATTEMPTS {
-            let answer = refine::ask(
-                model,
-                &batch.model,
-                &batch.effort,
-                &batch.reference,
-                &system,
-                &input,
-            )
-            .await
-            .map_err(|error| {
-                eprintln!(
-                    "lina-core: the extract refiner leaves {} for a later pass: {}",
-                    batch.reference,
-                    error.into_message()
-                );
-            })
-            .ok()?;
-            if let Some(item) = read(batch, &answer) {
-                return Some(Some(item));
+    fn passed(&self, output: &Outcome) -> u32 {
+        u32::from(matches!(output, Outcome::Passed(_)))
+    }
+
+    /// A call that is not this message's fault leaves it for a later pass. One the model refuses as too long is read
+    /// from the message's first part, or passed when that part is still too long.
+    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Outcome> {
+        match attempts(model, batch, &batch.text, false).await {
+            Attempt::Done(outcome) => outcome,
+            Attempt::Again => {
+                let cut = prefix(&batch.text);
+                match attempts(model, batch, &cut, true).await {
+                    Attempt::Done(outcome) => outcome,
+                    Attempt::Again => Some(Outcome::Passed(TOO_LONG)),
+                }
             }
         }
-        Some(None)
     }
 
     async fn store(
         &self,
         transaction: &Transaction<'_>,
         batch: Batch,
-        item: Option<Item>,
+        outcome: Outcome,
     ) -> Result<(), StoreError> {
+        let (item, reason) = match outcome {
+            Outcome::Line(item) => (Some(item), None),
+            Outcome::Cut(item) => (
+                Some(item),
+                Some(format!(
+                    "read from the first {} characters",
+                    crate::model::MAX_TEXT
+                )),
+            ),
+            Outcome::Passed(reason) => (None, Some(reason.to_owned())),
+        };
         if let Some(item) = item {
             transaction
                 .execute(
@@ -166,9 +183,69 @@ impl Refiner for Extract {
                 )
                 .await?;
         }
+        if let Some(reason) = &reason {
+            refine::note(transaction, Self::NAME, &batch.reference, reason).await?;
+        }
         transaction.execute(MARK, &[&batch.id.to_string()]).await?;
         Ok(())
     }
+}
+
+/// Up to [`ATTEMPTS`] reads of `text`. `cut` is the message's first part, so a refusal as too long passes the row
+/// instead of cutting again.
+async fn attempts(model: &impl Model, batch: &Batch, text: &str, cut: bool) -> Attempt {
+    let system = format!("{RULES}\n\n{SHAPE}");
+    let input = quoted::block(&[Quoted {
+        source: &batch.reference,
+        date: &batch.date,
+        origin: &batch.origin,
+        text,
+    }]);
+    for _ in 0..ATTEMPTS {
+        match refine::ask(
+            model,
+            &batch.model,
+            &batch.effort,
+            &batch.reference,
+            &system,
+            &input,
+        )
+        .await
+        {
+            Ok(answer) => {
+                if let Some(item) = read(batch, &answer) {
+                    let outcome = if cut {
+                        Outcome::Cut(item)
+                    } else {
+                        Outcome::Line(item)
+                    };
+                    return Attempt::Done(Some(outcome));
+                }
+            }
+            Err(ModelError::TooLong { .. })
+                if !cut && batch.text.chars().count() > crate::model::MAX_TEXT =>
+            {
+                return Attempt::Again;
+            }
+            Err(ModelError::TooLong { .. }) => {
+                return Attempt::Done(Some(Outcome::Passed(TOO_LONG)));
+            }
+            Err(error) => {
+                eprintln!(
+                    "lina-core: the extract refiner leaves {} for a later pass: {}",
+                    batch.reference,
+                    error.into_message()
+                );
+                return Attempt::Done(None);
+            }
+        }
+    }
+    Attempt::Done(Some(Outcome::Passed(UNREADABLE)))
+}
+
+/// The first [`crate::model::MAX_TEXT`] characters of `text`.
+fn prefix(text: &str) -> String {
+    text.chars().take(crate::model::MAX_TEXT).collect()
 }
 
 /// The item of `answer`, or None when it breaks a rule of extract.py's `read_answer`.
