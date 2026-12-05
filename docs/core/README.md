@@ -145,6 +145,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 
 - [agents.md](agents.md): the agent rows and `lina-core agent set`
 - [brain.md](brain.md): the brain's private and shared pages and lines, the index of the page files, the person refiner
+- [channels.md](channels.md): `lina-core keep channels`, the channel messages and the people roster
 - [desk.md](desk.md): the Desk's repositories on the forge, its paths, who writes, and the inbox the agents read
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
