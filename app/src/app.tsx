@@ -674,7 +674,8 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const settingsEdits = useSettingsEditsFor(store, actions);
   // The chat that is the screen shown has no dot, and what this device keeps for it follows its last message (lina-app#514).
   const [seen, setSeen] = useState(readSeen);
-  const shown = nav.route.name === "talk" ? nav.route.id : null;
+  // The chat in the to-do list panel is a shown chat as much as the one that is the screen.
+  const shown = nav.route.name === "talk" ? nav.route.id : nav.route.name === "todos" && nav.route.panel?.kind === "chat" ? nav.route.panel.agent : null;
   const shownAt = (shown && store.record()?.lastMessageAt.get(shown)) || null;
   // Only a chat that has drawn its messages is kept as shown: the agent whose chat has, during this visit to it.
   const [drawn, setDrawn] = useState<string | null>(null);

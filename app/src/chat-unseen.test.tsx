@@ -135,3 +135,28 @@ test("a chat left before its history lands keeps its dot", async () => {
   source.release();
   view.unmount();
 });
+
+test("a chat read in the to-do list panel loses its dot, also after the panel closes and after a new App on the same storage", async () => {
+  const first = open("#/todos?chat=ag-3", core());
+  await waitFor(() => expect(first.view.queryByTestId("agent-talk")).not.toBeNull());
+  await waitFor(() => expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}")["ag-3"]).toBe(NOW - 60));
+  navigate({ name: "todos" });
+  await waitFor(() => expect(first.view.queryByTestId("agent-talk")).toBeNull());
+  expect(dotted(first.view.container)).toEqual(["ag-2"]);
+  first.view.unmount();
+  const second = open("#/todos", core());
+  await waitFor(() => expect(dotted(second.view.container)).toEqual(["ag-2"]));
+  second.view.unmount();
+});
+
+test("a chat whose history read fails in the to-do list panel keeps its dot", async () => {
+  const source = held();
+  source.failing.add("ag-3");
+  const { view } = open("#/todos?chat=ag-3", source);
+  await waitFor(() => expect(view.queryByTestId("no-turns")).not.toBeNull());
+  navigate({ name: "todos" });
+  await waitFor(() => expect(view.queryByTestId("no-turns")).toBeNull());
+  expect(dotted(view.container)).toEqual(["ag-3", "ag-2"]);
+  expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}")["ag-3"]).toBeUndefined();
+  view.unmount();
+});
