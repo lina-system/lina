@@ -31,6 +31,16 @@ fn pages_sql() -> String {
     )
 }
 
+/// Empties the compiled truth of each page of rows with no line left to show: nothing it says still stands, and the
+/// cards and search would go on showing it.
+fn emptied_sql() -> String {
+    format!(
+        "SELECT brain.set_compiled(p.slug, '') FROM brain.pages AS p
+        WHERE p.path IS NULL AND p.compiled_truth <> ''
+            AND NOT EXISTS (SELECT FROM brain.lines AS l WHERE l.page_slug = p.slug AND {SHOWN})"
+    )
+}
+
 fn lines_sql() -> String {
     format!(
         "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text
@@ -72,6 +82,7 @@ impl Refiner for Consolidate {
         let Some(row) = turn::agent(transaction, &agent).await? else {
             return Ok(None);
         };
+        transaction.query(&emptied_sql(), &[]).await?;
         let lines_sql = lines_sql();
         for page in transaction.query(&pages_sql(), &[]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));

@@ -378,12 +378,9 @@ async fn a_call_the_tool_refuses_writes_nothing_and_a_secret_points_to_the_secre
     post(&core, "alpha", "My token is on the next line.").await;
 
     let sent = magpie.requests();
-    let secret = result(&sent[1], "call_secret");
-    assert!(
-        secret["error"].as_str().unwrap().contains("secrets tool"),
-        "{secret}"
-    );
-    assert!(!secret.to_string().contains(&token));
+    let refused = result(&sent[1], "call_secret");
+    assert!(refused["error"].as_str().unwrap().contains("secrets tool"));
+    assert!(!refused.to_string().contains(&token));
     for call in ["call_empty", "call_long", "call_agent", "call_ref"] {
         assert!(result(&sent[1], call)["error"].is_string(), "{call}");
     }

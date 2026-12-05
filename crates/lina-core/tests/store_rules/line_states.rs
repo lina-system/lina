@@ -178,7 +178,7 @@ async fn a_replaced_line_stays_with_its_successor_and_a_second_replace_answers_c
         history(&owner, old).await,
         [
             event("added", None, None, Some(nine)),
-            event("replaced", None, Some(nine), Some(ten)),
+            event("replaced", None, Some(nine), None),
         ]
     );
     assert_eq!(
@@ -236,7 +236,7 @@ async fn only_the_persons_own_message_replaces_or_ends_an_owner_line_or_a_file_l
         assert_eq!(
             history(&owner, line).await,
             [
-                event("refused", Some("owner_line"), Some(text), Some(other)),
+                event("refused", Some("owner_line"), Some(text), None),
                 event("refused", Some("owner_line"), Some(text), None),
             ]
         );
@@ -323,11 +323,11 @@ async fn contested_lines_point_at_each_other_until_one_is_replaced_or_deleted() 
     assert_eq!(state(&owner, b).await, shown("contested", None, Some(a)));
     assert_eq!(
         history(&owner, a).await.pop().unwrap(),
-        event("contested", None, Some(tuesday), Some(friday))
+        event("contested", None, Some(tuesday), None)
     );
     assert_eq!(
         history(&owner, b).await.pop().unwrap(),
-        event("contested", None, Some(friday), Some(tuesday))
+        event("contested", None, Some(friday), None)
     );
 
     let (_, c) = remember(

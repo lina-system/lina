@@ -102,9 +102,9 @@ Each writer writes its row in the same transaction as its change:
 
 | Writer | Event |
 | --- | --- |
-| `brain.write_line` and the functions that call it | `added` for a new line; `repeated` on the line that already holds the text (`after` is the call's text); `replaced` on the line it replaces (`before` its text, `after` the successor's); `refused` with reason `owner_line` on a protected line (`before` its text, `after` the call's) |
+| `brain.write_line` and the functions that call it | `added` for a new line; `repeated` on the line that already holds the text (`after` is the call's text); `replaced` on the line it replaces (`before` its text; the successor is the line's `replaced_by`); `refused` with reason `owner_line` on a protected line (`before` its text). Neither copies the new text: it belongs to another line or message, and goes when that one goes |
 | `brain.end_line` | `ended` with its reason (`before` the line's text), or `refused` with reason `owner_line` |
-| `brain.contest_lines` | `contested` on each line, `before` its own text and `after` the other's |
+| `brain.contest_lines` | `contested` on each line, with `before` its own text |
 | `brain.confirm_repeated`, `brain.confirm_line` | `confirmed`, with the confirming message as source, when `confirmed_by` is set |
 | `brain.set_compiled` | `replaced` on the page, with `before` the text it replaced and `after` the new one; the same text writes nothing |
 

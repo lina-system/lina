@@ -4,6 +4,8 @@
 -- row of brain.line_events. Cards, search and consolidation show only current and contested lines. A line graded owner
 -- or a line of a page file is the person's own: it is replaced or ended only by the person's own message, and any
 -- other attempt changes nothing and writes refused. That refusal is an outcome, not an error, so its event stays.
+-- An event of these kinds holds the text of its own line only: the text of a successor, of a contested partner or of
+-- a refused call belongs to another line or message, and would outlive it when that one is deleted.
 -- A text close to a shown line of its place (0.8 of its terms) is not written beside it unasked: brain.write_line
 -- answers similar, and the caller says whether the new text replaces that line or keeps both.
 -- Rollback: recreate memory.search as in 0157_vector_leg.sql, brain.write_line(text, text, date, text, bigint[],
@@ -155,9 +157,9 @@ BEGIN
             RETURN;
         END IF;
         IF (prior.grade = 'owner' OR prior.in_file) AND NOT brain.person_said(write_line.sources) THEN
-            INSERT INTO brain.line_events (line_id, kind, reason, sources, channel_source, before, after)
+            INSERT INTO brain.line_events (line_id, kind, reason, sources, channel_source, before)
             VALUES (prior.line_id, 'refused', 'owner_line', write_line.sources, write_line.channel_source,
-                    left(prior.text, 300), left(write_line.text, 300));
+                    left(prior.text, 300));
             RETURN QUERY SELECT 'refused', prior.line_id;
             RETURN;
         END IF;
@@ -210,10 +212,8 @@ BEGIN
         UPDATE brain.lines SET state = 'replaced', replaced_by = made, contested_with = NULL
         WHERE line_id = prior.line_id;
         UPDATE brain.lines SET state = 'current', contested_with = NULL WHERE line_id = prior.contested_with;
-        INSERT INTO brain.line_events (line_id, kind, sources, channel_source, before, after)
-        SELECT prior.line_id, 'replaced', write_line.sources, write_line.channel_source, left(prior.text, 300),
-            left(l.text, 300)
-        FROM brain.lines AS l WHERE l.line_id = made;
+        INSERT INTO brain.line_events (line_id, kind, sources, channel_source, before)
+        VALUES (prior.line_id, 'replaced', write_line.sources, write_line.channel_source, left(prior.text, 300));
     END IF;
     RETURN QUERY SELECT CASE WHEN held IS NULL THEN 'added' ELSE 'repeated' END, made;
 END $$;
@@ -308,11 +308,9 @@ END $$;
 CREATE FUNCTION brain.contest_lines(line bigint, other bigint, sources bigint[]) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    one_text text;
-    other_text text;
 BEGIN
     PERFORM brain.check_sources(contest_lines.sources);
-    SELECT a.text, b.text INTO one_text, other_text
+    PERFORM 1
     FROM brain.lines AS a, brain.lines AS b
     WHERE a.line_id = contest_lines.line AND b.line_id = contest_lines.other AND a.line_id <> b.line_id
         AND a.state = 'current' AND b.state = 'current'
@@ -328,9 +326,9 @@ BEGIN
     SET state = 'contested',
         contested_with = CASE WHEN line_id = contest_lines.line THEN contest_lines.other ELSE contest_lines.line END
     WHERE line_id IN (contest_lines.line, contest_lines.other);
-    INSERT INTO brain.line_events (line_id, kind, sources, before, after)
-    VALUES (contest_lines.line, 'contested', contest_lines.sources, left(one_text, 300), left(other_text, 300)),
-        (contest_lines.other, 'contested', contest_lines.sources, left(other_text, 300), left(one_text, 300));
+    INSERT INTO brain.line_events (line_id, kind, sources, before)
+    SELECT l.line_id, 'contested', contest_lines.sources, left(l.text, 300)
+    FROM brain.lines AS l WHERE l.line_id IN (contest_lines.line, contest_lines.other);
 END $$;
 
 REVOKE ALL ON FUNCTION brain.remember_line(text, date, text, bigint, bigint, bigint),

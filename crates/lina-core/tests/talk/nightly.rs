@@ -665,7 +665,7 @@ async fn an_answer_off_its_shape_writes_nothing_and_is_asked_again_the_next_nigh
 }
 
 /// A line a newer one replaced and a line that ended are not shown to consolidate: its request holds the lines that
-/// still stand, and a page with none of them is not asked at all.
+/// still stand, and a page with none of them is not asked at all and loses the compiled truth it had.
 #[tokio::test]
 async fn consolidate_is_shown_only_the_lines_that_still_stand() {
     let database = support::database("nightly_states");
@@ -683,7 +683,8 @@ async fn consolidate_is_shown_only_the_lines_that_still_stand() {
                     replaced_by = (SELECT line_id FROM brain.lines WHERE text = 'Fern lives in Porto.')
                 WHERE text = 'Fern lives in Lisbon.';
              UPDATE brain.lines SET state = 'ended', ended_at = now(), end_reason = 'gave_up'
-                WHERE text IN ('Fern drinks oat milk.', 'Gone keeps goats.')",
+                WHERE text IN ('Fern drinks oat milk.', 'Gone keeps goats.');
+             UPDATE brain.pages SET compiled_truth = 'Gone keeps goats.' WHERE person = 'Gone Ashby'",
         )
         .await
         .unwrap();
@@ -703,4 +704,5 @@ async fn consolidate_is_shown_only_the_lines_that_still_stand() {
         "{body}"
     );
     assert!(!body.contains("goats"), "{body}");
+    assert_eq!(compiled(&database, &gone).await, "");
 }

@@ -238,6 +238,9 @@ refiner for the agent.
 The consolidate refiner (`crates/lina-core/src/refine/consolidate.rs`) writes the compiled truth of a page of rows. A
 page with a file is never written: its compiled truth is its file's.
 
+`next` first empties the compiled truth of each such page that has no line left to show: nothing it says still
+stands, and a card or a search would go on showing it. No model is asked for that.
+
 `next` takes, in slug order, the pages the agent reads that have no file and have a line it may show: one graded
 `agent` or `owner`, or an external one that is confirmed, and that is `current` or `contested`. An unconfirmed external
 line is never shown, so it cannot be repeated; a line that was replaced or ended is never shown, so the page does not
