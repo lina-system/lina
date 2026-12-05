@@ -1079,3 +1079,38 @@ async fn changing_a_goals_area_moves_its_files_to_the_new_areas_repository_in_on
     assert_eq!(commits(&forge_folder, "album").len(), 2);
     assert!(commits(&forge_folder, "inbox").is_empty());
 }
+
+#[tokio::test]
+async fn naming_the_inbox_as_an_area_leaves_the_goals_files_there() {
+    let database = support::database("forge_area_inbox");
+    let root = folder("area-inbox");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox"]);
+    let (store, goal, run) = proven(&database, &home, None).await;
+    forge::drive(&store, &home, &forge).await;
+    committed_to(&forge_folder, "inbox", &store, &home, goal, run).await;
+    let inbox = commits(&forge_folder, "inbox");
+    assert_eq!(inbox.len(), 1);
+
+    let given = shared(&store, async |transaction| {
+        work::goal_area(transaction, goal, forge::INBOX).await
+    });
+    assert!(given.await);
+    forge::drive(&store, &home, &forge).await;
+
+    assert_eq!(commits(&forge_folder, "inbox"), inbox);
+    for (name, bytes) in FILES {
+        assert_eq!(
+            at_head(&forge_folder, "inbox", goal, name),
+            Some(bytes.to_vec())
+        );
+    }
+    for (_, repo, commit) in placed(&store, run).await {
+        assert_eq!(
+            (repo.as_str(), commit.as_str()),
+            (forge::INBOX, inbox[0].as_str())
+        );
+    }
+}

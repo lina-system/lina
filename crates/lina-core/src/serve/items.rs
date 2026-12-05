@@ -411,7 +411,9 @@ async fn title(
     Ok(Json(item).into_response())
 }
 
-/// The person gives a goal an area, or changes the area it has. An empty area is refused before the store.
+/// The person gives a goal an area, or changes the area it has. An empty area is refused before the store,
+/// and so is the name `inbox`: that repository is where a goal with no area keeps its files, and a move onto
+/// it would remove them.
 async fn area(
     State(app): State<Arc<App>>,
     _device: Device,
@@ -424,6 +426,12 @@ async fn area(
     let area = area.trim().to_owned();
     if area.is_empty() {
         return Err(bad_request("empty_area", "the area is empty"));
+    }
+    if area == crate::forge::INBOX {
+        return Err(bad_request(
+            "reserved_area",
+            "inbox is the repository of a goal with no area",
+        ));
     }
     let item = app
         .services

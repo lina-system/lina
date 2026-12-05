@@ -620,6 +620,14 @@ async fn the_person_names_an_area_and_a_repeat_or_a_refusal_writes_nothing() {
 
     let path = format!("/work/items/{}/area", goal.0);
     let before = work_events(&store, goal.0).await;
+    for sent in [json!({"area": "inbox"}), json!({"area": " inbox "})] {
+        let (status, answer) = post(&core, &path, &sent).await;
+        assert_eq!(status, 400, "{sent} {answer}");
+        assert_eq!(code(&answer), "reserved_area");
+    }
+    assert_eq!(work_events(&store, goal.0).await, before);
+    assert_eq!(standing(&store, TITLE).await.1, None);
+
     let (status, body) = post(&core, &path, &json!({"area": "  studio  "})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["kind"], "goal");

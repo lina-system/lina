@@ -1010,6 +1010,10 @@ async fn move_files(
     from: &str,
     area: &str,
 ) -> Result<Vec<String>, CommitError> {
+    // The same repository is not a move. An add would change nothing, and the remove would delete the files.
+    if from == area {
+        return Ok(Vec::new());
+    }
     let writes = forge.lock().await;
     let folder = goal.to_string();
     let prefix = format!("{folder}/");
