@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Claim, GoalId, RunId, TaskId, lock};
 use crate::forge;
-use crate::store::{StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
 
 /// Only while the run is running and, when a claim is named, held by it; a second upload of a name replaces the row.
 const ADD: &str = "INSERT INTO work.artifacts (run_id, name, sha256, bytes, large)
@@ -22,6 +22,12 @@ const HELD: &str = "SELECT 1 FROM work.runs WHERE run_id = $1 AND claim = $2 AND
 const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo, a.large
     FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
     WHERE a.run_id = $1 AND a.name = $2";
+
+/// A file of a proven or accepted run of one agent's goal, in the columns of ONE.
+const KEPT: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo, a.large
+    FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
+    JOIN work.goals g USING (goal_id)
+    WHERE a.run_id = $1 AND a.name = $2 AND r.state IN ('proven', 'accepted') AND g.agent = $3";
 
 /// The files of the last proven or accepted run of each task in `$1`'s `after`, by task number and name. Each row has
 /// the task's number and title and the run, then the columns ONE reads.
@@ -220,6 +226,20 @@ pub async fn artifact(
 ) -> Result<Option<Artifact>, StoreError> {
     Ok(transaction
         .query_opt(ONE, &[&run.0, &name])
+        .await?
+        .map(|row| artifact_at(&row, 0)))
+}
+
+/// The file `name` of the run when the run is proven or accepted and its goal is `agent`'s, else None. The work tables
+/// carry no agent scope, so the rights to read a run's file are this condition.
+pub async fn artifact_kept(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    run: RunId,
+    name: &str,
+) -> Result<Option<Artifact>, StoreError> {
+    Ok(transaction
+        .query_opt(KEPT, &[&run.0, &name, &agent.as_str()])
         .await?
         .map(|row| artifact_at(&row, 0)))
 }

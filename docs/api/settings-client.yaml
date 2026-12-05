@@ -533,7 +533,7 @@ components:
         todos:
           type: object
           additionalProperties: false
-          description: New judgement to-dos of goal sessions that wait for a set time.
+          description: New judgement to-dos of goal sessions, held until a set time.
           properties:
             ceiling:
               type: integer

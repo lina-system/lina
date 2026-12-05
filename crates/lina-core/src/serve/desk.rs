@@ -157,8 +157,9 @@ fn refused(error: ForgeError) -> Refusal {
 }
 
 fn forge(app: &App) -> Result<&Git, Refusal> {
-    app.forge
-        .as_ref()
+    app.services
+        .forge
+        .as_deref()
         .ok_or_else(|| forge_error(&"the core runs with no --forge"))
 }
 
