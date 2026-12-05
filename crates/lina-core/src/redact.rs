@@ -417,10 +417,11 @@ fn secret_fields(text: &str) -> String {
     mask_fields(&text, &COLON_FIELD, true)
 }
 
-/// `name=value` pairs separated by `&`. The whole name is classified, so `monkey` is not `key`
-/// and `accessToken` is. A pair may also start after a newline or the `12|` gutter `read_file` writes.
+/// `name=value` pairs separated by an unescaped `&`. The whole name is classified, so `monkey`
+/// is not `key` and `accessToken` is. A pair may also start after a newline or the `12|` gutter
+/// `read_file` writes. One assignment is left whole, so a shell value keeps an `&` inside it.
 fn form_fields(text: &str) -> String {
-    if !text.contains('&') {
+    if !text.contains('&') || form_pair_count(text) < 2 {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
@@ -451,13 +452,36 @@ fn form_fields(text: &str) -> String {
     out
 }
 
-/// A pair starts at the beginning, after `&` or a newline, or after a `12|` gutter.
+/// How many form pairs `text` holds, stopping at two.
+fn form_pair_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut count = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if form_bound(text, i)
+            && let Some(end) = form_pair(text, i)
+        {
+            count += 1;
+            if count == 2 {
+                return count;
+            }
+            i = end;
+            continue;
+        }
+        i += text[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    count
+}
+
+/// A pair starts at the beginning, after an unescaped `&` or a newline, or after a `12|` gutter.
 fn form_bound(text: &str, i: usize) -> bool {
     if i == 0 {
         return true;
     }
-    match text.as_bytes()[i - 1] {
-        b'&' | b'\n' | b'\r' => true,
+    let bytes = text.as_bytes();
+    match bytes[i - 1] {
+        b'&' if i < 2 || bytes[i - 2] != b'\\' => true,
+        b'\n' | b'\r' => true,
         b'|' => {
             let line = text[..i - 1]
                 .rfind(['\n', '\r'])
@@ -470,27 +494,43 @@ fn form_bound(text: &str, i: usize) -> bool {
     }
 }
 
-/// The end of a `name=value` at `at`, before `&`, whitespace or a quote. `None` when `at` is not a pair.
+/// The end of a `name=value` at `at`. The name scan stops at the first byte that cannot be a name,
+/// and an escaped `\&` stays inside the value. `None` when `at` is not a pair.
 fn form_pair(text: &str, at: usize) -> Option<usize> {
-    let rest = &text[at..];
-    let eq = rest.find('=')?;
-    let name = &rest[..eq];
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
+    let bytes = text.as_bytes();
+    let mut i = at;
+    if i >= bytes.len() || !name_byte(bytes[i]) {
         return None;
     }
-    let value_at = eq + 1;
-    let value_end = rest[value_at..]
-        .find(['&', ' ', '\t', '\n', '\r', '"', '\''])
-        .map(|n| value_at + n)
-        .unwrap_or(rest.len());
-    if value_end == value_at {
+    i += 1;
+    while i < bytes.len() && name_byte(bytes[i]) {
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'=' {
         return None;
     }
-    Some(at + value_end)
+    let value_at = i + 1;
+    let end = value_stop(bytes, value_at);
+    if end == value_at {
+        return None;
+    }
+    Some(end)
+}
+
+fn name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+}
+
+/// The first unescaped `&`, whitespace or quote at or after `at`, else the end of `bytes`.
+fn value_stop(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() && bytes[i + 1] == b'&' => i += 2,
+            b'&' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' => return i,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
 }
 
 fn mask_fields(text: &str, pattern: &Regex, reject_clock: bool) -> String {
@@ -868,6 +908,14 @@ mod tests {
         assert_eq!(
             file_content(r"{'api_key': 'alpha\'beta'}", false),
             format!("{{'api_key': '{SECRET}'}}")
+        );
+        assert_eq!(
+            file_content("PASSWORD=alpha\\&beta\n", true),
+            format!("PASSWORD={SECRET}\n")
+        );
+        assert_eq!(
+            file_content("PASSWORD=alpha\\&beta\n", false),
+            "PASSWORD=alpha\\&beta\n"
         );
     }
 }
