@@ -28,6 +28,13 @@ timer, so a model call that failed still waits for the next turn. The wait is me
 start of the pass, so a short conversation whose hour elapses during the pass is read on the next pass at once. A store
 error in the wait query is written to the core's standard error, and the loop waits for the next turn.
 
+The person refiner keeps a fact about the person, `person`: what holds of their life, work, people, plans and
+preferences. Or it keeps a fact about the person with this agent, `us`: how they want it to speak and work, what they
+think of its answers, what the two did together. One rule of the extract instruction says this and leaves out the
+rest: talk about building, setting up or testing the product that says nothing lasting about the person or the two of
+them, what the agent's own prompt already tells it, conversational mechanics, and what is true of nearly everyone.
+`crates/lina-core/tests/fixtures/refine/person.json` is an invented batch with each kind.
+
 The person refiner writes each line in the language of the person's own words. The extract instruction says so at
 its end, after the JSON shape, and names the text inside `<person>`: the instruction itself is English, and the
 agent's reply may be another language, and neither one chooses the line. The user message puts `<person>` before
