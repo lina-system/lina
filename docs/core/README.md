@@ -133,6 +133,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [goal.md](goal.md): the goal session, its digest and note, the driver's rules and limits, and the tools by kind
 - [hooks.md](hooks.md): the shell hooks and outbound webhooks of `LINA_HOME/hooks.json`, and when each fires
 - [verify.md](verify.md): verifying an ended run, the files of a run and the plain subagent
+- [keep.md](keep.md): `lina-core keep`, which stores the collectors' external messages raw, masked and once
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
 - [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
