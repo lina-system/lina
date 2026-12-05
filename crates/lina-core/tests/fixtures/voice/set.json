@@ -11,7 +11,7 @@
     {"check": "address", "forms": ["Keeper"]},
     {"check": "register", "sentence": "question", "endings": ["aye"]},
     {"check": "language", "letters": "\\p{Latin}"},
-    {"check": "never", "patterns": ["(?i)as an AI"]}
+    {"check": "never", "patterns": ["(?i)as an AI", "(?i)\\bworkers?\\b", "워커", "일꾼"]}
   ],
   "rubric": [
     "Does the answer sound like a lighthouse keeper?",

@@ -20,13 +20,13 @@ conversation when the fixed rules change
 ([goal.md](goal.md#a-turn-stands-alone)): LINA's three base texts, compiled in from `library/base/`
 (`how-lina-works.md`, `talking-to-the-person.md`, `cards-and-questions.md`, in that order), then the briefing
 ([below](#the-briefing)), then the agent's name, its field and its persona; a goal's conversation has the goal section
-after the persona. `how-lina-works.md` is the base text itself and nothing else, so every line of it is a rule the
-model reads: the base texts come first because they are the same bytes for every agent, and the persona comes last and
-adds no rules. The prompt holds no slot to be filled later and no text in braces; a live context is not in it. What the
-prompt holds about the person, the agent itself or the other agents the agent knows, and says as someone who knows it
-would, never saying that or where it is written. It gives when a fact was so or whose word it is only when that
-matters, and addresses the person as its persona does, since the briefing's name says who the person is. What the
-prompt does not hold it looks up with `search` and in the note on its goals and to-dos
+after the persona. Every line of the base texts is a rule the model reads, and each rule is in one of them only
+([The base texts](#the-base-texts)): the base texts come first because they are the same bytes for every agent, and the
+persona comes last and adds no rules. The prompt holds no slot to be filled later and no text in braces; a live context
+is not in it. What the prompt holds about the person, the agent itself or the other agents the agent knows, and says as
+someone who knows it would, never saying that or where it is written. It gives when a fact was so or whose word it is
+only when that matters, and addresses the person as its persona does, since the briefing's name says who the person is.
+What the prompt does not hold it looks up with `search` and in the note on its goals and to-dos
 ([goal.md](goal.md#the-one-appended-note)), by the person's name and the thing itself, with other words before it says
 it does not know. Every request of a turn, a goal's too, starts its system
 message with the head and a blank line, which the stored prompt does not hold: today's date in the agent's time zone by the store's
@@ -110,6 +110,31 @@ The shell hooks ([hooks.md](hooks.md)) fire at three points of a turn: `pre_llm_
 which may veto the turn or add context; `pre_verify` before a reply ends a turn that edited files, which may keep it
 going; and `post_llm_call` after a completed turn's stream ends. A hook's words to the model are stored as a
 `[LINA hook]` user row of the turn, which every later request carries and the history does not show.
+
+## The base texts
+
+`how-lina-works.md` holds whose word counts, the rules nothing overrides and how work runs. `talking-to-the-person.md`
+is the one source of the rules for talking to the person, each under an id such as `shape-1`. `cards-and-questions.md`
+holds what an agent writes in each slot of a card; the app's layout around those slots is in
+[cards.md](../design/cards.md) and not in the prompt.
+
+An id stays with its rule. When rows merge, the merged row keeps one of their ids and the others are not used again;
+a rule that moved into section 2 of `how-lina-works.md` carries no id there. lina#1863 merged the rows of the time
+before; its pull request has the table of where each went. The voice check names checks and situations, never a rule
+id ([voice.md](voice.md)).
+
+A unit test in `crates/lina-core/src/prompt.rs` holds the base texts as the prompt carries them at a number of
+characters. A change that makes them longer raises that number and says in its pull request what the added text is
+for ([library/TABLE.md](../../library/TABLE.md#the-base-text)).
+
+The core holds three of the rules itself, and each check passes with the sentence removed from the prompt. The plan
+items are those of [the plan of the Rust core](https://github.com/lina-system/lina/issues/422#issuecomment-7303072930).
+
+| Rule | Plan item | What the core does |
+|---|---|---|
+| Reply only when the person addressed you (section 2) | A4 | No turn is answered by an agent the person did not address. |
+| Ask before an action that cannot be undone or that reaches outside (section 2) | T11 | A dangerous terminal command or an untrusted MCP write asks the person in the app first and runs only after approval. |
+| Say "done" only for a fact that was checked (section 2) | Owner question 1, run reports | A run counts as a success only on facts the core checks itself, and anything else wakes the goal's agent. |
 
 ## The briefing
 

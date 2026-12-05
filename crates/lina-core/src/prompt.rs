@@ -11,6 +11,11 @@ const BASE: [&str; 3] = [
     include_str!("../../../library/base/cards-and-questions.md"),
 ];
 
+/// The most characters the base texts may take in the prompt. A change that raises it says in its pull request what the
+/// added text is for (library/TABLE.md, The base text).
+#[cfg(test)]
+const BASE_CHARS: usize = 13_410;
+
 /// How a goal session drives its goal; the same for every agent.
 const GOAL: &str = include_str!("goal.md");
 
@@ -82,7 +87,7 @@ pub fn setup(model: &str, effort: &str, person: Option<&str>) -> String {
 mod tests {
     use chrono::NaiveDate;
 
-    use super::{calendar, goal_system, setup, system};
+    use super::{BASE, BASE_CHARS, calendar, goal_system, setup, system};
     use crate::briefing::Briefing;
 
     #[test]
@@ -109,6 +114,17 @@ mod tests {
                 assert!(!prompt.contains(slot), "{slot}");
             }
         }
+    }
+
+    #[test]
+    fn the_base_texts_stay_within_their_size() {
+        let base = BASE.map(str::trim).join("\n\n");
+        let chars = base.chars().count();
+        assert!(
+            chars <= BASE_CHARS,
+            "the base texts take {chars} characters, over {BASE_CHARS}"
+        );
+        assert!(system("a", "", "", "", &Briefing::default()).starts_with(&base));
     }
 
     #[test]

@@ -335,3 +335,10 @@ pairs were read against that test and stay apart.
 | `re0` and `principle-redesign-from-first-principles` | `re0` rewrites one text as a clean first version. The principle redesigns a system for a new requirement. |
 | `scopechk` and `how` | `scopechk` says whether a piece belongs in a place. `how` explains how a system works. |
 | `re0-style` and `typescript-best-practices` | The repository's own conventions, and rules for one language from outside. |
+
+## The base text
+
+The base text in [`base/`](base/) is changed as one text. A fault an agent shows is mended where it starts, by
+rewording or merging the rule whose sense let it happen, and not by a new row against the sentence that showed it. A
+change reads the three files whole, so each rule stays in one place, and its pull request gives the size of the base
+text in characters before and after; the test in `crates/lina-core/src/prompt.rs` holds the size after.
