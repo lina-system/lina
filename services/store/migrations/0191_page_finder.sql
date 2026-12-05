@@ -116,7 +116,9 @@ BEGIN
         RAISE EXCEPTION 'a page has one person' USING ERRCODE = 'invalid_parameter_value';
     END IF;
 
-    IF page_for.make THEN
+    -- A lookup that may add a code takes the lock too: two calls with two codes of one scheme could otherwise each
+    -- find the same page and give it both.
+    IF page_for.make OR cardinality(given) > 0 THEN
         PERFORM pg_advisory_xact_lock(hashtextextended('brain.page_for:' || page_for.kind || ':' || owner, 0));
     END IF;
     SELECT coalesce(array_agg(m), '{}') INTO found FROM brain.matching_pages(page_for.kind, page_for.name, given, owner) AS m;
@@ -156,7 +158,8 @@ BEGIN
     RETURN made;
 END $$;
 
--- No second page, for every writer. A rows-only page, or a page with codes, is one only when no other page of its
+-- No second page, for every writer. A page holds at most one code of each scheme, so two codes that differ never
+-- join on one page. A rows-only page, or a page with codes, is one only when no other page of its
 -- type and owner shares one of its codes, and a rows-only page is made only when no page already matches it. A file
 -- page with no codes is the person's own, so it costs nothing and is never refused: the index of the brain repository
 -- and the Python import are untouched. The same lock as brain.page_for keeps two writers from each making one.
@@ -165,11 +168,17 @@ CREATE FUNCTION brain.pages_one_page() RETURNS trigger
 DECLARE
     rows_only boolean := TG_OP = 'INSERT' AND NEW.path IS NULL;
     existing text;
+    scheme text;
 BEGIN
     IF NOT rows_only AND cardinality(NEW.codes) = 0 THEN
         RETURN NEW;
     END IF;
     NEW.codes := coalesce((SELECT array_agg(DISTINCT brain.name_key(c)) FROM unnest(NEW.codes) AS c), '{}');
+    SELECT split_part(c, ':', 1) INTO scheme FROM unnest(brain.all_codes(NEW.codes, NEW.person)) AS c
+    GROUP BY 1 HAVING count(*) > 1 LIMIT 1;
+    IF scheme IS NOT NULL THEN
+        RAISE EXCEPTION 'page % would hold two % codes', NEW.slug, scheme USING ERRCODE = 'check_violation';
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('brain.page_for:' || NEW.type || ':' || NEW.agent_id, 0));
     SELECT p.slug INTO existing FROM brain.pages AS p
     WHERE p.type = NEW.type AND p.agent_id = NEW.agent_id AND p.slug <> NEW.slug

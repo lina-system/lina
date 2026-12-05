@@ -73,9 +73,11 @@ shared page only: `brain.aliases` has no owner and every agent reads it. With tw
 and no page is made, so a line keeps only its `who`. With none it is NULL, or with `make` a new rows-only page whose
 title is the name. Its slug is `person:<person>` for a page with a person code, else `<kind>:<name>`, with
 ` (<first code>)` after the name when it has codes, and `@<agent>` when private. Two passes that make the same thing
-take a lock on the type and owner and so take turns: the second finds the first's page.
+take a lock on the type and owner and so take turns: the second finds the first's page. A call with codes takes the
+same lock even without `make`, since it may add a code to the page it finds.
 
-A trigger on `brain.pages` keeps every other writer from making a second page. It refuses a rows-only insert, or a
+A trigger on `brain.pages` keeps every other writer from making a second page. It refuses a page that would hold two
+codes of one scheme, so two codes that differ never meet on one page. It refuses a rows-only insert, or a
 page with codes, when another page of the same type and owner shares one of its codes, and a rows-only insert when
 `brain.page_for` would match another page for its title and codes. The error names the existing page. A file page with
 no codes is the person's own: the index and the Python import never meet the trigger.

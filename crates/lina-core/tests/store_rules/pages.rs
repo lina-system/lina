@@ -190,3 +190,47 @@ async fn a_page_titled_as_the_person_is_not_the_persons() {
     assert_eq!(page.as_deref(), Some("person:owner"));
     assert_eq!(count(&owner).await, 2);
 }
+
+/// A page holds one code of each scheme: a writer that gives it a second is refused, and two lookups at once with two
+/// codes of one scheme give the page one of them; the other finds no page.
+#[tokio::test]
+async fn one_page_never_holds_two_codes_of_one_scheme() {
+    let database = support::database("page_one_code_per_scheme");
+    let alpha = agent(&database, "alpha").await;
+    let beta = agent(&database, "beta").await;
+    let owner = connect(&database.owner_dsn()).await;
+    let page = page_for(&alpha, "Hanwha", &[], true).await.unwrap();
+
+    alpha.batch_execute("BEGIN").await.unwrap();
+    assert_eq!(
+        page_for(&alpha, "Hanwha", &["krx:000880"], false).await,
+        Some(page.clone())
+    );
+    let other =
+        tokio::spawn(async move { page_for(&beta, "Hanwha", &["krx:009830"], false).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    alpha.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(other.await.unwrap(), None);
+    let codes: Vec<String> = owner
+        .query_one("SELECT codes FROM brain.pages WHERE slug = $1", &[&page])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(codes, ["krx:000880"]);
+
+    let error = owner
+        .execute(
+            "UPDATE brain.pages SET codes = codes || 'KRX:009830'::text WHERE slug = $1",
+            &[&page],
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .as_db_error()
+            .unwrap()
+            .message()
+            .contains("two krx codes"),
+        "{error}"
+    );
+}
