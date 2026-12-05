@@ -1,0 +1,18 @@
+{
+  "what": "An invented batch for the person refiner's extract prompt. Each message gives the person's words, the agent's reply before it, and the lines a right answer draws from it: none, or one with its about.",
+  "date": "2026-11-20",
+  "messages": [
+    {"person": "The server address the system put in your settings is wrong.", "agent": "Your server address is set to an invented host.", "lines": []},
+    {"person": "Good, so my details are in you now.", "agent": "Your details are saved.", "lines": []},
+    {"person": "I switched your model route to the other provider this morning.", "agent": "Noted.", "lines": []},
+    {"person": "Hold on, I am changing the setup while we talk, ignore the restart.", "agent": "Understood.", "lines": []},
+    {"person": "I'm writing to you through the app right now.", "agent": "I see the message.", "lines": []},
+    {"person": "I'll call you Quill from now on.", "agent": "Quill it is.", "lines": []},
+    {"person": "Please answer only in English, never mix in another language.", "agent": "Claro, I will answer.", "lines": [{"about": "us"}]},
+    {"person": "Your way of speaking still feels a little flat to me.", "agent": "I will try to sound warmer.", "lines": [{"about": "us"}]},
+    {"person": "Since your model changed, your answers have been better.", "agent": "Thank you.", "lines": [{"about": "us"}]},
+    {"person": "We first talked on the 3rd of this month, remember?", "agent": "I remember.", "lines": [{"about": "us"}]},
+    {"person": "I love playing word chain with an agent before bed.", "agent": "Shall we play?", "lines": [{"about": "person"}]},
+    {"person": "For my own drawings I use a tablet sketching app called Inkfold.", "agent": "Nice.", "lines": [{"about": "person"}]}
+  ]
+}

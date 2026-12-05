@@ -97,8 +97,8 @@ whatever the agent runs, a `claude/` id on the install where Korean messages bec
    conclusion's text is in the language of the person's own words, the text inside `<person>`, and that the English
    instruction and the agent's reply do not choose it. The user message numbers the person's messages from 1, each
    with its date, the person's words, then the agent's reply, and ends on that same language line. The answer is
-   `{"conclusions": [{"text", "messages", "about"}]}`, where `about` is `person` for a fact about the person and `us`
-   for a fact about the person and this agent.
+   `{"conclusions": [{"text", "messages", "about"}]}`, where `about` is `person` or `us`, what the fact is about
+   ([refine.md](refine.md)).
 2. Verify. The same messages and the numbered conclusions; the answer is `{"supported": [...]}`. The conclusions it
    leaves out are dropped; nothing is rewritten or reordered.
 
