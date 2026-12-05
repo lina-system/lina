@@ -17,6 +17,9 @@ use tokio_postgres::{Client, Statement, Transaction};
 use super::mask;
 use crate::Error;
 
+/// One intake at a time: extract follows message ids with one mark, so a run that commits lower ids after another
+/// run's higher ones would leave its live messages behind the mark.
+const LOCK: &str = "SELECT pg_advisory_xact_lock(4210019)";
 /// The person's own account. The first run that writes it as own sets when LINA began to read through it.
 const OWN: &str = "INSERT INTO channel.accounts (channel, key, read_since) VALUES ($1, $2, now())
      ON CONFLICT (channel, key) DO UPDATE SET read_since = COALESCE(accounts.read_since, EXCLUDED.read_since)
@@ -109,6 +112,7 @@ struct Intake<'a> {
 pub async fn keep(client: &mut Client, path: &str) -> Result<(), Error> {
     let reader = BufReader::new(File::open(path)?);
     let transaction = client.transaction().await?;
+    transaction.execute(LOCK, &[]).await?;
     let mut intake = Intake {
         own: transaction.prepare(OWN).await?,
         account: transaction.prepare(ACCOUNT).await?,

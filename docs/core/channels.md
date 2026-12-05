@@ -62,6 +62,10 @@ The whole file is one transaction. A line that fails a check stops the run, and 
 names the line number and the rule it broke: `line <n> of the export breaks a rule: <rule>`. It holds no text of the
 line, which may hold an unmasked secret.
 
+The run takes an advisory lock for its transaction, so two intakes never run at once. The extract refiner follows
+message ids with one mark, and a run that committed lower ids after another run's higher ones would leave its live
+messages behind that mark.
+
 ## Masking
 
 Every string of a line but `ts` is masked before it is stored, with the mask `lina-core keep` uses
