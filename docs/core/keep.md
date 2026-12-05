@@ -14,6 +14,8 @@ goes to the core's standard error, and the refine loop wakes, so the extract ref
 `lina-core: the keep job ended with <status>`. Without `--spool` the job stores nothing, and the core says so when it
 starts: `lina-core: no --spool: the keep job stores nothing`.
 
+`lina-core keep channels <export file>` takes a channel export into tables of its own ([channels.md](channels.md)).
+
 ## What it reads
 
 The spool is the append-only file the collectors write (`hermes_cli/sources/spool.py`). Each line is one JSON event.

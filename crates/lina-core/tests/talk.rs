@@ -12,6 +12,8 @@ mod support;
 mod brain;
 #[path = "talk/briefing.rs"]
 mod briefing;
+#[path = "talk/channels.rs"]
+mod channels;
 #[path = "talk/checklist.rs"]
 mod checklist;
 #[path = "talk/clarify.rs"]

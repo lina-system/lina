@@ -18,7 +18,7 @@ use crate::server::Core;
 use crate::support;
 
 use super::hooks::{answers, configure, home};
-use super::mcp::{core, logged, read_request, respond};
+use super::mcp::{core, read_request, respond};
 use super::{alpha, events, post};
 
 /// A request the target took: its headers, names in lower case, and its raw body.
@@ -186,7 +186,7 @@ async fn a_target_that_answers_500_is_sent_the_same_delivery_once_more_and_then_
     post(&core, "alpha", "Say hello.").await;
 
     target.took(2).await;
-    logged(&core, "it is dropped").await;
+    core.logged("it is dropped").await;
     tokio::time::sleep(SETTLE).await;
     let taken = target.taken.lock().unwrap().clone();
     assert_eq!(taken.len(), 2);

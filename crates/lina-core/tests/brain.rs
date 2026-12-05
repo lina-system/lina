@@ -172,9 +172,13 @@ async fn the_reshape_moves_the_timeline_into_lines_and_gives_a_line_citing_a_sto
  {
     let database = support::database("brain_reshape");
     let owner = owner(&database).await;
-    // The newest memory.search reads brain.lines, so it goes before the table does.
+    // The newest memory.search reads brain.lines, the channel sources (0172) point at it and the roster trigger (0172)
+    // reads brain.pages.person, so they go before the table and the column do.
     owner
-        .batch_execute("DROP FUNCTION memory.search(text[], vector, text, integer)")
+        .batch_execute(
+            "DROP FUNCTION memory.search(text[], vector, text, integer); DROP TABLE brain.line_channel_sources;
+             DROP TRIGGER pages_roster_person ON brain.pages",
+        )
         .await
         .unwrap();
     let search = &SUMMARIES[SUMMARIES
