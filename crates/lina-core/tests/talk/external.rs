@@ -665,19 +665,6 @@ async fn passed(database: &Database) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The core's stderr holds `line`.
-async fn logged(core: &Core, line: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !core.stderr().iter().any(|entry| entry.contains(line)) {
-        assert!(
-            Instant::now() < deadline,
-            "stderr never held {line:?}: {:?}",
-            core.stderr()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 /// A message the model refuses as too long is recorded and left, and the message after it is read.
 #[tokio::test]
 async fn a_message_too_long_for_the_model_is_passed_and_the_next_is_read() {
@@ -724,7 +711,7 @@ async fn a_message_too_long_for_the_model_is_passed_and_the_next_is_read() {
             "too long for the model".to_owned(),
         )]
     );
-    logged(&core, "the extract refiner passed over 1").await;
+    core.logged("the extract refiner passed over 1").await;
 }
 
 /// A message longer than the model is read from its first part, and that is recorded.
@@ -863,7 +850,7 @@ async fn a_limit_leaves_the_message_for_a_later_pass() {
         ),
     ]);
     let core = Core::start(&database, &magpie);
-    logged(&core, "the extract refiner leaves").await;
+    core.logged("the extract refiner leaves").await;
 
     let mark: Option<String> = owner(&database)
         .await
