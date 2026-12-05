@@ -61,23 +61,31 @@ function noticePage(notices: readonly Notice[], id?: string): { notices: Notice[
   return { notices: ordered.filter((notice) => olderThan(notice, cursor)).slice(0, NOTICE_PAGE), unread };
 }
 
+const PERSON = { kind: "person", name: "Owner" } as const;
+const AGENT = { kind: "agent", name: "LINA" } as const;
+
+/** A synthetic Desk file, as the tree read gives one. */
+function file(path: string, size: number, changed_at: number, changed_by: { kind: "person" | "agent"; name: string }) {
+  return { path, kind: "file" as const, size, changed_at, changed_by };
+}
+
 /** The synthetic Desk (lina-app#78): an area with a folder in a folder and a large file, a second area, and the inbox with goal G1's folder (lina-app#439). */
 const DESK: DeskTree = {
   areas: [
-    { area: "home", repos: [{ repo: "home", entries: [{ path: "list.md", kind: "file" }] }] },
+    { area: "home", repos: [{ repo: "home", entries: [file("list.md", 412, 1_796_400_000, PERSON)] }] },
     {
       area: "studio",
       repos: [
         {
           repo: "studio",
           entries: [
-            { path: "media", kind: "folder" },
-            { path: "media/session.wav", kind: "file" },
-            { path: "notes", kind: "folder" },
-            { path: "notes/mix", kind: "folder" },
-            { path: "notes/mix/take-1.txt", kind: "file" },
-            { path: "notes/plan.md", kind: "file" },
-            { path: "readme.md", kind: "file" },
+            { path: "media", kind: "folder", changed_at: 1_796_300_000 },
+            file("media/session.wav", 48_000_000, 1_796_300_000, PERSON),
+            { path: "notes", kind: "folder", changed_at: 1_796_500_000 },
+            { path: "notes/mix", kind: "folder", changed_at: 1_796_500_000 },
+            file("notes/mix/take-1.txt", 1_204, 1_796_500_000, AGENT),
+            file("notes/plan.md", 2_310, 1_796_200_000, PERSON),
+            file("readme.md", 640, 1_796_100_000, PERSON),
           ],
         },
       ],
@@ -86,9 +94,14 @@ const DESK: DeskTree = {
   inbox: {
     repo: "inbox",
     entries: [
-      { path: "G1", kind: "folder", goal: { id: "G1", title: "릴리스 노트 정리" } },
-      { path: "G1/changes.md", kind: "file" },
-      { path: "quote.pdf", kind: "file" },
+      {
+        path: "G1",
+        kind: "folder",
+        changed_at: 1_796_450_000,
+        goal: { id: "G1", title: "릴리스 노트 정리", started_at: 1_796_000_000, state: "open" },
+      },
+      file("G1/changes.md", 3_120, 1_796_450_000, AGENT),
+      file("quote.pdf", 86_000, 1_796_350_000, PERSON),
     ],
   },
 };
