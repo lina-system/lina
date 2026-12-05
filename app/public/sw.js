@@ -1,5 +1,5 @@
 // The app's service worker: every request goes to the network, and the core's Web Push messages (lina#244,
-// openapi/push-client.yaml PushMessage) show and close notifications. One notification per item: its tag is the
+// docs/api/push-client.yaml PushMessage) show and close notifications. One notification per item: its tag is the
 // item's key, so a later message for the same item replaces it, and a `close` message takes it away.
 
 // A copy of PUSH_LINE in src/words.ts; src/sw.test.ts holds the two equal.
