@@ -173,7 +173,7 @@ to-do when all of these are true:
 
 - it is a judgement;
 - the turn is in a goal's conversation;
-- the turn holds no message of the person;
+- the turn holds no message of the person, and none was told to it with `goal_tell`;
 - it is not due today: it has no `due`, or `due` is after today in the person's zone;
 - the goal has other work with the named task left out.
 

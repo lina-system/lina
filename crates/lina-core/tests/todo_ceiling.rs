@@ -461,6 +461,68 @@ async fn a_judgement_due_today_or_asked_in_the_persons_turn_and_a_plain_todo_are
 }
 
 #[tokio::test]
+async fn a_judgement_of_a_goal_turn_told_the_persons_words_is_shown_at_once() {
+    let (database, store) = store("todo_ceiling_told").await;
+    let zone = early_zone();
+    database.lina_core(&[
+        "agent",
+        "set",
+        "beta",
+        "--model",
+        "test-model",
+        "--timezone",
+        zone.name(),
+    ]);
+    set_ceiling(&store, 1).await;
+    database.lina_core(&["person", "set", "--lina-agent", "beta"]);
+    // No machine is joined, so the task stays to start or queued: the goal has other work.
+    let (goal, _) = goal(&store, &[one_task("Sand the legs")]).await;
+    let tell = (
+        "call-tell".to_owned(),
+        "goal_tell".to_owned(),
+        json!({"goal": goal.0.to_string()}),
+    );
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("app", Reply::Calls(vec![tell])),
+            ("app", Reply::Stream(vec!["Passed on.".to_owned()], None)),
+            asks(0, "Which wood?", true, None),
+            says("Asked."),
+        ],
+    );
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Ask me which wood the desk gets."}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("event: run.completed"), "{body}");
+    asked(&store, 1).await;
+    drop(core);
+    assert_eq!(listed(&store).await, ["Which wood?"]);
+    assert_eq!(carded(&store).await, ["Which wood?"]);
+
+    // It did not use the day's one place.
+    insert(&store, held(Some(goal), "Which finish?", &[])).await;
+    let nine = today(zone)
+        .and_hms_opt(9, 0, 0)
+        .unwrap()
+        .and_local_timezone(zone)
+        .unwrap()
+        .to_utc();
+    show_held(&store, nine).await;
+    assert_eq!(carded(&store).await, ["Which wood?", "Which finish?"]);
+}
+
+#[tokio::test]
 async fn a_held_todo_parks_its_task_and_the_goals_other_task_starts() {
     let (database, store) = store("todo_ceiling_parks").await;
     let tasks = [one_task("Cut the top"), one_task("Sand the legs")];
