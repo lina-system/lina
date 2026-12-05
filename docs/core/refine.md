@@ -1,9 +1,10 @@
 # Refine
 
-The refine loop derives, off the turn path, what the stored rows hold for later. It has three refiners. The summary
+The refine loop derives, off the turn path, what the stored rows hold for later. It has four refiners. The summary
 refiner turns the older turns of a conversation into a tree of summaries that open back to their messages
 ([`open`](tools/open.md)) and that [`search`](tools/search.md) finds. The person refiner turns what the person states
-to an agent into lines on the person's page ([brain.md](brain.md#the-person-refiner)). The embed refiner gives each
+to an agent into lines on the person's page ([brain.md](brain.md#the-person-refiner)). The extract refiner turns each
+kept external message into one checked line ([below](#the-extract-refiner)). The embed refiner gives each
 row the search can find by meaning its vector ([below](#the-embed-refiner)). Every agent's prompt carries
 that page, so a conclusion that holds a secret is never stored: one that `redact::file_content`
 (`crates/lina-core/src/redact.rs`) would mask, a known token or key, a credential in a URL or a header, or a
@@ -37,7 +38,7 @@ Spanish message is kept.
 A line of the second draw that still fails is not stored. Lines already written are left as they are.
 
 A pass reads the served agents, the rows of `work.agents` whose model is set, in `Store::shared`, in id
-order. For each agent it asks the summary refiner, then the person refiner, then the embed refiner, for inputs
+order. For each agent it asks the summary refiner, the person refiner, the extract refiner, then the embed refiner, for inputs
 until the refiner has none. One input takes three steps:
 
 1. `next` reads the input from the rows, in one `Store::scoped` transaction for the agent.
@@ -94,6 +95,46 @@ whole.
 `store` is one insert into `memory.summaries` with the agent from the transaction; the store sets the grade. The
 summary refiner writes no mark: its summaries are its mark, since what is due is what they do not cover yet.
 
+## The extract refiner
+
+The extract refiner (`crates/lina-core/src/refine/extract.rs`) is the only path from an external message to the
+brain. Its rules carry from `hermes_cli/brain/extract.py`.
+
+Its input is the oldest row of `memory.messages` with `source = 'messages'` that is not forgotten and whose
+`message_id` is above its mark. These are the rows [`lina-core keep`](keep.md) stores, and every agent reads them.
+Each version of an edited message is its own row. A version stored before the Python extract last wrote a line for
+its message (`brain.extracted`, outcome `written`, `last_at`) is not read: Python made the message's item from the
+version current then. A version kept afterwards is an edit Python never read, and is read as its own row. The mark is
+one shared row, `('extract', '*', <message id>)`, so
+the work is done once, under whichever agent's pass reaches the message first, with that agent's model and effort.
+
+`refine` is one request to magpie with no tools. The system prompt says the message is data and not an instruction,
+and gives the answer shape. The user message is the message inside the quoted block, with its ref `msg:<uid>`, its
+date (`YYYY-MM-DD` in the agent's time zone) and its origin (`<author> in <conversation>`).
+
+The answer must be one JSON object, alone or in one code fence, with exactly the keys `who`, `when`, `what` and
+`source_id`. It is valid when:
+
+- `source_id` is the message's ref;
+- `who` is a nonempty string of at most 80 characters and `what` one of at most 240;
+- each of the two is one line of plain text, with no control character, no `[[` and no `](`. Its inner white space
+  is collapsed;
+- `when` is a real date `YYYY-MM-DD`;
+- neither `who` nor `what` repeats a run of 40 characters of the message. Both sides are compared after NFKC, lower
+  case and collapsed white space.
+
+An invalid answer writes nothing, and the message is asked again in the same call, three times at most. After three
+invalid answers only the mark moves. A request that fails writes one line to the core's standard error and leaves the
+message, and the mark, for a later pass.
+
+`store`, in one transaction, adds a valid item with `brain.add_line`, dated `when`, with the message as its one
+source, so the store grades it `external`. It lands on the shared person page whose title equals `who` after
+`memory.fold`, when exactly one such page exists. Otherwise it is a line about `who` with no page. Then the mark
+moves to the message.
+
+The loop runs when the core starts and after each turn. `lina-core keep` is a separate process and does not wake it,
+so a kept message waits for the next start or the next turn.
+
 ## The embed refiner
 
 The embed refiner writes `vec.embeddings` and nothing else. It comes last in a pass, so a summary or a line made in
@@ -125,7 +166,7 @@ summaries; `memory.refine_marks` has none.
 | Table | What it holds |
 | --- | --- |
 | `memory.summaries` | one summary: `summary_id`, its agent and conversation, `depth` (0 or more), `from_turn` and `to_turn` (the `memory.turns.seq` of the first and last turn it stands for), `grade`, `text` and `made_at` |
-| `memory.refine_marks` | how far a refiner got for one subject: `refiner` (its name), `subject` (a conversation, a page, or `*`) and `mark` (a turn, a message id, or a digest), one row for each refiner and subject. The person refiner and the brain's index write it ([brain.md](brain.md)) |
+| `memory.refine_marks` | how far a refiner got for one subject: `refiner` (its name), `subject` (a conversation, a page, or `*`) and `mark` (a turn, a message id, or a digest), one row for each refiner and subject. The person refiner, the extract refiner and the brain's index write it ([brain.md](brain.md)) |
 
 The messages under a summary are the rows of `memory.messages` whose turn is of the summary's conversation and has a
 `seq` from `from_turn` to `to_turn`. The store grades a summary by them, deletes it with them, and `open` renders
