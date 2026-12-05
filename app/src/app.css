@@ -2739,6 +2739,9 @@ button.doing-line {
   align-items: center;
   min-height: var(--hit);
   margin: -10px 0 0;
+  /* The line is in the bar that the scroll padding keeps clear: focusing it by a tap must not scroll the chat to clear the
+     bar it stands in (lina-app#514, the chat never moves). */
+  scroll-margin-bottom: calc(-1 * (var(--talk-bar) + 12px));
 }
 
 .doing-line > .doing-title {
