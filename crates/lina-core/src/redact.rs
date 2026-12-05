@@ -373,11 +373,12 @@ static QUOTED_FIELD_SINGLE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// One token after a colon, at the end of the line or before `,`, `;` or `&`. A `.`, `!` or `?`
-/// stays inside the token. More words after the colon stay, because a space ends the token.
+/// One token after a colon, at the end of the line or before `,`, `;` or `&`. Spaces, tabs and a
+/// carriage return after the token stay outside it. A `.`, `!` or `?` stays inside the token.
+/// More words after the colon stay, because a space ends the token.
 static COLON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?im)(?P<name>{FIELD_NAME})\s*:\s*(?P<value>[^\s,;&|"']+)(?:$|[,;&])"#
+        r#"(?im)(?P<name>{FIELD_NAME})\s*:\s*(?P<value>[^\s,;&|"']+)[ \t]*\r?(?:$|[,;&])"#
     ))
     .unwrap()
 });
@@ -794,6 +795,8 @@ mod tests {
             "note\npassword=hunter2&a=1",
             "user casey password: hunter2",
             "password: hunter2",
+            "password: hunter2 ",
+            "password: hunter2\r\n",
         ];
         let kept = [
             "I reset the password yesterday",
