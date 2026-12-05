@@ -14,6 +14,8 @@ mod grants;
 mod heart;
 #[path = "store_rules/identity.rs"]
 mod identity;
+#[path = "store_rules/line_events.rs"]
+mod line_events;
 #[path = "store_rules/repeated.rs"]
 mod repeated;
 #[path = "store_rules/reports.rs"]
