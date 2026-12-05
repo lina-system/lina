@@ -172,6 +172,29 @@ pub async fn read(
     }
 }
 
+/// [`read`] of a row read earlier. The forge pass may commit the file and drop its staged copy after that row was read,
+/// so a staged copy that is gone sends the read to the commit the row names now.
+pub async fn read_settled(
+    store: &Store,
+    home: &Path,
+    forge: Option<&Git>,
+    run: RunId,
+    name: &str,
+    artifact: &Artifact,
+) -> Result<Result<Vec<u8>, Unread>, StoreError> {
+    let unread = match read(home, forge, run, name, artifact).await {
+        Err(unread @ Unread::Missing) if artifact.commit.is_none() => unread,
+        read => return Ok(read),
+    };
+    let now = store
+        .shared(async |transaction| work::artifact(transaction, run, name).await)
+        .await?;
+    Ok(match now {
+        Some(now) if now.commit.is_some() => read(home, forge, run, name, &now).await,
+        _ => Err(unread),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
