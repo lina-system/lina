@@ -132,6 +132,8 @@ pub async fn ask(
     let mut said = Vec::new();
     let mut asked_text = None;
     let mut opened = None;
+    // A message counts as said once its first text streams: the core sends every `AssistantCompleted` after the turn.
+    let mut spoke = false;
     let mut looked_up_first = false;
     // The card frame names the item and carries no words. The person sees the item's title and line.
     let mut cards = HashMap::new();
@@ -150,9 +152,8 @@ pub async fn ask(
                         None if !content.is_empty() => said.push(content),
                         None => {}
                     },
-                    Frame::ToolStarted(_) => {
-                        looked_up_first |= said.is_empty() && asked_text.is_none();
-                    }
+                    Frame::AssistantDelta { delta, .. } => spoke |= !delta.trim().is_empty(),
+                    Frame::ToolStarted(_) => looked_up_first |= !spoke && asked_text.is_none(),
                     Frame::Error(failure) => ended = Err(failure.text),
                     Frame::ApprovalRequest(approval) => {
                         asked_text.get_or_insert_with(|| approval.seen());

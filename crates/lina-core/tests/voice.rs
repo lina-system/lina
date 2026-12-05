@@ -1471,13 +1471,24 @@ fn the_check_offers_only_the_tools_that_open_cards_goals_and_to_dos_and_search_t
 }
 
 #[test]
-fn a_card_reaches_the_prompt_and_a_turn_that_looks_up_before_answering_breaks_no_lookup() {
+fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_breaks_no_lookup() {
     let db = support::database("voice_card");
     let mut script = replies(GREETING);
     // The fresh turn of card-known searches before it answers, and the one asked after the long conversation answers
     // at once. The answer follows the search result, so it is one more request.
     script[FRESH - 4] = opens("search", json!({"query": "tea"}));
     script.insert(FRESH - 3, said(CARD_KNOWN));
+    // The one asked after the long conversation says its answer, then searches, then ends: no_lookup holds.
+    let after = script.len() - 4;
+    script[after] = Reply::Said(
+        vec![CARD_KNOWN_AFTER.to_owned()],
+        vec![(
+            "call-1".to_owned(),
+            "search".to_owned(),
+            json!({"query": "tea"}).to_string(),
+        )],
+    );
+    script.insert(after + 1, said("Aye, Keeper."));
     let count = script.len();
     let magpie = Magpie::start(script);
     let folder = scratch("card");
