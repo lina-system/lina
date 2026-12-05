@@ -3,7 +3,8 @@
 The brain is the wiki's pages: the page files of the forge's `brain` repository, and the pages of people, which are
 rows only. A page holds lines, each one dated item with its grade and the messages it was drawn from. The core keeps
 an index of the page files at the repository's head, and the person refiner adds what the person states to an agent
-as lines on the person's page. [`search`](tools/search.md) finds lines and pages, and [`open`](tools/open.md) opens
+as lines on the person's page. The extract refiner adds one line, graded `external`, for each kept external message
+([refine.md](refine.md#the-extract-refiner)). [`search`](tools/search.md) finds lines and pages, and [`open`](tools/open.md) opens
 them. Nothing of the brain runs on a turn.
 
 ## Private and shared pages

@@ -38,6 +38,19 @@ The running core takes no backup. `lina-core storage backup` writes a DB dump an
 `lina-core storage check` checks the DB, forge, and large-file store against each other after a restore
 ([storage.md](storage.md)).
 
+## Updating a store
+
+`lina-core migrate` applies each pending file in `services/store/migrations`.
+
+The one store that needs a file applied by hand was made before `0117_todo_note.sql` merged and after
+`0118_work_secret_uses.sql`. `migrate` refuses `0117`, because that number is below `0118`, and applies
+nothing. Run these two statements as the store owner.
+
+```sql
+ALTER TABLE work.todos ADD COLUMN note text;
+INSERT INTO memory.schema_migrations (version, name) VALUES ('0117', '0117_todo_note.sql');
+```
+
 ## `lina-core serve`
 
 `lina-core serve --listen <addr>` serves these, nothing else:
@@ -133,6 +146,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [goal.md](goal.md): the goal session, its digest and note, the driver's rules and limits, and the tools by kind
 - [hooks.md](hooks.md): the shell hooks and outbound webhooks of `LINA_HOME/hooks.json`, and when each fires
 - [verify.md](verify.md): verifying an ended run, the files of a run and the plain subagent
+- [keep.md](keep.md): `lina-core keep`, which stores the collectors' external messages raw, masked and once
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
 - [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
 - [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
@@ -142,7 +156,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [compress.md](compress.md): when a turn compresses its conversation, and what a compression writes
 - [redact.md](redact.md): what `file_content` masks
-- [refine.md](refine.md): the refine loop off the turn path, the summary refiner and their tables
+- [refine.md](refine.md): the refine loop off the turn path, the summary, extract and embed refiners and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold, the lost-run rule, and a work
   machine's local copy

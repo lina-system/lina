@@ -180,6 +180,31 @@ impl KeyBlocks {
     }
 }
 
+/// The whole-text form of [`KeyBlocks`], for a text held in memory: every line a private key block touches becomes
+/// [`KEY_MASK`], and every other line stays as it is. Lines are split at and joined by `\n`.
+pub fn key_blocks(text: &str) -> String {
+    let mut keys = KeyBlocks::default();
+    let mut lines = Vec::new();
+    // The first line of the block still open, masked only when its END comes.
+    let mut start = None;
+    for line in text.split('\n') {
+        keys.read(line.as_bytes());
+        match keys.end_line() {
+            KeyLine::Clear => lines.push(line),
+            KeyLine::Inside => {
+                start.get_or_insert(lines.len());
+                lines.push(line);
+            }
+            KeyLine::Closes => {
+                let from = start.take().unwrap_or(lines.len());
+                lines[from..].fill(KEY_MASK);
+                lines.push(KEY_MASK);
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 /// Known credential prefixes and the body each one takes. The prefix is the label a mask keeps.
 const PREFIXES: &[(&str, &str)] = &[
     // The body ends on a non-dot character and never spans "..", so sentence punctuation stays.
@@ -552,6 +577,75 @@ fn clock(value: &str) -> bool {
 /// Whether `text` holds a credential that one of the known prefixes marks.
 pub fn holds_secret(text: &str) -> bool {
     prefixed(text) != text
+}
+
+/// URL parameter names whose value is a credential, matched decoded and lower-cased; `_SENSITIVE_QUERY_PARAMS` of
+/// agent/redact.py.
+const SENSITIVE_URL_PARAMS: &[&str] = &[
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "token",
+    "api_key",
+    "apikey",
+    "client_secret",
+    "password",
+    "auth",
+    "jwt",
+    "session",
+    "secret",
+    "key",
+    "code",
+    "signature",
+    "x-amz-signature",
+    "x-goog-signature",
+    "sig",
+];
+
+/// A parameter: the delimiter, the name, and the value up to the next delimiter, space, quote or angle bracket.
+static URL_PARAM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s"'<>]*)"#).unwrap());
+
+/// The userinfo of an absolute or network-path URL: everything between `//` and the `@` before the host.
+static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//[^/\s?#@]+@").unwrap());
+
+/// `text` with the value of every credential-named URL parameter as `***` and every URL userinfo as `***:***`; the
+/// delimiters, names, hosts, paths and other parameters stay byte for byte. This is `_redact_strict_url_credentials`
+/// of agent/redact.py with its masks, so a text the Python intake masked reads the same masked here.
+pub fn url_credentials(text: &str) -> String {
+    let text = URL_PARAM.replace_all(text, |caps: &Captures| {
+        if SENSITIVE_URL_PARAMS.contains(&canonical_url_param_name(&caps[2]).as_str()) {
+            format!("{}{}=***", &caps[1], &caps[2])
+        } else {
+            caps[0].to_owned()
+        }
+    });
+    URL_USERINFO.replace_all(&text, "//***:***@").into_owned()
+}
+
+/// A parameter name decoded as Python's `unquote_plus` decodes it, up to three rounds until it stops changing, and
+/// case-folded; a hyphenated name outside the set is read with `_` for `-`.
+fn canonical_url_param_name(name: &str) -> String {
+    let mut decoded = name.to_owned();
+    for _ in 0..3 {
+        // A decoded `&` or `=` is a character of the name, not a separator for the form parser.
+        let escaped = decoded.replace('&', "%26").replace('=', "%3D");
+        let next: String = url::form_urlencoded::parse(escaped.as_bytes())
+            .map(|(name, _)| name.into_owned())
+            .collect();
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    // Python folds with `casefold`, which also writes `ß` as `ss` and `ſ` as `s`; no other fold reaches a letter of
+    // a name in the set.
+    let folded = decoded.to_lowercase().replace('ß', "ss").replace('ſ', "s");
+    if SENSITIVE_URL_PARAMS.contains(&folded.as_str()) {
+        folded
+    } else {
+        folded.replace('-', "_")
+    }
 }
 
 fn prefixed(text: &str) -> String {
