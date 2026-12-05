@@ -172,8 +172,12 @@ number it fails with `no open linking to-do holds the pair <n>` and writes nothi
 
 - `same` links the two accounts to one person. When neither is linked, it adds a person named after `account_a` and
   links both. When one is linked, it links the other to that person. When the two are linked to different people, it
-  moves every link of the person with the higher id to the lower one and deletes the higher. It deletes any answer
-  stored for the pair. It prints `lina-core: pair <n>: the same person`.
+  moves every link of the person with the higher id to the lower one and deletes the higher. A page marked for the
+  deleted person keeps its mark and names no roster row until it is marked for the other. It deletes any answer
+  stored for the pair. Every other proposed pair whose two accounts are then linked to one person leaves the to-do
+  too, as answered. It prints `lina-core: pair <n>: the same person`. When the one person would hold two accounts
+  the person answered are different people, it is refused with `the pair <n> would put two accounts answered as
+  different people under one person; answer it different or later`, nothing is written and the pair stays.
 - `different` stores the answer `different`. The pair is never proposed again. It prints `lina-core: pair <n>:
   different people`.
 - `later` stores the answer `later`, the answer not now. The pair may be proposed again, after every pair never asked.
@@ -190,7 +194,7 @@ export writes them, masked as `leave-out` masks its keys. The command stores the
 against every other account linked to the same person, so the next proposing does not propose again what the person
 split. It deletes the account's link. When the person is left with one link, it deletes the person and that link with
 it. When the person is left with two or more, the person's name becomes that of the earliest remaining link, so no
-name from the split account stays. It prints `lina-core: split the account <account> of channel <channel>`. With no
+name from the split account stays. It prints `lina-core: split the account from its person`. With no
 stored account of those keys, or one linked to no person, it fails with `the account <account> of channel <channel>
 is linked to no person` and writes nothing.
 

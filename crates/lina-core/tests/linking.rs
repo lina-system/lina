@@ -7,6 +7,7 @@ mod support;
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::{Value, json};
 use tokio_postgres::{Client, NoTls};
@@ -152,7 +153,7 @@ async fn the_same_person_links_the_pair_and_a_split_leaves_no_trace_of_the_merge
         database
             .lina_core(&["roster", "split", "talk", "t-mira"])
             .trim(),
-        "lina-core: split the account t-mira of channel talk"
+        "lina-core: split the account from its person"
     );
     let roster = client
         .query_one(
@@ -277,4 +278,87 @@ async fn one_linking_todo_holds_at_most_twenty_pairs_the_most_frequent_first() {
     let todos = todos(&client).await;
     assert_eq!(todos.len(), 1);
     assert_eq!(todos[0].0, "open");
+}
+
+/// One invented person with three accounts that share a phone, so one to-do holds all three pairs of them.
+fn three_accounts() -> String {
+    let line = |channel: &str, own: &str, room: &str, id: &str, sender: &str| {
+        json!({
+            "channel": channel, "account": own, "room": room, "id": id, "sender": sender,
+            "sender_phone": if sender == own { Value::Null } else { json!("+15550401") },
+            "ts": "2026-10-05T09:00:00Z", "text": "See you at noon.",
+        })
+        .to_string()
+    };
+    [
+        line("talk", "t-me", "r-ana", "a1", "t-ana"),
+        line("talk", "t-me", "r-ana", "a2", "t-me"),
+        line("sms", "+15550400", "+15550401", "b1", "+15550401"),
+        line("sms", "+15550400", "+15550401", "b2", "+15550400"),
+        line(
+            "mail",
+            "me@example.test",
+            "ana@example.test",
+            "c1",
+            "ana@example.test",
+        ),
+        line(
+            "mail",
+            "me@example.test",
+            "ana@example.test",
+            "c2",
+            "me@example.test",
+        ),
+    ]
+    .join("\n")
+}
+
+#[tokio::test]
+async fn the_answers_to_three_pairs_of_one_person_never_contradict_the_roster() {
+    let export = Path::new(env!("CARGO_TARGET_TMPDIR")).join("linking_three.jsonl");
+    fs::write(&export, three_accounts()).unwrap();
+    let export = export.to_str().unwrap();
+    let people = async |client: &Client| -> Vec<i64> {
+        client
+            .query(
+                "SELECT count(*) FROM roster.links GROUP BY person_id ORDER BY 1",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    };
+
+    // Two answers of the same person link all three, so the third pair is answered and the to-do ends.
+    let (database, client) = store("linking_three_same").await;
+    keep(&database, export);
+    assert_eq!(pairs(&client).await.len(), 3);
+    answer(&database, "1", "same");
+    answer(&database, "2", "same");
+    assert_eq!(people(&client).await, vec![3]);
+    assert_eq!(pairs(&client).await, vec![]);
+    assert_eq!(todos(&client).await[0].0, "done");
+
+    // After different people for one pair, the answer that would join those two under one person is refused.
+    let (database, client) = store("linking_three_apart").await;
+    keep(&database, export);
+    answer(&database, "1", "different");
+    answer(&database, "2", "same");
+    let refused = Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args(["roster", "answer", "3", "same"])
+        .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
+        .env("LINA_STORE_DSN", database.app_dsn())
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr).trim(),
+        "lina-core: the pair 3 would put two accounts answered as different people under one person; \
+         answer it different or later"
+    );
+    assert_eq!(people(&client).await, vec![2]);
+    assert_eq!(pairs(&client).await.len(), 1);
+    assert_eq!(todos(&client).await[0].0, "open");
 }

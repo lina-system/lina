@@ -76,6 +76,23 @@ const TAKE: &str = "DELETE FROM roster.proposals WHERE n = $1 RETURNING account_
 const ANSWER: &str = "INSERT INTO roster.answers (account_a, account_b, answer) VALUES ($1, $2, $3)
      ON CONFLICT (account_a, account_b) DO UPDATE SET answer = EXCLUDED.answer, at = EXCLUDED.at";
 const FORGET_ANSWER: &str = "DELETE FROM roster.answers WHERE account_a = $1 AND account_b = $2";
+/// Whether one person for accounts $1 and $2 would hold two accounts the person answered are different people: each
+/// side is its account and every account already linked to that account's person.
+const APART_ALREADY: &str = "WITH side_a AS (
+         SELECT $1::bigint AS account_id
+         UNION SELECT l.account_id FROM roster.links AS l JOIN roster.links AS mine USING (person_id)
+               WHERE mine.account_id = $1),
+     side_b AS (
+         SELECT $2::bigint AS account_id
+         UNION SELECT l.account_id FROM roster.links AS l JOIN roster.links AS mine USING (person_id)
+               WHERE mine.account_id = $2)
+     SELECT EXISTS (
+         SELECT FROM roster.answers AS r, side_a AS x, side_b AS y
+         WHERE r.answer = 'different' AND r.account_a = least(x.account_id, y.account_id)
+             AND r.account_b = greatest(x.account_id, y.account_id))";
+/// A pair whose two accounts an answer put under one person is answered, so it leaves the to-do too.
+const SETTLED: &str = "DELETE FROM roster.proposals AS p USING roster.links AS la, roster.links AS lb
+     WHERE la.account_id = p.account_a AND lb.account_id = p.account_b AND la.person_id = lb.person_id";
 const PERSON: &str = "SELECT person_id FROM roster.links WHERE account_id = $1";
 const NEW_PERSON: &str = "INSERT INTO roster.people (name)
      SELECT coalesce(nullif(name, ''), key) FROM channel.accounts WHERE account_id = $1
@@ -165,7 +182,16 @@ pub async fn answer(owner: &mut ClientWrapper, pair: i32, answer: Answer) -> Res
     let (a, b): (i64, i64) = (row.get(0), row.get(1));
     let said = match answer {
         Answer::Same => {
+            // The pair's row comes back with the rollback, so the person can still answer it another way.
+            if transaction
+                .query_one(APART_ALREADY, &[&a, &b])
+                .await?
+                .get(0)
+            {
+                return Err(Error::Apart(pair));
+            }
             same(&transaction, a, b).await?;
+            transaction.execute(SETTLED, &[]).await?;
             "the same person"
         }
         Answer::Different => {
@@ -215,7 +241,7 @@ pub async fn split(owner: &mut ClientWrapper, channel: &str, account: &str) -> R
         transaction.execute(RENAME, &[&person]).await?;
     }
     transaction.commit().await?;
-    println!("lina-core: split the account {account} of channel {channel}");
+    println!("lina-core: split the account from its person");
     Ok(())
 }
 
