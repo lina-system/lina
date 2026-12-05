@@ -1,6 +1,7 @@
 //! A question nobody answers within `--question-limit` (lina#1429): its turn ends with no message, the question stays
 //! as the person's to-do, and the answer, on the item or typed, starts a new turn. The answer to a to-do an agent opened
-//! in its conversation starts one too (lina#1586).
+//! in its conversation starts one too (lina#1586), except a tick of empty text, which ends it and starts none
+//! (lina#1830).
 
 use std::fs;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -431,6 +432,85 @@ async fn the_answer_to_a_todo_the_agent_opened_reaches_the_agent() {
             assert_eq!(marked.len(), 1, "{history}");
             assert_eq!(marked[0]["role"], "user");
             assert_eq!(marked[0]["answers"], todos[0]["id"]);
+            break;
+        }
+        assert!(Instant::now() < deadline, "{history}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+const VENUE: &str = "Which venue?";
+
+fn opens_a_todo() -> Magpie {
+    Magpie::start(vec![
+        Reply::Calls(vec![(
+            "call_todo".into(),
+            "todo_open".into(),
+            json!({"what": VENUE, "why": "The booking waits on it."}),
+        )]),
+        Reply::Stream(vec!["I asked you.".into()], None),
+        Reply::Stream(vec!["Noted.".into()], None),
+    ])
+}
+
+async fn asked_about(name: &str) -> (Magpie, Core, Value, usize) {
+    let database = support::database(name);
+    alpha(&database);
+    let magpie = opens_a_todo();
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", "Book the party.").await;
+    let todo = opened(&core).await;
+    let asked = magpie.requests().len();
+    (magpie, core, todo, asked)
+}
+
+#[tokio::test]
+async fn a_tick_on_a_todo_the_agent_opened_writes_no_row_and_asks_nothing() {
+    let (magpie, core, todo, asked) = asked_about("own_todo_tick").await;
+    let before = history(&core, "alpha").await;
+
+    let (status, _) = answer(&core, &todo["id"], json!({"text": ""})).await;
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        history(&core, "alpha").await["messages"],
+        before["messages"]
+    );
+    assert_eq!(magpie.requests().len(), asked);
+    let done = item(&core, &todo["id"]).await;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["todo"]["answered_by"], "person");
+    assert_eq!(done["todo"]["answer"], "");
+}
+
+#[tokio::test]
+async fn words_on_a_todo_the_agent_opened_ask_the_model_once() {
+    let (magpie, core, todo, asked) = asked_about("own_todo_words").await;
+
+    let (status, _) = answer(&core, &todo["id"], json!({"text": "The garden"})).await;
+
+    assert_eq!(status, 200);
+    let sent = requests(&magpie, asked + 1).await;
+    assert_eq!(sent.len(), asked + 1);
+    assert!(
+        last_said(&sent[asked]).ends_with(&answered_words(VENUE, "The garden")),
+        "{}",
+        last_said(&sent[asked])
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let history = history(&core, "alpha").await;
+        let last = history["messages"].as_array().unwrap().last().unwrap();
+        if last["role"] == "assistant" && last["content"] == "Noted." {
+            assert_eq!(magpie.requests().len(), asked + 1);
+            let marked: Vec<&Value> = history["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message.get("answers").is_some())
+                .collect();
+            assert_eq!(marked.len(), 1, "{history}");
+            assert_eq!(marked[0]["answers"], todo["id"]);
             break;
         }
         assert!(Instant::now() < deadline, "{history}");

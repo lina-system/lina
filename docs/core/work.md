@@ -100,7 +100,7 @@ Who is told of the person's answer, by the kind of to-do:
 |---|---|---|
 | a goal's, opened by its agent or raised by the core | a goal | the goal's session, which the driver wakes ([goal.md](goal.md)) |
 | a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `The to-do is done. Say nothing about the to-do itself; act on the answer.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
-| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper: the same turn, in the keeper's conversation with the person |
+| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper, when the answer is an option or words: the same turn, in the keeper's conversation with the person. Empty text ends the to-do and starts no turn |
 | one the person added | `opened_by` person | nobody |
 
 A to-do an agent opened with `todo_open` ends by no message because of where it comes (lina#1790). The person ends

@@ -17,7 +17,7 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
 
    | Check | Green when |
    | --- | --- |
-   | Lint | `ruff check .` passes |
+   | Lint | `ruff check .` passes, and `scripts/ci/check_migration_numbers.py` passes |
    | Rust tests (Linux) | format, Clippy and `cargo test --workspace` passed on Linux, on every run |
    | Rust tests (macOS) | passed on a push to `dev`, a manual run, or a pull request or queue entry for a change under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, a test file with a `platforms()` call that runs on macOS and not on Linux, or the `dev-red-fix` label, or when `detect` failed. Skipped (green) otherwise |
    | CI script tests | `tests/ci` passed when `tests/ci/`, `scripts/ci/`, `hermes_cli/codex_review_gate.py` or `.github/` changed, on every push to `dev` and every manual run, or when `detect` failed. Skipped (green) otherwise |
