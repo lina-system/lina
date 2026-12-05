@@ -4,11 +4,14 @@
 //! one `substr` of it too. A goal, a to-do and a decision are the text search indexes, and every agent may open every
 //! one of them. The agent's rights read a message, a summary or a brain row, so another agent's private row is not
 //! readable, and a line lists only the sources the agent may open.
+//! A message or a line from outside gives its page of text inside the quoted block ([`crate::quoted`]) under
+//! 'external', never as 'text', and a brain page lists such a line without its text.
 
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
+use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 use crate::turn::stored;
 
@@ -17,7 +20,9 @@ const PAGE_CHARS: i32 = 25_000;
 
 const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         coalesce(grade, 'external'), substr(coalesce(content, ''), $2 + 1, $3) AS text,
-        length(coalesce(content, '')) AS length
+        length(coalesce(content, '')) AS length,
+        concat(coalesce(author, speaker_ref, speaker),
+               CASE WHEN source = 'messages' THEN ' in ' || conversation_id END) AS origin
     FROM memory.messages WHERE uid = $1 AND forgotten_at IS NULL";
 
 /// A leaf's text is the messages under it, each behind its ref and role, with the calls it made; a node's is the
@@ -45,13 +50,16 @@ const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YY
 const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
         length(l.text) AS length,
         ARRAY(SELECT 'msg:' || m.uid FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id)
-              WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id)
+              WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id),
+        coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin
     FROM brain.lines AS l WHERE l.line_id = $1";
 
-/// A page's text is its compiled truth, then each of its lines behind its ref, date and grade, oldest first.
+/// A page's text is its compiled truth, then each of its lines behind its ref, date and grade, oldest first. A line
+/// from outside shows no text: its own ref opens it inside the quoted block.
 const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
     FROM brain.pages AS p, LATERAL (SELECT concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
-            (SELECT string_agg('[line:' || l.line_id || '] ' || l.at || ' ' || l.grade || ' ' || l.text, E'\\n'
+            (SELECT string_agg('[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
+                                   || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END, E'\\n'
                                ORDER BY l.at, l.line_id)
              FROM brain.lines AS l WHERE l.page_slug = p.slug)) AS text) AS body
     WHERE p.slug = $1";
@@ -220,7 +228,7 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
     let text: String = row.get("text");
     let end = at + text.chars().count() as i32;
     let next = (end < row.get::<_, i32>("length")).then_some(end);
-    match target {
+    let mut answer = match target {
         Target::Message(_) => json!({
             "ref": reference,
             "kind": "msg",
@@ -259,7 +267,21 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
         Target::Goal(_) => work_page(reference, "goal", &row, &text, next),
         Target::Todo(_) => work_page(reference, "todo", &row, &text, next),
         Target::Decision(_) => work_page(reference, "decision", &row, &text, next),
+    };
+    let (kind, grade) = (answer["kind"].as_str(), answer["grade"].as_str());
+    if quoted::external(kind.unwrap_or_default(), grade.unwrap_or_default()) {
+        let item = Quoted {
+            source: reference,
+            date: answer["date"].as_str().unwrap_or_default(),
+            origin: row.get("origin"),
+            text: &text,
+        };
+        let block = quoted::block(&[item]);
+        let fields = answer.as_object_mut().expect("an answer is an object");
+        fields.remove("text");
+        fields.insert("external".to_owned(), json!(block));
     }
+    answer
 }
 
 fn work_page(

@@ -2,11 +2,17 @@
 //! words and matches them as substrings. Messages, summaries and brain rows are the agent's own and the shared.
 //! Goals, to-dos and decisions are the work record, which every agent reads. The embedded query adds the rows nearest
 //! to it in meaning; when it cannot be embedded, the answer holds what the words find and says so.
+//! A message or a brain line from outside is not a hit: it comes back under 'external', inside the quoted block
+//! ([`crate::quoted`]), with who it is from and where, so its text never reads as an instruction.
+
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
+use tokio_postgres::Row;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::model::{self, Embed as _, Embedding};
+use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 use crate::turn::stored;
 
@@ -15,6 +21,15 @@ const MAX_LIMIT: i32 = 50;
 
 const HITS: &str = "SELECT ref, kind, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), grade, text
     FROM memory.search($1, $2::text::vector, $3, $4)";
+
+/// Who an external hit is from and where, by its ref: a message's author, else its speaker, and the conversation of a
+/// collector's message; a line's page, else whom it is about. memory.search does not return these.
+const ORIGINS: &str = "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
+            CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
+        FROM memory.messages AS m WHERE m.uid = ANY($1)
+    UNION ALL
+    SELECT 'line:' || l.line_id, coalesce('line of page:' || l.page_slug, 'line about ' || l.who)
+        FROM brain.lines AS l WHERE l.line_id = ANY($2)";
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
@@ -80,26 +95,71 @@ async fn search(store: &Store, embed: &Embedding, agent: &AgentId, args: &Value)
         Err(error) => (None, Some(error.into_message())),
     };
     let model = vector.is_some().then(|| embed.model());
-    let rows = store
+    let found = store
         .scoped(agent, async |transaction| {
-            Ok(transaction
+            let rows = transaction
                 .query(HITS, &[&terms, &vector, &model, &limit])
-                .await?)
+                .await?;
+            let (uids, lines) = outside(&rows);
+            let origins: HashMap<String, String> = transaction
+                .query(ORIGINS, &[&uids, &lines])
+                .await?
+                .iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+            Ok((rows, origins))
         })
         .await;
-    let rows = match rows {
-        Ok(rows) => rows,
+    let (rows, origins) = match found {
+        Ok(found) => found,
         Err(error) => return json!({"error": stored(error)}),
     };
-    let mut answer = json!({"hits": rows.iter().map(|row| json!({
+    let (external, plain): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .partition(|row| quoted::external(row.get(1), row.get(3)));
+    let mut answer = json!({"hits": plain.iter().map(|row| json!({
         "ref": row.get::<_, String>(0),
         "kind": row.get::<_, String>(1),
         "date": row.get::<_, String>(2),
         "grade": row.get::<_, String>(3),
         "excerpt": row.get::<_, String>(4),
     })).collect::<Vec<_>>()});
+    if !external.is_empty() {
+        let items: Vec<Quoted> = external
+            .iter()
+            .map(|row| Quoted {
+                source: row.get(0),
+                date: row.get(2),
+                origin: origins
+                    .get(row.get::<_, &str>(0))
+                    .map_or("", String::as_str),
+                text: row.get(4),
+            })
+            .collect();
+        answer["external"] = json!(quoted::block(&items));
+    }
     if let Some(why) = missing {
         answer["vector_leg"] = json!(format!("missing: {why}"));
     }
     answer
+}
+
+/// The uids of the external messages and the ids of the external lines among `rows`, for [`ORIGINS`].
+fn outside(rows: &[Row]) -> (Vec<&str>, Vec<i64>) {
+    let (mut uids, mut lines) = (Vec::new(), Vec::new());
+    for row in rows
+        .iter()
+        .filter(|row| quoted::external(row.get(1), row.get(3)))
+    {
+        let reference: &str = row.get(0);
+        if let Some(uid) = reference.strip_prefix("msg:") {
+            uids.push(uid);
+        } else if let Some(id) = reference
+            .strip_prefix("line:")
+            .and_then(|id| id.parse().ok())
+        {
+            lines.push(id);
+        }
+    }
+    (uids, lines)
 }
