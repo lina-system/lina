@@ -248,6 +248,7 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
                 options: &[],
                 due,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Person,
             };
             let todo = work::todo_open(transaction, &agent, new)
