@@ -18,7 +18,8 @@ ALTER TABLE brain.aliases ADD CONSTRAINT aliases_origin_check
     CHECK (origin IN ('slug', 'title', 'frontmatter', 'merge', 'name'));
 
 -- The form names, aliases and codes are compared in: NFC, lower case, white space collapsed and trimmed. It is
--- `alias_key` of hermes_cli/brain/page.py.
+-- `alias_key` of hermes_cli/brain/page.py but for Python's full case folding (`ß` stays `ß`; Postgres 15 has no
+-- casefold), so the finder folds an alias's own text here and never compares with a stored alias_key.
 CREATE FUNCTION brain.name_key(name text) RETURNS text
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
     RETURN btrim(regexp_replace(lower(normalize(name, NFC)), '[[:space:]]+', ' ', 'g'));
@@ -33,6 +34,7 @@ CREATE FUNCTION brain.all_codes(codes text[], person text) RETURNS text[]
 --   1. code: a page that holds one of the given codes;
 --   2. title: a page whose folded title is the folded name;
 --   3. alias: a page with an alias of that folded name.
+-- A person code is an identity, so with one only the code step runs: a page titled as the person is not theirs.
 -- A page that conflicts is never a match in any step: for some scheme both it and the given codes have codes, and it
 -- holds none of the given values of that scheme. So two codes that differ never join two pages, even when the names
 -- agree.
@@ -60,13 +62,17 @@ BEGIN ATOMIC
                                         AND split_part(g.code, ':', 1) = split_part(held.code, ':', 1)))
     ), by_code AS (
         SELECT open.slug FROM open, given WHERE open.codes && given.codes
-    ), by_title AS (
-        SELECT open.slug FROM open, wanted
-        WHERE wanted.key <> '' AND brain.name_key(open.title) = wanted.key
-    ), by_alias AS (
-        SELECT open.slug FROM open, wanted
+    ), wanted_name AS (
+        SELECT wanted.key FROM wanted, given
         WHERE wanted.key <> ''
-            AND EXISTS (SELECT 1 FROM brain.aliases AS a WHERE a.slug = open.slug AND a.alias_key = wanted.key)
+            AND NOT EXISTS (SELECT 1 FROM unnest(given.codes) AS g(code) WHERE g.code LIKE 'person:%')
+    ), by_title AS (
+        SELECT open.slug FROM open, wanted_name AS wanted
+        WHERE brain.name_key(open.title) = wanted.key
+    ), by_alias AS (
+        SELECT open.slug FROM open, wanted_name AS wanted
+        WHERE EXISTS (SELECT 1 FROM brain.aliases AS a
+                      WHERE a.slug = open.slug AND brain.name_key(a.alias) = wanted.key)
     )
     SELECT slug FROM by_code
     UNION ALL
@@ -130,6 +136,8 @@ BEGIN
             SELECT brain.name_key(page_for.name), p.slug, page_for.name, 'name'
             FROM brain.pages AS p
             WHERE p.slug = page AND brain.name_key(p.title) <> brain.name_key(page_for.name)
+                AND NOT EXISTS (SELECT 1 FROM brain.aliases AS a
+                                WHERE a.slug = page AND brain.name_key(a.alias) = brain.name_key(page_for.name))
             ON CONFLICT ON CONSTRAINT aliases_pkey DO NOTHING;
         END IF;
         RETURN page;

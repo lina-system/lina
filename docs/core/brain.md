@@ -48,13 +48,17 @@ shared, or the caller's own when `private`. A blank name, or a code that is not 
 refused.
 
 A code identifies a page: a listing code with its market (`krx:005930`) or a registry number (`lei:...`). A page's
-`codes` hold them, folded by `brain.name_key`, which is the Python `alias_key`: NFC, lower case, white space collapsed.
-The `person` of a rows-only person page is its identity and counts as the code `person:<person>`; it is not copied into
-`codes`. The first step that matches anything decides:
+`codes` hold them, folded by `brain.name_key`: NFC, lower case, white space collapsed. That is the Python `alias_key`
+but for full case folding (`ß` stays `ß`: Postgres 15 has no `casefold`), so an alias is compared by its own text
+folded here, never by the `alias_key` a writer stored. The `person` of a rows-only person page is its identity and
+counts as the code `person:<person>`; it is not copied into `codes`. The first step that matches anything decides:
 
 1. code: a page that holds one of the given codes;
 2. title: a page whose folded title is the folded name;
-3. alias: a page with an alias of that folded name.
+3. alias: a page with an alias whose folded text is the folded name.
+
+With a person code only the first step runs: a person's page is found by the person, and a page titled as the person
+is not theirs.
 
 The code comes first, though the title is the commoner way in. When a name's title is page B's and its code is page A's,
 finding B first would put A's code on B and make two pages for one code.

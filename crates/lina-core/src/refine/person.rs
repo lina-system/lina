@@ -101,11 +101,10 @@ fn wait_sql() -> String {
     )
 }
 
-/// The person page is the shared one, or the agent's own when `$1`, as `brain.page_for` finds it by the person code.
-/// Two shared person pages titled `owner` and no page of that code leave no page: the line then keeps `who` `owner`,
-/// since a line needs one of the two.
-const LINE: &str = "SELECT brain.add_line(page.slug, CASE WHEN page.slug IS NULL THEN 'owner' END, $2::text::date, $3, $4)
-    FROM (SELECT brain.page_for('person', 'owner', ARRAY['person:owner'], $1, true) AS slug) AS page";
+/// The person page is the shared one, or the agent's own when `$1`, as `brain.page_for` finds or makes it by the
+/// person code alone.
+const LINE: &str = "SELECT brain.add_line(brain.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL,
+    $2::text::date, $3, $4)";
 
 const MARK: &str =
     "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('person', $1, $2)

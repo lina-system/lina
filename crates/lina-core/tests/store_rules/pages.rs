@@ -141,3 +141,52 @@ async fn two_codes_that_differ_never_join_two_pages() {
     assert_eq!(page_for(&alpha, "Hanwha", &[], true).await, None);
     assert_eq!(count(&owner).await, 2);
 }
+
+/// An alias the Python import wrote is found by its own text, whatever key Python folded it to.
+#[tokio::test]
+async fn an_imported_alias_names_its_page() {
+    let database = support::database("page_imported_alias");
+    let alpha = agent(&database, "alpha").await;
+    let owner = connect(&database.owner_dsn()).await;
+    owner
+        .batch_execute(
+            "INSERT INTO brain.pages (slug, path, type, title, compiled_truth)
+                 VALUES ('street-works', 'street-works.md', 'organization', 'Street Works', '');
+             INSERT INTO brain.aliases (alias_key, slug, alias, origin)
+                 VALUES ('strasse', 'street-works', 'Straße', 'frontmatter');",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        page_for(&alpha, "STRAßE", &[], false).await.as_deref(),
+        Some("street-works")
+    );
+    let message = refused(&owner, "organization:second", "straße", &[]).await;
+    assert!(message.contains("street-works"), "{message}");
+}
+
+/// The person's page is found by the person alone: a person file titled `owner` stays the file's, and the person
+/// refiner's page is still made.
+#[tokio::test]
+async fn a_page_titled_as_the_person_is_not_the_persons() {
+    let database = support::database("page_person_title");
+    let alpha = agent(&database, "alpha").await;
+    let owner = connect(&database.owner_dsn()).await;
+    owner
+        .execute(
+            "INSERT INTO brain.pages (slug, path, type, title, compiled_truth)
+             VALUES ('owner', 'owner.md', 'person', 'Owner', '')",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let page: Option<String> = alpha
+        .query_one("SELECT brain.person_page('owner', false)", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(page.as_deref(), Some("person:owner"));
+    assert_eq!(count(&owner).await, 2);
+}
