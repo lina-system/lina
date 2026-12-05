@@ -517,6 +517,11 @@ components:
         The work settings. A runner's env and credential-like keys are never part of it. The rules a write must pass:
         docs/core/settings.md.
       properties:
+        channels:
+          type: object
+          description: Which channels are switched on, by name. A channel with no key is off.
+          additionalProperties:
+            type: boolean
         devices:
           type: object
           additionalProperties: false

@@ -101,6 +101,47 @@ three values it fails with `no stored room <room> is read through the account <a
 At every later intake a line of a left-out room is read and counted, and stores nothing. It writes no message, no
 sender account and no room name.
 
+## Passes
+
+A pass is one read of a channel through one machine. The core records passes, not messages, so a quiet channel has
+passes with nothing new and tells the person nothing. Migration `services/store/migrations/0175_channel_passes.sql`
+adds `channel.passes` and `channel.silences`.
+
+`lina-core keep channels pass <channel> <machine> <at> <messages>` keeps a good pass. `<messages>` is a whole number of
+0 or more, and 0 is a pass with nothing new. It prints `lina-core: kept a pass of <channel> on <machine>`.
+
+`lina-core keep channels failed <channel> <machine> <at> <code>` keeps a pass that could not read. `<code>` is a word
+of lower case letters, digits and `_`, from a letter, at most 40 characters. It prints `lina-core: kept a failed pass
+of <channel> on <machine>`.
+
+Both run on the owner's connection. `<at>` is an RFC 3339 time with a time zone, as the export's `ts`. `<channel>` and
+`<machine>` are not empty. A bad value fails with one line that names the argument, and nothing is written.
+
+`channel.passes` has one row for a channel and a machine:
+
+- `channel` and `machine`. The row's key.
+- `good_at` and `good_messages`. The last good pass and the messages it took in. Both are null before a good pass.
+- `failed_at` and `failed_code`. The last failed pass and its code. Both are null before a failed pass.
+- `told`. True once the fault that began after the last good pass was told. A good pass sets it false.
+
+A good pass sets `good_at`, `good_messages` and `told`. A failed pass sets `failed_at` and `failed_code` and leaves
+`told` as it was.
+
+A channel is switched on by the setting `channels.<name>` set to `true` ([settings.md](settings.md#channels)). A channel
+that is off, or has no key, writes no notice, and nothing of it is marked told. Its fault is told when it is switched
+on while the fault lasts.
+
+`channel.notices_due(now)` finds what is due and marks it told in the same call. It is a function with the store
+owner's rights, and `lina_app` can run it and nothing else of these tables. The goal driver's pass calls it
+([notices.md](notices.md#who-writes-one)). It finds two things:
+
+- A failed pass of a switched-on channel that is newer than its last good pass, and not told yet. It is one notice for
+  one fault of one channel and machine, `channel_failing`. A failed pass after a second failed pass writes none. A good
+  pass starts it over.
+- A silence. It starts at the newest good pass of the channel on any machine, or when the channel was switched on if
+  that is later. When that start is more than a day old, it is one notice, `channel_silent`. A silence with the same
+  start is told once. A silence with another start is a new one, so `channel.silences` holds the start that was told.
+
 ## The extract refiner
 
 The extract refiner ([refine.md](refine.md#the-extract-refiner)) reads a channel message only when it is live and its
