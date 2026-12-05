@@ -89,10 +89,13 @@ INSERT INTO memory.schema_migrations (version, name) VALUES ('0117', '0117_todo_
 
 `lina-core serve` reads `LINA_STORE_DSN` (the `lina_app` role), `LINA_APP_TOKEN`, `MAGPIE_API_KEY`,
 `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`), `LINA_EMBEDDING_MODEL` (default
-`hub/nous/qwen/qwen3-embedding-8b`, magpie's catalog name, which keys every stored vector;
+`qwen3-embedding-8b`, which keys every stored vector;
 [refine.md](refine.md#the-embed-refiner)) and `LINA_HOME`, where the core's credential stores live
-(default `~/.lina`); a missing or empty one of the first three stops it with a message that names the variable. It
-reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it starts; without one push is off
+(default `~/.lina`); a missing or empty one of the first three stops it with a message that names the variable.
+
+With `LINA_EMBEDDING_MODEL` unset, the core uses `qwen3-embedding-8b`. That name keys every stored vector. At start the core reads the gateway's model list, and when the name is not on it the embed refiner does not run. The core writes one line that names the variable.
+
+It reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it starts; without one push is off
 ([push.md](push.md)). The flags `--owner-agents <a,b>`, `--owner-devices <a,b>`, `--owner-login <login>` and
 `--tailscale <command>` (default `tailscale`) name the devices the app's writes are taken from; without them nobody
 writes through the app ([settings.md](settings.md)). The flag `--forge <git url with {repo}>` names the forge that

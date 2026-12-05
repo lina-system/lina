@@ -17,7 +17,7 @@ use crate::support::{self, Database};
 use super::{alpha, owner, post, results};
 
 const FACT: &str = "우리 고양이 이름은 나비야";
-const MODEL: &str = "hub/nous/qwen/qwen3-embedding-8b";
+const MODEL: &str = "qwen3-embedding-8b";
 
 /// A vector by concept: a text about a cat or a pet lies on axis 0, any other on an axis of its own. It is wider than
 /// the store's, so the core has to cut it.

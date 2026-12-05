@@ -165,6 +165,8 @@ takes the md5 of the text that was read, and writes nothing when the row's text 
 stays due for the next pass. A deleted message, summary, line or page loses its vector, and so does a forgotten
 message. Migration `0157_vector_leg.sql` adds `vec.put` and these rules.
 
+The model is `LINA_EMBEDDING_MODEL`, and `qwen3-embedding-8b` when that variable is unset. The name keys every row of `vec.embeddings`, so a store that changes it embeds its rows again. At start the core reads the gateway's model list. When the name is not listed, this refiner does not run and the core writes one line that names `LINA_EMBEDDING_MODEL`. A name the gateway refuses as unknown is reported once, and this refiner does not ask again until the core starts again. A failure that is not the name leaves the rows for the next wake.
+
 ## The tables
 
 Migration `0068_memory_summaries.sql` adds `memory.summaries` and `memory.refine_marks`. `memory.summaries` has an

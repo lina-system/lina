@@ -374,6 +374,9 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let secrets = vault(flags.secrets)?.map(Arc::new);
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
+    // Before the listening line, so a test that waits for it cannot take the gateway's first reply, and the embed
+    // refiner already knows whether its model is listed.
+    model.stop_unlisted_embedding().await;
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
