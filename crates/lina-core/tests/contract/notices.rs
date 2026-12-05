@@ -126,11 +126,13 @@ async fn a_goal_session_s_notice_is_its_agent_s_word_and_never_a_to_do_or_a_card
         .await
         .unwrap();
     assert_eq!(todos, 0);
+    // The stop is told in this chat, and that turn notes the goal change. Neither is the notice.
     let chat: i64 = store
         .scoped(&AgentId::new("alpha"), async |transaction| {
             let sql = "SELECT count(*) FROM memory.messages m
                 JOIN memory.conversations c ON m.conversation_id = c.conversation_id::text
-                WHERE c.agent_id = 'alpha' AND c.kind = 'app'";
+                WHERE c.agent_id = 'alpha' AND c.kind = 'app'
+                  AND NOT (coalesce(m.native, '{}') ?| ARRAY['ended', 'note'])";
             Ok(transaction.query_one(sql, &[]).await?.get(0))
         })
         .await

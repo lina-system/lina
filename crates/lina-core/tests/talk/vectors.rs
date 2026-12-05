@@ -307,11 +307,5 @@ async fn a_text_too_long_to_embed_is_passed_and_the_other_row_gets_its_vector() 
     };
     assert!(subject.contains(&format!(":{MODEL}:")), "{subject}");
     assert_eq!(reason, "too long for the model");
-    assert!(
-        core.stderr()
-            .iter()
-            .any(|line| line.contains("the embed refiner passed over 1")),
-        "{:?}",
-        core.stderr()
-    );
+    core.logged("the embed refiner passed over 1").await;
 }

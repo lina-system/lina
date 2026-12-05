@@ -145,19 +145,6 @@ pub(super) fn called(log: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Returns once a line of the core's stderr contains this text.
-pub(super) async fn logged(core: &Core, text: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !core.stderr().iter().any(|line| line.contains(text)) {
-        assert!(
-            Instant::now() < deadline,
-            "no line with {text:?} in {:?}",
-            core.stderr()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 const SESSION: &str = "fixture-session";
 const PING: &str = "fixture-ping";
 
@@ -548,7 +535,7 @@ async fn one_stdio_one_http_and_a_broken_server() {
     assert_eq!(data(&frames, "assistant.completed").len(), 1);
     assert_eq!(data(&frames, "run.completed").len(), 1);
     assert!(data(&frames, "error").is_empty());
-    logged(&core, "mcp server 'broken' did not start").await;
+    core.logged("mcp server 'broken' did not start").await;
     assert_eq!(turns(&database).await, ["complete"]);
 }
 
@@ -826,7 +813,8 @@ async fn no_secret_in_logs_events_or_rows() {
     assert_eq!(web.calls(), ["echo"]);
     assert_eq!(web.refused(), 0);
     // The fixture's own stderr line carries the secret; the core forwards it masked.
-    logged(&core, &format!("lina-core: mcp files: ready {REDACTED}")).await;
+    core.logged(&format!("lina-core: mcp files: ready {REDACTED}"))
+        .await;
     let owner = owner(&database).await;
     let rows: Vec<String> = owner
         .query(

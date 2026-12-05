@@ -1,4 +1,4 @@
-//! Compression: the one place a conversation's prefix changes. The summary refiner covers the conversation's ended
+//! Compression: the one place a conversation's summary block and cut change. The summary refiner covers the conversation's ended
 //! turns older than a tail sized to its window, then one UPDATE places what it stored: a freshly rendered system
 //! prompt, the summary block, the cut after the newest leaf, and `stale` cleared. The row is whole or unchanged, and
 //! the turn that asked goes on. Summarising is the refiner's; here no model is called but through it.
@@ -7,8 +7,6 @@ use std::fmt::Write as _;
 
 use uuid::Uuid;
 
-use crate::briefing;
-use crate::prompt;
 use crate::refine::{self, summary::Summary};
 use crate::store::{AgentId, StoreError};
 use crate::turn::{self, Services};
@@ -63,13 +61,7 @@ pub async fn compress(
             let Some(agent_row) = turn::agent(transaction, agent).await? else {
                 return Ok(false);
             };
-            let system = prompt::system(
-                agent.as_str(),
-                agent_row.get("display_name"),
-                agent_row.get("specialty"),
-                agent_row.get("persona"),
-                &briefing::render(transaction, agent).await?,
-            );
+            let system = turn::system(transaction, agent, &agent_row).await?;
             let nodes = transaction.query(NODES, &[&conversation]).await?;
             let block = (!nodes.is_empty()).then(|| {
                 nodes.iter().fold(PREAMBLE.to_owned(), |mut block, node| {
