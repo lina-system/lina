@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod artifacts;
 mod ask;
 pub mod brain;
