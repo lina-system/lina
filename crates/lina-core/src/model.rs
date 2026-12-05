@@ -88,6 +88,9 @@ pub enum Message {
     },
 }
 
+/// How long the provider keeps a request's cached start. A request names no cache life, so it is the default one.
+pub const CACHE_LIFE: Duration = Duration::from_secs(5 * 60);
+
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub model: &'a str,
