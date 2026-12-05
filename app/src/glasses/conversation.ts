@@ -1,6 +1,6 @@
 import type { AgentTalkHistory, Item } from "../api/client";
 import { optionOf } from "../model/card";
-import { choiceLabel, todoTitle } from "../model/todos";
+import { answerLabel, choices, todoTitle } from "../model/todos";
 import { ownText } from "../screens/talk";
 
 export interface Line {
@@ -41,7 +41,8 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
     const item = message.ref?.kind === "item" ? byId.get(message.ref.id) : undefined;
     const title = item && todoTitle(item, item.goal_id === null ? undefined : byId.get(item.goal_id)?.title);
     if (isOpenQuestion(item)) {
-      question = { id: item.id, title: title ?? "", options: item.todo.options, labels: item.todo.options.map((option) => choiceLabel(item, option)) };
+      const options = choices(item);
+      question = { id: item.id, title: title ?? "", options, labels: options.map((option) => answerLabel(item, option)) };
       lines.push({ mine: false, text: question.title });
     } else if (message.content.trim()) lines.push({ mine: false, text: message.content.trim() });
     else if (title) lines.push({ mine: false, text: title });

@@ -3,7 +3,7 @@ import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
-import { choiceLabel, goalAsk, todoTitle } from "./todos";
+import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
 /** A goal's tasks that passed verification and its planned tasks; null before a plan exists (lina-system/lina#1400). */
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
@@ -120,12 +120,12 @@ export function cardOf(item: Item, context: CardContext): Card {
     if (item.todo.answered_by === "agent" && item.todo.answer_source !== "this_turn") {
       return { ...card, mark: { kind: "agent" }, folded: true, title: todoTitle(item, goal?.title), status: (item.todo.note ?? item.line).replace(/\s+/g, " ").trim() };
     }
-    const answer = item.todo.answer === null ? "" : optionOf(choiceLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
+    const answer = item.todo.answer === null ? "" : optionOf(answerLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
     return { ...card, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
   }
   const asked = goalAsk(item);
   const recommend = item.todo.recommend;
-  const options = item.todo.options.map((value): CardOption => ({ value, ...optionOf(choiceLabel(item, value)), recommended: value === recommend }));
+  const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
   const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
   return {
     ...card,

@@ -8,7 +8,7 @@ import { nowMayShow } from "../model/fold";
 import { endable, ownTodo, stopResult } from "../model/items";
 import { answerOf } from "../model/timeline";
 import { plainText } from "../model/plain";
-import { choiceLabel } from "../model/todos";
+import { answerLabel } from "../model/todos";
 import { WORK_ONLY } from "../mode";
 import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf } from "../router";
 import { ago, dayLabel } from "../time";
@@ -223,7 +223,7 @@ function tickedQuiet(detail: ItemDetail): boolean {
 function ItemDecision({ detail }: { detail: ItemDetail }) {
   const { store } = useApp();
   const item = store.get("item", detail.id);
-  const labelOf = (choice: string) => (item ? choiceLabel(item, choice) : choice);
+  const labelOf = (choice: string) => (item ? answerLabel(item, choice) : choice);
   const answering = useAnswering();
   const key = `decide:${detail.id}`;
   const [sent, setSent] = useState<string | null>(null);

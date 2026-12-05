@@ -400,6 +400,9 @@ export const GOAL_ASK = {
   choice: { continue: "계속하기", change: "방향 바꾸기", stop: "그만두기" } as Readonly<Record<string, string>>,
 };
 
+/** The choices of a to-do a goal's end opens for a decision the agent made on the person's ground (lina#1836). */
+export const DECISION_CHOICE: Readonly<Record<string, string>> = { keep: "그대로 두기", change: "바꾸기" };
+
 /** The words of a run's state (work-client.yaml Run.state). */
 export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: READING_WORD.queued,

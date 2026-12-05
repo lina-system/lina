@@ -1,5 +1,5 @@
 import type { AgentCard, GoalItem, GoalList, Item, ItemDetail, ItemList, ItemSummary, Person, Run, TaskItem, TodoItem, WorkCardDetail, WorkCardList, WorkCardSummary, WorkGoal, WorkInbox, WorkState } from "../api/client";
-import { choiceLabel, goalAsk, openTodos, todoTitle } from "./todos";
+import { answerLabel, choices, goalAsk, openTodos, todoTitle } from "./todos";
 
 /**
  * The core's work record (`Item[]`, work-client.yaml) in the shapes the version 1 view model reads: its cards, goals,
@@ -252,8 +252,8 @@ export function itemDetail(item: Item, goalTitle?: string): ItemDetail {
     basis: [],
     children: [],
     // An answered wait keeps the answer's words as the one comment the page reads them from (answerOf).
-    comments: wait?.answer ? [{ at: item.since, by: wait.answered_by ?? "", cid: item.id, kind: "answer", replies: [], status: "resolved", text: choiceLabel(item, wait.answer) }] : [],
-    decision: wait ? { answered: wait.answered_by !== null, at: null, choices: wait.options, cid: item.id, kind: "ask", recommended: wait.recommend || null, text: asked ? "" : wait.reason } : null,
+    comments: wait?.answer ? [{ at: item.since, by: wait.answered_by ?? "", cid: item.id, kind: "answer", replies: [], status: "resolved", text: answerLabel(item, wait.answer) }] : [],
+    decision: wait ? { answered: wait.answered_by !== null, at: null, choices: choices(item), cid: item.id, kind: "ask", recommended: wait.recommend || null, text: asked ? "" : wait.reason } : null,
     links: [],
     ownerDone: null,
     runs: [],
