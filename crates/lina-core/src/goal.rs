@@ -5,6 +5,7 @@
 //! view of what the agent asked the person serves both: its to-do lines are the same in the digest and the note.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
@@ -53,18 +54,19 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
 
 /// The digest's read of the tasks in plan order, each with its runs in order. The last column is the item read's
 /// `no_machine`.
-const TASKS: &str = concat!(
-    "SELECT t.n, t.title, i.state, t.done_when, t.after,
+static TASKS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT t.n, t.title, i.state, t.done_when, t.after,
         r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END,
-        coalesce((",
-    crate::work::no_machine!(),
-    "), false)
+        coalesce(({}), false)
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
         LEFT JOIN work.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1
-    ORDER BY t.n, r.attempt"
-);
+    ORDER BY t.n, r.attempt",
+        crate::work::no_machine()
+    )
+});
 
 /// Proven tools on joined machines, each with whether that machine runs the tool unconfined. A tool that failed its
 /// proof is not listed: the runner names only the ones that passed.
@@ -374,7 +376,7 @@ pub async fn digest(
     turn: Uuid,
 ) -> Result<String, StoreError> {
     let record = transaction.query_one(RECORD, &[&goal.id.0]).await?;
-    let tasks = transaction.query(TASKS, &[&goal.id.0]).await?;
+    let tasks = transaction.query(TASKS.as_str(), &[&goal.id.0]).await?;
     let needed = transaction.query(NEEDED, &[&goal.id.0]).await?;
     let session = goal.conversation.to_string();
     let earlier = turn::entries(transaction, &goal.agent, Some(&session)).await?;
