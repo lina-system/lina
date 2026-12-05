@@ -19,7 +19,7 @@ character of the secret.
   - JSON, `"password": "…"` and `'api_key': '…'`
   - a quoted value, `password="…"` or `token='…'`
   - a form body, `a=1&password=…`, also after a newline or a `12|` gutter
-  - one value after a colon, `password: …`
+  - one value after a colon, `password: …`. A trailing space or a carriage return stays
 
 The field's last part is the secret word. Parts split on `_`, `-`, `.` and a camelCase boundary, so
 `accessToken` counts and `token_count`, `password_policy`, `keyboard` and `tokenizer` do not.
