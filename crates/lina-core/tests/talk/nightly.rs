@@ -151,6 +151,16 @@ async fn agent_line(database: &Database, slug: &str, text: &str) {
         .unwrap();
 }
 
+/// How many lines hold this text.
+async fn line_count(database: &Database, text: &str) -> i64 {
+    owner(database)
+        .await
+        .query_one("SELECT count(*) FROM brain.lines WHERE text = $1", &[&text])
+        .await
+        .unwrap()
+        .get(0)
+}
+
 /// The message that confirms the line of this text, if one does.
 async fn confirmed_by(database: &Database, text: &str) -> Option<String> {
     owner(database)
@@ -409,6 +419,72 @@ async fn an_independent_second_source_confirms_and_the_same_room_or_a_copy_does_
         Some(format!("messages:{}", uid("room-b", "4")))
     );
     assert_eq!(compiled(&database, PAGE).await, both);
+}
+
+const FACT: &str = "Juniper Vale's sailboat is red.";
+const TUESDAYS: &str = "Juniper Vale paints on Tuesdays.";
+
+/// The same words from two rooms are one line, and the next night confirms that line from the later room.
+/// The same words twice in one room stay one line and stay unconfirmed.
+#[tokio::test]
+async fn the_same_fact_from_two_rooms_is_confirmed_on_the_next_night() {
+    let database = support::database("nightly_repeated");
+    alpha(&database);
+    person_page(&database, "Juniper Vale").await;
+    let spool = spool("nightly_repeated");
+    append(
+        &spool,
+        1,
+        in_room("room-a", "1", "Juniper Vale's sailboat is red."),
+    );
+    append(
+        &spool,
+        2,
+        in_room("room-a", "2", "Juniper Vale paints on Tuesdays, she said."),
+    );
+    append(
+        &spool,
+        3,
+        in_room("room-a", "3", "She paints on Tuesdays, Juniper Vale."),
+    );
+    append(
+        &spool,
+        4,
+        in_room(
+            "room-b",
+            "4",
+            "I saw Juniper Vale's sailboat, and it is red.",
+        ),
+    );
+    keep(&database, &spool);
+    let (magpie, script) = model();
+    script.lock().unwrap().insert(
+        Kind::Extract,
+        VecDeque::from([
+            item(&uid("room-a", "1"), "Juniper Vale", "2026-01-02", FACT),
+            item(&uid("room-a", "2"), "Juniper Vale", "2026-01-02", TUESDAYS),
+            item(&uid("room-a", "3"), "Juniper Vale", "2026-01-03", TUESDAYS),
+            item(&uid("room-b", "4"), "Juniper Vale", "2026-01-04", FACT),
+        ]),
+    );
+    let core = Core::start(&database, &magpie);
+    extracted(&database).await;
+
+    assert_eq!(line_count(&database, FACT).await, 1);
+    assert_eq!(line_count(&database, TUESDAYS).await, 1);
+    assert_eq!(confirmed_by(&database, FACT).await, None);
+    assert_eq!(confirmed_by(&database, TUESDAYS).await, None);
+
+    answer(&script, Kind::Promote, json!({"confirm": []}));
+    answer(&script, Kind::Consolidate, json!({"compiled_truth": FACT}));
+    night(&database, &core).await;
+    assert_eq!(line_count(&database, FACT).await, 1);
+    assert_eq!(line_count(&database, TUESDAYS).await, 1);
+    assert_eq!(
+        confirmed_by(&database, FACT).await,
+        Some(format!("messages:{}", uid("room-b", "4")))
+    );
+    assert_eq!(confirmed_by(&database, TUESDAYS).await, None);
 }
 
 /// `keep` runs from its routine row: a message the collector writes is stored and extracted with no manual run.
