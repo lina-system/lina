@@ -199,6 +199,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/work/items/{id}/area": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The person gives a goal an area.
+         * @description Gives the open goal this area, a new name or one a goal already has. The area is trimmed. The same area again writes nothing. An empty area is refused, and so are the names `inbox` and `brain`. A goal that is not open keeps the area it has. Nothing is written on a refusal. It passes the owner-device gate, answers the goal's item, and a change is one `work` event.
+         */
+        post: operations["setGoalArea"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/work/items/{id}/done": {
         parameters: {
             query?: never;
@@ -405,6 +425,8 @@ export interface components {
              */
             due: string | null;
             goal: {
+                /** @description The goal's area. Null when the goal is in the inbox. */
+                area: string | null;
                 /** @description The sentences of `decisions`, kept until the app reads `decisions`. A row that holds data has none. */
                 decided: string[];
                 /** @description What is already decided for it, in the order it was decided. */
@@ -547,6 +569,10 @@ export interface components {
             size: number;
             url: string;
         };
+        NewArea: {
+            /** @description The goal's area. Trimmed, and not empty. The same area again writes nothing. */
+            area: string;
+        };
         NewItem: {
             /** @description The agent that keeps the item. Omit it and `lina_agent` keeps the to-do. */
             agent?: string;
@@ -568,7 +594,7 @@ export interface components {
             agent: string;
             /** @description When it was written. */
             at: number;
-            /** @description Null for `word`. For `secret_write`, the write as the goal's decision holds it: `{action, title, vault}` with `fields` (the labels written) for `add` and `change`, or `restorable` for `archive`. For `tool_failing`, `{machine, tools}`: the machine's name and each tool that began to fail, `{tool, kind, exit_code}`, by tool name, where `kind` is how its proof failed (as a runner's failure on GET /devices) and `exit_code` an integer or null. */
+            /** @description Null for `word`. For `secret_write`, the write as the goal's decision holds it: `{action, title, vault}` with `fields` (the labels written) for `add` and `change`, or `restorable` for `archive`. For `tool_failing`, `{machine, tools}`: the machine's name and each tool that stopped, `{tool, kind, exit_code, since}`, by tool name, where `kind` is how its proof failed (as a runner's failure on GET /devices), `exit_code` an integer or null, and `since` the epoch second it began to fail. For `channel_failing`, `{channel, machine, code}`; for `channel_silent`, `{channel, since}`, `since` the epoch second the silence began. */
             data: Record<string, unknown> | null;
             /** Format: uuid */
             id: string;
@@ -578,13 +604,13 @@ export interface components {
              */
             item_id: string | null;
             /**
-             * @description `word`: the agent's own line, from its goal's session. `secret_write`: the agent wrote a secret in a goal's session. `tool_failing`: tools began to fail their proof on a machine the agent keeps.
+             * @description `word`: the agent's own line, from its goal's session. `secret_write`: the agent wrote a secret in a goal's session. `tool_failing`: tools that were working on a machine the agent keeps have stopped. `channel_failing`: a pass of a switched-on channel source could not read. `channel_silent`: a switched-on channel has had no good pass for a day.
              * @enum {string}
              */
-            kind: "word" | "secret_write" | "tool_failing";
+            kind: "word" | "secret_write" | "tool_failing" | "channel_failing" | "channel_silent";
             /** @description Whether the person marked it read. */
             read: boolean;
-            /** @description The agent's sentence, in the person's language. "" while a core event's sentence has not come, and when it never came; the app then shows the notice from its `kind` and `data`. */
+            /** @description The sentence, in the person's language. "" for a `word` or `secret_write` while its sentence has not come, and when it never came. A `tool_failing`, `channel_failing` or `channel_silent` notice with no kept sentence is the sentence the core builds from its data, in that language, as notices.md says. */
             sentence: string;
         };
         NoticeList: {
@@ -689,7 +715,7 @@ export interface components {
             line: string | null;
             /** @description The name of the machine it ran on, or null. */
             machine: string | null;
-            /** @description True when the run is queued, a machine would take it, and none joined can. A machine that lacks what the task needs (`os`, `memory`, `permissions`, `steady`, `fast_link`) cannot. */
+            /** @description True when the run is queued, a machine would take it, and none joined can. A machine that lacks what the task needs (`os`, `memory`, `gpu_memory`, `permissions`, `steady`, `fast_link`) cannot. For `gpu_memory` a machine has it when it offers a GPU that large, busy or not. */
             no_machine: boolean;
             /** @description Its pull request, or null. */
             pull_request: string | null;
@@ -1623,6 +1649,86 @@ export interface operations {
                 };
             };
             /** @description `not_open`: the item is a goal, a task or a to-do that has ended. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    setGoalArea: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewArea"];
+            };
+        };
+        responses: {
+            /** @description The goal's item. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description `empty_area`: the area is empty. `reserved_area`: the area is `inbox` or `brain`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_item`: the id is not a uuid, or no goal has it. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_open`: the goal is not open, and the area would change. */
             409: {
                 headers: {
                     [name: string]: unknown;

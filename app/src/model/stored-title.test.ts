@@ -25,7 +25,7 @@ const goal: GoalItem = {
   task_id: null,
   conversation_id: "conv-g1",
   due: null,
-  goal: { purpose: null, direction: "음원 정보를 한곳에 둠", decided: [], decisions: [], tasks_verified: 0, tasks_planned: 1, waits: [] },
+  goal: { area: null, purpose: null, direction: "음원 정보를 한곳에 둠", decided: [], decisions: [], tasks_verified: 0, tasks_planned: 1, waits: [] },
 };
 
 const task: TaskItem = {

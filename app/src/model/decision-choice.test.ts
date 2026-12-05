@@ -23,7 +23,7 @@ const goal: GoalItem = {
   task_id: null,
   conversation_id: "conv-g1",
   due: null,
-  goal: { purpose: null, direction: "", decided: [], decisions: [], tasks_verified: 3, tasks_planned: 3, waits: [] },
+  goal: { area: null, purpose: null, direction: "", decided: [], decisions: [], tasks_verified: 3, tasks_planned: 3, waits: [] },
 };
 
 const todo = (fields: { title: string; options: string[]; decision?: number; recommend?: string; answer?: string }): TodoItem => ({

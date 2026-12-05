@@ -4,6 +4,58 @@
  */
 
 export interface paths {
+    "/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trade a pairing code for this device's own token, which then goes in X-Hermes-Session-Token. The one call with no token. The code and the token go only in a JSON body, never in an address. */
+        post: operations["pair"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pairings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The paired devices, oldest paired first; one started and not yet paired, or removed, is not listed. */
+        get: operations["getPairings"];
+        put?: never;
+        /** Start a pairing: a code a new device trades once at /pair for its own token, within `expires_in` seconds. The code goes only in a JSON body, never in an address. */
+        post: operations["startPairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pairings/{id}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Take a device's token back; its next call is refused 401. The other devices keep theirs. */
+        post: operations["removePairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/work/settings": {
         parameters: {
             query?: never;
@@ -222,6 +274,44 @@ export interface components {
             version: number;
             warnings: string[];
         };
+        Paired: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            token: string;
+        };
+        Pairing: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            paired_at: number;
+        };
+        PairingRemoved: {
+            ok: boolean;
+            removed: boolean;
+        };
+        PairingRequest: {
+            /** @description The device's name, trimmed; 1 to 64 characters. */
+            name: string;
+        };
+        PairingStarted: {
+            /** @description 10 letters and digits of ABCDEFGHJKLMNPQRSTUVWXYZ23456789. /pair reads only its letters and digits, upper-cased, so one typed in lower case or with a dash still pairs. */
+            code: string;
+            /** @description Seconds the code works. */
+            expires_in: number;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            ok: boolean;
+        };
+        PairingsView: {
+            at: number;
+            pairings: components["schemas"]["Pairing"][];
+            version: number;
+        };
+        PairRequest: {
+            code: string;
+        };
         PathError: {
             message: string;
             /** @example devices.workers.laptop.cap */
@@ -278,10 +368,21 @@ export interface components {
         };
         /** @description The work settings. A runner's env and credential-like keys are never part of it. The rules a write must pass: docs/core/settings.md. */
         Settings: {
+            /** @description Which channels are switched on, by name. A channel with no key is off. */
+            channels?: {
+                [key: string]: boolean;
+            };
             devices?: {
                 workers?: {
                     [key: string]: components["schemas"]["Device"];
                 };
+            };
+            /** @description New judgement to-dos of goal sessions, held until a set time. */
+            todos?: {
+                /** @description How many are shown at set times in one day of the person's time zone. Five when unset. */
+                ceiling?: number;
+                /** @description The set times in the person's time zone. 09:00 and 18:00 when unset. */
+                times?: string[];
             };
             worker?: {
                 /** @description Per-agent access ceilings read at submit, distinct from runner access. Agent names use letters, digits, hyphens and underscores (up to 41 characters, starting with a letter or digit). Included in revisions and rollback like every work setting. */
@@ -338,6 +439,8 @@ export interface components {
             version: number;
             /** @description Empty: only the core's own validated writes change the settings, so they are never invalid. */
             warnings: components["schemas"]["PathError"][];
+            /** @description The id of the agent that watches all goals, one of `GET /agents`. Absent when unset, and then no agent watches them. Written only by `lina-core person set`. */
+            watch_agent?: string;
             /** @description Whether the core's owner-device gate admits this caller, so its PATCH and rollback are not refused 403. */
             writable: boolean;
         };
@@ -440,13 +543,150 @@ export interface components {
     };
     requestBodies: never;
     headers: {
-        /** @description "r<n>-<hash>": the revision and a hash of its settings. When `lina_agent`, a person's name or a person's picture is set, the hash covers those too, so a read after `lina-core person set` or a new picture is not a 304 of the previous body. With none of them set, the hash is of the settings alone. A read by a caller that may not write (`writable` false) answers "r<n>-<hash>-ro", so its next read is not a 304 once it may write. */
+        /** @description "r<n>-<hash>": the revision and a hash of its settings. When `lina_agent`, `watch_agent`, a person's name or a person's picture is set, the hash covers those too, so a read after `lina-core person set` or a new picture is not a 304 of the previous body. With none of them set, the hash is of the settings alone. A read by a caller that may not write (`writable` false) answers "r<n>-<hash>-ro", so its next read is not a 304 once it may write. */
         ETag: string;
     };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    pair: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairRequest"];
+            };
+        };
+        responses: {
+            /** @description The device's token; only this answer carries it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Paired"];
+                };
+            };
+            /** @description `invalid_code`: the body is not {code: text}. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `bad_code`: the code is unknown, used or past its time. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getPairings: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The paired devices. */
+            200: {
+                headers: {
+                    /** @description A hash of the view without its `at`. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingsView"];
+                };
+            };
+            /** @description Unchanged since the ETag sent. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    startPairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingRequest"];
+            };
+        };
+        responses: {
+            /** @description The pairing and its code; only this answer carries the code. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingStarted"];
+                };
+            };
+            /** @description `invalid_name`: the name, trimmed, is not 1 to 64 characters; nothing written. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    removePairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description `removed` false when the id names no pairing or one removed already, so a second removal answers the same state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingRemoved"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     getWorkSettings: {
         parameters: {
             query?: never;

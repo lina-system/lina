@@ -6,7 +6,7 @@ import path from "node:path";
 // Renaming a field the home screen reads (ItemSummary.title in board-client.yaml) must
 // fail the app build, so a schema change in the core cannot slip past the screens.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const schemaPath = path.join(root, "openapi", "board-client.yaml");
+const schemaPath = path.join(root, "..", "docs", "api", "board-client.yaml");
 const generatedPath = path.join(root, "src", "api", "board.generated.ts");
 
 const originalSchema = readFileSync(schemaPath, "utf8");

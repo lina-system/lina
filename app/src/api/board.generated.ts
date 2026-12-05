@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Writes the plain settings of one agent (lina#1896): the display name, colour, specialty, model, reasoning effort and time zone. Only the owner's devices and agent machines write. The persona, working directory and role are never written here. A key left out keeps its value; null clears nothing. The checks are those of `lina-core agent set`. Answers the agent as `GET /agents` shows it, and one `agents` change event follows. */
+        patch: operations["changeAgent"];
+        trace?: never;
+    };
     "/agents/{agent}/avatar": {
         parameters: {
             query?: never;
@@ -45,7 +62,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The work machines the record holds (lina#234, build 5; facts lina#1601): for each machine not removed, who keeps it, whether it joined, when it last reported, its capacity, and os, arch, cpus, memory, steady and fastLink from its last poll, and each tool as passing or failing. The read goes to the record each time, so a `work` change event of kind `machine` is followed by a read of the new state. */
+        /** The work machines the record holds (lina#234, build 5; facts lina#1601; GPUs lina#1604): for each machine not removed, who keeps it, whether it joined, when it last reported, its capacity, and os, arch, cpus, memory, steady, fastLink and its GPUs, each busy or not, from its last poll, and each tool as passing or failing. The read goes to the record each time, so a `work` change event of kind `machine` is followed by a read of the new state. */
         get: operations["getDevices"];
         put?: never;
         post?: never;
@@ -198,6 +215,8 @@ export interface components {
             undoUntil: number | null;
         };
         AgentCard: {
+            /** @description The colour the app paints this agent with, `#rrggbb`; null when unset. */
+            color: string | null;
             /** @description The agent's id, the one its paths take. */
             id: string;
             /** @description Unix epoch seconds of the newest message in the person's conversation with this agent, the person's or the agent's, a message the agent sent by itself included. Absent when that conversation has no such message. */
@@ -210,6 +229,16 @@ export interface components {
             reasoning_effort: string | null;
             /** @description What it is for, in the person's words; empty when unset. */
             specialty: string;
+        };
+        /** @description Each key is a string; a key left out keeps the stored value. */
+        AgentChange: {
+            color?: string;
+            display_name?: string;
+            model?: string;
+            reasoning_effort?: string;
+            specialty?: string;
+            /** @description A name `pg_timezone_names` lists. */
+            timezone?: string;
         };
         AgentList: {
             agents: components["schemas"]["AgentCard"][];
@@ -260,17 +289,17 @@ export interface components {
         /** @description One change; no item body (refetch the snapshot it touches). */
         ChangeEvent: {
             at: number | null;
-            /** @description The item, run or card the event is about; the agent for talk, the owner for notices, the report for reports. */
+            /** @description The item, run or card the event is about; the agent for talk and agents, the owner for notices, the report for reports. */
             id: string;
-            /** @description The store's own event kind (work event kind, worker receipt kind, kanban task event kind); `message` for talk, `read` for notices, `created` or `updated` for reports. */
+            /** @description The store's own event kind (work event kind, worker receipt kind, kanban task event kind); `message` for talk, `read` for notices, `created` or `updated` for reports, `agents` for agents. */
             kind: string;
             /** @description talk only: the `id` of the last message of the agent's app conversation once the turn was stored (`AgentTalkHistory.messages[].id`, docs/api/talk-client.yaml); absent when the history could not be read back. */
             message_id?: string;
             /**
-             * @description work = the work record's event table; worker = a `lina worker` run state change (hub receipts); kanban = a kanban task event; settings = a work settings revision (`docs/api/settings-client.yaml`); talk = a turn added to an agent's app conversation, readable from GET /api/lina/agents/{agent}/talk (lina#742); notices = the owner's notice read marks changed (refetch the bell); reports = a report was written or got a new version, readable from GET /api/lina/reports/{id} (lina#263, docs/api/work-client.yaml). Device status, quota and usage have no source: read them when a screen opens.
+             * @description work = the work record's event table; worker = a `lina worker` run state change (hub receipts); kanban = a kanban task event; settings = a work settings revision (`docs/api/settings-client.yaml`); talk = a turn added to an agent's app conversation, readable from GET /api/lina/agents/{agent}/talk (lina#742); notices = the owner's notice read marks changed (refetch the bell); reports = a report was written or got a new version, readable from GET /api/lina/reports/{id} (lina#263, docs/api/work-client.yaml). agents = an agent's settings were written (`PATCH /agents/{agent}` or `lina-core agent set`): kind `agents`, id the agent; refetch GET /agents. Device status, quota and usage have no source: read them when a screen opens.
              * @enum {string}
              */
-            source: "work" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports";
+            source: "work" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents";
         };
         /** @description A message of the change stream (lina#150). GET /api/lina/events is a WebSocket, not a JSON route (OpenAPI cannot describe it as a path): upgrade with the dashboard credential (?token=, as the other dashboard sockets) and optional since=<cursor>. Without since the first message is a ChangeBatch with the tail cursor and no events; with a kept since it is the missed events; otherwise one ChangeResync. Then a ChangeBatch whenever something changed, at most every 300 ms, and one ChangeResync when a store that was down when the cursor was taken reads again. A stream with nothing to send sends a ChangeBatch with no events at its cursor every 3 s (lina#692), so idle limits on the way do not close it; a client may treat a longer silence as a dead socket. */
         ChangeMessage: components["schemas"]["ChangeBatch"] | components["schemas"]["ChangeResync"];
@@ -831,6 +860,15 @@ export interface components {
             cpus: number | null;
             /** @description False when the machine's link is slow; null before the first poll. */
             fastLink: boolean | null;
+            /** @description The GPUs the machine offers to batch runs, from its last poll, by index; empty when it offers none, and before the first poll. */
+            gpus: {
+                /** @description True while a batch run on this machine holds the GPU. */
+                busy: boolean;
+                /** @description The GPU's index on the machine. */
+                index: number;
+                /** @description The GPU's memory, in MiB. */
+                memory: number;
+            }[];
             /** @description True once the machine's runner joined; false while it is only invited. */
             joined: boolean;
             /** @description The id of the agent that keeps the machine. */
@@ -874,6 +912,8 @@ export interface components {
             steady: boolean | null;
             /** @description The tools this machine runs without their sandbox, which it cannot start; only a machine whose runner was set to `unconfined` does. From its last poll; empty when every tool runs confined, and before the first poll. */
             unconfined: string[];
+            /** @description The tools that still read the machine user's own instruction files, memory or settings, because that tool has no switch that leaves those out and keeps its sign-in. The core still hands such a tool a run. From its last poll; empty when none do, and before the first poll. */
+            userSetup: string[];
         };
         /** @description One run of the task, from its own start to its own end. A row belongs to the round going at its time; a row after a round's end and before the next round's start belongs to none. */
         RecordRound: {
@@ -1140,6 +1180,77 @@ export interface operations {
                 };
             };
             /** @description `store_error`: the store cannot be read. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    changeAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentChange"];
+            };
+        };
+        responses: {
+            /** @description The agent after the write. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCard"];
+                };
+            };
+            /** @description `invalid_agent`: a key this does not write (`persona`, `workdir` and `role` included), a value that is not a string, an empty `display_name`, a `color` that is not `#rrggbb`, a `timezone` the store does not list, a `model` the gateway does not list, or a `reasoning_effort` the model does not offer. The message names the field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: the request is not from one of the owner's devices or agent machines. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_agent`: no agent has this id, or it is deleted. A write never creates an agent. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_error`: the store cannot be written. */
             500: {
                 headers: {
                     [name: string]: unknown;

@@ -174,7 +174,7 @@ function common(fields: Fields, onPerson: boolean) {
 /** A goal with the ring's two counts (lina-system/lina#1400), null unless given; the spread keeps the generated type satisfied. */
 const goalRow = (fields: Fields & { purpose?: string; direction: string; counts?: GoalCounts; waits?: GoalItem["goal"]["waits"]; decisions?: GoalItem["goal"]["decisions"] }): GoalItem => {
   const counts: GoalCounts = fields.counts ?? { tasks_verified: null, tasks_planned: null };
-  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { purpose: fields.purpose ?? null, direction: fields.direction, decided: [], decisions: fields.decisions ?? [], ...counts, waits: fields.waits ?? [] } };
+  return { ...common(fields, false), kind: "goal", conversation_id: `conv-${fields.id}`, goal: { area: null, purpose: fields.purpose ?? null, direction: fields.direction, decided: [], decisions: fields.decisions ?? [], ...counts, waits: fields.waits ?? [] } };
 };
 
 const taskRow = (fields: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(fields, false), kind: "task", task: { n: fields.n, purpose: fields.purpose ?? null, done_when: fields.doneWhen, after: fields.after ?? [], runs: fields.runs } });
@@ -195,7 +195,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     { model: "anthropic/model-a", reasoning_effort: "high" },
     { model: "openai/model-c", reasoning_effort: "medium" },
   ];
-  const agents: AgentCard[] = names.map((name, index) => ({ id: `ag-${index + 1}`, name, specialty: "", ...(agentModels[index] ?? { model: null, reasoning_effort: null }) }));
+  const agents: AgentCard[] = names.map((name, index) => ({ id: `ag-${index + 1}`, name, specialty: "", color: null, ...(agentModels[index] ?? { model: null, reasoning_effort: null }) }));
   const agentId = (index: number) => agents[index].id;
   const weekOffset = Math.min(2, daysToNextWeek(now) - 1);
   const delegate = options.delegatedTodos ? agentId(3) : undefined;
@@ -374,6 +374,8 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     steady: true,
     fastLink: true,
     unconfined: [],
+    userSetup: [],
+    gpus: [],
   });
   const devices: Scene["devices"] = {
     version: 1,
