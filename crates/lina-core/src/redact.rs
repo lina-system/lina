@@ -320,14 +320,6 @@ const PASSWORD_PARTS: &[&str] = &["PASSWORD", "PASSWD", "PASS", "PW"];
 /// An identifier, including `api-key`, `api.key` and `accessToken`'s letters.
 const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
 
-/// Longest first. The `regex` crate has no look-around, so a form pair names the secret word
-/// itself. A non-secret pair must not be a match: the match would consume the `&` the next pair needs.
-const SECRET_WORD: &str =
-    "credentials|credential|password|passwd|apikey|secret|token|pass|auth|key|pw";
-
-/// Segments before the last part: `db_`, `api-`, `my.`.
-const NAME_PREFIX: &str = r"(?:[A-Za-z0-9\-]+[_.\-])*";
-
 static JSON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r#"(?i)"(?P<name>{FIELD_NAME})"\s*:\s*"(?P<value>[^"]*)""#
@@ -356,26 +348,11 @@ static QUOTED_FIELD_SINGLE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// `password=…&a=1`. The `&` stays. Only a secret last part matches, so `a=1&` is left for the next pair.
-static FORM_BEFORE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"(?i)(?P<name>{NAME_PREFIX}(?:{SECRET_WORD}))=(?P<value>[^&\s"']+)&"#
-    ))
-    .unwrap()
-});
-
-/// `a=1&password=…`.
-static FORM_AFTER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"(?i)&(?P<name>{NAME_PREFIX}(?:{SECRET_WORD}))=(?P<value>[^&\s"']+)"#
-    ))
-    .unwrap()
-});
-
-/// One token after a colon, at the end of the line or before punctuation. More words stay.
+/// One token after a colon, at the end of the line or before `,`, `;` or `&`. A `.`, `!` or `?`
+/// stays inside the token. More words after the colon stay, because a space ends the token.
 static COLON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?im)(?P<name>{FIELD_NAME})\s*:\s*(?P<value>[^\s,;&|"'.!?]+)(?:$|[,;&.!?])"#
+        r#"(?im)(?P<name>{FIELD_NAME})\s*:\s*(?P<value>[^\s,;&|"']+)(?:$|[,;&])"#
     ))
     .unwrap()
 });
@@ -410,11 +387,64 @@ fn secret_fields(text: &str) -> String {
     text = mask_fields(&text, &JSON_FIELD_SINGLE, false);
     text = mask_fields(&text, &QUOTED_FIELD, false);
     text = mask_fields(&text, &QUOTED_FIELD_SINGLE, false);
-    if text.contains('&') {
-        text = mask_fields(&text, &FORM_BEFORE, false);
-        text = mask_fields(&text, &FORM_AFTER, false);
-    }
+    text = form_fields(&text);
     mask_fields(&text, &COLON_FIELD, true)
+}
+
+/// `name=value` pairs separated by `&`. The whole name is classified, so `monkey` is not `key`
+/// and `accessToken` is.
+fn form_fields(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let bound = i == 0 || bytes[i - 1] == b'&';
+        if bound && let Some(end) = form_pair(text, i) {
+            let pair = &text[i..end];
+            let eq = pair.find('=').unwrap();
+            let name = &pair[..eq];
+            let value = &pair[eq + 1..];
+            out.push_str(name);
+            out.push('=');
+            if conceal(name, value, false) {
+                out.push_str(SECRET);
+            } else {
+                out.push_str(value);
+            }
+            i = end;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// The end of a `name=value` at `at`, before `&`, whitespace or a quote. `None` when `at` is not a pair.
+fn form_pair(text: &str, at: usize) -> Option<usize> {
+    let rest = &text[at..];
+    let eq = rest.find('=')?;
+    let name = &rest[..eq];
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let value_at = eq + 1;
+    let value_end = rest[value_at..]
+        .find(['&', ' ', '\t', '\n', '\r', '"', '\''])
+        .map(|n| value_at + n)
+        .unwrap_or(rest.len());
+    if value_end == value_at {
+        return None;
+    }
+    Some(at + value_end)
 }
 
 fn mask_fields(text: &str, pattern: &Regex, reject_clock: bool) -> String {
@@ -426,15 +456,18 @@ fn mask_fields(text: &str, pattern: &Regex, reject_clock: bool) -> String {
 fn mask_field(caps: &Captures, reject_clock: bool) -> String {
     let whole = caps.get(0).unwrap();
     let value = caps.name("value").unwrap();
-    if !conceal(
-        caps.name("name").unwrap().as_str(),
-        value.as_str(),
-        reject_clock,
-    ) {
+    let mut value_str = value.as_str();
+    let mut end = value.end();
+    // A final `.`, `!` or `?` is sentence punctuation. Dots inside the token stay in the value.
+    if reject_clock && matches!(value_str.as_bytes().last(), Some(b'.' | b'!' | b'?')) {
+        value_str = &value_str[..value_str.len() - 1];
+        end -= 1;
+    }
+    if !conceal(caps.name("name").unwrap().as_str(), value_str, reject_clock) {
         return whole.as_str().to_owned();
     }
     let start = value.start() - whole.start();
-    let end = value.end() - whole.start();
+    let end = end - whole.start();
     let text = whole.as_str();
     let mut out = String::with_capacity(text.len() - (end - start) + SECRET.len());
     out.push_str(&text[..start]);
@@ -642,6 +675,7 @@ mod tests {
             "set token='abc123xyz' please",
             "a=1&password=hunter2&b=2",
             "password=hunter2&a=1",
+            "a=1&accessToken=abc123xyz",
             "user casey password: hunter2",
             "password: hunter2",
         ];
@@ -658,6 +692,7 @@ mod tests {
             "a=1&token_count=12",
             "a=1&password_policy=strict",
             "keyboard=clicky&a=1",
+            "monkey=banana&a=1",
             "I set password=hunter2 in prose",
             "a=1&token=/usr/bin",
             "a=1&token=$HOME",
@@ -697,6 +732,10 @@ mod tests {
         assert_eq!(
             file_content("a=1&password=/tmp/hunter2", false),
             format!("a=1&password={SECRET}")
+        );
+        assert_eq!(
+            file_content("password: alpha.beta.gamma", false),
+            format!("password: {SECRET}")
         );
     }
 }
