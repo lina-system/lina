@@ -33,7 +33,7 @@ const DUE: &str = "WITH raw AS (
                           WHERE e.kind = raw.kind AND e.item_id = raw.item_id AND e.model = $1)
             AND NOT EXISTS (SELECT FROM memory.refine_passed AS skipped
                             WHERE skipped.refiner = 'embed'
-                                AND skipped.subject = raw.kind || ':' || raw.item_id::text || ':' || md5(raw.body))
+                                AND skipped.subject = raw.kind || ':' || raw.item_id::text || ':' || $1 || ':' || md5(raw.body))
         ORDER BY n
         LIMIT $3
     ), sized AS (
@@ -139,7 +139,13 @@ impl Refiner for Vectors<'_> {
             crate::refine::note(
                 transaction,
                 Self::NAME,
-                &format!("{}:{}:{}", row.kind, row.item, row.digest),
+                &format!(
+                    "{}:{}:{}:{}",
+                    row.kind,
+                    row.item,
+                    self.0.model(),
+                    row.digest
+                ),
                 TOO_LONG,
             )
             .await?;
@@ -158,9 +164,7 @@ impl Vectors<'_> {
         for row in batch {
             match self.0.embed(std::slice::from_ref(&row.text)).await {
                 Ok(mut found) => {
-                    let Some(vector) = found.pop() else {
-                        return None;
-                    };
+                    let vector = found.pop()?;
                     rows.push(row.clone());
                     vectors.push(vector);
                 }

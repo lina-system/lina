@@ -292,17 +292,21 @@ async fn a_text_too_long_to_embed_is_passed_and_the_other_row_gets_its_vector() 
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let notes: Vec<String> = owner
+    let notes: Vec<(String, String)> = owner
         .query(
-            "SELECT reason FROM memory.refine_passed WHERE refiner = 'embed'",
+            "SELECT subject, reason FROM memory.refine_passed WHERE refiner = 'embed'",
             &[],
         )
         .await
         .unwrap()
         .iter()
-        .map(|row| row.get(0))
+        .map(|row| (row.get(0), row.get(1)))
         .collect();
-    assert_eq!(notes, ["too long for the model"]);
+    let [(subject, reason)] = &notes[..] else {
+        panic!("{notes:?}");
+    };
+    assert!(subject.contains(&format!(":{MODEL}:")), "{subject}");
+    assert_eq!(reason, "too long for the model");
     assert!(
         core.stderr()
             .iter()
