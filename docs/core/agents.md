@@ -1,7 +1,7 @@
 # Agents
 
 Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`, `0038_agent_workdir.sql` and
-`0063_agent_context_window.sql` add the settings of `memory.agents`, and `0180_agent_color.sql` adds `color`.
+`0063_agent_context_window.sql` add the settings of `memory.agents`, and `0190_agent_color.sql` adds `color`.
 
 | Table | What it holds |
 | --- | --- |
