@@ -12,7 +12,7 @@ const SETTINGS_SCRIPTS: readonly string[] = ["readonly", "empty", "stale", "race
  * The core by default, on the origin the app is served from. `?source=synthetic` or the build flag
  * `VITE_LINA_SOURCE=synthetic` selects the synthetic scene (tests, captures, verify.mjs), whose variants are the query
  * options read below: `&todos=many|delegated|list`, `&finished=many`, `&talk=`, `&live=`,
- * `&push=off`, `&settings=`, `&reports=demo` and `&cards=demo`.
+ * `&push=off`, `&settings=`, `&reports=demo`, `&cards=demo` and `&chats=demo`.
  */
 export function chooseSource(location: Pick<Location, "search"> = window.location, flag: string | undefined = import.meta.env.VITE_LINA_SOURCE): Source {
   const params = new URLSearchParams(location.search);
@@ -32,6 +32,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       settings: settings && SETTINGS_SCRIPTS.includes(settings) ? (settings as SettingsScript) : null,
       reports: params.get("reports") === "demo",
       cards: params.get("cards") === "demo",
+      chats: params.get("chats") === "demo",
     });
     // verify.mjs reads the synthetic copy after a write to check the record changed, not only the screen.
     if (typeof window !== "undefined") {

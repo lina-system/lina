@@ -22,20 +22,18 @@ async function open(hash: string, label: AppLabel | null) {
   return view;
 }
 
-/** The chip in the head's tools, right before the bell. */
-function chipBeforeBell(head: Element): HTMLElement {
-  const tools = head.querySelector(".toolbar-tools")!;
-  const chip = tools.querySelector<HTMLElement>("[data-testid=install-label]")!;
-  expect(chip, "chip in the head's tools").toBeTruthy();
-  expect(chip.nextElementSibling?.querySelector("[data-testid=bell]"), "the bell right after it").toBeTruthy();
+/** The chip in the head's tools. */
+function chipIn(head: Element): HTMLElement {
+  const chip = head.querySelector<HTMLElement>("[data-testid=install-label]")!;
+  expect(chip, "chip in the head").toBeTruthy();
   return chip;
 }
 
-test("on a wide window the chip stands before the bell in the toolbar of 작업, 상태 and 대화", async () => {
+test("on a wide window the chip stands in the toolbar of 작업, 상태 and 대화", async () => {
   setWide(true);
   for (const hash of ["#/todos", "#/settings", "#/talk/ag-1"]) {
     const view = await open(hash, { text: "시험 사본", kind: "test" });
-    const chip = chipBeforeBell(view.container.querySelector(".toolbar")!);
+    const chip = chipIn(view.container.querySelector(".toolbar-tools")!);
     expect(chip.textContent, hash).toBe("시험 사본");
     expect(chip.classList.contains("is-test"), hash).toBe(true);
     expect(view.getAllByTestId("install-label"), hash).toHaveLength(1);
@@ -43,13 +41,14 @@ test("on a wide window the chip stands before the bell in the toolbar of 작업,
   }
 });
 
-test("at 390 the chip is in the navbar on a tab root, a pushed screen and under a detail sheet", async () => {
+test("at 390 the chip is in the navbar on a pushed screen and under a detail sheet, and in the list's head on the list", async () => {
   setWide(false);
   for (const hash of ["#/talk", "#/settings", "#/todos", "#/items/T4"]) {
     const view = await open(hash, { text: "실제 · 읽기 전용", kind: "real" });
-    const chip = chipBeforeBell(view.container.querySelector(".navbar")!);
+    const chip = chipIn(view.container.querySelector(hash === "#/talk" ? ".sidebar-head" : ".navbar")!);
     expect(chip.textContent, hash).toBe("실제 · 읽기 전용");
     expect(chip.classList.contains("is-test"), hash).toBe(false);
+    expect(view.getAllByTestId("install-label"), hash).toHaveLength(1);
     view.unmount();
   }
 });

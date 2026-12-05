@@ -52,6 +52,16 @@ test.each([
   }
 });
 
+// lina-app#514: the chat list's search field draws its word in the secondary colour on the field fill, over the sidebar.
+test.each([
+  ["light", light],
+  ["dark", dark],
+])("secondary text reaches 4.5:1 on the field fill over the sidebar (%s)", (_scheme, block) => {
+  const sidebar = over(parse(token(block, "sidebar")), parse(token(block, "bg")));
+  const fill = over(parse(token(block, "fill")), sidebar);
+  expect(contrast(parse(token(block, "label-2")), fill)).toBeGreaterThanOrEqual(4.5);
+});
+
 // lina-app#143: on a dark phone the selected tab was the page's own grey on a grey track. The selected segment needs
 // 3:1 against the track its neighbours show, on the phone's page and in the wide toolbar, and its word stays legible.
 test("the selected top tab stands out from its neighbours in dark (3:1)", () => {

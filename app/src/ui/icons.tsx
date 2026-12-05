@@ -42,6 +42,20 @@ export const MenuIcon = () => (
   </Icon>
 );
 
+export const PanelIcon = () => (
+  <Icon size={20}>
+    <rect x="3.5" y="5" width="17" height="14" rx="3" />
+    <path d="M14.5 5v14" />
+  </Icon>
+);
+
+export const SearchIcon = () => (
+  <Icon>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m20 20-4.2-4.2" />
+  </Icon>
+);
+
 export const BackIcon = () => (
   <Icon size={22}>
     <path d="M14.5 5.5 8 12l6.5 6.5" />

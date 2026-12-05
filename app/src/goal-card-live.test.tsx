@@ -46,8 +46,10 @@ test("pressing a done card's file opens that file, not the card's item", async (
   await waitFor(() => expect(find()?.textContent).toBe("이사 체크리스트.pdf"));
   const strip = find()!;
   strip.click();
-  expect(decodeURIComponent(window.location.hash)).toBe(`#/runs/${run}/이사 체크리스트.pdf`);
+  // The file opens in the chat's sidebar (lina-app#514), over the agent's page.
+  expect(decodeURIComponent(window.location.hash)).toBe(`#/talk/ag-1/runs/${run}/이사 체크리스트.pdf`);
   await waitFor(() => expect(view.getByTestId("screen-file").textContent).toContain("240"));
+  expect(view.getByTestId("side-title").textContent).toBe("이사 체크리스트.pdf");
 });
 
 // lina-app#492: the goal ends, leaves the open list for the final one, and its card in the chat reads its final line.

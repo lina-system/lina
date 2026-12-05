@@ -32,21 +32,22 @@ const scene = () => new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
 
 
 test("item 7: a goal opened in 대화 on a wide window adds no second talk box beside the agent's window", async () => {
-  const view = await open("#/talk/ag-1?goal=G1", scene());
-  await waitFor(() => expect(view.getByTestId("card-pane").querySelector("[data-testid=screen-goal]")).not.toBeNull());
+  const view = await open("#/talk/ag-1/items/G1", scene());
+  await waitFor(() => expect(view.getByTestId("side-panel").querySelector("[data-testid=screen-goal]")).not.toBeNull());
   expect(view.getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
-  expect(within(view.getByTestId("card-pane")).queryByRole("textbox", { name: "메시지" })).toBeNull();
+  expect(within(view.getByTestId("side-panel")).queryByRole("textbox", { name: "메시지" })).toBeNull();
 });
 
-test("item 7: on a phone the goal sheet in 대화 has no talk box of its own, and the sheet draws over the agent's window", async () => {
-  const view = await open("#/talk/ag-1?goal=G1", scene(), false);
+test("item 7: on a phone the goal sheet in 대화 has no talk box of its own, and the chat stays drawn under it", async () => {
+  const view = await open("#/talk/ag-1/items/G1", scene(), false);
   const goal = await waitFor(() => {
     const screen = view.container.querySelector("[data-testid=screen-goal]");
     expect(screen).not.toBeNull();
     return screen as HTMLElement;
   });
   expect(within(goal).queryByRole("textbox", { name: "메시지" })).toBeNull();
-  expect(view.queryByRole("textbox", { name: "메시지" })).toBeNull();
+  expect(view.getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
   expect(view.getByTestId("agent-talk")).toBeTruthy();
+  expect(view.getByTestId("side-panel").getAttribute("data-form")).toBe("sheet");
   expect(view.queryByTestId("agent-card")).toBeNull();
 });

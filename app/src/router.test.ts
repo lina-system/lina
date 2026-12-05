@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/preact";
 import { h } from "preact";
 import { afterEach, describe, expect, test } from "vitest";
-import { back, baseOf, defaultListFor, directionOf, href, isHiddenInWork, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Direction } from "./router";
+import { back, baseOf, chatSideOf, defaultListFor, directionOf, href, isHiddenInWork, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Direction } from "./router";
 import { WORK_ONLY } from "./mode";
 
 // Preact runs a passive effect's cleanup after paint; unmounting inside act flushes it before the test ends, so no
@@ -54,11 +54,31 @@ describe("the default build has no home", () => {
     expect(tabs).toEqual(["talk", "talk", "talk", "work", "work", "work", "status", "status"]);
   });
 
-  test("a goal opened from an agent's talk stays under 대화 (lina-app#143)", () => {
-    expect(parse("#/talk/ag-1?goal=G1")).toEqual({ name: "talk", id: "ag-1", goal: "G1" });
-    expect(href({ name: "talk", id: "ag-1", goal: "G 1" })).toBe("#/talk/ag-1?goal=G+1");
-    expect(parse(href({ name: "talk", id: "ag-1", goal: "G 1" }))).toEqual({ name: "talk", id: "ag-1", goal: "G 1" });
-    expect(tabOf(parse("#/talk/ag-1?goal=G1"))).toBe("talk");
+  test("an agent's sidebar has an address under its window (lina-app#514)", () => {
+    const sides = {
+      "#/talk/ag-1/me": { kind: "agent" },
+      "#/talk/ag-1/activity": { kind: "activity" },
+      "#/talk/ag-1/items/G%201": { kind: "item", id: "G 1" },
+      "#/talk/ag-1/reports/R1": { kind: "report", id: "R1" },
+      "#/talk/ag-1/reports/R1?v=2": { kind: "report", id: "R1", version: 2 },
+      "#/talk/ag-1/runs/run-1/out/a%20b.txt": { kind: "result", run: "run-1", path: "out/a b.txt" },
+    } as const;
+    for (const [hash, side] of Object.entries(sides)) {
+      expect(parse(hash), hash).toEqual({ name: "talk", id: "ag-1", side });
+      expect(href({ name: "talk", id: "ag-1", side }), hash).toBe(hash);
+      expect(tabOf(parse(hash))).toBe("talk");
+    }
+    expect(parse("#/talk/ag-1/unknown")).toEqual({ name: "talk", id: "ag-1" });
+  });
+
+  test("the card stays a query parameter beside a side path", () => {
+    expect(parse("#/talk/ag-1/items/G1?card=C1")).toEqual({ name: "talk", id: "ag-1", side: { kind: "item", id: "G1" }, card: "C1" });
+    expect(href({ name: "talk", id: "ag-1", side: { kind: "report", id: "R1", version: 3 }, card: "C 1" })).toBe("#/talk/ag-1/reports/R1?v=3&card=C+1");
+    expect(parse("#/talk/ag-1?card=C1")).toEqual({ name: "talk", id: "ag-1", card: "C1" });
+  });
+
+  test("the older goal address opens that item in the sidebar", () => {
+    expect(parse("#/talk/ag-1?goal=G1")).toEqual({ name: "talk", id: "ag-1", side: { kind: "item", id: "G1" } });
   });
 
   test("the default build does not remap talk or report addresses", () => {
@@ -71,7 +91,7 @@ describe("the default build has no home", () => {
 
 describe("a work-only build lands hidden addresses on the to-do list", () => {
   test("talk, settings and report addresses parse as the to-do list", () => {
-    const hidden = ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/settings", "#/settings/runner/codex", "#/reports/rep_1", "#/reports/rep_1?v=2"];
+    const hidden = ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/talk/ag-1/activity", "#/settings", "#/settings/runner/codex", "#/reports/rep_1", "#/reports/rep_1?v=2"];
     for (const hash of hidden) expect(parse(hash, true), hash).toEqual({ name: "todos" });
     for (const hash of hidden) expect(isHiddenInWork(parse(hash, false).name), hash).toBe(true);
     expect(parse("#/", true)).toEqual({ name: "todos" });
@@ -207,11 +227,38 @@ describe("the motion learns the direction before the screen swaps", () => {
 describe("the screen a detail frame stands over (lina-app#142)", () => {
   test("a link followed inside a frame that was opened directly keeps the screen that frame stood on", () => {
     expect(baseOf(parse("#/items/T4"), ["#/goals/G1", "#/items/T4"])).toEqual(baseOf(parse("#/goals/G1"), ["#/goals/G1"]));
-    expect(baseOf(parse("#/items/T4"), ["#/talk/ag-1?goal=G1", "#/items/T4"])).toEqual({ name: "talk", id: "ag-1" });
+    expect(baseOf(parse("#/items/T4"), ["#/talk/ag-1", "#/items/T4"])).toEqual({ name: "talk", id: "ag-1" });
   });
 
   test("a frame opened from a screen stands on that screen, and a lone frame falls back to its list", () => {
     expect(baseOf(parse("#/items/T4"), ["#/settings", "#/items/T4"])).toEqual({ name: "settings" });
     expect(baseOf(parse("#/items/T4"), ["#/items/T4"])).toEqual(defaultListFor(parse("#/items/T4")));
+  });
+});
+
+describe("a frame over an agent's chat is that chat's sidebar (lina-app#514)", () => {
+  test("the standalone address of an item, a report or a run's file becomes the chat's sidebar address", () => {
+    const stack = ["#/talk/ag-1?card=C1"];
+    expect(chatSideOf(parse("#/items/T4"), [...stack, "#/items/T4"])).toEqual({ name: "talk", id: "ag-1", card: "C1", side: { kind: "item", id: "T4" } });
+    expect(chatSideOf(parse("#/goals/G1"), [...stack, "#/goals/G1"])).toEqual({ name: "talk", id: "ag-1", card: "C1", side: { kind: "item", id: "G1" } });
+    expect(chatSideOf(parse("#/reports/R1?v=2"), [...stack, "#/reports/R1?v=2"])).toEqual({ name: "talk", id: "ag-1", card: "C1", side: { kind: "report", id: "R1", version: 2 } });
+    expect(chatSideOf(parse("#/runs/r1/a.txt"), [...stack, "#/runs/r1/a.txt"])).toEqual({ name: "talk", id: "ag-1", card: "C1", side: { kind: "result", run: "r1", path: "a.txt" } });
+  });
+
+  test("a frame over the to-do list, Desk or settings, and a screen that is no frame, keep their address", () => {
+    expect(chatSideOf(parse("#/items/T4"), ["#/todos", "#/items/T4"])).toBeNull();
+    expect(chatSideOf(parse("#/items/T4"), ["#/settings", "#/items/T4"])).toBeNull();
+    expect(chatSideOf(parse("#/items/T4"), ["#/items/T4"])).toBeNull();
+    expect(chatSideOf(parse("#/desk/r/a.md"), ["#/talk/ag-1", "#/desk/r/a.md"])).toBeNull();
+    expect(chatSideOf(parse("#/talk/ag-1"), ["#/talk/ag-1"])).toBeNull();
+  });
+
+  test("the address bar shows the chat's own address once the app has read it", async () => {
+    window.history.replaceState({ stack: ["#/talk/ag-1"], scroll: {} }, "", "/app/#/talk/ag-1");
+    const view = render(h(Shown, null));
+    await act(async () => navigate("#/items/T4"));
+    expect(view.getByTestId("shown").textContent).toBe("#/talk/ag-1/items/T4");
+    expect(window.location.hash).toBe("#/talk/ag-1/items/T4");
+    expect((window.history.state as { stack: string[] }).stack).toEqual(["#/talk/ag-1", "#/talk/ag-1/items/T4"]);
   });
 });

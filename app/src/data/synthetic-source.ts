@@ -518,6 +518,8 @@ export class SyntheticSource implements Source {
   private readonly todoCards: boolean;
   /** `&cards=demo`: the card rows, their cards in the first agent's window, and a typed line answers its open question. */
   private readonly cardsDemo: boolean;
+  /** `&chats=demo`: the first and the third agent have a last message (lina-app#514). */
+  private readonly chatsDemo: boolean;
   /** The owner's window on each agent, as its gateway keeps it: the first agent has two earlier turns, the rest none. */
   get agentTalks(): Map<string, AgentTalkHistory["messages"]> {
     let talks = agentTalksOf.get(this.scene);
@@ -547,10 +549,11 @@ export class SyntheticSource implements Source {
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
   /** `scene` shares another source's copy, like a second device reading the same core. */
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean } = {}) {
     this.reportsDemo = options.reports ?? false;
     this.todoCards = options.todoList ?? false;
     this.cardsDemo = options.cards ?? false;
+    this.chatsDemo = options.chats ?? false;
     this.staleNext = options.settings === "stale";
     this.raceNext = options.settings === "race";
     this.talkRefusal = options.talk ?? null;
@@ -566,6 +569,7 @@ export class SyntheticSource implements Source {
         manyFinished: options.manyFinished,
         todoList: options.todoList,
         cards: this.cardsDemo,
+        chats: this.chatsDemo,
         settings: options.settings === "stale" || options.settings === "race" ? null : options.settings,
       });
     const reported = this.reportsDemo ? reportsScene(scene) : scene;
@@ -970,15 +974,21 @@ export class SyntheticSource implements Source {
     let kept = this.agentTalks.get(agent);
     if (!kept) {
       const day = Math.floor(nowSeconds()) - 86_400;
-      kept =
-        agent === this.scene.agents.agents[0]?.id
-          ? [
-              { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: day },
-              { id: `seed-${agent}-assistant`, role: "assistant", content: "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", timestamp: day + 60 },
-              ...(this.reportsDemo ? reportMessages(day + 120) : []),
-              ...(this.cardsDemo ? cardMessages(agent, day + 180) : []),
-            ]
-          : [];
+      const [first, , third] = this.scene.agents.agents;
+      if (agent === first?.id) {
+        kept = [
+          { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: day },
+          { id: `seed-${agent}-assistant`, role: "assistant", content: "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", timestamp: day + 60 },
+          ...(this.reportsDemo ? reportMessages(day + 120) : []),
+          ...(this.cardsDemo ? cardMessages(agent, day + 180) : []),
+        ];
+      } else if (this.chatsDemo && agent === third?.id) {
+        // Older than the first agent's exchange, so the chat list has two agents with messages to order.
+        kept = [
+          { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n분기 숫자는 언제 나와요?`, timestamp: day - 86_400 },
+          { id: `seed-${agent}-assistant`, role: "assistant", content: "금요일까지 정리해서 올릴게요.", timestamp: day - 86_400 + 60 },
+        ];
+      } else kept = [];
       // A card is a message the core writes with an item `ref` and no words, when the item is made.
       if (this.todoCards) {
         const cards = this.scene.rows

@@ -7,7 +7,8 @@ import { reopenable, type FinishedRow, type GoalLine, type TodoGroup, type TodoR
 import { back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../time";
 import { useActions } from "../ui/actions";
-import { CardMark, openDetail, useCards } from "../ui/card";
+import { CardMark, useCards } from "../ui/card";
+import { useOpen } from "../ui/side-nav";
 import { QuickAddForm } from "../ui/quick-add";
 import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
 import { ROUND9_WORD, STATE_WORD, W } from "../words";
@@ -144,11 +145,12 @@ function ApprovalRowView({ approval }: { approval: Approval }) {
 
 /** An agent's goal: its card's ring (empty before its plan), its title and its status; it opens the goal's detail. */
 function GoalRowView({ goal, card }: { goal: GoalLine; card: Card }) {
+  const open = useOpen();
   return (
     <li class="row todo-row" data-testid="goal-row" data-id={goal.id}>
       <div class="todo-line">
         <CardMark card={card} />
-        <button type="button" class="row-button" onClick={() => openDetail(goal.item.id)}>
+        <button type="button" class="row-button" onClick={() => open({ kind: "item", id: goal.item.id })}>
           <span class="lines">
             <span class="title wrap-line">{goal.title}</span>
           </span>
@@ -203,6 +205,7 @@ function FinishedFold({ cardFor }: { cardFor: (item: Item) => Card }) {
  */
 function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
   const actions = useActions();
+  const open = useOpen();
   return (
     <li class="row todo-row" data-testid="finished-row" data-id={row.id}>
       <div class="todo-line">
@@ -211,7 +214,7 @@ function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
         ) : (
           <CardMark card={card} />
         )}
-        <button type="button" class="row-button" onClick={() => openDetail(row.item.id)}>
+        <button type="button" class="row-button" onClick={() => open({ kind: "item", id: row.item.id })}>
           <span class="lines">
             <span class="title wrap-line">{row.title}</span>
           </span>
