@@ -317,14 +317,81 @@ const SECRET_PARTS: &[&str] = &[
 /// Password names mask a path too; other names keep one (`SSH_AUTH_SOCK=/run/agent.sock`).
 const PASSWORD_PARTS: &[&str] = &["PASSWORD", "PASSWD", "PASS", "PW"];
 
+/// An identifier, including `api-key`, `api.key` and `accessToken`'s letters.
+const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
+
+/// Longest first. The `regex` crate has no look-around, so a form pair names the secret word
+/// itself. A non-secret pair must not be a match: the match would consume the `&` the next pair needs.
+const SECRET_WORD: &str =
+    "credentials|credential|password|passwd|apikey|secret|token|pass|auth|key|pw";
+
+/// Segments before the last part: `db_`, `api-`, `my.`.
+const NAME_PREFIX: &str = r"(?:[A-Za-z0-9\-]+[_.\-])*";
+
+static JSON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)"(?P<name>{FIELD_NAME})"\s*:\s*"(?P<value>[^"]*)""#
+    ))
+    .unwrap()
+});
+
+static JSON_FIELD_SINGLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)'(?P<name>{FIELD_NAME})'\s*:\s*'(?P<value>[^']*)'"
+    ))
+    .unwrap()
+});
+
+static QUOTED_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)(?P<name>{FIELD_NAME})\s*=\s*"(?P<value>[^"]*)""#
+    ))
+    .unwrap()
+});
+
+static QUOTED_FIELD_SINGLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)(?P<name>{FIELD_NAME})\s*=\s*'(?P<value>[^']*)'"
+    ))
+    .unwrap()
+});
+
+/// `password=…&a=1`. The `&` stays. Only a secret last part matches, so `a=1&` is left for the next pair.
+static FORM_BEFORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)(?P<name>{NAME_PREFIX}(?:{SECRET_WORD}))=(?P<value>[^&\s"']+)&"#
+    ))
+    .unwrap()
+});
+
+/// `a=1&password=…`.
+static FORM_AFTER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)&(?P<name>{NAME_PREFIX}(?:{SECRET_WORD}))=(?P<value>[^&\s"']+)"#
+    ))
+    .unwrap()
+});
+
+/// One token after a colon, at the end of the line or before punctuation. More words stay.
+static COLON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?im)(?P<name>{FIELD_NAME})\s*:\s*(?P<value>[^\s,;&|"'.!?]+)(?:$|[,;&.!?])"#
+    ))
+    .unwrap()
+});
+
 /// The redaction of `text` read from a file. `secret_file` marks a source whose assignments
-/// carry secrets, such as a shell rc, so their values are masked too. Private key blocks are not
-/// masked here: a page may hold part of one, so [`KeyBlocks`] masks them while the file is read.
+/// carry secrets, such as a shell rc, so their values are masked too. Every caller also masks a
+/// secret-named field in JSON, a quoted value, a form body or after a colon. Private key blocks
+/// are not masked here: a page may hold part of one, so [`KeyBlocks`] masks them while the file
+/// is read.
 pub fn file_content(text: &str, secret_file: bool) -> String {
     let mut text = prefixed(text);
     for (pattern, mask) in PATTERNS.iter() {
         text = pattern.replace_all(&text, mask.as_str()).into_owned();
     }
+    // Before the line-start pass, so a form that starts with the secret name keeps the later pairs.
+    text = secret_fields(&text);
     if secret_file {
         text = ASSIGNMENT
             .replace_all(&text, |caps: &Captures| {
@@ -333,6 +400,100 @@ pub fn file_content(text: &str, secret_file: bool) -> String {
             .into_owned();
     }
     text
+}
+
+/// Masks a secret-named field. The last part of the name is the secret word, so `token_count` and
+/// `password_policy` stay. A clock after a colon stays, and so does a sentence with more words
+/// after the colon.
+fn secret_fields(text: &str) -> String {
+    let mut text = mask_fields(text, &JSON_FIELD, false);
+    text = mask_fields(&text, &JSON_FIELD_SINGLE, false);
+    text = mask_fields(&text, &QUOTED_FIELD, false);
+    text = mask_fields(&text, &QUOTED_FIELD_SINGLE, false);
+    if text.contains('&') {
+        text = mask_fields(&text, &FORM_BEFORE, false);
+        text = mask_fields(&text, &FORM_AFTER, false);
+    }
+    mask_fields(&text, &COLON_FIELD, true)
+}
+
+fn mask_fields(text: &str, pattern: &Regex, reject_clock: bool) -> String {
+    pattern
+        .replace_all(text, |caps: &Captures| mask_field(caps, reject_clock))
+        .into_owned()
+}
+
+fn mask_field(caps: &Captures, reject_clock: bool) -> String {
+    let whole = caps.get(0).unwrap();
+    let value = caps.name("value").unwrap();
+    if !conceal(
+        caps.name("name").unwrap().as_str(),
+        value.as_str(),
+        reject_clock,
+    ) {
+        return whole.as_str().to_owned();
+    }
+    let start = value.start() - whole.start();
+    let end = value.end() - whole.start();
+    let text = whole.as_str();
+    let mut out = String::with_capacity(text.len() - (end - start) + SECRET.len());
+    out.push_str(&text[..start]);
+    out.push_str(SECRET);
+    out.push_str(&text[end..]);
+    out
+}
+
+/// Whether the value of a field named `name` is masked. A `$` reference, an existing mask and a
+/// path stay. A password name masks a path. A clock stays when `reject_clock` is set.
+fn conceal(name: &str, value: &str, reject_clock: bool) -> bool {
+    if value.is_empty() || !named(name, SECRET_PARTS) {
+        return false;
+    }
+    if value.starts_with('$')
+        || value.starts_with("«redacted")
+        || value == "***"
+        || (reject_clock && clock(value))
+        || (value.starts_with(['/', '~']) && !named(name, PASSWORD_PARTS))
+    {
+        return false;
+    }
+    true
+}
+
+/// The name's last `_`, `-`, `.` or camelCase part is one of `parts`.
+fn named(name: &str, parts: &[&str]) -> bool {
+    let last = last_part(name);
+    parts.contains(&last.as_str())
+}
+
+fn last_part(name: &str) -> String {
+    let tail = name.rsplit(['_', '-', '.']).next().unwrap_or(name);
+    let bytes = tail.as_bytes();
+    let mut at = 0;
+    for i in 1..bytes.len() {
+        if bytes[i].is_ascii_uppercase() && bytes[i - 1].is_ascii_lowercase() {
+            at = i;
+        }
+    }
+    tail[at..].to_ascii_uppercase()
+}
+
+/// `H:MM` or `H:MM:SS`. A password that is only a clock stays after a colon.
+fn clock(value: &str) -> bool {
+    let mut parts = value.split(':');
+    let (Some(hour), Some(minute)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let second = parts.next();
+    if parts.next().is_some() {
+        return false;
+    }
+    let digits =
+        |text: &str, len: usize| text.len() == len && text.bytes().all(|b| b.is_ascii_digit());
+    (hour.len() == 1 || hour.len() == 2)
+        && hour.bytes().all(|b| b.is_ascii_digit())
+        && digits(minute, 2)
+        && second.is_none_or(|text| digits(text, 2))
 }
 
 /// Whether `text` holds a credential that one of the known prefixes marks.
@@ -494,6 +655,9 @@ mod tests {
             "password: 09:15",
             "Call 415-555-0199 or +82 10 1234 5678 tomorrow",
             "a=1&phone=415-555-0199",
+            "a=1&token_count=12",
+            "a=1&password_policy=strict",
+            "keyboard=clicky&a=1",
             "I set password=hunter2 in prose",
             "a=1&token=/usr/bin",
             "a=1&token=$HOME",

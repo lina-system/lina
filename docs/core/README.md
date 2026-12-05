@@ -141,6 +141,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [compress.md](compress.md): when a turn compresses its conversation, and what a compression writes
+- [redact.md](redact.md): what `file_content` masks
 - [refine.md](refine.md): the refine loop off the turn path, the summary refiner and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold, the lost-run rule, and a work
