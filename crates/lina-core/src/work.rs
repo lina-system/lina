@@ -35,6 +35,7 @@ pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_claim_holds, artifact_kept, artifact_lookup, artifacts_after,
 };
+pub use connection::connection_read;
 pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
@@ -75,7 +76,6 @@ pub use run::{
     run_start, run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_lapsed,
     runs_with_skills, task_needs_set,
 };
-pub use connection::connection_read;
 pub use secret_use::{SecretAction, SecretBy, SecretUse, secret_use};
 pub use settings::{
     SettingsEdit, SettingsRevision, SettingsWrite, settings_history, settings_revision,

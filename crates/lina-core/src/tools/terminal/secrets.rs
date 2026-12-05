@@ -61,9 +61,8 @@ pub(super) async fn read(
         .map(|entry| (entry.item.as_str(), entry.field.as_str()))
         .collect();
     let titles: Vec<&str> = declared.iter().map(|entry| entry.item.as_str()).collect();
-    let recording = |error: StoreError| {
-        format!("terminal could not record its use of the secrets: {error}")
-    };
+    let recording =
+        |error: StoreError| format!("terminal could not record its use of the secrets: {error}");
     let used = match vault.r#use(&pairs).await {
         Ok(used) => used,
         Err(error) => {
