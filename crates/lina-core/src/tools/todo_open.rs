@@ -7,8 +7,8 @@
 //! to-do of no goal the goal's, on its task, and a judgement call makes it a judgement. Named from another goal or
 //! task, it is a row of its own whose answer ends both. A question the agent keeps open, or ended with no answer of the
 //! person's, is asked again in place, on its own card. A new judgement of a goal turn that holds no message of the
-//! person and is not due today is held while its goal has other work: it writes no card, and the driver shows it at a
-//! set time, or sooner when the goal has none (crate::drive).
+//! person, was told none with goal_tell and is not due today is held while its goal has other work: it writes no card,
+//! and the driver shows it at a set time, or sooner when the goal has none (crate::drive).
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -26,10 +26,13 @@ use crate::work::{self, GoalId, Held, NewTodo, OpenedBy, Same, TodoId};
 /// Every result is a to-do id, the to-dos held, or one short refusal.
 const BUDGET: usize = 1_000;
 
-/// Whether a judgement of turn $1, due on $2, may wait: the turn holds no message of the person, and the due date is
-/// not today or past in the person's zone $3.
+/// Whether a judgement of turn $1, due on $2, may wait: the turn holds no message of the person, none was told to it
+/// with goal_tell (such a message stays on its own turn and names this one in `told`, as crate::goal marks it), and the
+/// due date is not today or past in the person's zone $3. A told message is of the agent $4.
 const MAY_WAIT: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now() AT TIME ZONE $3)::date)
-    AND NOT EXISTS (SELECT FROM memory.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')";
+    AND NOT EXISTS (SELECT FROM memory.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')
+    AND NOT EXISTS (SELECT FROM memory.messages
+        WHERE agent_id = $4 AND native ->> 'told' = $1::text AND role = 'user' AND speaker = 'owner')";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -191,7 +194,7 @@ async fn may_wait(
         .scoped(agent, async |transaction| {
             let due = due.map(|due| due.to_string());
             Ok(transaction
-                .query_one(MAY_WAIT, &[&turn, &due, &zone])
+                .query_one(MAY_WAIT, &[&turn, &due, &zone, &agent.as_str()])
                 .await?
                 .get(0))
         })
