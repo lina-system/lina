@@ -442,6 +442,67 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /agents/{agent}:
+    patch:
+      operationId: changeAgent
+      summary: >
+        Writes the plain settings of one agent (lina#1896): the display name, colour, specialty, model, reasoning
+        effort and time zone. Only the owner's devices and agent machines write. The persona, working directory and
+        role are never written here. A key left out keeps its value; null clears nothing. The checks are those of
+        `lina-core agent set`. Answers the agent as `GET /agents` shows it, and one `agents` change event follows.
+      parameters:
+        - name: agent
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentChange"
+      responses:
+        "200":
+          description: The agent after the write.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentCard"
+        "400":
+          description: >
+            `invalid_agent`: a key this does not write (`persona`, `workdir` and `role` included), a value that is not a
+            string, an empty `display_name`, a `color` that is not `#rrggbb`, a `timezone` the store does not list, a
+            `model` the gateway does not list, or a `reasoning_effort` the model does not offer. The message names the
+            field.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: the request is not from one of the owner's devices or agent machines."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_agent`: no agent has this id, or it is deleted. A write never creates an agent."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: "`store_error`: the store cannot be written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   responses:
     Refused:
@@ -2224,24 +2285,26 @@ components:
       properties:
         source:
           type: string
-          enum: [work, worker, kanban, settings, talk, notices, reports]
+          enum: [work, worker, kanban, settings, talk, notices, reports, agents]
           description: >
             work = the work record's event table; worker = a `lina worker` run state change (hub receipts);
             kanban = a kanban task event; settings = a work settings revision (`docs/api/settings-client.yaml`);
             talk = a turn added to an agent's app conversation, readable from GET /api/lina/agents/{agent}/talk
             (lina#742); notices = the owner's notice read marks changed (refetch the bell); reports = a report was
             written or got a new version, readable from GET /api/lina/reports/{id} (lina#263, docs/api/work-client.yaml).
-            Device status, quota and usage have no source: read them when a screen opens.
+            agents = an agent's settings were written (`PATCH /agents/{agent}` or `lina-core agent set`): kind
+            `agents`, id the agent; refetch GET /agents. Device status, quota and usage have no source: read them when a
+            screen opens.
         kind:
           type: string
           description: >
             The store's own event kind (work event kind, worker receipt kind, kanban task event kind); `message`
-            for talk, `read` for notices, `created` or `updated` for reports.
+            for talk, `read` for notices, `created` or `updated` for reports, `agents` for agents.
         id:
           type: string
           description: >
-            The item, run or card the event is about; the agent for talk, the owner for notices, the report for
-            reports.
+            The item, run or card the event is about; the agent for talk and agents, the owner for notices, the
+            report for reports.
         message_id:
           type: string
           description: >
@@ -2395,7 +2458,7 @@ components:
     AgentCard:
       type: object
       additionalProperties: false
-      required: [id, name, specialty, model, reasoning_effort]
+      required: [id, name, specialty, model, reasoning_effort, color]
       properties:
         id:
           type: string
@@ -2416,12 +2479,37 @@ components:
           description: >
             The reasoning effort this agent runs on, null when no model is set.
             When set, the effort is one of none, minimal, low, medium, high, xhigh, max.
+        color:
+          type: string
+          nullable: true
+          pattern: "^#[0-9A-Fa-f]{6}$"
+          description: The colour the app paints this agent with, `#rrggbb`; null when unset.
         last_message_at:
           type: number
           description: >
             Unix epoch seconds of the newest message in the person's conversation with this agent,
             the person's or the agent's, a message the agent sent by itself included.
             Absent when that conversation has no such message.
+    AgentChange:
+      type: object
+      additionalProperties: false
+      description: Each key is a string; a key left out keeps the stored value.
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+        color:
+          type: string
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        specialty:
+          type: string
+        model:
+          type: string
+        reasoning_effort:
+          type: string
+        timezone:
+          type: string
+          description: A name `pg_timezone_names` lists.
     Error:
       type: object
       required: [error]
