@@ -1,6 +1,7 @@
 //! A run is one attempt at a task, and its state is its state machine. The claim moves it from queued to running, and a
 //! usage limit or a vault that did not answer back; every other change goes through [`move_run`].
 
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use tokio_postgres::types::Json;
@@ -25,29 +26,41 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
     RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
 
 /// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run, and a false $5
-/// leaves out every run whose task names skills. The task's joined needs are read against the facts the same poll
-/// stored, and a batch run, whose needs have `gpu_memory`, also against the free GPUs $6 the poll named: it takes the
-/// smallest that fits, and waits in its place while none does. A run that names no tool gets $7, the machine's first
-/// tool whose row has no needs, and a machine with no such tool is not given it.
-const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
+/// leaves out every run whose task names skills. Whether the machine can take the run is [`machine_can_take`], read
+/// against the tools $2 and the facts the same poll stored. A batch run, whose needs have `gpu_memory`, also needs a
+/// free GPU among $6: it takes the smallest that fits, and waits in its place while none does. A run that names no
+/// tool gets $7, the machine's first tool whose row has no needs.
+fn claim_sql() -> &'static str {
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        let fit = machine_can_take(
+            &tools_object("$2"),
+            "f.facts",
+            "q.tool",
+            "t.needs->'joined'",
+        );
+        format!(
+            "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
         gpu = work.gpu_for(m.facts, task.needs->'joined', $6)
     FROM work.tasks task, work.machines m
     WHERE r.run_id = (
         SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id), work.machines f
         WHERE f.machine_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
-          AND (q.tool = ANY ($2) OR (q.tool IS NULL AND $7::text IS NOT NULL))
+          AND {fit}
           AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
           AND ($4::uuid IS NULL OR q.run_id = $4)
           AND ($5 OR cardinality(t.skills) = 0)
-          AND work.machine_has(f.facts, t.needs->'joined')
           AND (t.needs->'joined'->>'gpu_memory' IS NULL OR work.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id AND m.machine_id = $1
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills, task.secrets, r.gpu";
+        task.skills, task.secrets, r.gpu"
+        )
+    });
+    SQL.as_str()
+}
 
 /// The oldest queued run of the plain subagent, which the core runs itself: it has no machine.
 const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_random_uuid(),
@@ -88,20 +101,88 @@ const LAPSED: &str =
 
 /// The silent run the machine $3 with the tools $1 may take, the oldest lease first. Its hold is over: the larger of $2
 /// seconds and the time it had been running when its lease ran out, so more work at stake is waited for longer, and at
-/// most 12 hours, the runner's default wall time. Its task's needs are matched as the claim matches them, a GPU among
-/// the free ones $4 included, so a machine that could not take the next attempt leaves the silent run held. A run that
-/// names no tool needs $5, the machine's first tool whose row has no needs.
-const OPEN: &str =
-    "SELECT r.run_id, r.task_id, r.brief, t.tool
+/// most 12 hours, the runner's default wall time. [`machine_can_take`] decides the match. A GPU among the free ones $4
+/// must fit when the task's joined needs ask for one, so a machine that could not take the next attempt leaves the
+/// silent run held.
+fn open_sql() -> &'static str {
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        let fit = machine_can_take(
+            &tools_object("$1"),
+            "m.facts",
+            "t.tool",
+            "t.needs->'joined'",
+        );
+        format!(
+            "SELECT r.run_id, r.task_id, r.brief, t.tool
     FROM work.runs r JOIN work.tasks t USING (task_id), work.machines m
     WHERE m.machine_id = $3 AND r.state = 'running' AND r.machine_id IS NOT NULL
-      AND (t.tool = ANY ($1) OR (t.tool IS NULL AND $5::text IS NOT NULL))
-      AND work.machine_has(m.facts, t.needs->'joined')
+      AND {fit}
       AND (t.needs->'joined'->>'gpu_memory' IS NULL OR work.gpu_for(m.facts, t.needs->'joined', $4) IS NOT NULL)
       AND r.lease_until < now()
           - least(greatest(make_interval(secs => $2), r.lease_until - r.state_at), interval '12 hours')
     ORDER BY r.lease_until
-    FOR UPDATE OF r SKIP LOCKED LIMIT 1";
+    FOR UPDATE OF r SKIP LOCKED LIMIT 1"
+        )
+    });
+    SQL.as_str()
+}
+
+/// The proven tools `tools` (a `text[]`) as the jsonb object [`machine_can_take`] reads.
+fn tools_object(tools: &str) -> String {
+    format!(
+        "(SELECT coalesce(jsonb_object_agg(tool, '{{}}'::jsonb), '{{}}'::jsonb) \
+         FROM (SELECT DISTINCT tool FROM unnest({tools}::text[]) AS named(tool)) AS offered)"
+    )
+}
+
+/// SQL boolean: this machine can take this run. `tools` is its proven tools as a jsonb object, `facts` its facts,
+/// `run_tool` the run's tool (null when the run names none) and `needs` the task's joined needs.
+///
+/// A run that names no tool fits only a machine that offers a proven tool whose row has no needs. A run that names a
+/// tool fits only a machine that offers it and whose facts meet the task's needs joined with that row's. The
+/// queued-state rule and the claim both read this.
+pub(crate) fn machine_can_take(tools: &str, facts: &str, run_tool: &str, needs: &str) -> String {
+    let rows = tool_rows();
+    let names = rows
+        .iter()
+        .map(|(name, _)| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let plain = format!(
+        "EXISTS (SELECT 1 FROM jsonb_object_keys(\
+            CASE WHEN jsonb_typeof({tools}) = 'object' THEN {tools} ELSE '{{}}'::jsonb END\
+         ) AS offered(name) WHERE offered.name <> ALL (ARRAY[{names}]::text[]))"
+    );
+    let offered = format!("jsonb_typeof({tools}) = 'object' AND ({tools}) ? {run_tool}");
+    let row = if rows.is_empty() {
+        "true".to_owned()
+    } else {
+        rows.iter()
+            .map(|(name, json)| {
+                format!(
+                    "({run_tool} IS DISTINCT FROM '{name}' OR work.machine_has({facts}, '{json}'::jsonb))"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    };
+    format!(
+        "(CASE WHEN {run_tool} IS NULL THEN {plain} ELSE {offered} END \
+          AND work.machine_has({facts}, {needs}) AND ({row}))"
+    )
+}
+
+/// The tool rows that name needs, as `(name, json)` for the match.
+fn tool_rows() -> Vec<(&'static str, String)> {
+    runner_tools::TOOLS
+        .iter()
+        .filter(|tool| !tool.needs.is_empty())
+        .map(|tool| {
+            let json = serde_json::to_string(&tool.needs).expect("a tool row's needs serialize");
+            (tool.name, json.replace('\'', "''"))
+        })
+        .collect()
+}
 
 /// The run, when its machine has been silent for longer than $2 seconds.
 const SILENT: &str =
@@ -395,14 +476,8 @@ pub async fn run_take(
     let free = indexes(free_gpus);
     let Some(row) = transaction
         .query_opt(
-            OPEN,
-            &[
-                &tools,
-                &hold.as_secs_f64(),
-                &machine.0,
-                &free,
-                &plain(tools),
-            ],
+            open_sql(),
+            &[&tools, &hold.as_secs_f64(), &machine.0, &free],
         )
         .await?
     else {
@@ -448,7 +523,7 @@ async fn claim_queued(
     let free = indexes(free_gpus);
     let row = transaction
         .query_opt(
-            CLAIM,
+            claim_sql(),
             &[
                 &machine.0,
                 &tools,
