@@ -253,10 +253,12 @@ the largest `gpu_memory`, every permission, `steady` and `fast_link` when any na
 a task also holds `skills`, the version of the core's skills folder the join read, and a poll joins a queued run's task
 again when that version changed ([runner.md](runner.md)). A task that names no skills keeps no version. A row without
 `skills` whose task names skills is not joined yet, as is one whose skills the core could not give when it was planned.
-The migration also adds `work.machine_has(facts, needs)`, the one match: `os` equal, `memory` at least the need, every
-permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left out asks nothing.
-`run_claim` and `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
-([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
+The migration also adds `work.machine_has(facts, needs)`, the one match of one needs object: `os` equal, `memory` at
+least the need, every permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left
+out asks nothing. `run_claim`, `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
+([`work-client.yaml`](../api/work-client.yaml)) read `machine_can_take` (`crates/lina-core/src/work/run.rs`). It calls
+`work.machine_has` with `needs->'joined'` and, when the run names a tool, with that row's needs as well. A run that
+names no tool counts a machine only when one of its proven tools has a row with no needs.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,
