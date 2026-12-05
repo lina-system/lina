@@ -261,7 +261,11 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     let hits = by_id("call_find");
     assert_eq!(hits["hits"][0]["ref"], format!("msg:{alpha}"));
     assert!(hits["hits"][0]["excerpt"].as_str().unwrap().contains(ALPHA));
-    assert_eq!(by_id("call_hide"), json!({"hits": []}));
+    assert_eq!(
+        by_id("call_hide"),
+        // The mock was given no embedder.
+        json!({"hits": [], "vector_leg": "missing: magpie returned HTTP 404: no embeddings"})
+    );
     assert!(by_id("call_read")["text"].as_str().unwrap().contains(ALPHA));
     let shut = by_id("call_shut");
     assert!(
@@ -383,7 +387,7 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
                 Reply::Calls(vec![call(
                     "call_unknown",
                     "plan",
-                    task("claude", json!({"gpu_memory": 8000})),
+                    task("claude", json!({"cpus": 8})),
                 )]),
             ),
             (
@@ -407,7 +411,7 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let goal = asked(&magpie, "goal");
     let unknown = by_id_in(&goal[1].body, "call_unknown");
     assert!(
-        unknown["error"].as_str().unwrap().contains("gpu_memory"),
+        unknown["error"].as_str().unwrap().contains("cpus"),
         "{unknown}"
     );
     let subagent = by_id_in(&goal[2].body, "call_sub");

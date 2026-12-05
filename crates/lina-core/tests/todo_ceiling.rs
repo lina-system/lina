@@ -653,7 +653,7 @@ async fn a_held_judgement_is_shown_by_the_pass_once_its_goals_other_task_has_end
         .shared(async |transaction| {
             let machine =
                 work::machine_invite(transaction, "bench", &agent, "bench", lease).await?;
-            work::run_claim(transaction, machine, &["claude".to_owned()], lease).await
+            work::run_claim(transaction, machine, &["claude".to_owned()], &[], lease).await
         })
         .await
         .unwrap()

@@ -5,7 +5,7 @@ mod stream;
 
 use std::time::Duration;
 
-pub use magpie::Magpie;
+pub use magpie::{Embedding, Magpie};
 pub use parts::{Image, Part, summary, with_images};
 
 use serde::{Deserialize, Serialize};
@@ -160,4 +160,24 @@ pub trait Model: Send + Sync {
         request: Request<'_>,
         text: tokio::sync::mpsc::Sender<Out>,
     ) -> impl Future<Output = Result<Completion, ModelError>> + Send;
+}
+
+/// The width of every stored vector.
+pub const WIDTH: usize = 1024;
+/// The most characters of one text that is embedded.
+pub const MAX_TEXT: usize = 24_000;
+
+pub trait Embed: Send + Sync {
+    /// One vector per text, each cut to WIDTH and L2-normalised again.
+    fn embed(
+        &self,
+        texts: &[String],
+    ) -> impl Future<Output = Result<Vec<Vec<f32>>, ModelError>> + Send;
+    fn model(&self) -> &str;
+}
+
+/// A vector as pgvector reads one from text.
+pub(crate) fn vector_text(vector: &[f32]) -> String {
+    let values: Vec<String> = vector.iter().map(f32::to_string).collect();
+    format!("[{}]", values.join(","))
 }
