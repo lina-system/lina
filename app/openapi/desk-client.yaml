@@ -1,7 +1,7 @@
 # The Desk over the client API (lina#1422, lina#1505): the workbench the person and the agents share, held as the
 # forge's repositories, one for each area, the repository `inbox`, and the repository `brain` when the forge has it.
 # `lina-core serve` (crates/lina-core) serves every path here behind the token check of /api/lina; PUT /desk/file,
-# POST /desk/restore and POST /desk/accept also pass its owner-device gate.
+# POST /desk/large-file, POST /desk/restore and POST /desk/accept also pass its owner-device gate.
 # crates/lina-core/tests/contract.rs and crates/lina-core/tests/desk.rs validate what it serves against this file.
 # Artifact and ArtifactLookup here are the core's shapes; those of work-client.yaml stay the relay's.
 openapi: 3.0.3
@@ -38,6 +38,10 @@ paths:
     get:
       operationId: getDeskFile
       summary: A file's bytes, at the head or at a commit.
+      description: >
+        A large file, one whose bytes at the commit are a pointer, is answered with a signed address of its bytes in the
+        large-file store, signed for the app's address. When the app cannot reach that address, it shows the file's name
+        and size and the error `This device cannot reach the large-file store. Set the app's address on the core.`
       parameters:
         - $ref: "#/components/parameters/Repo"
         - $ref: "#/components/parameters/Path"
@@ -49,12 +53,17 @@ paths:
             type: string
       responses:
         "200":
-          description: The file. `Content-Type` is the file's type by its extension, else application/octet-stream.
+          description: >
+            The file. `Content-Type` is the file's type by its extension, else application/octet-stream. For a large file
+            it is application/vnd.lina.large-file+json, and the body is the address to fetch the bytes from.
           content:
             "*/*":
               schema:
                 type: string
                 format: binary
+            application/vnd.lina.large-file+json:
+              schema:
+                $ref: "#/components/schemas/LargeFile"
         "400":
           description: "`invalid_path`: no `path`, or not a file's path. `invalid_commit`: a `commit` that is not 40 or 64 lowercase hex digits."
           content:
@@ -69,12 +78,20 @@ paths:
           $ref: "#/components/responses/StoreError"
         "502":
           $ref: "#/components/responses/ForgeError"
+        "503":
+          description: "`large_files_off`: the file is a large file, and the core has no large-file store."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     put:
       operationId: putDeskFile
       summary: Write a file as one commit on the head; a new version when the file is there.
       description: >
         The commit is by the person on the owner's device that sent it, with the message `Save <path>`. When the head
-        holds these bytes already, no commit is made and the answer is the head.
+        holds these bytes already, no commit is made and the answer is the head. On a core with a large-file store a body
+        may be up to 8 MiB, and on a core with none up to 64 MiB. For a file over 8 MiB the app asks
+        POST /desk/large-file first, and sends it here only when that answers `503 large_files_off`.
       parameters:
         - $ref: "#/components/parameters/Repo"
         - $ref: "#/components/parameters/Path"
@@ -101,7 +118,13 @@ paths:
         "404":
           $ref: "#/components/responses/UnknownRepo"
         "413":
-          description: The body is over 64 MiB; nothing written.
+          description: >
+            Nothing written. `large_file`: on a core with a large-file store, the body is over 8 MiB; the file goes by
+            POST /desk/large-file. On a core with none, a body over 64 MiB is refused with no Error body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "422":
           description: >
             `pointer_as_file`: the body is exactly a pointer's three lines (`lina-large-file 1`, `sha256 <hex>`,
@@ -114,6 +137,76 @@ paths:
           $ref: "#/components/responses/StoreError"
         "502":
           $ref: "#/components/responses/ForgeError"
+  /desk/large-file:
+    post:
+      operationId: saveDeskLargeFile
+      summary: Save a file over 8 MiB through the large-file store, as a pointer committed on the head.
+      description: >
+        For a file over 8 MiB the app asks this path first. `503 large_files_off` says that the core has no store, and
+        the app then sends the file by PUT /desk/file. On `202` the app sends `PUT <url>` with exactly those headers and
+        the file's bytes, then asks this path again. When it cannot reach the url, it shows the file's name and size and
+        the error `This device cannot reach the large-file store. Set the app's address on the core.` When the store
+        holds an object of this sha256 and size, the core commits the file's pointer, by the person on the owner's device
+        that sent it, with the message `Save <path>`. The core never reads the bytes and keeps nothing between the two
+        asks, so the request is safe to repeat. A body that is not a LargeFileAsk is refused with a plain-text answer.
+      parameters:
+        - $ref: "#/components/parameters/Repo"
+        - $ref: "#/components/parameters/Path"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LargeFileAsk"
+      responses:
+        "200":
+          $ref: "#/components/responses/Committed"
+        "202":
+          description: The store does not hold the object. Upload it to this address, then send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Upload"
+        "400":
+          description: "`invalid_path`: no `path`, or not a file's path."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotOwnerDevice"
+        "404":
+          $ref: "#/components/responses/UnknownRepo"
+        "413":
+          description: "`too_large`: the size is over 5 GiB, the most one PUT to the store carries."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "`small_file`: the size is 8 MiB or less, and the file goes by PUT /desk/file."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
+        "502":
+          description: >
+            `forge_error`: the core runs with no forge, or the forge cannot be reached. `large_files_error`: the
+            large-file store cannot be asked. Nothing is written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "`large_files_off`: the core has no large-file store."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /desk/history:
     get:
       operationId: getDeskHistory
@@ -447,6 +540,17 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DeskRepo"
+    DeskAuthor:
+      type: object
+      additionalProperties: false
+      required: [kind, name]
+      properties:
+        kind:
+          type: string
+          enum: [person, agent]
+          description: "`agent` for a commit the core authored as itself, `person` for any other author."
+        name:
+          type: string
     DeskCommit:
       type: object
       additionalProperties: false
@@ -465,13 +569,25 @@ components:
     DeskEntry:
       type: object
       additionalProperties: false
-      required: [path, kind]
+      required: [path, kind, changed_at]
       properties:
         path:
           type: string
         kind:
           type: string
           enum: [folder, file]
+        changed_at:
+          type: integer
+          description: >
+            For a file, the time of the last commit that changed it. For a folder, the newest `changed_at` of the
+            entries under it; for a goal's folder that holds no file yet, the goal's `started_at`.
+        size:
+          type: integer
+          description: >
+            A file's size in bytes; for a large file, the size of the file its pointer names. Absent on a folder.
+        changed_by:
+          description: The author of the last commit that changed the file. Absent on a folder.
+          $ref: "#/components/schemas/DeskAuthor"
         goal:
           description: >
             Present when this folder's path is a goal's id. Absent on every other entry.
@@ -480,14 +596,22 @@ components:
       type: object
       additionalProperties: false
       description: >
-        The goal this folder belongs to. `title` is the title the goal has now, so a rename shows on the next read.
-      required: [id, title]
+        The goal this folder belongs to. The folder's path is the goal's id, so it stays when the goal is renamed or
+        moves to another area; `title` is the title the goal has now, so a rename shows on the next read.
+      required: [id, title, started_at, state]
       properties:
         id:
           type: string
           format: uuid
         title:
           type: string
+        started_at:
+          type: integer
+          description: When the goal was opened.
+        state:
+          type: string
+          enum: [open, done]
+          description: "`done` once the goal is done; `open` before, a stopped goal included."
     DeskHistory:
       type: object
       additionalProperties: false
@@ -525,7 +649,9 @@ components:
           type: string
         entries:
           type: array
-          description: Every folder and file at the head of the default branch, in path order; none in an empty repository.
+          description: >
+            Every folder and file at the head of the default branch, in path order, and the folder of each goal whose
+            files go to this repository and that has no file yet; none in an empty repository with no such goal.
           items:
             $ref: "#/components/schemas/DeskEntry"
     DeskRestore:
@@ -574,16 +700,7 @@ components:
         at:
           type: integer
         author:
-          type: object
-          additionalProperties: false
-          required: [kind, name]
-          properties:
-            kind:
-              type: string
-              enum: [person, agent]
-              description: "`agent` for a commit the core authored as itself, `person` for any other author."
-            name:
-              type: string
+          $ref: "#/components/schemas/DeskAuthor"
         message:
           type: string
     Error:
@@ -598,3 +715,51 @@ components:
               type: string
             message:
               type: string
+    LargeFile:
+      type: object
+      additionalProperties: false
+      description: >
+        A file over 8 MiB, held by the large-file store under its sha256. The address is a signed GET of its bytes; past
+        `expires_at`, read the file again for a new one.
+      required: [sha256, size, url, expires_at]
+      properties:
+        sha256:
+          type: string
+          description: The file's sha256, 64 lowercase hex digits.
+        size:
+          type: integer
+          description: The file's bytes.
+        url:
+          type: string
+        expires_at:
+          type: integer
+          description: When the address stops working, in seconds since the epoch; one hour after it was signed.
+    LargeFileAsk:
+      type: object
+      required: [sha256, size]
+      properties:
+        sha256:
+          type: string
+          description: The file's sha256, 64 lowercase hex digits.
+        size:
+          type: integer
+          minimum: 0
+          description: The file's bytes.
+    Upload:
+      type: object
+      additionalProperties: false
+      required: [url, headers, expires_at]
+      properties:
+        url:
+          type: string
+          description: A signed PUT of the object, keyed by its sha256, for the app's address.
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: >
+            The headers the PUT must carry, exactly: `x-amz-checksum-sha256`, so the store refuses other bytes, and the
+            `content-type` of the path's extension.
+        expires_at:
+          type: integer
+          description: When the address stops working, in seconds since the epoch; one hour after it was signed.

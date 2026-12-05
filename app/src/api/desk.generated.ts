@@ -48,11 +48,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A file's bytes, at the head or at a commit. */
+        /**
+         * A file's bytes, at the head or at a commit.
+         * @description A large file, one whose bytes at the commit are a pointer, is answered with a signed address of its bytes in the large-file store, signed for the app's address. When the app cannot reach that address, it shows the file's name and size and the error `This device cannot reach the large-file store. Set the app's address on the core.`
+         */
         get: operations["getDeskFile"];
         /**
          * Write a file as one commit on the head; a new version when the file is there.
-         * @description The commit is by the person on the owner's device that sent it, with the message `Save <path>`. When the head holds these bytes already, no commit is made and the answer is the head.
+         * @description The commit is by the person on the owner's device that sent it, with the message `Save <path>`. When the head holds these bytes already, no commit is made and the answer is the head. On a core with a large-file store a body may be up to 8 MiB, and on a core with none up to 64 MiB. For a file over 8 MiB the app asks POST /desk/large-file first, and sends it here only when that answers `503 large_files_off`.
          */
         put: operations["putDeskFile"];
         post?: never;
@@ -73,6 +76,26 @@ export interface paths {
         get: operations["getDeskHistory"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/large-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save a file over 8 MiB through the large-file store, as a pointer committed on the head.
+         * @description For a file over 8 MiB the app asks this path first. `503 large_files_off` says that the core has no store, and the app then sends the file by PUT /desk/file. On `202` the app sends `PUT <url>` with exactly those headers and the file's bytes, then asks this path again. When it cannot reach the url, it shows the file's name and size and the error `This device cannot reach the large-file store. Set the app's address on the core.` When the store holds an object of this sha256 and size, the core commits the file's pointer, by the person on the owner's device that sent it, with the message `Save <path>`. The core never reads the bytes and keeps nothing between the two asks, so the request is safe to repeat. A body that is not a LargeFileAsk is refused with a plain-text answer.
+         */
+        post: operations["saveDeskLargeFile"];
         delete?: never;
         options?: never;
         head?: never;
@@ -196,6 +219,14 @@ export interface components {
             area: string;
             repos: components["schemas"]["DeskRepo"][];
         };
+        DeskAuthor: {
+            /**
+             * @description `agent` for a commit the core authored as itself, `person` for any other author.
+             * @enum {string}
+             */
+            kind: "person" | "agent";
+            name: string;
+        };
         DeskCommit: {
             commit: string;
         };
@@ -204,16 +235,29 @@ export interface components {
             diff: string;
         };
         DeskEntry: {
+            /** @description For a file, the time of the last commit that changed it. For a folder, the newest `changed_at` of the entries under it; for a goal's folder that holds no file yet, the goal's `started_at`. */
+            changed_at: number;
+            /** @description The author of the last commit that changed the file. Absent on a folder. */
+            changed_by?: components["schemas"]["DeskAuthor"];
             /** @description Present when this folder's path is a goal's id. Absent on every other entry. */
             goal?: components["schemas"]["DeskGoal"];
             /** @enum {string} */
             kind: "folder" | "file";
             path: string;
+            /** @description A file's size in bytes; for a large file, the size of the file its pointer names. Absent on a folder. */
+            size?: number;
         };
-        /** @description The goal this folder belongs to. `title` is the title the goal has now, so a rename shows on the next read. */
+        /** @description The goal this folder belongs to. The folder's path is the goal's id, so it stays when the goal is renamed or moves to another area; `title` is the title the goal has now, so a rename shows on the next read. */
         DeskGoal: {
             /** Format: uuid */
             id: string;
+            /** @description When the goal was opened. */
+            started_at: number;
+            /**
+             * @description `done` once the goal is done; `open` before, a stopped goal included.
+             * @enum {string}
+             */
+            state: "open" | "done";
             title: string;
         };
         DeskHistory: {
@@ -228,7 +272,7 @@ export interface components {
             text: string | null;
         };
         DeskRepo: {
-            /** @description Every folder and file at the head of the default branch, in path order; none in an empty repository. */
+            /** @description Every folder and file at the head of the default branch, in path order, and the folder of each goal whose files go to this repository and that has no file yet; none in an empty repository with no such goal. */
             entries: components["schemas"]["DeskEntry"][];
             repo: string;
         };
@@ -249,14 +293,7 @@ export interface components {
         };
         DeskVersion: {
             at: number;
-            author: {
-                /**
-                 * @description `agent` for a commit the core authored as itself, `person` for any other author.
-                 * @enum {string}
-                 */
-                kind: "person" | "agent";
-                name: string;
-            };
+            author: components["schemas"]["DeskAuthor"];
             commit: string;
             message: string;
         };
@@ -265,6 +302,32 @@ export interface components {
                 code: string;
                 message: string;
             };
+        };
+        /** @description A file over 8 MiB, held by the large-file store under its sha256. The address is a signed GET of its bytes; past `expires_at`, read the file again for a new one. */
+        LargeFile: {
+            /** @description When the address stops working, in seconds since the epoch; one hour after it was signed. */
+            expires_at: number;
+            /** @description The file's sha256, 64 lowercase hex digits. */
+            sha256: string;
+            /** @description The file's bytes. */
+            size: number;
+            url: string;
+        };
+        LargeFileAsk: {
+            /** @description The file's sha256, 64 lowercase hex digits. */
+            sha256: string;
+            /** @description The file's bytes. */
+            size: number;
+        };
+        Upload: {
+            /** @description When the address stops working, in seconds since the epoch; one hour after it was signed. */
+            expires_at: number;
+            /** @description The headers the PUT must carry, exactly: `x-amz-checksum-sha256`, so the store refuses other bytes, and the `content-type` of the path's extension. */
+            headers: {
+                [key: string]: string;
+            };
+            /** @description A signed PUT of the object, keyed by its sha256, for the app's address. */
+            url: string;
         };
     };
     responses: {
@@ -437,13 +500,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The file. `Content-Type` is the file's type by its extension, else application/octet-stream. */
+            /** @description The file. `Content-Type` is the file's type by its extension, else application/octet-stream. For a large file it is application/vnd.lina.large-file+json, and the body is the address to fetch the bytes from. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "*/*": string;
+                    "application/vnd.lina.large-file+json": components["schemas"]["LargeFile"];
                 };
             };
             /** @description `invalid_path`: no `path`, or not a file's path. `invalid_commit`: a `commit` that is not 40 or 64 lowercase hex digits. */
@@ -459,6 +523,15 @@ export interface operations {
             404: components["responses"]["UnknownRepoOrFile"];
             500: components["responses"]["StoreError"];
             502: components["responses"]["ForgeError"];
+            /** @description `large_files_off`: the file is a large file, and the core has no large-file store. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     putDeskFile: {
@@ -492,12 +565,14 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["UnknownRepo"];
-            /** @description The body is over 64 MiB; nothing written. */
+            /** @description Nothing written. `large_file`: on a core with a large-file store, the body is over 8 MiB; the file goes by POST /desk/large-file. On a core with none, a body over 64 MiB is refused with no Error body. */
             413: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
             /** @description `pointer_as_file`: the body is exactly a pointer's three lines (`lina-large-file 1`, `sha256 <hex>`, `size <bytes>`), which only the core writes; nothing written. */
             422: {
@@ -548,6 +623,85 @@ export interface operations {
             404: components["responses"]["UnknownRepoOrFile"];
             500: components["responses"]["StoreError"];
             502: components["responses"]["ForgeError"];
+        };
+    };
+    saveDeskLargeFile: {
+        parameters: {
+            query: {
+                /** @description The file's path relative to the repository's root, `/` separated. */
+                path: components["parameters"]["Path"];
+                /** @description A Desk repository, `inbox`, `brain` when the forge has that repository, or an area. */
+                repo: components["parameters"]["Repo"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LargeFileAsk"];
+            };
+        };
+        responses: {
+            200: components["responses"]["Committed"];
+            /** @description The store does not hold the object. Upload it to this address, then send the request again. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Upload"];
+                };
+            };
+            /** @description `invalid_path`: no `path`, or not a file's path. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["UnknownRepo"];
+            /** @description `too_large`: the size is over 5 GiB, the most one PUT to the store carries. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `small_file`: the size is 8 MiB or less, and the file goes by PUT /desk/file. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["StoreError"];
+            /** @description `forge_error`: the core runs with no forge, or the forge cannot be reached. `large_files_error`: the large-file store cannot be asked. Nothing is written. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `large_files_off`: the core has no large-file store. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getDeskLookup: {
