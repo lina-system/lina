@@ -99,7 +99,7 @@ token=$(secret)
 mkdir "$dir/home"
 # The core masks its key wherever it appears in an answer, so the key is random too: a word such as
 # "mock" would be masked out of every reply that says it.
-LINA_STORE_DSN="host=$dir user=lina_app dbname=lina" LINA_APP_TOKEN=$token \
+LINA_STORE_DSN="host=$dir user=lina_app dbname=lina" LINA_STORE_OWNER_DSN=$owner LINA_APP_TOKEN=$token \
     MAGPIE_API_KEY=$(secret) MAGPIE_BASE_URL=$magpie LINA_HOME="$dir/home" \
     "$target/lina-core" serve --listen 127.0.0.1:0 --web-seed off >"$dir/core.out" &
 core_pid=$!

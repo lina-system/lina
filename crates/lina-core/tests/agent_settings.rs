@@ -159,6 +159,10 @@ async fn a_bad_value_is_refused_naming_its_field_and_nothing_is_written() {
     assert_refused(&patch(&core, &json!({"model": "missing"})).await, "model");
     let effort = patch(&core, &json!({"reasoning_effort": "max"})).await;
     assert_refused(&effort, "reasoning_effort");
+    assert_refused(
+        &patch(&core, &json!({"reasoning_effort": "bogus"})).await,
+        "reasoning_effort",
+    );
     let message = effort.1["error"]["message"].as_str().unwrap();
     assert!(message.contains("low, high, xhigh"), "{message}");
     assert_refused(

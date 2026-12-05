@@ -149,6 +149,8 @@ pub enum Fault {
         effort: String,
         levels: String,
     },
+    #[error("reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max")]
+    EffortWord,
     #[error("no agent has this id")]
     Missing,
 }
@@ -161,7 +163,7 @@ impl Fault {
             Fault::Color => "color",
             Fault::TimeZone(_) => "timezone",
             Fault::Unlisted(_) => "model",
-            Fault::Effort { .. } => "reasoning_effort",
+            Fault::Effort { .. } | Fault::EffortWord => "reasoning_effort",
             Fault::Missing => "agent",
         }
     }
@@ -198,6 +200,14 @@ pub async fn set(
 ) -> Result<Committed, SetError> {
     if settings.display_name == Some("") {
         return Err(Fault::EmptyName.into());
+    }
+    if settings.reasoning_effort.is_some_and(|effort| {
+        !matches!(
+            effort,
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        )
+    }) {
+        return Err(Fault::EffortWord.into());
     }
     if settings.color.is_some_and(|color| !is_color(color)) {
         return Err(Fault::Color.into());

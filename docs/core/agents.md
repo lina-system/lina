@@ -28,7 +28,8 @@ context window of the agent's model in tokens, 200000 by default; the references
 
 One function checks every write, for `agent set` and for `PATCH /agents/{agent}`, so both refuse the same values: an
 empty `--display-name`, a colour that is not `#rrggbb`, a time zone `pg_timezone_names` does not list, a model the
-gateway does not list, and an effort the model does not offer. A write that sets at least one field, from
+gateway does not list, an effort outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`, and an effort
+the model does not offer. A write that sets at least one field, from
 either path, appends one `agents` event in that transaction, with the agent as its id. A refused write changes
 nothing and appends nothing.
 
