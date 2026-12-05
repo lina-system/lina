@@ -185,6 +185,48 @@ async fn a_private_key_block_is_masked_before_the_row_is_stored() {
 }
 
 #[tokio::test]
+async fn the_credentials_of_a_url_are_masked_before_the_row_is_stored() {
+    let database = support::database("external_url_credentials");
+    let spool = spool("external_url_credentials");
+    let (password, token) = ("fakepw-Qx93url", "faketok-Zk71url");
+    let text = format!(
+        "see https://demo-user:{password}@example.test/inbox?view=full&access_token={token} now"
+    );
+    append(
+        &spool,
+        1,
+        message(json!({
+            "text": text,
+            "attachments": [{"url": format!("https://demo-user:{password}@example.test/file?access_token={token}&view=full")}],
+        })),
+    );
+    keep(&database, &spool);
+    let row = owner(&database)
+        .await
+        .query_one(
+            "SELECT content, native::text FROM memory.messages WHERE source = 'messages'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (content, native): (String, String) = (row.get(0), row.get(1));
+    assert_eq!(
+        content,
+        "see https://***:***@example.test/inbox?view=full&access_token=*** now"
+    );
+    for secret in [password, token] {
+        assert!(
+            !content.contains(secret) && !native.contains(secret),
+            "{native}"
+        );
+    }
+    assert!(
+        native.contains("https://***:***@example.test/file?access_token=***&view=full"),
+        "{native}"
+    );
+}
+
+#[tokio::test]
 async fn a_kept_row_is_outside_external_shared_and_of_no_agent() {
     let database = support::database("external_grade");
     let spool = spool("external_grade");

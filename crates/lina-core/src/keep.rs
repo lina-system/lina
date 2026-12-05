@@ -249,9 +249,11 @@ impl Message {
 }
 
 /// A private key block is masked as read_file masks one, each line it touches; a secret as the person refiner finds
-/// one; a NUL is dropped, since no text column holds it.
+/// one; then the credentials of a URL as the Python intake masked them, last as there; a NUL is dropped, since no text
+/// column holds it.
 fn mask(text: &str) -> String {
-    redact::file_content(&redact::key_blocks(text), true).replace('\0', "")
+    redact::url_credentials(&redact::file_content(&redact::key_blocks(text), true))
+        .replace('\0', "")
 }
 
 /// Every string, keys included: an attachment's caption or link can hold a credential. `raw` is dropped at every
