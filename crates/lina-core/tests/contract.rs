@@ -1040,6 +1040,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         },
         Row {
             file: "settings",
+            operation: "GET /connections",
+            succeeds: Call::to("/connections"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "settings",
             operation: "POST /pairings",
             succeeds: Call::with("/pairings", json!({"name": "laptop"})),
             fails: Some(Call::with("/pairings", json!({"name": " "}))),

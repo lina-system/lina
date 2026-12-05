@@ -5,6 +5,7 @@
 //! or None, never an error. Each row it inserts or moves appends one event with source `work` in the same transaction.
 
 mod artifact;
+mod connection;
 mod decision;
 mod goal;
 mod line;
@@ -34,12 +35,13 @@ pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_claim_holds, artifact_kept, artifact_lookup, artifacts_after,
 };
+pub use connection::connection_read;
 pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
-    AreaSet, Marked, Renamed, goal_area, goal_area_by_person, goal_done, goal_done_by_person,
-    goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_titles_now,
-    goal_wake,
+    AreaSet, GoalFolder, Marked, Renamed, goal_area, goal_area_by_person, goal_done,
+    goal_done_by_person, goal_folders, goal_open, goal_rename, goal_rename_by_person, goal_resume,
+    goal_stop, goal_wake,
 };
 pub use line::line_set;
 pub use machine::{
