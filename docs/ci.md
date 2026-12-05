@@ -11,7 +11,7 @@ Like upstream `ci.yaml`, the first job (`Detect affected areas`) classifies the 
 | Job (check name) | Runs when | What it does | Comes from upstream |
 | --- | --- | --- | --- |
 | Detect affected areas | always | Picks the lanes below | `ci.yaml`, job `detect` |
-| **Lint** (required) | always | `ruff check .` with the ruff version pinned by `scripts/code_health` | `lint.yml`, job "ruff enforcement (blocking)" |
+| **Lint** (required) | always | `ruff check .` with the ruff version pinned by `scripts/code_health`, then `scripts/ci/check_migration_numbers.py --base HEAD^1`. A migration takes its final number in the last push before the queue. | `lint.yml`, job "ruff enforcement (blocking)" |
 | **Rust tests (Linux)** (required) | always | `cargo fmt --check`, Clippy with `-D warnings`, and `cargo test --workspace` with the pinned `rg` on Ubuntu. The job's limit is 30 minutes. | LINA only |
 | **CI script tests** (required) | `ci_scripts` lane: `tests/ci/`, `scripts/ci/`, `hermes_cli/codex_review_gate.py` or `.github/` changed, every push to `dev` and manual run, or `detect` failed | `scripts/run_tests.sh --no-store tests/ci` with only pytest and ruamel.yaml installed (the runner takes that `HERMES_PYTHON`). `--no-store` tells the runner this run needs no memory store, so it starts no Postgres; a test that used the store would fail, never skip: the merge gate's tests and those of CI's own scripts, with no Python test environment. The job's limit is 10 minutes. | LINA only |
 | Python tests (Linux n/8) | `python` lane on a pull request, a queue entry or a manual run | `scripts/run_tests.sh --provides node,gh` on Ubuntu, in 8 slices (a pull request head runs only the test files its diff selects, see below), with the per-file duration cache (`test_durations.json`; pull requests and the merge queue read it, a manual run on `dev` writes it). No slice builds a Rust binary: the tests that run the turn host, the store reader or the `lina` entry skip when it is not built, and Parity tests runs them (#1763) | `tests.yml`, job "Run tests" |
@@ -72,7 +72,7 @@ Local run, from the repository root with the same binary: `cargo-deny --locked c
 
 | Check | Source | Green when |
 | --- | --- | --- |
-| Lint | `ci.yml` job | `ruff check .` passes |
+| Lint | `ci.yml` job | `ruff check .` passes, and `scripts/ci/check_migration_numbers.py` passes. A migration takes its final number in the last push before the queue. |
 | Rust tests (Linux) | `ci.yml` job | `cargo fmt --check`, Clippy with `-D warnings`, and `cargo test --workspace` passed, on every run |
 | Rust tests (macOS) | `ci.yml` job | `cargo test` of the `lina` entry (`lina-cli`) and of the core (`lina-core`) passed on a push to `dev`, a manual run, or a pull request or queue entry on the `macos` lane, or when `detect` failed. Skipped otherwise, and a skip passes |
 | CI script tests | `ci.yml` job | `scripts/run_tests.sh --no-store tests/ci` passed when `tests/ci/`, `scripts/ci/`, `hermes_cli/codex_review_gate.py` or `.github/` changed, on every push to `dev` and every manual run, or when `detect` failed. Skipped otherwise, and a skip passes |
