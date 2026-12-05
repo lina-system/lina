@@ -13,7 +13,7 @@ import { href } from "../router";
 import { clockAt } from "../time";
 import { holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./fold";
 import { cardKind, type CardKind } from "./kind";
-import { todoList, type RecordView, type TodoList } from "./items";
+import { runningAgents, todoList, type RecordView, type TodoList } from "./items";
 
 export interface ModelInput {
   /** The work record in the v1 shapes (recordView): the agents, goals, cards, questions and to-dos. */
@@ -180,6 +180,8 @@ export interface Model {
   readonly todos: { readonly open: number; readonly waitingSince: ReadonlyMap<string, number> };
   /** The to-do list (lina-app#295): the person's to-dos by when, the agents' open goals and the finished rows. */
   readonly todoList: TodoList;
+  /** The agents with a goal running now (lina-app#514). */
+  readonly running: ReadonlySet<string>;
   /** The agent that keeps each row of the record, by the row's id. */
   readonly keepers: ReadonlyMap<string, string>;
   /** The questions of cards that wait on the owner's answer, oldest first. */
@@ -599,6 +601,7 @@ export function buildModel(input: ModelInput, now: number): Model {
     inbox: { rows: decideRows },
     todos: { open: input.record?.todos?.length ?? 0, waitingSince },
     todoList: todoList(input.record, today, input.finalMore ?? false),
+    running: runningAgents(input.record?.agentGoals ?? []),
     keepers: input.record?.keepers ?? new Map(),
     goals,
     cards: cardMap,

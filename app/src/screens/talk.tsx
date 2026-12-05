@@ -11,9 +11,11 @@ import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { href, linkClick } from "../router";
 import { clock, clockAt } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
+import { PanelIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, useApp } from "../ui/parts";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
+import { useOpen, useSideNav } from "../ui/side-nav";
 
 /**
  * One agent message of a turn. `message.started` opens it under `id`. The relay sends no `message.started`, so its
@@ -491,6 +493,7 @@ function TalkField({
  * the report's body (lina-app#50). A report's page address in the words opens the viewer on a plain click.
  */
 function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
+  const open = useOpen();
   const parts = messageParts(text);
   const typing = streaming ? (
     <span class="talk-typing" role="img" aria-label={W.replying} data-testid="talk-live">
@@ -506,7 +509,7 @@ function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
         part.kind === "report" ? (
           <ReportCard key={index} id={part.reference.id} reference={part.reference} />
         ) : (
-          <div key={index} class="talk-bubble" onClick={reportLinkClick}>
+          <div key={index} class="talk-bubble" onClick={(event) => reportLinkClick(event, open)}>
             <Markdown text={part.text} />
             {part === last ? typing : null}
           </div>
@@ -530,6 +533,8 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null; question: string | null; approvals: readonly string[] }>({ lines: [], lastMine: null, question: null, approvals: [] });
+  /** The message at the window's top edge, and how far under that edge it starts: kept through a resize (lina-app#514). */
+  const topMessage = useRef<{ element: Element; gap: number } | null>(null);
   const [away, setAway] = useState(false);
   const [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "";
@@ -544,10 +549,20 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     setUnseen(0);
   };
 
+  /** Notes which message stands at the top edge of the window, so a resize can put it back where it was. */
+  const noteTop = () => {
+    const scroller = list.current && scrollerOf(list.current);
+    if (!scroller || !list.current) return;
+    const edge = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
+    const element = [...list.current.children].find((child) => child.getBoundingClientRect().bottom > edge + 1);
+    topMessage.current = element ? { element, gap: element.getBoundingClientRect().top - edge } : null;
+  };
+
   useEffect(() => {
     const scrolled = (event: Event) => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
+      noteTop();
       const end = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX;
       atEnd.current = end;
       setAway(!end);
@@ -564,6 +579,11 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     if (!scroller || typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(() => {
       if (atEnd.current) scroller.scrollTop = scroller.scrollHeight;
+      else if (topMessage.current?.element.isConnected) {
+        // Read elsewhere: the same message stays at the same place under the top edge, though its column rewraps.
+        const edge = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
+        scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - edge - topMessage.current.gap;
+      }
     });
     observer.observe(scroller);
     if (list.current) observer.observe(list.current);
@@ -595,6 +615,11 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     }
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, questionKey, approvalKey]);
+
+  // Read elsewhere, the message at the top edge is noted again once the lines change.
+  useLayoutEffect(() => {
+    if (!atEnd.current) noteTop();
+  }, [lines.length, last?.key, last?.text, last?.ref?.id]);
 
   // After the move to the end above: the card the window opens at, once, when its message is drawn.
   const marked = useRef<string | null>(null);
@@ -848,11 +873,12 @@ function queuePreviewRead(source: Source, read: () => Promise<unknown>): () => v
   };
 }
 
-/** An agent row's first line: the name, and a dot when that agent waits on the person. */
-export function TalkNameLine({ name, nameClass, waiting }: { name: string; nameClass: string; waiting: boolean }) {
+/** An agent row's first line: the name, a dot when that agent waits on the person, and a mark while one of its goals runs (lina-app#514). */
+export function TalkNameLine({ name, nameClass, waiting, running = false }: { name: string; nameClass: string; waiting: boolean; running?: boolean }) {
   return (
     <span class="talk-name-line" data-testid="talk-name-line">
       <span class={`${nameClass} one-line`}>{name}</span>
+      {running ? <span class="talk-running" data-testid="talk-running" role="img" aria-label={STATE_WORD.in_progress} /> : null}
       {waiting ? <span class="talk-wait" data-testid="talk-wait" aria-hidden="true" /> : null}
     </span>
   );
@@ -907,6 +933,23 @@ export function TalkPreview({ agent }: { agent: string }) {
       {line}
     </span>
   );
+}
+
+/**
+ * The step of the turn going in this agent's chat, the words the chat's line above its field reads, else null
+ * (lina-app#514): what the sidebar's activity shows while a turn goes. It redraws when a row's lines do.
+ */
+export function useTurnWord(agent: string): string | null {
+  const { store } = useApp();
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const watch = () => redraw((count) => count + 1);
+    lastLineWatchers.add(watch);
+    return () => void lastLineWatchers.delete(watch);
+  }, []);
+  const turns = outboxes.get(store.source)?.get(agent)?.turns ?? [];
+  const going = turns.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued") || (!outboxOwns(turns) && historyGoingOf(store.source, agent));
+  return going ? doingWord(turns) : null;
 }
 
 /** A history row of an approval: never the last line. Open, the pending approval's card stands for it (lina-app#334); answered, it is folded (lina-app#335). */
@@ -1396,28 +1439,47 @@ function settle(box: Outbox, turn: Sent) {
 /**
  * Who the window talks with, as a chat app's head shows it (lina-app#191): the agent's mark and name, the screen's one
  * title, in the bar over the window (the phone's navbar, the wide window's toolbar), so it never scrolls away. Before
- * the agents are read, and for an address no agent has, it reads the tab's word.
+ * the agents are read, and for an address no agent has, it reads the tab's word. In a chat the mark and name are one
+ * button that opens the agent's page in its sidebar (lina-app#514).
  */
 export function TalkHead({ agent }: { agent: string }) {
   const { model } = useApp();
+  const side = useSideNav();
   const known = model.agents.some((each) => each.id === agent);
-  return (
-    <div class="talk-head">
+  const parts = (
+    <>
       {known ? <AgentMark id={agent} /> : null}
       <h1 class="one-line" data-testid="screen-title">
         <span data-testid={known ? "agent-talk-name" : undefined}>{known ? agentName(model, agent) : W.talk}</span>
       </h1>
-    </div>
+    </>
+  );
+  if (!known || side.agent !== agent) return <div class="talk-head">{parts}</div>;
+  return (
+    <button type="button" class="talk-head talk-head-open" onClick={() => side.open(agent, { kind: "agent" }, "chat")} data-testid="talk-head-open">
+      {parts}
+    </button>
+  );
+}
+
+/** The chat head's panel button (lina-app#514): pressed while the sidebar is open; opens the agent's page, or closes the sidebar. */
+export function TalkPanelButton({ agent }: { agent: string }) {
+  const side = useSideNav();
+  if (side.agent !== agent) return null;
+  const open = side.stackOf(agent).length > 0;
+  return (
+    <button type="button" class="tool panel-button" aria-label={W.panel} aria-pressed={open} onClick={() => (open ? side.close(agent) : side.open(agent, { kind: "agent" }, "chat"))} data-testid="talk-panel">
+      <PanelIcon />
+    </button>
   );
 }
 
 /**
  * The owner's own window on one agent (lina#482): the earlier turns read from the core, then this page's turns, the
  * reply streaming in under the agent's mark. It is the agent's app conversation, not its messenger chat. Its head is
- * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295). `field` is false when a goal
- * sheet already holds the one composer, so the window under it draws no second 메시지 (lina-app#153).
+ * TalkHead, in the bar above it. `card`: the item whose card it opens at (lina-app#295).
  */
-export function AgentTalk({ agent, card, field = true }: { agent: string; card?: string; field?: boolean }) {
+export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   const { model, store } = useApp();
   /** The core's history as last read; null until the first read lands. This page's own turns are drawn after it (`withTurns`). */
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null);
@@ -1962,25 +2024,23 @@ export function AgentTalk({ agent, card, field = true }: { agent: string; card?:
           </p>
         ) : null}
       </div>
-      {field ? (
-        <TalkField
-          className="agent-talk-form"
-          text={text}
-          onText={setText}
-          onEnter={() => void send()}
-          posting={posting}
-          streaming={streaming}
-          open={posting || streaming || queued}
-          afterThis={afterThis}
-          onAfterThis={() => setAfterThis((on) => !on)}
-          onSend={() => void send()}
-          onStop={stop}
-        >
-          {/* Inside the field's bar: on a phone the bar is sticky and would cover a line drawn after it (lina-app#158). */}
-          <DoingLine agent={agent} turn={streaming ? doing : posting ? W.sendWhyBusy : null} />
-          <ErrorLine line={error ?? undefined} />
-        </TalkField>
-      ) : null}
+      <TalkField
+        className="agent-talk-form"
+        text={text}
+        onText={setText}
+        onEnter={() => void send()}
+        posting={posting}
+        streaming={streaming}
+        open={posting || streaming || queued}
+        afterThis={afterThis}
+        onAfterThis={() => setAfterThis((on) => !on)}
+        onSend={() => void send()}
+        onStop={stop}
+      >
+        {/* Inside the field's bar: on a phone the bar is sticky and would cover a line drawn after it (lina-app#158). */}
+        <DoingLine agent={agent} turn={streaming ? doing : posting ? W.sendWhyBusy : null} />
+        <ErrorLine line={error ?? undefined} />
+      </TalkField>
     </section>
   );
 }

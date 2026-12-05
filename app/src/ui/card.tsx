@@ -2,10 +2,10 @@ import { useEffect } from "preact/hooks";
 import type { Approval, ApprovalDecision, Item } from "../api/client";
 import { cardOf, type Card } from "../model/card";
 import { approvalData, approvalLabel, approvalTitle } from "../model/todos";
-import { navigate, openTodoPanel, parse } from "../router";
 import { SEP, W } from "../words";
 import { useActions } from "./actions";
 import { AgentMark, agentName, ErrorLine, useApp } from "./parts";
+import { useOpen } from "./side-nav";
 
 /** Each row's card (lina-app#293): its mark and status are the ones the same item's card in the chat draws. */
 export function useCards(): (item: Item) => Card {
@@ -13,15 +13,6 @@ export function useCards(): (item: Item) => Card {
   const actions = useActions();
   const rows = [...(store.get("items")?.items ?? []), ...(store.final()?.items ?? [])];
   return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
-}
-
-/**
- * Opens an item's detail by its id (lina-app#96): the one entry for a card's row, a link in a detail and the to-do list.
- * In the to-do list the main area never switches: the detail opens in its panel (lina-app#295).
- */
-export function openDetail(id: string): void {
-  if (parse(window.location.hash).name === "todos") return openTodoPanel({ kind: "detail", id });
-  navigate({ name: "item", id });
 }
 
 /**
@@ -56,6 +47,7 @@ export function CardMark({ card }: { card: Card }) {
 export function ItemCard({ id }: { id: string }) {
   const { model, store } = useApp();
   const actions = useActions();
+  const openItem = useOpen();
   const open = store.get("items");
   const final = store.final();
   const rows = [...(open?.items ?? []), ...(final?.items ?? [])];
@@ -75,7 +67,7 @@ export function ItemCard({ id }: { id: string }) {
       <div class="item-card-row">
         <CardMark card={card} />
         <span class="item-card-text">
-          <button type="button" class="item-card-title" onClick={() => openDetail(item.id)}>
+          <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>
             {card.title}
           </button>
           {card.folded ? (
@@ -109,7 +101,7 @@ export function ItemCard({ id }: { id: string }) {
         </button>
       ) : null}
       {file ? (
-        <button type="button" class="item-card-file" onClick={() => navigate({ name: "result", run: file.run, path: file.name })}>
+        <button type="button" class="item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}>
           {file.name}
         </button>
       ) : null}

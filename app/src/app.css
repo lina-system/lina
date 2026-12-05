@@ -2594,23 +2594,12 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
 }
 
 /* No agent chosen, no card: the middle takes the whole width rather than leave an empty column (lina-app#150). */
-.talk-panes:not(:has(> .card-pane)) {
+.talk-panes:not(:has(> .card-pane, > .side-panel)) {
   grid-template-columns: minmax(0, 1fr);
 }
 
 .card-pane {
   padding: 12px 0 24px;
-}
-
-.card-pane.is-goal {
-  padding-top: 0;
-}
-
-.card-back {
-  min-height: 36px;
-  max-width: none;
-  padding: 0 var(--inset) 0 8px;
-  font-size: var(--text-body);
 }
 
 /* An agent row's last message under its name, in the sidebar and on a phone's list (lina-app#143). */
@@ -3955,20 +3944,23 @@ button.item-card-title:focus-visible::after {
   color: var(--label-2);
 }
 
-/* The inspector on a wide window: the report beside a conversation that keeps its own width and stays usable. */
-.talk-panes:has(> .card-pane.is-report) {
+/* An agent's sidebar on a wide window (lina-app#514): beside a conversation that keeps its own width and stays usable. */
+.talk-panes:has(> .side-panel) {
   grid-template-columns: minmax(360px, 1fr) var(--inspector, 460px);
 }
 
-.card-pane.is-report {
+.side-panel {
   position: relative;
+  display: flex;
+  flex-direction: column;
   padding: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--bg-2);
+  border-left: var(--line) solid var(--separator);
 }
 
-.report-resize {
+.side-resize {
   position: sticky;
   float: left;
   top: 0;
@@ -3982,8 +3974,8 @@ button.item-card-title:focus-visible::after {
   touch-action: none;
 }
 
-.report-resize:hover,
-.report-resize:focus-visible {
+.side-resize:hover,
+.side-resize:focus-visible {
   outline: none;
   background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
@@ -4007,15 +3999,6 @@ button.item-card-title:focus-visible::after {
   padding-bottom: 24px;
 }
 
-/* A wide window too narrow for the report's inspector beside the chat shows the report in this sheet, under the
-   window's toolbar rather than the phone's bar (lina-app#274). */
-.split > .detail-scrim {
-  inset: calc(var(--safe-top) + var(--toolbar)) 0 0;
-}
-
-.split > .detail-sheet.is-report[data-height="full"] {
-  top: calc(var(--safe-top) + var(--toolbar) + 12px);
-}
 
 /* The token ask, alone, until this device keeps one (lina-app#298). */
 .token-entry {
@@ -4258,4 +4241,333 @@ button.item-card-title:focus-visible::after {
 
 .desk-sheet > h3:first-child {
   margin-top: 0;
+}
+
+/* The chat list's head (lina-app#514): the wordmark, the install's chip and the bell on one line, the search under it. */
+.sidebar-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-head > .wordmark {
+  align-self: center;
+  flex: 1;
+}
+
+/* The bell's list opens over the content beside the sidebar, not clipped by it. */
+.sidebar:has(> .app-sidebar) {
+  position: relative;
+  z-index: 6;
+  overflow: visible;
+}
+
+.split .app-sidebar .popover {
+  left: 0;
+  right: auto;
+}
+
+.search-field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: var(--row-dense);
+  margin-bottom: 10px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  background: var(--fill);
+  color: var(--label-2);
+  font: inherit;
+  text-align: left;
+}
+
+.stack .search-field {
+  width: auto;
+  height: var(--hit);
+  margin: 0 var(--inset) 10px;
+  padding: 0 12px;
+}
+
+/* A mark on an agent's row while one of its goals runs. */
+.talk-running {
+  flex: none;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  border-right-color: transparent;
+  animation: talk-running-turn 1.1s linear infinite;
+}
+
+.split .nav-row.is-current .talk-running {
+  border-color: var(--on-accent);
+  border-right-color: transparent;
+}
+
+@keyframes talk-running-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .talk-running {
+    animation: none;
+  }
+}
+
+/* The chat list is the whole phone screen: its head and footer stay, its rows scroll between them. */
+.stack .phone-main:has(> .app-sidebar) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.stack .phone-main > .app-sidebar {
+  padding-top: calc(var(--safe-top) + 4px);
+}
+
+.stack .app-sidebar .sidebar-head {
+  padding-right: var(--inset);
+}
+
+/* The search: a palette over the app. It is drawn on the page, outside the sidebar's own layers. */
+.search-back {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 96px;
+  background: rgba(0, 0, 0, 0.32);
+}
+
+.search-palette {
+  display: flex;
+  flex-direction: column;
+  width: min(92vw, 600px);
+  max-height: 70vh;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--label);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.28);
+  font-size: var(--text-body);
+}
+
+.search-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: var(--line) solid var(--separator);
+}
+
+.search-bar > .note {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.search-list {
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  font: inherit;
+  text-align: left;
+}
+
+.search-row:hover,
+.search-row:focus-visible {
+  background: var(--fill);
+}
+
+.search-row > .one-line {
+  flex: 1;
+  min-width: 0;
+}
+
+.search-row > .sub {
+  flex: none;
+  max-width: 40%;
+}
+
+.search-dot {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+}
+
+.search-dot::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--label-3);
+}
+
+@media (max-width: 899px) {
+  .search-back {
+    padding-top: 0;
+  }
+
+  .search-palette {
+    width: 100%;
+    max-height: none;
+    height: 100%;
+    border-radius: 0;
+  }
+}
+
+/* The chat's head (lina-app#514): the mark and the name are one button, and the panel button is the bar's last tool. */
+.talk-head-open {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.navbar.is-talk > .talk-head-open {
+  flex: 1;
+}
+
+.panel-button[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.chat-back {
+  color: var(--accent);
+}
+
+/* The sidebar's head and body (lina-app#514), the same in the aside and the sheet. */
+.side-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--hit);
+  padding: 0 var(--inset) 0 8px;
+  border-bottom: var(--line) solid var(--separator);
+  background: var(--bg-2);
+}
+
+.side-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.side-back {
+  color: var(--accent);
+}
+
+.side-body {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 24px;
+}
+
+.side-sheet .side-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.side-agent {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 20px var(--inset);
+}
+
+.side-agent > .mark {
+  width: 56px;
+  height: 56px;
+  font-size: 22px;
+}
+
+.side-agent > h2 {
+  margin: 0;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.side-turn {
+  margin: 0;
+  padding: 12px var(--inset) 4px;
+  color: var(--label-2);
+  font-size: var(--text-small);
+}
+
+/* The phone's sheet over the lower part of the chat: first at half, dragged up to the whole screen. The chat stays drawn
+   above it and keeps what it shows. */
+.side-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 19;
+  display: flex;
+  flex-direction: column;
+  height: 50dvh;
+  padding-bottom: var(--phone-end);
+  border-radius: 14px 14px 0 0;
+  background: var(--bg-2);
+  box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
+  transition: height var(--stack-motion), transform var(--stack-motion);
+}
+
+.side-sheet[data-height="full"] {
+  height: calc(100dvh - var(--safe-top) - 12px);
+}
+
+.split > .side-sheet {
+  left: var(--sidebar-width);
+}
+
+.side-grab {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.side-grab > span {
+  width: 36px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--label-3);
+}
+
+.stack[data-side="half"] > .phone-main {
+  margin-bottom: 50dvh;
 }

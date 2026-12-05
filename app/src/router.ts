@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { WORK_ONLY } from "./mode";
+import type { SideItem } from "./side";
 
 export type ListName = "settings" | "talks" | "todos" | "desk";
 /**
@@ -14,11 +15,12 @@ export type Route =
   | { readonly name: "todos"; readonly panel?: TodoPanel }
   | { readonly name: "goal" | "item"; readonly id: string }
   /**
-   * `talk` is the owner's own window on one agent (`#/talk/<agent>`); `talks` (`#/talk`) lists the agents. A goal
-   * chosen in 대화 opens under it too (`#/talk/<agent>?goal=<id>`, lina-app#143); `card` opens the window at that item's
-   * card (`#/talk/<agent>?card=<id>`, lina-app#386).
+   * `talk` is the owner's own window on one agent (`#/talk/<agent>`); `talks` (`#/talk`) lists the agents. `side` is what
+   * that agent's sidebar shows beside the window (lina-app#514): `/me`, `/activity`, `/items/<id>`, `/reports/<id>`
+   * (`?v=<n>`) or `/runs/<run>/<path>`. `card` opens the window at that item's card (`#/talk/<agent>?card=<id>`,
+   * lina-app#386) and may accompany a side path.
    */
-  | { readonly name: "talk"; readonly id: string; readonly goal?: string; readonly card?: string }
+  | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string }
   /** A list the settings push (`#/settings/runner/codex/model`): `page` is the path after `settings/`. */
   | { readonly name: "setting"; readonly page: string }
   /** A report in the viewer (`#/reports/<id>`), or one earlier version of it (`?v=<n>`, lina-app#50). */
@@ -78,10 +80,8 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
     const [chat, card, detail] = [panel.get("chat"), panel.get("card"), panel.get("detail")];
     route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : { name: "todos" };
   } else if (parts.length === 1 && parts[0] === "talk") route = { name: "talks" };
-  else if (parts.length === 2 && parts[0] === "talk") {
-    const [goal, card] = ["goal", "card"].map((key) => new URLSearchParams(query).get(key));
-    route = goal ? { name: "talk", id: parts[1], goal } : card ? { name: "talk", id: parts[1], card } : { name: "talk", id: parts[1] };
-  } else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
+  else if (parts.length >= 2 && parts[0] === "talk") route = talkRoute(parts[1], parts.slice(2), new URLSearchParams(query));
+  else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
   else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };
@@ -95,11 +95,56 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   return workOnly && isHiddenInWork(route.name) ? { name: "todos" } : route;
 }
 
+/** The sidebar item a talk address names after the agent (`me`, `activity`, `items/<id>`, `reports/<id>`, `runs/<run>/<path>`). */
+function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | undefined {
+  if (rest.length === 1 && rest[0] === "me") return { kind: "agent" };
+  if (rest.length === 1 && rest[0] === "activity") return { kind: "activity" };
+  if (rest.length === 2 && rest[0] === "items") return { kind: "item", id: rest[1] };
+  if (rest.length === 2 && rest[0] === "reports") {
+    const version = query.get("v");
+    return version && /^[1-9]\d*$/.test(version) ? { kind: "report", id: rest[1], version: Number(version) } : { kind: "report", id: rest[1] };
+  }
+  if (rest.length >= 3 && rest[0] === "runs") return { kind: "result", run: rest[1], path: rest.slice(2).join("/") };
+  return undefined;
+}
+
+/**
+ * An agent's window with its sidebar's top (lina-app#514). The older `#/talk/<agent>?goal=<id>` opens that item in the
+ * sidebar.
+ */
+function talkRoute(id: string, rest: readonly string[], query: URLSearchParams): Route {
+  const goal = query.get("goal");
+  const side = sideOf(rest, query) ?? (rest.length === 0 && goal ? ({ kind: "item", id: goal } as const) : undefined);
+  const card = query.get("card");
+  return { name: "talk", id, ...(side ? { side } : {}), ...(card ? { card } : {}) };
+}
+
+/** The path after `#/talk/<agent>` that opens `side`, and its own query. */
+function sidePath(side: SideItem): { path: string; query: Record<string, string> } {
+  switch (side.kind) {
+    case "agent":
+      return { path: "/me", query: {} };
+    case "activity":
+      return { path: "/activity", query: {} };
+    case "item":
+      return { path: `/items/${encodeURIComponent(side.id)}`, query: {} };
+    case "report":
+      return { path: `/reports/${encodeURIComponent(side.id)}`, query: side.version ? { v: String(side.version) } : {} };
+    case "result":
+      return { path: `/runs/${[side.run, ...side.path.split("/")].map(encodeURIComponent).join("/")}`, query: {} };
+  }
+}
+
+function talkHref(route: Extract<Route, { name: "talk" }>): string {
+  const side = route.side ? sidePath(route.side) : { path: "", query: {} };
+  const query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}) }).toString();
+  return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`;
+}
+
 export function href(route: Route): string {
   if (route.name === "home") return "#/";
   if (route.name === "setting") return `#/settings/${route.page.split("/").map(encodeURIComponent).join("/")}`;
-  if (route.name === "talk" && route.goal) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ goal: route.goal })}`;
-  if (route.name === "talk" && route.card) return `#/talk/${encodeURIComponent(route.id)}?${new URLSearchParams({ card: route.card })}`;
+  if (route.name === "talk") return talkHref(route);
   if (route.name === "file") return `#/desk/${[route.repo, ...route.path.split("/")].map(encodeURIComponent).join("/")}`;
   if (route.name === "result") return `#/runs/${[route.run, ...route.path.split("/")].map(encodeURIComponent).join("/")}`;
   if (route.name === "report") return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
@@ -118,23 +163,46 @@ export function isList(route: Route): boolean {
 }
 
 /**
- * A goal or a to-do: each opens in the one detail frame, never as a screen of its own (lina-app#142).
- * So does a goal chosen in 대화 (`#/talk/<agent>?goal=<id>`, lina-app#143), a Desk file (lina-app#79) and a run's file.
+ * A goal or a to-do: each opens in the one detail frame, never as a screen of its own (lina-app#142). So does a report,
+ * a Desk file (lina-app#79) and a run's file. Over an agent's chat a frame is that chat's sidebar instead (chatSideOf).
  */
 export function isFrame(route: Route): boolean {
-  return route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || (route.name === "talk" && Boolean(route.goal));
+  return route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result";
+}
+
+/** The sidebar item a frame's address stands for when it opens beside a chat; none for a Desk file. */
+export function sideOfFrame(route: Route): SideItem | undefined {
+  switch (route.name) {
+    case "goal":
+    case "item":
+      return { kind: "item", id: route.id };
+    case "report":
+      return route.version ? { kind: "report", id: route.id, version: route.version } : { kind: "report", id: route.id };
+    case "result":
+      return { kind: "result", run: route.run, path: route.path };
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The address a frame has when its screen under it is an agent's chat (lina-app#514): that chat's sidebar, the same
+ * window with the item on the sidebar's top. Null for a frame over any other screen, and for a screen that is no frame.
+ */
+export function chatSideOf(route: Route, stack: readonly string[]): Route | null {
+  const side = sideOfFrame(route);
+  if (!side) return null;
+  const base = baseOf(route, stack);
+  return base.name === "talk" ? { name: "talk", id: base.id, side, ...(base.card ? { card: base.card } : {}) } : null;
 }
 
 /**
  * The screen a detail frame stands over or beside: the nearest screen under it in the stack that is not a frame (the
  * list, the home or the agent window it was opened from, whatever its tab), else the screen the earlier frame fell
- * back to, else the list this route falls back to; a goal
- * chosen in 대화 always its agent's window. Any other route is its own screen.
+ * back to, else the list this route falls back to. Any other route is its own screen.
  */
 export function baseOf(route: Route, stack: readonly string[]): Route {
   if (!isFrame(route)) return route;
-  // A goal chosen in 대화 stands beside that agent's window, wherever the address came from.
-  if (route.name === "talk") return { name: "talk", id: route.id };
   for (let index = stack.length - 2; index >= 0; index -= 1) {
     const below = parse(stack[index]);
     if (!isFrame(below)) return below;
@@ -186,6 +254,19 @@ function rewriteHiddenHash(): void {
   const current = readState();
   const stack = current.stack.map((entry) => (isHiddenInWork(parse(entry, false).name) ? home : entry));
   window.history.replaceState({ stack: stack.length ? stack : [home], scroll: current.scroll }, "", home);
+}
+
+/**
+ * A frame over an agent's chat is that chat's sidebar (lina-app#514): replace its address with the chat's own, one rule
+ * for every link that still names the standalone address.
+ */
+function rewriteFrameOverChat(): void {
+  if (WORK_ONLY) return;
+  const current = readState();
+  const side = chatSideOf(parse(currentHash()), current.stack);
+  if (!side) return;
+  const target = href(side);
+  window.history.replaceState({ stack: [...current.stack.slice(0, -1), target], scroll: current.scroll }, "", target);
 }
 
 function readState(): NavState {
@@ -257,6 +338,7 @@ export function back(): void {
 export function useNav(): { route: Route; state: NavState; hash: string } {
   const read = () => {
     rewriteHiddenHash();
+    rewriteFrameOverChat();
     return { route: parse(currentHash()), state: readState(), hash: currentHash() };
   };
   const [nav, setNav] = useState(read);

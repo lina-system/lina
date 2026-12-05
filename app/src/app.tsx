@@ -5,29 +5,31 @@ import { forgetToken, readToken } from "./data/token";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nowSeconds } from "./data/source";
 import { useClock, useStore, type Store, type Want } from "./data/store";
-import { buildModel, chatHolding, firstChat, sidebarAgents, type Agent, type Model } from "./model";
-import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, linkClick, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { buildModel, chatHolding, firstChat, type Model } from "./model";
+import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
-import { AgentTalk, TalkHead, TalkNameLine, TalkPreview } from "./screens/talk";
-import { GoalScreen, ItemScreen } from "./screens/details";
+import { AgentTalk, TalkHead, TalkPanelButton } from "./screens/talk";
+import { ItemScreen } from "./screens/details";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
-import { conversationItems, NOTICE_PAGE, noticesBefore, reportKey, SETTINGS_HISTORY, type Notice } from "./api/client";
+import { AppSidebar, Sidebar } from "./screens/chat-list";
+import { Bell } from "./screens/bell";
+import { SidePanel } from "./screens/side-panel";
+import { conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
-import { BackIcon, BellIcon, DoneIcon, GearIcon, MenuIcon, ReportIcon } from "./ui/icons";
-import { AgentMark, CountPair, Ctx, Disclosure, PersonFace, useApp, type AppContext } from "./ui/parts";
+import { BackIcon, MenuIcon } from "./ui/icons";
+import { Ctx, useApp, type AppContext } from "./ui/parts";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
+import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
+import { InstallLabel } from "./ui/install-label";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
-import { PushCtx, PushRow, usePushFor } from "./ui/push-row";
+import { PushCtx, usePushFor } from "./ui/push-row";
 import { WORK_ONLY } from "./mode";
-import { mergeNotices, noticeLine } from "./model/notice";
-import { clockAt } from "./time";
 import { todoTitle } from "./model/todos";
-import { APP_VERSION } from "./version";
 import { TokenEntry } from "./token-entry";
 import { REPORT_WORD, SEP, W } from "./words";
 
@@ -58,7 +60,6 @@ export function titleOf(route: Route, model: Model, store: Store): string {
     case "talks":
       return W.talk;
     case "talk":
-      if (route.goal) return titleOf({ name: "goal", id: route.goal }, model, store);
       return model.names.get(route.id) ?? W.talk;
     case "setting":
       return settingTitle(route.page);
@@ -94,7 +95,9 @@ function wantsFor(route: Route, store: Store): Want {
   }
   switch (route.name) {
     case "talk":
-      return route.goal ? wantsFor({ name: "goal", id: route.goal }, store) : [];
+      // What the agent's sidebar shows reads what its own screen does (lina-app#514).
+      if (route.side?.kind === "item") return itemWants(route.side.id, store, true);
+      return route.side?.kind === "report" ? [["report", reportKey(route.side.id, route.side.version)]] : [];
     case "goal":
     case "item":
       return itemWants(route.id, store, true);
@@ -119,7 +122,7 @@ function wantsFor(route: Route, store: Store): Want {
   }
 }
 
-function Screen({ route, field = true }: { route: Route; field?: boolean }) {
+function Screen({ route }: { route: Route }) {
   if (WORK_ONLY) {
     switch (route.name) {
       case "talks":
@@ -140,16 +143,13 @@ function Screen({ route, field = true }: { route: Route; field?: boolean }) {
     case "desk":
       return <DeskScreen />;
     case "talk":
-      if (route.goal) return <GoalScreen id={route.goal} />;
-      return (
-        <AgentTalk key={route.id} agent={route.id} card={route.card} field={field} />
-      );
+      return <AgentTalk key={route.id} agent={route.id} card={route.card} />;
     case "settings":
       return <SettingsScreen />;
     case "setting":
       return <SettingPage page={route.page} />;
     case "goal":
-      return <GoalScreen id={route.id} />;
+      return <ItemScreen id={route.id} />;
     case "item":
       return <ItemScreen id={route.id} />;
     case "report":
@@ -186,83 +186,6 @@ function PanelReport({ id, version }: { id: string; version?: number }) {
     else navigate(defaultListFor({ name: "report", id }), { replace: true });
   };
   return <ReportView id={id} version={version} onClose={wide ? close : undefined} onEscape={close} />;
-}
-
-/** One sidebar row. An agent row passes its own lines and its `name`. */
-function NavRow({ to, icon, label, name, count, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; current: boolean; testid: string; children?: ComponentChildren }) {
-  const { wide } = useApp();
-  const target = href(to);
-  return (
-    <li class={`nav-row${current ? " is-current" : ""}`} data-testid={testid}>
-      <a href={target} onClick={linkClick} aria-current={current ? "page" : undefined} aria-label={name ?? (count ? `${label} ${count}` : label)}>
-        {icon ? <span class="nav-icon">{icon}</span> : null}
-        {children ?? <span class="nav-label one-line">{label}</span>}
-        <CountPair count={count ?? 0} countId="nav-count" />
-        {wide ? null : <Disclosure />}
-      </a>
-    </li>
-  );
-}
-
-/**
- * The app's frame (lina-app#294): one to-do entry, the agents, and a footer that stays while they scroll. Only agents
- * have faces, and an agent's row opens its chat.
- */
-function AppSidebar({ current, held }: { current?: Route; held?: boolean }) {
-  const { model, store } = useApp();
-  const is = (name: Route["name"]) => current?.name === name;
-  // The phone's drawer keeps the order it opened with: a row does not move under the person's finger (lina-app#468).
-  const listed = sidebarAgents(model);
-  const opened = useRef<string[]>([]);
-  if (!opened.current.length) opened.current = listed.map((agent) => agent.id);
-  const rank = (agent: Agent) => (opened.current.indexOf(agent.id) + 1 || opened.current.length + 1);
-  const agents = held ? [...listed].sort((a, b) => rank(a) - rank(b)) : listed;
-  return (
-    <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-      <a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark">
-        {W.wordmark}
-      </a>
-      <div class="sidebar-scroll">
-        <ul class="nav-group">
-          <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={is("todos")} testid="nav-todos" />
-        </ul>
-        <h2 class="nav-head">{W.agents}</h2>
-        <ul class="nav-group" aria-label={W.agents}>
-          {agents.map((agent) => (
-            <NavRow key={agent.id} to={{ name: "talk", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
-              <span class="lines nav-lines">
-                <TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id) || store.approvals(agent.id).length > 0} />
-                <TalkPreview agent={agent.id} />
-              </span>
-            </NavRow>
-          ))}
-        </ul>
-      </div>
-      <footer class="sidebar-foot" data-testid="sidebar-foot">
-        <PersonFace />
-        <ul class="nav-group">
-          <NavRow to={{ name: "desk" }} icon={<ReportIcon />} label={W.desk} current={is("desk")} testid="nav-desk" />
-          <NavRow to={{ name: "settings" }} icon={<GearIcon />} label={W.settings} current={is("settings") || is("setting")} testid="nav-settings" />
-        </ul>
-      </footer>
-    </nav>
-  );
-}
-
-/** The work-only build's sidebar: the to-do view. */
-function WorkSidebar({ current }: { current?: Route }) {
-  const { model } = useApp();
-  return (
-    <nav class="sidebar-list" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-      <ul class="nav-group">
-        <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={current?.name === "todos"} testid="nav-todos" />
-      </ul>
-    </nav>
-  );
-}
-
-export function Sidebar({ current, held }: { current?: Route; held?: boolean }) {
-  return WORK_ONLY ? <WorkSidebar current={current} /> : <AppSidebar current={current} held={held} />;
 }
 
 /** How old the screens may be before the line says 갱신 지연. */
@@ -356,126 +279,6 @@ function takeOpened(): string {
   return (kind === "blocked" || kind === "todo" ? rest : rest.slice(0, -1)).join(":");
 }
 
-/** Which install the app is open on, in the operator's words; `test` has its own tint. No label, no element. */
-export function InstallLabel() {
-  const { label } = useApp();
-  if (!label) return null;
-  return (
-    <span class={label.kind === "test" ? "install-label is-test" : "install-label"} data-kind={label.kind ?? undefined} data-testid="install-label">
-      {label.text}
-    </span>
-  );
-}
-
-const NOTICE_END_PX = 48;
-
-/**
- * The bell: the notices, newest first, and this device's push switch. A dot shows while one is unread. Opening the
- * list marks read every notice through the newest one it shows, in one call, and the rows unread then keep their dot
- * until it closes. A notice that arrives while it is open stays new until the next opening. The end of the list reads
- * the next older page.
- */
-export function Bell() {
-  const { store, now } = useApp();
-  const [open, setOpen] = useState(false);
-  const [unreadAtOpen, setUnreadAtOpen] = useState<ReadonlySet<string>>(new Set());
-  const [cursors, setCursors] = useState<string[]>([]);
-  const [more, setMore] = useState(true);
-  const shownSoFar = useRef<Notice[]>([]);
-  const reading = useRef(false);
-  const openRef = useRef(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const list = store.get("notices");
-  const head = list?.notices ?? [];
-  openRef.current = open;
-  const paged = cursors.flatMap((id) => store.get("notices", noticesBefore(id))?.notices ?? []);
-  const shown = open ? mergeNotices(mergeNotices(shownSoFar.current, paged), head) : head;
-  if (open) shownSoFar.current = shown;
-  const shut = () => {
-    shownSoFar.current = [];
-    reading.current = false;
-    setCursors([]);
-    setMore(true);
-    setUnreadAtOpen(new Set());
-    setOpen(false);
-  };
-  useLayoutEffect(() => {
-    if (!open) return;
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !ref.current?.contains(event.target as Node)) shut();
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", close);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", close);
-    };
-  }, [open]);
-  const toggle = () => {
-    if (open) {
-      shut();
-      return;
-    }
-    const notices = list?.notices ?? [];
-    setUnreadAtOpen(new Set(notices.filter((notice) => !notice.read).map((notice) => notice.id)));
-    setOpen(true);
-    const newest = notices[0];
-    if (newest) void store.source.markNoticesRead(newest.id);
-  };
-  const onScroll = (event: Event) => {
-    const element = event.currentTarget as HTMLElement;
-    if (!more || reading.current || head.length < NOTICE_PAGE) return;
-    if (element.scrollHeight - element.scrollTop - element.clientHeight > NOTICE_END_PX) return;
-    const oldest = shown[shown.length - 1];
-    if (!oldest) return;
-    reading.current = true;
-    const cursor = oldest.id;
-    void store.readOlderNotices(cursor).then((page) => {
-      reading.current = false;
-      if (!openRef.current || !page) return;
-      setCursors((current) => (current.includes(cursor) ? current : [...current, cursor]));
-      if (page.notices.length < NOTICE_PAGE) setMore(false);
-    });
-  };
-  return (
-    <div class="bell" ref={ref}>
-      <button type="button" class="tool" aria-label={W.bell} aria-expanded={open} aria-haspopup="dialog" onClick={toggle} data-testid="bell">
-        <BellIcon />
-        {list?.unread ? <span class="bell-dot" aria-hidden="true" data-testid="bell-dot" /> : null}
-      </button>
-      {open ? <div class="sheet-scrim" aria-hidden="true" onClick={shut} /> : null}
-      {open ? (
-        <div class="popover" role="dialog" aria-label={W.bell} data-testid="notices" onScroll={onScroll}>
-          <div class="popover-bar">
-            <h2 class="popover-title">{W.bell}</h2>
-            <div class="popover-tools">
-              <button type="button" class="text-button is-plain" onClick={shut} data-testid="close-notices">
-                {W.close}
-              </button>
-            </div>
-          </div>
-          {shown.length ? (
-            <ul class="rows" aria-label={W.bell}>
-              {shown.map((notice) => (
-                <li key={notice.id} class="row notice-row" data-testid="notice">
-                  <div class="row-body">
-                    <span class={unreadAtOpen.has(notice.id) || !notice.read ? "notice-dot is-unread" : "notice-dot"} aria-hidden="true" />
-                    <span class="lines">
-                      <span class="title" data-testid="notice-line">{noticeLine(notice)}</span>
-                      <span class="time">{clockAt(notice.at, now)}</span>
-                    </span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <PushRow />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 /** The one toast: what was just done and 되돌리기, for five seconds. */
 export function Toast() {
   const actions = useActions();
@@ -497,8 +300,8 @@ export function Toast() {
 }
 
 /**
- * The sidebar on a phone: it opens from the header of a chat (or of a work-only build's home) as a sheet; choosing a row
- * goes there and closes it (lina-app#124). It is an icon, as in a chat app's list head (lina-app#193).
+ * The work-only build's menu on a phone: it opens from the header of its home as a sheet; choosing a row goes there and
+ * closes it (lina-app#124). It is an icon, as in a chat app's list head (lina-app#193).
  */
 function MenuButton({ current }: { current?: Route }) {
   const [open, setOpen] = useState(false);
@@ -531,7 +334,7 @@ function MenuButton({ current }: { current?: Route }) {
             if ((event.target as Element).closest("a")) setOpen(false);
           }}
         >
-          <Sidebar current={current} held />
+          <Sidebar current={current} />
         </div>
       ) : null}
     </div>
@@ -562,7 +365,6 @@ function lastListIn(stack: readonly string[], tab: Tab): Route | null {
 /** One step back from a screen; a list opened with nothing under it goes back to `root`, the app's first screen. */
 function parentOf(route: Route, stack: readonly string[], root: Route): Route {
   if (stack.length > 1) return parse(stack[stack.length - 2]);
-  if (route.name === "talk" && route.goal) return { name: "talk", id: route.id };
   if (route.name === "todos" && route.panel) return { name: "todos" };
   if (isList(route)) return root;
   if (route.name === "setting") return settingParent(route.page);
@@ -608,27 +410,17 @@ function PanelFrame({ route }: { route: Route }) {
 }
 
 /**
- * 대화 on a wide window: the agents and the chosen agent's window. A goal (`#/talk/<agent>?goal=<id>`, lina-app#143)
- * or a report opens in the right column; the window stays open.
+ * 대화 on a wide window: the agents and the chosen agent's window. The agent's sidebar (lina-app#514) opens beside the
+ * window, which stays as it is; a window too narrow for both shows it as the sheet over the window's lower part.
  */
-function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null; stack: readonly string[] }) {
+function TalkShell({ route }: { route: Route }) {
   const { model, store } = useApp();
+  const side = useSideNav();
   const agent = route.name === "talk" ? route.id : null;
-  const windowRoute: Route = agent ? { name: "talk", id: agent } : route;
   const panes = useRef<HTMLDivElement>(null);
   const inspector = useInspectorWidth(panes);
-  const report = frame?.name === "report" ? frame : null;
-  // Back from the frame returns to the agent's window, or to the talk list when none is chosen.
-  const toCard = () => {
-    const card = href(agent ? { name: "talk", id: agent } : { name: "talks" });
-    if (stack.length > 1 && stack[stack.length - 2] === card) back();
-    else navigate(card, { replace: true });
-  };
-  // A window that cannot hold the chat's 360 px, its line and the inspector's 320 px shows the report alone in the
-  // narrow screen's sheet over this screen, which stays as it was (lina-app#274); the layout stays wide.
-  const inspected = report && inspector.fits ? report : null;
-  const sheeted = report && !inspector.fits ? report : null;
-  const drag = useSheetDrag(toCard, sheeted ? sheeted.id : "");
+  const open = agent !== null && side.stackOf(agent).length > 0;
+  const drag = useSheetDrag(() => agent !== null && side.close(agent), open && !inspector.fits && agent ? agent : "");
   return (
     <div class="split is-talk" data-layout="wide" data-tab="talk" data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar">
@@ -640,42 +432,23 @@ function TalkShell({ route, frame, stack }: { route: Route; frame: Route | null;
             {agent ? (
               <TalkHead agent={agent} />
             ) : (
-              <ToolbarName title={titleOf(windowRoute, model, store)} />
+              <ToolbarName title={titleOf(route, model, store)} />
             )}
             <Freshness />
           </div>
           <div class="toolbar-tools">
             <InstallLabel />
-            <Bell />
+            {agent ? <TalkPanelButton agent={agent} /> : null}
           </div>
         </header>
-        <div class="talk-panes" data-testid="panes" ref={panes} style={inspected ? { "--inspector": `${inspector.width}px` } : undefined}>
-          <section class="pane talk-pane" aria-label={titleOf(windowRoute, model, store)}>
+        <div class="talk-panes" data-testid="panes" ref={panes} style={open && inspector.fits ? { "--inspector": `${inspector.width}px` } : undefined}>
+          <section class="pane talk-pane" aria-label={titleOf(route, model, store)}>
             {agent ? <AgentTalk key={agent} agent={agent} card={route.name === "talk" ? route.card : undefined} /> : <NoChat />}
           </section>
-          {inspected ? (
-            // The inspector (lina-app#50): the report beside the conversation, resizable and closeable; a second report
-            // replaces its content.
-            <aside class="pane card-pane is-report" aria-label={titleOf(inspected, model, store)} data-testid="report-inspector">
-              {inspector.handle}
-              <ReportView key={inspected.id} id={inspected.id} version={inspected.version} onClose={toCard} />
-            </aside>
-          ) : frame && !report ? (
-            <aside key={href(frame)} class="pane card-pane is-goal" aria-label={titleOf(frame, model, store)} data-testid="card-pane">
-              <button type="button" class="back card-back" onClick={toCard} data-testid="back">
-                <BackIcon />
-                <span class="one-line">{agent ? W.close : W.talk}</span>
-              </button>
-              <PanelFrame route={frame} />
-            </aside>
-          ) : null}
+          {agent && open && inspector.fits ? <SidePanel agent={agent} form="aside" handle={inspector.handle} /> : null}
         </div>
       </div>
-      {sheeted ? (
-        <FrameSheet label={titleOf(sheeted, model, store)} drag={drag} onClose={toCard}>
-          <ReportView key={sheeted.id} id={sheeted.id} version={sheeted.version} onEscape={toCard} />
-        </FrameSheet>
-      ) : null}
+      {agent && open && !inspector.fits ? <SidePanel agent={agent} form="sheet" drag={drag} /> : null}
     </div>
   );
 }
@@ -707,7 +480,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
           </div>
           <div class="toolbar-tools">
             <InstallLabel />
-            <Bell />
+            {WORK_ONLY ? <Bell /> : null}
           </div>
         </header>
         <div class={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"} data-testid="panes">
@@ -734,43 +507,61 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
 
 function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
   const { model, store } = useApp();
+  const side = useSideNav();
   const mainRef = useRef<HTMLElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
-  // A detail is a sheet rising over the screen it was opened from (lina-app#142): that screen stays drawn under it,
-  // with its own back, title and scroll; closing the sheet is one step back.
+  // A detail over a screen that has no chat is a sheet rising over the screen it was opened from (lina-app#142): that
+  // screen stays drawn under it, with its own back, title and scroll; closing the sheet is one step back. Over an
+  // agent's chat a detail is that chat's sidebar instead (lina-app#514).
   const sheet = isFrame(route) ? route : null;
   const screen = baseOf(route, stack);
   const below = stack.slice(0, sheet ? -1 : stack.length);
   while (sheet && below.length && isFrame(parse(below[below.length - 1]))) below.splice(-1);
   const screenStack = below.length ? below : [href(screen)];
   // The scroll comes from the history entry the router read for this screen, not from whatever entry is current
-  // when the swap finally renders.
-  // The window opened at a card (`?card=`) is the same window: it keeps the scroll that brought the card into view.
-  const mainKey = href(screen.name === "talk" && screen.card ? { name: "talk", id: screen.id } : screen);
+  // when the swap finally renders. The window opened at a card (`?card=`) or with its sidebar open is the same window:
+  // it keeps the scroll that brought the card into view.
+  const mainKey = href(screen.name === "talk" ? { name: "talk", id: screen.id } : screen);
   useScrollKeeping({ main: mainRef, detail: sheetRef }, { list: "", detail: sheet ? href(sheet) : "", main: mainKey }, scroll);
-  const first = firstChat(model, store.get("settings")?.lina_agent);
-  const parent = parentOf(screen, screenStack, WORK_ONLY ? { name: "todos" } : first ? { name: "talk", id: first } : { name: "talks" });
-  // The work-only to-do list, and before a chat opens: no back control. A panel is a step of its own.
+  const parent = parentOf(screen, screenStack, WORK_ONLY ? { name: "todos" } : { name: "talks" });
+  // The work-only to-do list, and the chat list: no back control. A panel is a step of its own.
   const isRoot = WORK_ONLY ? screen.name === "todos" && !screen.panel : screen.name === "talks";
   const large = isRoot || isList(screen);
-  // An agent's 대화 window has a chat app's bar: the menu, the agent's mark and name, the chip and the bell (lina-app#191).
-  const talkAgent = !sheet && screen.name === "talk" && !screen.goal ? screen.id : null;
+  // The chat list is the first screen of the default build and draws its own head (lina-app#514).
+  const chatList = !WORK_ONLY && screen.name === "talks";
+  // An agent's 대화 window has a chat app's bar: back to the list, the agent's mark and name, the chip and the panel button.
+  const talkAgent = !sheet && screen.name === "talk" ? screen.id : null;
+  const sideOpen = talkAgent !== null && side.stackOf(talkAgent).length > 0;
   // The to-do list's panel is the whole screen, its head the bar's; back closes it (lina-app#295).
   const panel = !sheet && screen.name === "todos" ? (screen.panel ?? null) : null;
+  /** Back to the chat list from a chat: the history entry that holds the list when it is `steps` below, else the list in place. */
+  const toList = (steps: number) => {
+    const entry = stack[stack.length - 1 - steps];
+    if (entry !== undefined && parse(entry).name === "talks") {
+      if (steps === 1) back();
+      else window.history.go(-steps);
+    } else navigate({ name: "talks" }, { replace: true, direction: "pop" });
+  };
   const goBack = () => {
+    // The system's back and the edge swipe close an open sidebar first.
+    if (talkAgent !== null) return sideOpen ? side.close(talkAgent) : toList(1);
     if (stack.length > 1) back();
     else navigate(sheet ? screen : parent, { replace: true, direction: sheet ? "none" : "pop" });
   };
   const reportSheet = sheet?.name === "report";
   const drag = useSheetDrag(goBack, sheet?.name === "report" ? sheet.id : "");
-  // A chat is a first screen too: its bar holds the menu, so there is no swipe back from it.
-  const atRoot = (isRoot || Boolean(talkAgent)) && !sheet;
-  const current = useRef({ isRoot: atRoot, goBack, sheet: Boolean(sheet) });
-  current.current = { isRoot: atRoot, goBack, sheet: Boolean(sheet) };
+  const sideDrag = useSheetDrag(() => talkAgent !== null && side.close(talkAgent), sideOpen && talkAgent ? talkAgent : "");
+  const atRoot = isRoot && !sheet;
+  const current = useRef({ isRoot: atRoot, goBack, sheet: Boolean(sheet), talk: talkAgent });
+  current.current = { isRoot: atRoot, goBack, sheet: Boolean(sheet), talk: talkAgent };
   useLayoutEffect(() => {
     const slide = slideMotion();
-    // The sheet rises and falls by itself: the screen under it never slides.
-    onStackMotion((direction, apply) => (current.current.sheet || isFrame(parse(window.location.hash)) ? void apply() : slide(direction, apply)));
+    // The sheet rises and falls by itself: the screen under it never slides. Neither does a chat whose sidebar opens or moves.
+    onStackMotion((direction, apply) => {
+      const next = parse(window.location.hash);
+      const same = current.current.talk !== null && next.name === "talk" && next.id === current.current.talk;
+      return current.current.sheet || isFrame(next) || same ? void apply() : slide(direction, apply);
+    });
     const unbind = bindSwipeBack({ standalone: () => isStandalone(), atRoot: () => current.current.isRoot, busy: () => stackBusy(), onBack: () => current.current.goBack() });
     return () => {
       onStackMotion(null);
@@ -778,34 +569,39 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
     };
   }, []);
   return (
-    <div class="stack" data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"}>
-      <header class={talkAgent || panel ? "navbar is-talk" : "navbar"}>
-        {panel ? (
-          <TodoPanelHead panel={panel} bar />
-        ) : talkAgent ? (
-          <>
-            <MenuButton current={screen} />
-            <TalkHead agent={talkAgent} />
-          </>
-        ) : sheet ? (
-          // Back closes the sheet: it reads the screen under it, the one it returns to (the agent from a goal in 대화).
-          <button type="button" class="back" onClick={goBack} data-testid="back">
-            <BackIcon />
-            <span class="one-line">{titleOf(screen, model, store)}</span>
-          </button>
-        ) : isRoot ? (
-          <MenuButton current={WORK_ONLY ? undefined : screen} />
-        ) : (
-          <button type="button" class="back" onClick={goBack} data-testid="back">
-            <BackIcon />
-            <span class="one-line">{titleOf(parent, model, store)}</span>
-          </button>
-        )}
-        <div class="toolbar-tools">
-          <InstallLabel />
-          <Bell />
-        </div>
-      </header>
+    <div class="stack" data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"} data-side={sideOpen ? sideDrag.height : undefined}>
+      {chatList ? null : (
+        <header class={talkAgent || panel ? "navbar is-talk" : "navbar"}>
+          {panel ? (
+            <TodoPanelHead panel={panel} bar />
+          ) : talkAgent ? (
+            <>
+              <button type="button" class="tool chat-back" aria-label={W.back} onClick={() => toList(sideOpen ? 2 : 1)} data-testid="chat-back">
+                <BackIcon />
+              </button>
+              <TalkHead agent={talkAgent} />
+            </>
+          ) : sheet ? (
+            // Back closes the sheet: it reads the screen under it, the one it returns to.
+            <button type="button" class="back" onClick={goBack} data-testid="back">
+              <BackIcon />
+              <span class="one-line">{titleOf(screen, model, store)}</span>
+            </button>
+          ) : isRoot ? (
+            <MenuButton current={WORK_ONLY ? undefined : screen} />
+          ) : (
+            <button type="button" class="back" onClick={goBack} data-testid="back">
+              <BackIcon />
+              <span class="one-line">{titleOf(parent, model, store)}</span>
+            </button>
+          )}
+          <div class="toolbar-tools">
+            <InstallLabel />
+            {talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}
+            {WORK_ONLY ? <Bell /> : null}
+          </div>
+        </header>
+      )}
       <main class="phone-main" ref={mainRef}>
         {/* A first screen's heading is for a screen reader only (lina-app#193). */}
         {large && !panel ? (
@@ -813,8 +609,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
             {titleOf(screen, model, store)}
           </h1>
         ) : null}
-        {/* A goal opened in 대화 keeps this window under the sheet, and the sheet's 메시지 is the only one (lina-app#153). */}
-        {panel ? <TodoPanelBody panel={panel} /> : <Screen route={screen} field={!(sheet?.name === "talk" && screen.name === "talk")} />}
+        {panel ? <TodoPanelBody panel={panel} /> : chatList ? <AppSidebar current={screen} /> : <Screen route={screen} />}
       </main>
       <footer class="bottombar">
         <span />
@@ -826,6 +621,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
           <Screen key={href(sheet)} route={sheet} />
         </FrameSheet>
       ) : null}
+      {talkAgent && sideOpen ? <SidePanel agent={talkAgent} form="sheet" drag={sideDrag} /> : null}
     </div>
   );
 }
@@ -907,14 +703,17 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
 
   const first = firstChat(model, store.get("settings")?.lina_agent);
   const settingsPending = store.status("settings") === "pending";
+  // The chat list opens a chat (lina-app#514): on a wide window the chat that holds a notification's card, else the first;
+  // on a phone the list stays the screen, unless a notification names the chat that holds its card.
   useEffect(() => {
-    if (WORK_ONLY || nav.route.name !== "talks" || !first || settingsPending) return;
+    if (WORK_ONLY || nav.route.name !== "talks" || !first || settingsPending || (!wide && !opened.current)) return;
     const holding = chatHolding(model, opened.current ?? "");
     // A kept copy can predate the notified card: wait until the stream has caught up before falling back to the first chat.
     if (opened.current && !holding && store.catchingUp) return;
     opened.current = "";
-    navigate({ name: "talk", id: holding ?? first }, { replace: true });
-  }, [nav.hash, first, settingsPending, version]);
+    const agent = holding ?? (wide ? first : null);
+    if (agent) navigate({ name: "talk", id: agent }, { replace: true });
+  }, [nav.hash, first, settingsPending, version, wide]);
 
   // The row a closed detail was opened from stays highlighted while its screen is the one shown (lina-app#142).
   const base = baseOf(nav.route, nav.state.stack);
@@ -927,13 +726,16 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     setKept(null);
   } : null;
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice };
+  const sideNav = useSideNavFor(nav.route, nav.state.stack);
   if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (
     <Ctx.Provider value={context}>
       <ActionsCtx.Provider value={actions}>
         <PushCtx.Provider value={push}>
           <SettingsCtx.Provider value={settingsEdits}>
-            {wide && !WORK_ONLY && tabOf(base) === "talk" ? <TalkShell route={base} frame={isFrame(nav.route) ? nav.route : null} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
+            <SideNavCtx.Provider value={sideNav}>
+              {wide && !WORK_ONLY && tabOf(base) === "talk" && !isFrame(nav.route) ? <TalkShell route={nav.route} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
+            </SideNavCtx.Provider>
             <Toast />
             {WORK_ONLY ? null : (
               <>

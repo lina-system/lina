@@ -8,8 +8,8 @@ import { REPORT_IDS } from "./fixtures/reports";
 import { messageParts, referencesAsSummaries, reportOfPage } from "./report/reference";
 import { href, isFrame, parse } from "./router";
 
-// lina-app#50: a chat message with a report reference shows one report card, never the report's body; the card opens
-// the report beside the conversation on a wide window and in a sheet on a phone, and the open report follows its
+// lina-app#50, #514: a chat message with a report reference shows one report card, never the report's body; the card opens
+// the report in the agent's sidebar beside the conversation on a wide window and in a sheet on a phone, and the open report follows its
 // agent's edits with a small mark and its earlier versions one tap away.
 
 async function open(hash: string, wide: boolean, prepare: (source: SyntheticSource) => void = () => {}) {
@@ -54,7 +54,7 @@ test("a kept width wider than the window leaves the conversation 360 px inside i
     const talk = within(view.getByTestId("agent-talk"));
     await waitFor(() => expect(talk.getAllByTestId("report-card")).toHaveLength(2));
     fireEvent.click(talk.getAllByTestId("report-card")[0]);
-    const edge = await waitFor(() => view.getByTestId("report-resize"));
+    const edge = await waitFor(() => view.getByTestId("side-resize"));
     // 1039.5 - 360 - 0.5 = 679: the inspector draws 679, never 680, and the separator reads it as its value and its max.
     await waitFor(() => expect(edge.getAttribute("aria-valuenow")).toBe("679"));
     expect(edge.getAttribute("aria-valuemin")).toBe("320");
@@ -92,24 +92,23 @@ test("a window too narrow for the chat's 360 px, its line and the document's 320
       fireEvent.click(talk.getAllByTestId("report-card")[0]);
       if (sheet) {
         // 680.4 - 360 - 0.5 = 319.9: no 320 for the document, so the report alone is the sheet; the window stays wide.
-        const frame = await waitFor(() => view.getByTestId("detail-frame"));
-        expect([frame.getAttribute("data-frame"), frame.getAttribute("role"), frame.getAttribute("aria-modal"), frame.getAttribute("data-height")]).toEqual(["sheet", "dialog", "true", "half"]);
+        const frame = await waitFor(() => view.getByTestId("side-panel"));
+        expect([frame.getAttribute("data-form"), frame.getAttribute("role"), frame.getAttribute("data-height")]).toEqual(["sheet", "dialog", "half"]);
         await waitFor(() => expect(within(frame).getByRole("heading", { level: 1 }).textContent).toBe("가상 릴리스 변경 정리 · 중간 보고"));
-        expect(within(frame).getByTestId("report-sheet-bar")).toBeTruthy();
+        expect(within(frame).getByTestId("side-grab")).toBeTruthy();
         expect(within(frame).queryByTestId("report-close")).toBeNull();
-        expect(view.queryByTestId("report-inspector")).toBeNull();
-        expect(view.queryByTestId("report-resize")).toBeNull();
+        expect(view.queryByTestId("side-resize")).toBeNull();
         expect(view.container.querySelector("[data-layout=wide]")).not.toBeNull();
         expect(view.getByRole("textbox", { name: "메시지" })).toBeTruthy();
-        fireEvent.click(within(frame).getByTestId("frame-close"));
-        await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
+        fireEvent.click(within(frame).getByTestId("side-close"));
+        await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
         expect(window.location.hash).toBe("#/talk/ag-1");
         expect(window.localStorage.getItem("lina.report.width")).toBe("680");
       } else {
         // 681 - 360 - 0.5 = 320.5: the inspector stands at 320, its narrowest, and no sheet is drawn.
-        const edge = await waitFor(() => view.getByTestId("report-resize"));
+        const edge = await waitFor(() => view.getByTestId("side-resize"));
         expect([edge.getAttribute("aria-valuenow"), edge.getAttribute("aria-valuemax")]).toEqual(["320", "320"]);
-        expect(view.queryByTestId("detail-frame")).toBeNull();
+        expect(view.getByTestId("side-panel").getAttribute("data-form")).toBe("aside");
       }
       view.unmount();
     } finally {
@@ -139,16 +138,16 @@ test("the chat shows one card per report with its conclusion and agent, no time,
   expect(view.getByTestId("agent-talk").textContent).not.toContain("[[report:");
   const depth = stack().length;
   fireEvent.click(long);
-  const inspector = await waitFor(() => view.getByTestId("report-inspector"));
+  const inspector = await waitFor(() => view.getByTestId("side-panel"));
   await waitFor(() => expect(within(inspector).getByRole("heading", { level: 1 }).textContent).toBe("가상 릴리스 변경 정리 · 중간 보고"));
   expect(stack()).toHaveLength(depth + 1);
   expect(view.getByTestId("agent-talk")).toBeTruthy();
   expect(view.getByRole("textbox", { name: "메시지" })).toBeTruthy();
   fireEvent.click(legacy);
-  await waitFor(() => expect(within(view.getByTestId("report-inspector")).getByRole("heading", { level: 1 }).textContent).toBe("가상 백업 점검 메모"));
+  await waitFor(() => expect(within(view.getByTestId("side-panel")).getByRole("heading", { level: 1 }).textContent).toBe("가상 백업 점검 메모"));
   expect(stack()).toHaveLength(depth + 1);
-  fireEvent.click(within(view.getByTestId("report-inspector")).getByTestId("report-close"));
-  await waitFor(() => expect(view.queryByTestId("report-inspector")).toBeNull());
+  fireEvent.click(within(view.getByTestId("side-panel")).getByTestId("side-close"));
+  await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
   expect(window.location.hash).toBe("#/talk/ag-1");
 });
 
@@ -156,8 +155,8 @@ test("a report page address in a message opens the viewer on a plain click; the 
   const { view } = await open("#/talk/ag-1", true);
   const link = await waitFor(() => view.getByRole("link", { name: "오류 예시" }));
   fireEvent.click(link);
-  await waitFor(() => expect(window.location.hash).toBe(`#/reports/${REPORT_IDS.broken}`));
-  await waitFor(() => expect(within(view.getByTestId("report-inspector")).getAllByTestId("report-block-broken").length).toBeGreaterThan(3));
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/ag-1/reports/${REPORT_IDS.broken}`));
+  await waitFor(() => expect(within(view.getByTestId("side-panel")).getAllByTestId("report-block-broken").length).toBeGreaterThan(3));
   const old = view.getByRole("link", { name: "옛 보고서" });
   expect(old.getAttribute("href")).toBe("https://hub.invalid/r/old-note");
   expect(old.getAttribute("target")).toBe("_blank");
@@ -194,15 +193,19 @@ test("on a phone the card opens a sheet at half height over the chat; its close 
   const { view } = await open("#/talk/ag-1", false);
   const card = await waitFor(() => view.getAllByTestId("report-card")[0]);
   fireEvent.click(card);
-  const sheet = await waitFor(() => view.getByTestId("detail-frame"));
-  expect(sheet.classList.contains("is-report")).toBe(true);
+  const sheet = await waitFor(() => view.getByTestId("side-panel"));
+  expect(sheet.getAttribute("data-form")).toBe("sheet");
   expect(sheet.dataset.height).toBe("half");
+  expect(window.location.hash).toBe(`#/talk/ag-1/reports/${REPORT_IDS.long}`);
   await waitFor(() => expect(within(sheet).getByRole("heading", { level: 1 }).textContent).toBe("가상 릴리스 변경 정리 · 중간 보고"));
   expect(within(sheet).queryByTestId("report-close")).toBeNull();
-  fireEvent.dblClick(view.getByTestId("report-sheet-bar"));
-  expect(view.getByTestId("detail-frame").dataset.height).toBe("full");
-  fireEvent.click(view.getByTestId("frame-close"));
-  await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
+  // The chat stays drawn and usable under it.
+  expect(view.getByTestId("agent-talk")).toBeTruthy();
+  expect(view.container.querySelector(".detail-scrim")).toBeNull();
+  fireEvent.dblClick(view.getByTestId("side-grab"));
+  expect(view.getByTestId("side-panel").dataset.height).toBe("full");
+  fireEvent.click(view.getByTestId("side-close"));
+  await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
   expect(window.location.hash).toBe("#/talk/ag-1");
 });
 
@@ -211,19 +214,19 @@ test("on a phone every report opens its sheet at half height again, however the 
   const cards = () => view.getAllByTestId("report-card");
   await waitFor(() => expect(cards()).toHaveLength(2));
   fireEvent.click(cards()[0]);
-  await waitFor(() => expect(view.getByTestId("detail-frame").dataset.height).toBe("half"));
-  fireEvent.dblClick(view.getByTestId("report-sheet-bar"));
-  expect(view.getByTestId("detail-frame").dataset.height).toBe("full");
-  fireEvent.click(view.getByTestId("frame-close"));
-  await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
+  await waitFor(() => expect(view.getByTestId("side-panel").dataset.height).toBe("half"));
+  fireEvent.dblClick(view.getByTestId("side-grab"));
+  expect(view.getByTestId("side-panel").dataset.height).toBe("full");
+  fireEvent.click(view.getByTestId("side-close"));
+  await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
   fireEvent.click(cards()[1]);
-  await waitFor(() => expect(within(view.getByTestId("detail-frame")).getByRole("heading", { level: 1 }).textContent).toBe("가상 백업 점검 메모"));
-  expect(view.getByTestId("detail-frame").dataset.height).toBe("half");
-  fireEvent.dblClick(view.getByTestId("report-sheet-bar"));
-  fireEvent.click(view.getByTestId("frame-close"));
-  await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
+  await waitFor(() => expect(within(view.getByTestId("side-panel")).getByRole("heading", { level: 1 }).textContent).toBe("가상 백업 점검 메모"));
+  expect(view.getByTestId("side-panel").dataset.height).toBe("half");
+  fireEvent.dblClick(view.getByTestId("side-grab"));
+  fireEvent.click(view.getByTestId("side-close"));
+  await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
   fireEvent.click(cards()[1]);
-  await waitFor(() => expect(view.getByTestId("detail-frame").dataset.height).toBe("half"));
+  await waitFor(() => expect(view.getByTestId("side-panel").dataset.height).toBe("half"));
 });
 
 test("a reports event that replaces only a report's images redraws them and releases the ones it drew before (lina-app#114)", async () => {
@@ -249,7 +252,7 @@ test("the inspector marks an edit after going back to the newest version, and a 
   const { view, source } = await open("#/talk/ag-1", true);
   const card = await waitFor(() => view.getAllByTestId("report-card")[0]);
   fireEvent.click(card);
-  const inspector = () => view.getByTestId("report-inspector");
+  const inspector = () => view.getByTestId("side-panel");
   await waitFor(() => expect(within(inspector()).getByTestId("report").dataset.version).toBe("3"));
   fireEvent.click(within(inspector()).getByTestId("report-history"));
   fireEvent.click(within(within(inspector()).getByTestId("report-versions")).getAllByRole("button")[2]);
@@ -270,7 +273,7 @@ test("the inspector marks an edit after going back to the newest version, and a 
 test("an earlier version on screen stays when a newer one comes in, its history lists the new one, and each listed version opens itself (lina-app#274)", async () => {
   const { view, source } = await open("#/talk/ag-1", true);
   fireEvent.click(await waitFor(() => view.getAllByTestId("report-card")[0]));
-  const inspector = () => view.getByTestId("report-inspector");
+  const inspector = () => view.getByTestId("side-panel");
   const listed = () => within(within(inspector()).getByTestId("report-versions")).getAllByRole("button");
   await waitFor(() => expect(within(inspector()).getByTestId("report").dataset.version).toBe("3"));
   fireEvent.click(within(inspector()).getByTestId("report-history"));
@@ -298,7 +301,7 @@ test("a click on a report page link's own text opens the viewer, as a click on t
   const text = link.firstChild as Text;
   expect(text.nodeType).toBe(Node.TEXT_NODE);
   text.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  await waitFor(() => expect(window.location.hash).toBe(`#/reports/${REPORT_IDS.broken}`));
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/ag-1/reports/${REPORT_IDS.broken}`));
 });
 
 test("an earlier version's head reads that version's own time, not the newest one", async () => {
@@ -314,15 +317,15 @@ test("an earlier version's head reads that version's own time, not the newest on
 test("Escape closes the large image first, then the inspector; the conversation stays", async () => {
   const { view } = await open("#/talk/ag-1", true);
   fireEvent.click(await waitFor(() => view.getAllByTestId("report-card")[0]));
-  const inspector = await waitFor(() => view.getByTestId("report-inspector"));
+  const inspector = await waitFor(() => view.getByTestId("side-panel"));
   const image = await waitFor(() => within(inspector).getAllByRole("button", { name: /^그림 크게 보기/ })[0]);
   fireEvent.click(image);
   expect(document.querySelector("[data-testid=report-lightbox]")).not.toBeNull();
   fireEvent.keyDown(window, { key: "Escape" });
   expect(document.querySelector("[data-testid=report-lightbox]")).toBeNull();
-  expect(view.getByTestId("report-inspector")).toBeTruthy();
+  expect(view.getByTestId("side-panel")).toBeTruthy();
   fireEvent.keyDown(document, { key: "Escape" });
-  await waitFor(() => expect(view.queryByTestId("report-inspector")).toBeNull());
+  await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
   expect(window.location.hash).toBe("#/talk/ag-1");
   expect(view.getByTestId("agent-talk")).toBeTruthy();
 });
@@ -336,7 +339,7 @@ test("the nested-image report also holds an image the core does not give, shown 
 test("the viewer's Escape leaves a large image's layer to close itself, whenever the key comes", async () => {
   const { view } = await open("#/talk/ag-1", true);
   fireEvent.click(await waitFor(() => view.getAllByTestId("report-card")[0]));
-  await waitFor(() => expect(view.getByTestId("report-inspector")).toBeTruthy());
+  await waitFor(() => expect(view.getByTestId("side-panel")).toBeTruthy());
   // A layer in the page that has not taken the key yet, as the large image right after it is drawn.
   const layer = document.createElement("div");
   layer.setAttribute("data-testid", "report-lightbox");
@@ -347,7 +350,7 @@ test("the viewer's Escape leaves a large image's layer to close itself, whenever
   expect(left.defaultPrevented).toBe(false);
   layer.remove();
   fireEvent.keyDown(document, { key: "Escape" });
-  await waitFor(() => expect(view.queryByTestId("report-inspector")).toBeNull());
+  await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
 });
 
 test("the negative-chart report shows its share charts as refused with their source, and draws its bar and line charts", async () => {

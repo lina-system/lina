@@ -5,7 +5,7 @@ import type { AppLabel } from "../data/http-source";
 import type { ReportImage } from "../data/source";
 import type { Store } from "../data/store";
 import { restatesReason, type CardRow, type ItemLine, type Model } from "../model";
-import { linkClick } from "../router";
+import { useLinkClick } from "./side-nav";
 import { ago, duration } from "../time";
 import { SEP, STATE_WORD, stateLabel, W } from "../words";
 import { ChevronIcon, CodeIcon, DeviceKindIcon, DocsIcon, ResearchIcon } from "./icons";
@@ -184,8 +184,9 @@ export function itemTime(line: ItemLine, now: number): string {
 }
 
 export function Link({ href, class: className, label, children, current }: { href: string; class?: string; label?: string; children: ComponentChildren; current?: boolean }) {
+  const click = useLinkClick();
   return (
-    <a href={href} class={className} aria-label={label} aria-current={current ? "page" : undefined} onClick={linkClick}>
+    <a href={href} class={className} aria-label={label} aria-current={current ? "page" : undefined} onClick={click}>
       {children}
     </a>
   );
