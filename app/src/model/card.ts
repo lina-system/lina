@@ -1,7 +1,7 @@
 import type { GoalItem, Item, Run } from "../api/client";
 import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
-import { SEP, W } from "../words";
+import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
@@ -103,7 +103,7 @@ export function cardOf(item: Item, context: CardContext): Card {
     if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows) };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
     const part = verified !== null && planned ? Math.min(1, verified / planned) : 0;
-    const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.line;
+    const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;
     return { ...card, mark: { kind: "ring", part }, status };
   }
   if (ownTodo(item)) {

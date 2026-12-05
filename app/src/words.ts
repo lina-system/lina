@@ -81,8 +81,11 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
   result_missing: "결과 누락",
 };
 
-/** A task's reading by its latest run (lina-app#337, #355): the word is said alone, with no state word before it. */
-export const READING_WORD = { queued: "대기열", no_machine: "머신 없음", verifying: "검증 중" } as const;
+/**
+ * A task's reading by its latest run (lina-app#337, #355), and a goal the core holds while the person's open judgement
+ * to-dos are at the ceiling (`ceiling`, lina-app#511): the word is said alone, with no state word before it.
+ */
+export const READING_WORD = { queued: "대기열", no_machine: "머신 없음", verifying: "검증 중", ceiling: "결정 대기" } as const;
 
 export function reasonWord(reason: string | null | undefined): string | null {
   if (!reason) return null;
@@ -101,7 +104,7 @@ export function todoWord(reason: string | null | undefined): string | null {
 
 /** A record's state with its reason's word; a wait word stands for 대기, so no line says 대기 twice (lina-app#174). */
 export function stateLabel(state: WorkState, reason?: string | null): string {
-  if (reason === "queued" || reason === "no_machine" || reason === "verifying") return READING_WORD[reason];
+  if (reason === "queued" || reason === "no_machine" || reason === "verifying" || reason === "ceiling") return READING_WORD[reason];
   const wait = todoWord(reason);
   if (wait) return state === "waiting" ? wait : `${STATE_WORD[state]} · ${wait}`;
   const word = reasonWord(reason);
