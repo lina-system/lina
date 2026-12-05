@@ -87,8 +87,14 @@ impl Splitter {
             return Vec::new();
         }
         self.release();
-        for ch in self.after.take().unwrap_or_default().chars() {
-            self.read_line(ch);
+        // Nothing more comes, so held text that has not yet shown it carries the block on does not.
+        if let Some(after) = self.after.take() {
+            if carries_on(self.block, &after) != Some(true) {
+                self.end();
+            }
+            for ch in after.chars() {
+                self.read_line(ch);
+            }
         }
         let mark = std::mem::take(&mut self.mark);
         self.pass(&mark);
@@ -381,6 +387,12 @@ mod tests {
             split(true, &format!("{list}\n\nThen:\n\n- c")),
             [list, "Then:", "- c"]
         );
+    }
+
+    #[test]
+    fn a_paragraph_that_ends_the_reply_after_a_list_is_its_own_message() {
+        assert_eq!(split(true, "- apples\n\n2026"), ["- apples", "2026"]);
+        assert_eq!(split(true, "- apples\n\n2026\n"), ["- apples", "2026"]);
     }
 
     #[test]
