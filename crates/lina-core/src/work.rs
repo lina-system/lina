@@ -64,7 +64,10 @@ pub use read::{
     Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
     machines, person, stand, todo_keeper, todo_told, todos_raised,
 };
-pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
+pub use routine::{
+    Due, Fire, Job, JobDue, RoutineChange, job_fire, jobs_due, routine_fire, routine_set,
+    routines_due,
+};
 pub use run::{
     Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, WithSkills, run_cancel_silent,
     run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_queue, run_renew,

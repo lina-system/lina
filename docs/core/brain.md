@@ -4,8 +4,9 @@ The brain is the wiki's pages: the page files of the forge's `brain` repository,
 rows only. A page holds lines, each one dated item with its grade and the messages it was drawn from. The core keeps
 an index of the page files at the repository's head, and the person refiner adds what the person states to an agent
 as lines on the person's page. The extract refiner adds one line, graded `external`, for each kept external message
-([refine.md](refine.md#the-extract-refiner)). [`search`](tools/search.md) finds lines and pages, and [`open`](tools/open.md) opens
-them. Nothing of the brain runs on a turn.
+([refine.md](refine.md#the-extract-refiner)). The nightly batch confirms external lines and writes the compiled truth
+of the pages with no file ([refine.md](refine.md#the-nightly-batch)). [`search`](tools/search.md) finds lines and
+pages, and [`open`](tools/open.md) opens them. Nothing of the brain runs on a turn.
 
 ## Private and shared pages
 
@@ -19,8 +20,7 @@ its sources goes: deleting a message deletes its source rows by the foreign key,
 A line drawn from a channel message goes the same way through its row of `brain.line_channel_sources`.
 
 `lina_app` reads pages, lines and the source rows of `brain.line_sources`, and writes none of them. It has no grant on
-`brain.line_channel_sources`. Four functions with the store owner's rights are the only writers, each holding its
-rule:
+`brain.line_channel_sources`. Six functions with the store owner's rights are the only writers, each holding its rule:
 
 | Function | What it does |
 | --- | --- |
@@ -28,6 +28,11 @@ rule:
 | `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`), and skips, returning NULL, a text the page already holds after `memory.fold` |
 | `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page and repeated-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
+| `brain.confirm_line(line, by)` | sets `confirmed_by` of an external line, shared or the caller's, to the message `by`. `by` is not forgotten, and is either the person's message to the calling agent, or a kept external message (source `messages`) from another conversation than every source of the line. It refuses any other line or message |
+| `brain.set_compiled(page, text)` | writes `compiled_truth` of a page that is shared or the caller's, and sets `compiled_at`. It refuses any other page |
+
+Migration `0173_nightly_batch.sql` adds the last two. Deleting the message that confirmed a line clears its
+`confirmed_by`.
 
 ## The index
 
@@ -88,8 +93,9 @@ A message that just arrived, an assistant reply included, keeps the conversation
 characters the conversation is not due. The refiner makes no model call and leaves the mark, so a later message is
 read in the same batch. Fewer than four characters cannot state a fact. A pause in a sitting is minutes, and an hour
 of silence means the sitting has ended, so the facts are on the page before the person comes back. A long sitting is still read
-at 1,500 characters, at once. The batch is the oldest whole turns of the first due conversation up to 12,000
-characters, and at least one turn. An agent the core does not serve has no batch.
+at 1,500 characters, at once. [The nightly batch](refine.md#the-nightly-batch) does not wait for either: it reads
+every conversation with at least 4 characters. The batch is the oldest whole turns of the first due conversation up to
+12,000 characters, and at least one turn. An agent the core does not serve has no batch.
 
 `refine` makes two requests to magpie, each one attempt with no tools and the agent's model and effort. That model is
 whatever the agent runs, a `claude/` id on the install where Korean messages became English lines.

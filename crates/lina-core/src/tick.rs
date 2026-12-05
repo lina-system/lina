@@ -1,4 +1,5 @@
-//! The routines' tick: each routine that is on and due fires once, as one turn in its conversation.
+//! The routines' tick: each routine that is on and due fires once, as one turn in its conversation, or as one run of
+//! its job of the core.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -6,7 +7,7 @@ use uuid::Uuid;
 use crate::routine::{RoutineError, next_slot};
 use crate::store::{Store, StoreError};
 use crate::turn::{self, Opener, Turn};
-use crate::work::{self, Due, Fire};
+use crate::work::{self, Due, Fire, Job, JobDue};
 
 /// Fires every routine due at `now` and returns the admitted turns, for the caller to run in their conversations'
 /// queues. A routine that fails is reported to stderr and left for the next tick; the others still fire.
@@ -23,7 +24,7 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
     };
     let mut turns = Vec::new();
     for due in &due {
-        let fire = match latest(due, now) {
+        let fire = match latest(&due.cron, &due.zone, due.next_due, now) {
             Ok(fire) => fire,
             Err(error) => {
                 eprintln!("lina-core: routine {}: {error}", due.routine.0);
@@ -39,11 +40,49 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
     turns
 }
 
+/// Fires every routine of a job due at `now` and returns the jobs, for the caller to run. As in [`tick`], a routine
+/// that fails is reported and left for the next tick.
+pub async fn jobs(store: &Store, now: DateTime<Utc>) -> Vec<Job> {
+    let due = match store
+        .shared(async |transaction| work::jobs_due(transaction, now).await)
+        .await
+    {
+        Ok(due) => due,
+        Err(error) => {
+            turn::report(&error);
+            return Vec::new();
+        }
+    };
+    let mut jobs = Vec::new();
+    for due in &due {
+        match latest(&due.cron, &due.zone, due.next_due, now) {
+            Ok(fire) => match fire_job(store, due, fire).await {
+                Ok(true) => jobs.push(due.job),
+                Ok(false) => {}
+                Err(error) => turn::report(&error),
+            },
+            Err(error) => eprintln!("lina-core: routine {}: {error}", due.routine.0),
+        }
+    }
+    jobs
+}
+
+async fn fire_job(store: &Store, due: &JobDue, fire: Fire) -> Result<bool, StoreError> {
+    store
+        .shared(async |transaction| work::job_fire(transaction, due, fire.next_due).await)
+        .await
+}
+
 /// The latest slot due at `now`, counting the earlier due slots as missed, so downtime is caught up once.
-fn latest(due: &Due, now: DateTime<Utc>) -> Result<Fire, RoutineError> {
-    let (mut slot, mut missed) = (due.next_due, 0);
+fn latest(
+    cron: &str,
+    zone: &str,
+    next_due: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<Fire, RoutineError> {
+    let (mut slot, mut missed) = (next_due, 0);
     loop {
-        let next = next_slot(&due.cron, &due.zone, slot)?;
+        let next = next_slot(cron, zone, slot)?;
         if next > now {
             return Ok(Fire {
                 slot,
