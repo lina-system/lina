@@ -21,9 +21,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "notice",
         Entry {
-            description: "Tell the person one line they should know and need not act on: a choice you made that is \
-                easy to undo, or something that happened in this goal. It goes to their notices, never to a to-do or \
-                a card. For a decision that is theirs, use todo_open."
+            description: "Tell the person one line they should know and need not act on: something that happened in \
+                this goal. It goes to their notices, never to a to-do or a card. A tier-2 decision you record with plan \
+                is told by itself. For a decision that is theirs, use todo_open."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
