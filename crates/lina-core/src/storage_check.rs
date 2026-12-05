@@ -294,8 +294,10 @@ async fn read_forge(
         match read_repo(&url.replace("{repo}", name), &dir, name.to_owned()).await {
             Ok(repo) => repos.push(repo),
             // The brain is optional, and so is an area the last goal left before its repository existed.
+            // The inbox is not: a Desk that holds only the inbox must still be read.
             Err(error)
                 if forge::repository_absent(&error)
+                    && name != forge::INBOX
                     && (name == forge::BRAIN || !current.iter().any(|one| one == name)) => {}
             Err(error) => return Err(Error::Storage(format!("the forge: {name}: {error}"))),
         }

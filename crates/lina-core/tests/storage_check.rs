@@ -398,3 +398,17 @@ async fn a_file_the_removal_pass_removed_is_not_lost() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_restore_without_the_inbox_repository_fails_the_check() {
+    let database = support::database("storage_check_no_inbox");
+    let _run = run_in_films(&database).await;
+    let scratch = Scratch::new("no-inbox");
+    scratch.repo("films");
+    let store = fake_store(vec![]).await;
+
+    let output = scratch.check(&database, &store).await;
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{err}");
+    assert!(err.contains("inbox"), "{err}");
+}
