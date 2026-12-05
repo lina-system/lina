@@ -84,8 +84,9 @@ of a goal, whose decision it records.
   added with no `agent` is kept by `lina_agent`. With neither an agent nor `lina_agent`, the answer is `400 no_agent`
   and nothing is written. It answers `201` with the item, `400 empty_text`, `400 invalid_due`, or `404 unknown_agent`.
 - `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
-  It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option`, `no_recommendation` or
-  `judgement` (`rest` on a judgement), `404 unknown_item`, or `409 not_open` for an item that is not an open to-do.
+  It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option`, `no_recommendation`,
+  `judgement` (`rest` on a judgement) or `not_endable` (empty `text` where `todo.endable` is false), `404 unknown_item`,
+  or `409 not_open` for an item that is not an open to-do.
 - `POST /api/lina/work/items/{id}/reopen` opens again a to-do the person ended (`ended_by` person). Its state goes
   back to `open`, its answer, its note and who ended it are cleared, and the change is one `todo` event. It answers
   the item. A to-do an answer ended (`ended_by` agent) or the core ended (`ended_by` core), and one that is open,
@@ -102,8 +103,16 @@ Who is told of the person's answer, by the kind of to-do:
 |---|---|---|
 | a goal's, opened by its agent or raised by the core | a goal | the goal's session, which the driver wakes ([goal.md](goal.md)) |
 | a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `The to-do is done. Say nothing about the to-do itself; act on the answer.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
-| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper, when the answer is an option or words: the same turn, in the keeper's conversation with the person. Empty text ends the to-do and starts no turn |
+| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper, when the answer is an option or words: the same turn, in the keeper's conversation with the person |
 | one the person added | `opened_by` person | nobody |
+
+The person can end a to-do with nothing said when the item read's `todo.endable` is true, and only then. It is true for
+the person's own to-do, and for one an agent opened with no choices that is no judgement and no question that became a
+to-do (`once_key` starting with `question:`), and that has no goal or whose goal is done or stopped. `{text: ""}`, or
+text that is only space, is that tick: the to-do ends with an empty answer. Where `endable` is false the answer is
+`400 not_endable` and the words are `this to-do needs an answer`, and nothing is written. A tick of an endable to-do
+whose goal is done wakes no session. A tick of a to-do with no goal is not listed in any goal session's digest as an
+answer. A tick of one an agent opened outside a goal starts no turn.
 
 A to-do an agent opened with `todo_open` ends by no message because of where it comes (lina#1790). The person ends
 it in the to-do view or by their answer on its card, or the agent that keeps it ends it with `todo_close` and source
@@ -133,8 +142,7 @@ A keeper the core no longer serves hears nothing: the answer ends the to-do and 
 has no `recommend`, while `rest` leaves the to-do open as for any to-do with none. Who opened a to-do is its own mark,
 `opened_by`: `POST /work/items` writes `person`, and `todo_open` with `own` true writes `person`. A to-do opened with
 `own` true, offered only in a conversation with the person, needs no reason, takes no choices, no recommendation and no judgement, is not a goal's task, a named goal is refused, and it is not counted
-against the ceiling on new judgement to-dos. A goal's conversation refuses a call that sets `own`. The item read gives `opened_by` `person`, so the to-do view draws the
-person's tick and places the row by its due day. `todo_open` otherwise, a goal's ask and a question that lapsed into
+against the ceiling on new judgement to-dos. A goal's conversation refuses a call that sets `own`. The item read gives `opened_by` `person`, and the to-do view places the row by its due day. `todo_open` otherwise, a goal's ask and a question that lapsed into
 a to-do write `agent`. The item read carries `opened_by` beside `answered_by`, and no rule reads the recommendation
 to tell the two apart.
 

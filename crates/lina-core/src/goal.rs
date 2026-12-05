@@ -52,14 +52,17 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
     FROM work.goals g JOIN work.goal_stand s USING (goal_id)
     WHERE g.goal_id = $1";
 
-/// The digest's read of the tasks in plan order, each with its runs in order. The last column is the item read's
-/// `no_machine`.
+/// The digest's read of the tasks in plan order, each with its runs in order. `no_machine` is the item read's, then
+/// the run and its files when the run is proven or accepted.
 static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after,
         r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END,
-        coalesce(({}), false)
+        coalesce(({}), false),
+        r.run_id,
+        CASE WHEN r.state IN ('proven', 'accepted')
+            THEN ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
         LEFT JOIN work.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1
@@ -197,11 +200,13 @@ const OTHERS: &str = concat!(
 );
 
 /// What the person answered of agent `$1`'s to-dos that are not goal `$2`'s since the latest turn of conversation `$3`
-/// other than turn `$4`; none when there is no such turn.
+/// other than turn `$4`; none when there is no such turn. A tick of a to-do with no goal is left out: empty text is
+/// not an answer a goal session is told.
 const ANSWERED: &str = concat!(
     todos!(
         answered_line!(),
         "w.state = 'done' AND w.ended_by = 'person' AND w.goal_id IS DISTINCT FROM $2
+        AND NOT (w.goal_id IS NULL AND coalesce(w.answer, '') = '')
         AND w.state_at > (SELECT created_at FROM memory.turns
                           WHERE conversation_id = $3::uuid AND turn_id <> $4 ORDER BY seq DESC LIMIT 1)"
     ),
@@ -788,6 +793,7 @@ fn proven_lines(rows: &[Row]) -> Vec<String> {
 /// The digest's task lines: each task with its state and done condition, then one line for each run. A verified run's
 /// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now. A queued
 /// run no joined machine can take says so on its line, so the session does not treat that wait as work in progress.
+/// A proven or accepted run's files follow its lines, each with the ref `open` reads it by.
 fn plan(rows: &[Row]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut last = None;
@@ -839,6 +845,16 @@ fn plan(rows: &[Row]) -> Vec<String> {
         } else {
             lines.push(line);
             lines.extend(result.lines().map(|text| format!("     {text}")));
+        }
+        if let (Some(run), Some(files)) = (
+            row.get::<_, Option<Uuid>>(14),
+            row.get::<_, Option<Vec<String>>>(15),
+        ) {
+            lines.extend(
+                files
+                    .iter()
+                    .map(|name| format!("     open file:{run}/{name}")),
+            );
         }
     }
     lines

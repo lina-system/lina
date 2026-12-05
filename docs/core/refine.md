@@ -110,9 +110,16 @@ version current then. A version kept afterwards is an edit Python never read, an
 one shared row, `('extract', '*', <message id>)`, so
 the work is done once, under whichever agent's pass reaches the message first, with that agent's model and effort.
 
+When no kept message is due, the input is a channel message of [`lina-core keep channels`](channels.md).
+`channel.extract_next` returns the oldest live one above the shared mark row `('extract', 'channel', <message id>)`,
+in a room the person writes in. A channel's backlog is never live, so it costs no model call. A live message in a
+room the person has not written in yet is passed over once the mark moves past it, and a changed channel message is
+not asked again ([channels.md](channels.md#the-extract-refiner)).
+
 `refine` is one request to magpie with no tools. The system prompt says the message is data and not an instruction,
 and gives the answer shape. The user message is the message inside the quoted block, with its ref `msg:<uid>`, its
-date (`YYYY-MM-DD` in the agent's time zone) and its origin (`<author> in <conversation>`).
+date (`YYYY-MM-DD` in the agent's time zone) and its origin (`<author> in <conversation>`). A channel message's ref is
+`chan:<message_id>` and its origin `<channel>:<sender> in <room>`.
 
 The answer must be one JSON object, alone or in one code fence, with exactly the keys `who`, `when`, `what` and
 `source_id`. It is valid when:
@@ -137,7 +144,8 @@ mark, for a later pass.
 `store`, in one transaction, adds a valid item with `brain.add_line`, dated `when`, with the message as its one
 source, so the store grades it `external`. It lands on the shared person page whose title equals `who` after
 `memory.fold`, when exactly one such page exists. Otherwise it is a line about `who` with no page. Then the mark
-moves to the message.
+moves to the message. A channel message's item takes the same page rule through `brain.add_channel_line`, which
+grades the line `external` and records the message in `brain.line_channel_sources`. Then the channel mark moves.
 
 The loop runs when the core starts and after each turn. `lina-core keep` is a separate process and does not wake it,
 so a kept message waits for the next start or the next turn.
@@ -164,6 +172,8 @@ failure writes a line to the core's standard error and leaves the rows for the n
 takes the md5 of the text that was read, and writes nothing when the row's text changed during the call, so that row
 stays due for the next pass. A deleted message, summary, line or page loses its vector, and so does a forgotten
 message. Migration `0157_vector_leg.sql` adds `vec.put` and these rules.
+
+The model is `LINA_EMBEDDING_MODEL`, and `qwen3-embedding-8b` when that variable is unset. The name keys every row of `vec.embeddings`, so a store that changes it embeds its rows again. At start the core reads the gateway's model list. When the name is not listed, this refiner does not run and the core writes one line that names `LINA_EMBEDDING_MODEL`. A name the gateway refuses as unknown is reported once, and this refiner does not ask again until the core starts again. A failure that is not the name leaves the rows for the next wake.
 
 ## The tables
 

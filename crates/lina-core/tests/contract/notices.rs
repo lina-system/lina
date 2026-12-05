@@ -126,11 +126,13 @@ async fn a_goal_session_s_notice_is_its_agent_s_word_and_never_a_to_do_or_a_card
         .await
         .unwrap();
     assert_eq!(todos, 0);
+    // The stop is told in this chat, and that turn notes the goal change. Neither is the notice.
     let chat: i64 = store
         .scoped(&AgentId::new("alpha"), async |transaction| {
             let sql = "SELECT count(*) FROM memory.messages m
                 JOIN memory.conversations c ON m.conversation_id = c.conversation_id::text
-                WHERE c.agent_id = 'alpha' AND c.kind = 'app'";
+                WHERE c.agent_id = 'alpha' AND c.kind = 'app'
+                  AND NOT (coalesce(m.native, '{}') ?| ARRAY['ended', 'note'])";
             Ok(transaction.query_one(sql, &[]).await?.get(0))
         })
         .await
@@ -138,11 +140,11 @@ async fn a_goal_session_s_notice_is_its_agent_s_word_and_never_a_to_do_or_a_card
     assert_eq!(chat, 0);
 }
 
-#[tokio::test]
-async fn a_tool_that_begins_to_fail_is_a_notice_of_its_data_then_of_the_keeper_s_sentence() {
-    let database = support::database("contract_notice_tool_failing");
-    agents(&database);
-    let store = store(&database).await;
+fn facts() -> Value {
+    json!({"os": "linux", "arch": "x86_64", "cpus": 1, "memory": 1, "slots": 1, "steady": true, "fast_link": true})
+}
+
+async fn join_box(store: &Store) {
     store
         .shared(async |transaction| {
             let keeper = AgentId::new("alpha");
@@ -152,48 +154,219 @@ async fn a_tool_that_begins_to_fail_is_a_notice_of_its_data_then_of_the_keeper_s
         })
         .await
         .unwrap();
-    let sentence = "The claude tool on box stopped passing its check.";
+}
+
+async fn poll(core: &Core, tools: &[&str], failing: Value) {
+    let response = client()
+        .post(url(core, "/runner/poll"))
+        .bearer_auth("box-token")
+        .json(
+            &json!({"room": 0, "tools": tools, "claims": [], "facts": facts(), "failing": failing}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+}
+
+fn failing(tool: &str, kind: &str) -> Value {
+    json!({"tool": tool, "kind": kind, "exit_code": 1, "tail": "not signed in"})
+}
+
+async fn utc_day(store: &Store, since: i64) -> String {
+    let secs = since as f64;
+    store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT to_char(to_timestamp($1) AT TIME ZONE 'UTC', 'YYYY-MM-DD')",
+                    &[&secs],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap()
+}
+
+fn asked(magpie: &Magpie) -> String {
+    magpie
+        .requests()
+        .iter()
+        .map(|request| request.body.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn a_tool_never_proven_on_the_machine_writes_no_notice() {
+    let database = support::database("contract_notice_tool_never");
+    agents(&database);
+    let store = store(&database).await;
+    join_box(&store).await;
+    let magpie = Magpie::start(vec![Reply::Stream(
+        vec!["claude on box stopped working.".into()],
+        None,
+    )]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+
+    poll(&core, &[], json!([failing("claude", "no_token")])).await;
+
+    let read = notices(&core).await;
+    assert_eq!(read["notices"].as_array().unwrap().len(), 0, "{read}");
+    assert!(magpie.requests().is_empty(), "{}", asked(&magpie));
+}
+
+#[tokio::test]
+async fn a_tool_that_worked_and_then_stopped_is_one_notice_in_the_persons_words() {
+    let database = support::database("contract_notice_tool_stopped");
+    agents(&database);
+    let store = store(&database).await;
+    join_box(&store).await;
+    let sentence = "claude on box stopped working, so sign in again.";
     let magpie = Magpie::start(vec![Reply::Stream(vec![sentence.into()], None)]);
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
-    let poll = async || {
-        let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 1, "memory": 1, "slots": 1, "steady": true, "fast_link": true});
-        let failing = json!([{"tool": "claude", "kind": "no_token", "exit_code": 1, "tail": "not signed in"}]);
-        let response = client()
-            .post(url(&core, "/runner/poll"))
-            .bearer_auth("box-token")
-            .json(
-                &json!({"room": 0, "tools": [], "claims": [], "facts": facts, "failing": failing}),
-            )
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-    };
 
-    poll().await;
-    let read = notices(&core).await;
-    let data = json!({"machine": "box", "tools": [{"tool": "claude", "kind": "no_token", "exit_code": 1}]});
-    assert_eq!(read["notices"].as_array().unwrap().len(), 1);
-    let notice = &read["notices"][0];
-    assert_eq!(
-        (
-            &notice["kind"],
-            &notice["agent"],
-            &notice["data"],
-            &notice["item_id"]
-        ),
-        (&json!("tool_failing"), &json!("alpha"), &data, &Value::Null)
-    );
-    let read = until(&core, "the keeper's sentence never came", |read| {
-        read["notices"][0]["sentence"] == sentence
+    poll(&core, &["claude"], json!([])).await;
+    poll(&core, &[], json!([failing("claude", "no_token")])).await;
+
+    let read = until(&core, "the sentence never came", |read| {
+        read["notices"]
+            .as_array()
+            .is_some_and(|notices| notices.len() == 1 && notices[0]["sentence"] == sentence)
     })
     .await;
-    let id = read["notices"][0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(events(&store, &id).await, 2);
+    let notice = &read["notices"][0];
+    let since = notice["data"]["tools"][0]["since"].as_i64().unwrap();
+    let day = utc_day(&store, since).await;
+    let body = asked(&magpie);
+    assert_eq!(magpie.requests().len(), 1, "{body}");
+    assert!(body.contains("claude"), "{body}");
+    assert!(body.contains("box"), "{body}");
+    assert!(body.contains(&day), "{body}");
+    assert!(body.contains("sign in again"), "{body}");
+    assert!(!body.contains("exit_code"), "{body}");
+    assert!(!body.contains("no_token"), "{body}");
+    assert!(!body.contains("sandbox"), "{body}");
+    assert!(!body.contains("not signed in"), "{body}");
+    assert!(!body.contains('`'), "{body}");
+    assert!(!body.contains("You are Alpha"), "{body}");
+    assert_eq!(notice["kind"], "tool_failing");
+    assert_eq!(notice["agent"], "alpha");
+    assert_eq!(notice["item_id"], Value::Null);
+    let id = notice["id"].as_str().unwrap();
+    assert_eq!(events(&store, id).await, 2);
 
-    poll().await;
+    poll(&core, &[], json!([failing("claude", "no_token")])).await;
     let read = notices(&core).await;
     assert_eq!(read["notices"].as_array().unwrap().len(), 1, "{read}");
+    assert_eq!(magpie.requests().len(), 1, "{}", asked(&magpie));
+}
+
+#[tokio::test]
+async fn one_poll_names_every_tool_that_stopped_in_one_notice() {
+    let database = support::database("contract_notice_tool_poll");
+    agents(&database);
+    let store = store(&database).await;
+    join_box(&store).await;
+    let sentence = "claude and codex on box both stopped working.";
+    let magpie = Magpie::start(vec![Reply::Stream(vec![sentence.into()], None)]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+
+    poll(&core, &["claude", "codex"], json!([])).await;
+    poll(
+        &core,
+        &[],
+        json!([failing("codex", "sandbox"), failing("claude", "no_token")]),
+    )
+    .await;
+
+    let read = until(&core, "the sentence never came", |read| {
+        read["notices"]
+            .as_array()
+            .is_some_and(|notices| notices.len() == 1 && notices[0]["sentence"] == sentence)
+    })
+    .await;
+    let tools: Vec<&str> = read["notices"][0]["data"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["claude", "codex"]);
+    let body = asked(&magpie);
+    assert_eq!(magpie.requests().len(), 1, "{body}");
+    assert!(body.contains("claude"), "{body}");
+    assert!(body.contains("codex"), "{body}");
+    assert!(body.contains("sign in again"), "{body}");
+    assert!(!body.contains("sandbox"), "{body}");
+    assert!(!body.contains("exit_code"), "{body}");
+    assert!(!body.contains('`'), "{body}");
+}
+
+#[tokio::test]
+async fn a_notice_whose_sentence_was_not_kept_reads_as_the_cores_sentence() {
+    let database = support::database("contract_notice_tool_owed");
+    agents(&database);
+    let store = store(&database).await;
+    join_box(&store).await;
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Stopped.\nSign in.".into()], None)]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+
+    poll(&core, &["claude"], json!([])).await;
+    poll(&core, &[], json!([failing("claude", "sandbox")])).await;
+
+    let read = until(&core, "the core sentence never came", |read| {
+        read["notices"].as_array().is_some_and(|notices| {
+            notices.len() == 1
+                && notices[0]["sentence"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("stopped working")
+        })
+    })
+    .await;
+    let since = read["notices"][0]["data"]["tools"][0]["since"]
+        .as_i64()
+        .unwrap();
+    let day = utc_day(&store, since).await;
+    let sentence = read["notices"][0]["sentence"].as_str().unwrap();
+    assert_eq!(sentence, format!("claude on box stopped working on {day}."));
+    assert!(!sentence.contains("sandbox"), "{sentence}");
+    assert!(!sentence.contains('`'), "{sentence}");
+    assert!(!sentence.contains("sign in"), "{sentence}");
+}
+
+#[tokio::test]
+async fn a_tool_notice_with_no_kept_sentence_reads_in_the_persons_language() {
+    let database = support::database("contract_notice_tool_language");
+    agents(&database);
+    let store = store(&database).await;
+    join_box(&store).await;
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["네.".into()], None),
+        Reply::Stream(vec!["Stopped.\nSign in.".into()], None),
+    ]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    super::talk(&core, "alpha", "기차표").await;
+
+    poll(&core, &["claude"], json!([])).await;
+    poll(&core, &[], json!([failing("claude", "sandbox")])).await;
+
+    let read = until(&core, "the sentence never came", |read| {
+        read["notices"].as_array().is_some_and(|notices| {
+            notices.len() == 1 && notices[0]["sentence"].as_str().unwrap().contains("작동이")
+        })
+    })
+    .await;
+    let since = read["notices"][0]["data"]["tools"][0]["since"]
+        .as_i64()
+        .unwrap();
+    let day = utc_day(&store, since).await;
+    assert_eq!(
+        read["notices"][0]["sentence"],
+        format!("box에서 {day}부터 claude 작동이 멈췄습니다.")
+    );
 }
 
 #[tokio::test]
@@ -232,8 +405,11 @@ async fn the_read_is_newest_first_and_a_read_mark_is_one_event_once() {
         .collect();
     assert_eq!(ids, [&written[2], &written[1], &written[0]]);
     assert_eq!(read["unread"], 3);
-    // The goal driver is off, so the core event's sentence is owed and reads as "".
-    assert_eq!(read["notices"][1]["sentence"], "");
+    // The goal driver is off, so no sentence was asked. The read still says what stopped.
+    assert_eq!(
+        read["notices"][1]["sentence"],
+        "codex on box stopped working."
+    );
 
     let marked = mark(&core, &written[1]).await;
     assert_eq!(marked.status, 200, "{}", marked.body);

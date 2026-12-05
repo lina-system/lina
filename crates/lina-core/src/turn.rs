@@ -24,12 +24,13 @@ use crate::briefing;
 use crate::compress::compress;
 use crate::events;
 use crate::failure::{Cause, Failure};
+use crate::forge::Git;
 use crate::frames::{Frame, ToolCall};
 use crate::goal;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
 use crate::model::{
-    Call, Embedding, Magpie, Message, Model, ModelError, Out, Part, Request, with_images,
+    self, Call, Embedding, Magpie, Message, Model, ModelError, Out, Part, Request, with_images,
 };
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
@@ -54,6 +55,15 @@ const CREATE_CONVERSATION: &str =
 
 const CONVERSATION: &str = "SELECT conversation_id FROM memory.conversations
     WHERE agent_id = $1 AND kind = 'app'";
+
+/// The stored prompt of the conversation `$1` when none of its turns ended within the cache life of `$2` seconds. A
+/// turn ends right after its last answer, so its end bounds the conversation's last model request.
+const PAUSED: &str = "SELECT system_prompt FROM memory.conversations AS c
+    WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM memory.turns AS t
+        WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
+
+const RENDERED: &str =
+    "UPDATE memory.conversations SET system_prompt = $2 WHERE conversation_id = $1";
 
 /// Admission locks the conversation, so turn `seq` order is commit order within it.
 const LOCK_CONVERSATION: &str =
@@ -241,12 +251,13 @@ pub struct Services {
     pub app_tools: AppTools,
     /// Embeds what the search and the embed refiner read.
     pub embed: Embedding,
+    /// Where a proven run's files are committed, and whose inbox is checked out for the agents' file tools; None when
+    /// the core has no forge.
+    pub forge: Option<Arc<Git>>,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     /// The shell hooks of the home, run at points of each turn.
     pub hooks: Hooks,
-    /// Where the Desk's inbox is checked out for the agents' file tools; None when the core has no forge.
-    pub inbox: Option<PathBuf>,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,
@@ -543,13 +554,7 @@ pub async fn app_conversation(
     {
         return Ok(found.get(0));
     }
-    let system = prompt::system(
-        agent.as_str(),
-        row.get("display_name"),
-        row.get("specialty"),
-        row.get("persona"),
-        &briefing::render(transaction, agent).await?,
-    );
+    let system = system(transaction, agent, row).await?;
     transaction
         .execute(
             CREATE_CONVERSATION,
@@ -560,6 +565,45 @@ pub async fn app_conversation(
         .query_one(CONVERSATION, &[&agent.as_str()])
         .await?
         .get(0))
+}
+
+/// The prompt the agent's conversation stores, as it renders now from the agent row `row`.
+pub(crate) async fn system(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+) -> Result<String, StoreError> {
+    Ok(prompt::system(
+        agent.as_str(),
+        row.get("display_name"),
+        row.get("specialty"),
+        row.get("persona"),
+        &briefing::render(transaction, agent).await?,
+    ))
+}
+
+/// After a pause longer than the cache life, the conversation's cached start is written again anyway, so the turn
+/// renders its stored prompt again and stores it when it differs. The summary block stays as it was.
+async fn keep_prompt(transaction: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    let Some(stored) = transaction
+        .query_opt(
+            PAUSED,
+            &[&turn.conversation, &model::CACHE_LIFE.as_secs_f64()],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let Some(row) = agent(transaction, &turn.agent).await? else {
+        return Ok(());
+    };
+    let system = system(transaction, &turn.agent, &row).await?;
+    if system != stored.get::<_, &str>(0) {
+        transaction
+            .execute(RENDERED, &[&turn.conversation, &system])
+            .await?;
+    }
+    Ok(())
 }
 
 /// Who a turn's message is from: the label of its first line and its speaker. The core writes a goal turn's digest and
@@ -935,7 +979,10 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
             // A goal turn stands alone. It reads the index with skills_list and names skills on a task; a note would
             // tell it to load them with skill_view, which it is not offered.
             match kind {
-                Kind::App => skills::note(transaction, &services.home, turn, &role).await?,
+                Kind::App => {
+                    keep_prompt(transaction, turn).await?;
+                    skills::note(transaction, &services.home, turn, &role).await?;
+                }
                 Kind::Goal => goal::keep_rules(transaction, turn).await?,
             }
             Ok(Context {
