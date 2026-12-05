@@ -323,7 +323,7 @@ before then.
 
 ## The record of connections
 
-Migration `0186_work_connections.sql` adds `work.connections` (lina#1903,
+Migration `0194_work_connections.sql` adds `work.connections` (lina#1903,
 [secrets.md](../design/secrets.md#what-is-recorded)). A row is one vault item: `vault`, `title`, `read_at` and `error`,
 which is null when the read worked. `lina_app` may select, insert and update. `connection_read` is the one writer. It
 takes the vault, the titles of one real read and its outcome. A success marks every title as worked. A failure that
