@@ -18,7 +18,7 @@ character of the secret.
 - A secret-named field in every text:
   - JSON, `"password": "…"` and `'api_key': '…'`
   - a quoted value, `password="…"` or `token='…'`
-  - a form body, `a=1&password=…`
+  - a form body, `a=1&password=…`, also after a newline or a `12|` gutter
   - one value after a colon, `password: …`
 
 The field's last part is the secret word. Parts split on `_`, `-`, `.` and a camelCase boundary, so

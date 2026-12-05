@@ -322,28 +322,28 @@ const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
 
 static JSON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?i)"(?P<name>{FIELD_NAME})"\s*:\s*"(?P<value>[^"]*)""#
+        r#"(?i)"(?P<name>{FIELD_NAME})"\s*:\s*"(?P<value>(?:\\.|[^"\\])*)""#
     ))
     .unwrap()
 });
 
 static JSON_FIELD_SINGLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)'(?P<name>{FIELD_NAME})'\s*:\s*'(?P<value>[^']*)'"
+        r"(?i)'(?P<name>{FIELD_NAME})'\s*:\s*'(?P<value>(?:\\.|[^'\\])*)'"
     ))
     .unwrap()
 });
 
 static QUOTED_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?i)(?P<name>{FIELD_NAME})\s*=\s*"(?P<value>[^"]*)""#
+        r#"(?i)(?P<name>{FIELD_NAME})\s*=\s*"(?P<value>(?:\\.|[^"\\])*)""#
     ))
     .unwrap()
 });
 
 static QUOTED_FIELD_SINGLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)(?P<name>{FIELD_NAME})\s*=\s*'(?P<value>[^']*)'"
+        r"(?i)(?P<name>{FIELD_NAME})\s*=\s*'(?P<value>(?:\\.|[^'\\])*)'"
     ))
     .unwrap()
 });
@@ -392,7 +392,7 @@ fn secret_fields(text: &str) -> String {
 }
 
 /// `name=value` pairs separated by `&`. The whole name is classified, so `monkey` is not `key`
-/// and `accessToken` is.
+/// and `accessToken` is. A pair may also start after a newline or the `12|` gutter `read_file` writes.
 fn form_fields(text: &str) -> String {
     if !text.contains('&') {
         return text.to_owned();
@@ -401,8 +401,9 @@ fn form_fields(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        let bound = i == 0 || bytes[i - 1] == b'&';
-        if bound && let Some(end) = form_pair(text, i) {
+        if form_bound(text, i)
+            && let Some(end) = form_pair(text, i)
+        {
             let pair = &text[i..end];
             let eq = pair.find('=').unwrap();
             let name = &pair[..eq];
@@ -422,6 +423,25 @@ fn form_fields(text: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// A pair starts at the beginning, after `&` or a newline, or after a `12|` gutter.
+fn form_bound(text: &str, i: usize) -> bool {
+    if i == 0 {
+        return true;
+    }
+    match text.as_bytes()[i - 1] {
+        b'&' | b'\n' | b'\r' => true,
+        b'|' => {
+            let line = text[..i - 1]
+                .rfind(['\n', '\r'])
+                .map(|n| n + 1)
+                .unwrap_or(0);
+            let digits = &text[line..i - 1];
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        _ => false,
+    }
 }
 
 /// The end of a `name=value` at `at`, before `&`, whitespace or a quote. `None` when `at` is not a pair.
@@ -676,6 +696,8 @@ mod tests {
             "a=1&password=hunter2&b=2",
             "password=hunter2&a=1",
             "a=1&accessToken=abc123xyz",
+            "1|password=hunter2&a=1",
+            "note\npassword=hunter2&a=1",
             "user casey password: hunter2",
             "password: hunter2",
         ];
@@ -693,6 +715,7 @@ mod tests {
             "a=1&password_policy=strict",
             "keyboard=clicky&a=1",
             "monkey=banana&a=1",
+            "a|password=hunter2&b=1",
             "I set password=hunter2 in prose",
             "a=1&token=/usr/bin",
             "a=1&token=$HOME",
@@ -736,6 +759,18 @@ mod tests {
         assert_eq!(
             file_content("password: alpha.beta.gamma", false),
             format!("password: {SECRET}")
+        );
+        assert_eq!(
+            file_content(r#"{"password":"alpha\"beta"}"#, false),
+            format!(r#"{{"password":"{SECRET}"}}"#)
+        );
+        assert_eq!(
+            file_content(r#"login password="alpha\"beta" now"#, false),
+            format!(r#"login password="{SECRET}" now"#)
+        );
+        assert_eq!(
+            file_content(r"{'api_key': 'alpha\'beta'}", false),
+            format!("{{'api_key': '{SECRET}'}}")
         );
     }
 }
