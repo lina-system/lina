@@ -1,19 +1,28 @@
 //! goal_set: the goal session stops, resumes, ends or renames its goal. The record ends a goal only when every task is done or
-//! dropped and every run has a verdict; the end writes no message: the goal's item reads done with the session's line,
-//! and the finish report is the session's own, written before.
+//! dropped and every run has a verdict. The end writes no words of its own: the goal's item reads done with the session's
+//! line, the finish report is the session's own, written before, and each tier-3 decision the agent made becomes one
+//! judgement to-do with a card in the agent's chat.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
+use crate::ask::todo::{CHANGE, KEEP};
 use crate::goal::{self, Goal};
+use crate::point;
 use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work;
 
 /// Every result is the goal's state or a refusal that lists what is left.
 const BUDGET: usize = 4_000;
+
+/// Decisions the agent made on the person's ground, in the order they were recorded. A row with no sentence has
+/// nothing to quote.
+const GROUND: &str = "SELECT decision_id, sentence FROM work.decisions
+    WHERE goal_id = $1 AND origin = 'agent' AND tier = 3 AND sentence IS NOT NULL
+    ORDER BY decision_id";
 
 /// What keeps the goal from done: each planned task and each run with no verdict, in plan order.
 const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
@@ -196,5 +205,39 @@ async fn done(
             left.join("; ")
         )}));
     }
+    ground(transaction, goal).await?;
     Ok(json!({"goal": "done"}))
+}
+
+/// Opens one judgement to-do for each tier-3 decision the agent made, quoting it. An open to-do already holding that
+/// decision's key stays, with the card it has. The card goes in the agent's app conversation.
+async fn ground(transaction: &Transaction<'_>, goal: &Goal) -> Result<(), StoreError> {
+    let chat = goal::chat(transaction, &goal.agent).await?;
+    let options = [KEEP.to_owned(), CHANGE.to_owned()];
+    for row in transaction.query(GROUND, &[&goal.id.0]).await? {
+        let id: i64 = row.get(0);
+        let sentence: String = row.get(1);
+        let once_key = format!("decision:{id}");
+        let new = work::NewTodo {
+            goal: Some(goal.id),
+            task: None,
+            what: &sentence,
+            why: "",
+            recommend: KEEP,
+            material: "",
+            once_key: Some(&once_key),
+            options: &options,
+            due: None,
+            judgement: true,
+            held: false,
+            opened_by: work::OpenedBy::Agent,
+        };
+        let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {
+            continue;
+        };
+        if let Some(chat) = chat {
+            point::card(transaction, chat, todo.0).await?;
+        }
+    }
+    Ok(())
 }

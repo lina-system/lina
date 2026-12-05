@@ -1,8 +1,9 @@
 //! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
 //! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, renaming a goal,
 //! opening again a to-do the person ended, cancelling a silent run, adding an item and answering a to-do, which for a
-//! question that became the person's to-do (crate::ask::todo) or a to-do an agent opened outside a goal, and for each
-//! to-do of that kind the answer also ends as the same decision, starts the turn that carries the answer.
+//! question that became the person's to-do (crate::ask::todo), a decision a goal's end opened, or a to-do an agent
+//! opened outside a goal, and for each to-do of that kind the answer also ends as the same decision, starts the turn
+//! that carries the answer. `keep` on a decision's to-do ends it and starts no turn.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
@@ -23,7 +24,7 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::{App, Refusal, query, talk};
-use crate::ask::todo::{APPROVE, Key, Kind};
+use crate::ask::todo::{APPROVE, KEEP, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn::{self, Opener};
 use crate::work::{
@@ -425,10 +426,11 @@ async fn cancel(
 }
 
 /// Answers a to-do in its keeper's scope. Each to-do the answer ends that is a question that became the person's to-do,
-/// or a to-do the keeper opened outside a goal, gets a new turn of the owner's that carries its answer, in the
-/// conversation its key names or else in the keeper's conversation, in the same commit; the turn joins its
-/// conversation's queue as a talk turn does. With the keeper no longer served, the answer starts no turn. An approval
-/// given here lets the call it was asked for run once without asking again.
+/// a decision a goal's end opened, or a to-do the keeper opened outside a goal, gets a new turn of the owner's that
+/// carries its answer, in the conversation its key names or else in the keeper's conversation, in the same commit; the
+/// turn joins its conversation's queue as a talk turn does. `keep` on a decision's to-do ends it and starts no turn.
+/// With the keeper no longer served, the answer starts no turn. An approval given here lets the call it was asked for
+/// run once without asking again.
 async fn answer_todo(
     app: &Arc<App>,
     todo: TodoId,
@@ -450,25 +452,40 @@ async fn answer_todo(
                 let Some(told) = work::todo_told(transaction, ended).await? else {
                     continue;
                 };
-                // A once_key that names no question is the core's own raise, which no agent waits on.
+                // A once_key that names no question and no decision is the core's own raise, which no agent waits on.
                 let key = match told.once_key.as_deref().map(Key::parse) {
                     None => None,
                     Some(None) => continue,
                     Some(key) => key,
                 };
-                if let (true, Some(key), Answer::Option(APPROVE)) = (ended == todo, &key, answer)
-                    && key.kind == Kind::Approval
+                if matches!(
+                    (&key, answer),
+                    (Some(Key::Decision { .. }), Answer::Option(KEEP))
+                ) {
+                    continue;
+                }
+                if let (
+                    true,
+                    Some(Key::Question {
+                        kind: Kind::Approval,
+                        conversation,
+                        content_version,
+                    }),
+                    Answer::Option(APPROVE),
+                ) = (ended == todo, &key, answer)
                 {
                     grant = Some((
-                        key.conversation,
-                        key.content_version.clone(),
+                        *conversation,
+                        content_version.clone(),
                         told.what.clone(),
                     ));
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
-                    Some(key) => key.conversation,
-                    None => turn::app_conversation(transaction, keeper, row).await?,
+                    Some(Key::Question { conversation, .. }) => *conversation,
+                    Some(Key::Decision { .. }) | None => {
+                        turn::app_conversation(transaction, keeper, row).await?
+                    }
                 };
                 let words = format!(
                     "My answer to \"{}\": {}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",

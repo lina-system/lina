@@ -1,9 +1,10 @@
 # Refine
 
-The refine loop derives, off the turn path, what the stored rows hold for later. It has two refiners. The summary
+The refine loop derives, off the turn path, what the stored rows hold for later. It has three refiners. The summary
 refiner turns the older turns of a conversation into a tree of summaries that open back to their messages
 ([`open`](tools/open.md)) and that [`search`](tools/search.md) finds. The person refiner turns what the person states
-to an agent into lines on the person's page ([brain.md](brain.md#the-person-refiner)). Every agent's prompt carries
+to an agent into lines on the person's page ([brain.md](brain.md#the-person-refiner)). The embed refiner gives each
+row the search can find by meaning its vector ([below](#the-embed-refiner)). Every agent's prompt carries
 that page, so a conclusion that holds a secret is never stored: one that `redact::file_content`
 (`crates/lina-core/src/redact.rs`) would mask, a known token or key, a credential in a URL or a header, or a
 secret-named assignment, is dropped before the verify call, and the mark still moves on.
@@ -36,8 +37,8 @@ Spanish message is kept.
 A line of the second draw that still fails is not stored. Lines already written are left as they are.
 
 A pass reads the served agents, the rows of `work.agents` whose model is set, in `Store::shared`, in id
-order. For each agent it asks the summary refiner, then the person refiner, for inputs until the refiner has
-none. One input takes three steps:
+order. For each agent it asks the summary refiner, then the person refiner, then the embed refiner, for inputs
+until the refiner has none. One input takes three steps:
 
 1. `next` reads the input from the rows, in one `Store::scoped` transaction for the agent.
 2. `refine` does the model work while no transaction is open. The refiner decides what a failed call gives; when it
@@ -92,6 +93,28 @@ whole.
 
 `store` is one insert into `memory.summaries` with the agent from the transaction; the store sets the grade. The
 summary refiner writes no mark: its summaries are its mark, since what is due is what they do not cover yet.
+
+## The embed refiner
+
+The embed refiner writes `vec.embeddings` and nothing else. It comes last in a pass, so a summary or a line made in
+the pass gets its vector in it too.
+
+Its input is up to 32 rows the agent reads that have no vector of the embedding model, newest first, with at most
+100,000 characters of text together: user and assistant messages with text that are not forgotten, summaries, brain
+lines, and brain pages (title and compiled truth). Each text is cut to 24,000 characters. A message shared with every
+agent has a shared vector, whichever agent's it is. It keeps no mark: what is due is the rows without
+a vector.
+
+`refine` is one request, `POST <base>/embeddings`, to magpie with the model `LINA_EMBEDDING_MODEL`
+([README.md](README.md)), asking for 1,024 dimensions. Each vector of the answer is cut to its first 1,024 values and
+L2-normalised again; an answer with fewer vectors than texts or with a narrower vector is a failure. The call is made
+once and ends after 30 seconds. A failed one writes a line to the core's standard error and leaves the rows for the
+next wake.
+
+`store` writes each vector through `vec.put`, which gives it its row's owner, `'*'` for a shared row. `vec.put` also
+takes the md5 of the text that was read, and writes nothing when the row's text changed during the call, so that row
+stays due for the next pass. A deleted message, summary, line or page loses its vector, and so does a forgotten
+message. Migration `0157_vector_leg.sql` adds `vec.put` and these rules.
 
 ## The tables
 

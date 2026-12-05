@@ -2,11 +2,11 @@
 
 The design that lina#1578 asks for. Storage is three addresses, so no single machine's disk limits LINA. The issue's
 Decided section is taken as settled and is not argued here. Each section below answers one item of the issue's Done
-when, in its order, as data, rules and the reason for each. Build issues 1, a run's large files (lina#1588), 2, the
-Desk's large files (lina#1591), and 3, what nothing names (lina#1592), [Away from the core](#away-from-the-core)
-(lina#1593), [a work machine's local copy](#a-work-machines-local-copy) (lina#1594) and
-[Backup and restore](#backup-and-restore) (lina#1595) are built; the rest is not built yet. The last section lists the
-build issues, and a section changes in the same pull request that builds it.
+when, in its order, as data, rules and the reason for each. All seven build issues are built, and what each built is
+in [README.md](../core/README.md#storage), [verify.md](../core/verify.md#files), [runner.md](../core/runner.md),
+[desk.md](../core/desk.md), and [storage.md](../core/storage.md). [Forgetting](#forgetting) is not built yet, as it
+waits for the forge's forget path, and [Reads elsewhere](#reads-elsewhere) builds nothing. The last section lists the
+build issues and their status.
 
 The large-file store is an S3 endpoint from the settings. The design uses only what the first such store is known to
 do: path-style addresses, a signed PUT and GET, a sha256 the store checks at upload and answers to a HEAD, a list and
@@ -492,15 +492,15 @@ The four expected issues are re-split into seven. The store's work is three issu
 pass each stand on the first. The rule for a machine away from the core is split from the local copy. They share no
 code, and the rule depends on nothing, so it can start at once.
 
-| # | Issue | Depends on |
-| --- | --- | --- |
-| 1 | **A run's large files.** The store's settings and what the core says at start. Signing, the HEAD, the list and the delete in the core. The pointer, the column `large`, the two new paths of `docs/api/runner.yaml`, the runner's upload of a file over 8 MiB, the commit pass writing pointers, the large answer of the run's file path, `422 pointer_as_file`, and the runner's limit down to 8 MiB on a core with a store, 64 MiB as today without | nothing |
-| 2 | **The Desk's large files.** `POST /desk/large-file`, the large answer of `GET /desk/file`, the Desk's limit down to 8 MiB on a core with a store, `--large-files-app`, the CORS test, search and the brain's index skipping pointers, and the app's side | 1 |
-| 3 | **What nothing names.** The daily pass over the buckets and staging, which fails closed, the staging limit with `507 staging_full`, emptying `forge/` at start, and the 30 days of the scratch folders | 1 |
-| 4 | **Away from the core.** `--hold` and the hold that grows with the run's time, the taking in the poll, the 10-second lost pass narrowed to the runs with no machine, the runner's retry of uploads, `silent_since` and `last seen` on the task's item, and `POST /runs/{run}/cancel` | nothing |
-| 5 | **A work machine's local copy.** `lina-runner fetch`, `files/`, `work/large/`, `--disk` and the order of dropping | 1 |
-| 6 | **Backups and the check after a restore.** `lina-core storage backup` with `--keep`, its dump of the DB and bundles of the forge, the 30 days of the dump and of the brain's bundle, and `lina-core storage check` | 1 |
-| 7 | **Settings and document wording.** `docs/core/README.md` says that storage is three addresses and names the large-file store and a work machine's local copy. `verify.md`, `runner.md` and `desk.md` say what is built | 1 to 6 |
+| # | Issue | Depends on | Status |
+| --- | --- | --- | --- |
+| 1 | **A run's large files.** The store's settings and what the core says at start. Signing, the HEAD, the list and the delete in the core. The pointer, the column `large`, the two new paths of `docs/api/runner.yaml`, the runner's upload of a file over 8 MiB, the commit pass writing pointers, the large answer of the run's file path, `422 pointer_as_file`, and the runner's limit down to 8 MiB on a core with a store, 64 MiB as today without | nothing | built (lina#1588) |
+| 2 | **The Desk's large files.** `POST /desk/large-file`, the large answer of `GET /desk/file`, the Desk's limit down to 8 MiB on a core with a store, `--large-files-app`, the CORS test, search and the brain's index skipping pointers, and the app's side | 1 | built (lina#1591) |
+| 3 | **What nothing names.** The daily pass over the buckets and staging, which fails closed, the staging limit with `507 staging_full`, emptying `forge/` at start, and the 30 days of the scratch folders | 1 | built (lina#1592) |
+| 4 | **Away from the core.** `--hold` and the hold that grows with the run's time, the taking in the poll, the 10-second lost pass narrowed to the runs with no machine, the runner's retry of uploads, `silent_since` and `last seen` on the task's item, and `POST /runs/{run}/cancel` | nothing | built (lina#1593) |
+| 5 | **A work machine's local copy.** `lina-runner fetch`, `files/`, `work/large/`, `--disk` and the order of dropping | 1 | built (lina#1594) |
+| 6 | **Backups and the check after a restore.** `lina-core storage backup` with `--keep`, its dump of the DB and bundles of the forge, the 30 days of the dump and of the brain's bundle, and `lina-core storage check` | 1 | built (lina#1595) |
+| 7 | **Settings and document wording.** `docs/core/README.md` says that storage is three addresses and names the large-file store and a work machine's local copy. `verify.md`, `runner.md` and `desk.md` say what is built | 1 to 6 | built (lina#1596) |
 
 Of the issue's expected list, item 1 became issues 1, 2 and 3. Item 2 became issues 4 and 5. Item 3 became issue 6,
 and item 4 became issue 7.

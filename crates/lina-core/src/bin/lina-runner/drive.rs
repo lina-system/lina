@@ -8,6 +8,7 @@ use std::future;
 use std::io::{self, PipeReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use rustix::process::{self, Pid, Signal};
@@ -338,6 +339,7 @@ async fn start(
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
+    led: &OnceLock<Pid>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
@@ -353,6 +355,12 @@ async fn start(
         .current_dir(&folder.work)
         .process_group(0)
         .stdin(stdin);
+    if let Some(gpu) = given.gpu {
+        // The index is nvidia-smi's, which counts by PCI bus; CUDA's own default order may differ.
+        command
+            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+            .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+    }
     let (child, secrets, copy) = if given.secrets.is_empty() {
         let child = command
             .stdout(folder.log.try_clone()?)
@@ -373,6 +381,10 @@ async fn start(
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw);
+    // No await since the spawn, so a stop cannot drop the set-up between the two.
+    if let Some(group) = group {
+        let _ = led.set(group);
+    }
     let process = Process {
         child,
         group,
@@ -486,13 +498,15 @@ async fn watch(
 }
 
 /// Drives the run to its end report. None when the core stopped it: its claim no longer holds the run, so nothing is
-/// reported. The stop and the wall time also end a set-up that is under way, such as a clone that stalls.
+/// reported. The stop and the wall time also end a set-up that is under way, such as a clone that stalls. `led` gets
+/// the tool's process group once the tool starts.
 pub async fn drive(
     core: &Core,
     folder: &Path,
     given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
+    led: &OnceLock<Pid>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
     // Off the runtime's threads: it waits for a sweep that is under way.
@@ -517,7 +531,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        started = start(&folder, &given, tool, limits.disk) => started,
+        started = start(&folder, &given, tool, limits.disk, led) => started,
     };
     match started {
         Ok((tool, checkout)) => {
