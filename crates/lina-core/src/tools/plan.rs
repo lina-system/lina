@@ -400,7 +400,7 @@ async fn takers(
 
 /// Opens the taker's linked goal for the handed task, written as the taker's own rows, and the goal's one card in the
 /// app conversation of the agent that hands it. The brief is the goal's direction and the done condition its first
-/// decision, both in the handing agent's words. Its purpose is none.
+/// decision, both in the handing agent's words. Its purpose is none, and it is given no area.
 async fn hand(
     transaction: &Transaction<'_>,
     own: &AgentId,
@@ -416,6 +416,7 @@ async fn hand(
         &task.title,
         &task.brief,
         Some(id),
+        None,
         None,
     )
     .await?;
@@ -494,7 +495,8 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, String> {
                 skills: task.skills.clone(),
                 tool: task.tool.clone(),
                 after: task.after.clone(),
-                needs: work::TaskNeeds::own(needs),
+                needs: work::TaskNeeds::planned(needs, task.tool.as_deref())
+                    .map_err(|refusal| format!("the needs of '{}': {refusal}", task.title))?,
                 secrets: task.secrets.clone(),
             })
         })
@@ -538,7 +540,7 @@ fn unindexed(home: &Path, role: &str, add: &[NewTask]) -> Option<String> {
     skills::missing(home, role, &names)
 }
 
-/// Joins each task's needs with those its skills name. A refused join refuses the plan. Skills the core cannot give
+/// Joins each task's needs, already joined with its tool's row, with those its skills name. A refused join refuses the plan. Skills the core cannot give
 /// leave the task unjoined, so the claim joins it first and ends the run as it ends one whose skill is missing.
 fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), String> {
     if add.iter().all(|task| task.skills.is_empty()) {
@@ -550,7 +552,7 @@ fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Strin
     for task in add.iter_mut().filter(|task| !task.skills.is_empty()) {
         let gathered = folder.gather(&task.skills, |_, text| skills::role_may_start(text, role));
         if let Ok(given) = gathered {
-            task.needs = run_skills::join(&task.needs.own, &given)
+            task.needs = run_skills::join(&task.needs.own, task.tool.as_deref(), &given)
                 .map_err(|refusal| format!("the needs of '{}': {refusal}", task.title))?;
         }
     }

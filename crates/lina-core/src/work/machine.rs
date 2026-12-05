@@ -269,7 +269,8 @@ pub enum FailureKind {
     Version,
     /// `--version` or the proof run passed its time limit.
     Timeout,
-    /// The proof run ended and wrote no token.
+    /// The proof run ended and wrote no token, or a tool's own proof ended with another code than 0 or left its file
+    /// missing or empty.
     NoToken,
     /// The machine cannot start the tool's sandbox, and its runner is not set to run it without one; `tail` is the
     /// tool's own line that says so.
