@@ -5,7 +5,7 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
 
 // lina-app#191: the 대화 window's head reads like a chat app's: the agent's picture (or its letter circle) and name in
-// the bar, once, on a phone the menu's icon before them, and no help line under the name.
+// the bar, once, on a phone the back icon to the list before them, and no help line under the name.
 
 async function open(hash: string, wide: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
@@ -40,17 +40,45 @@ test.each([false, true])("no help line stands under the name (wide %s)", async (
   expect(view.container.textContent).not.toContain("메신저 대화와 따로 남음");
 });
 
-test("on a phone the menu's icon stands where back was, with no word", async () => {
+test("on a phone the back icon to the list stands first, with no word", async () => {
   const { view } = await open("#/talk/ag-1", false);
-  const menu = within(bar(view, false)).getByRole("button", { name: "메뉴" });
-  expect(menu.textContent).toBe("");
-  expect(menu.querySelector("svg")).not.toBeNull();
+  const back = within(bar(view, false)).getByRole("button", { name: "뒤로" });
+  expect(back.textContent).toBe("");
+  expect(back.querySelector("svg")).not.toBeNull();
   expect(view.queryByTestId("back")).toBeNull();
+  expect(view.queryByTestId("menu")).toBeNull();
+});
+
+test("the mark and name are one button that opens the agent's page, and the panel button opens and closes the sidebar (lina-app#514)", async () => {
+  for (const wide of [true, false]) {
+    const { view, agents } = await open("#/talk/ag-2", wide);
+    const head = view.getByTestId("talk-head-open");
+    expect(within(head).getByTestId("agent-talk-name").textContent).toBe(agents[1].name);
+    expect(head.querySelector(".mark")).not.toBeNull();
+    const panel = view.getByTestId("talk-panel");
+    expect(panel.getAttribute("aria-pressed")).toBe("false");
+    expect(view.queryByTestId("side-panel")).toBeNull();
+    fireEvent.click(head);
+    await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-2/me"));
+    expect(within(view.getByTestId("side-panel")).getByTestId("side-agent").querySelector("h2")?.textContent).toBe(agents[1].name);
+    expect(view.getByTestId("talk-panel").getAttribute("aria-pressed")).toBe("true");
+    // The agent's page is the whole stack: no back control, a close.
+    expect(view.queryByTestId("side-back")).toBeNull();
+    fireEvent.click(view.getByTestId("talk-panel"));
+    await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
+    expect(window.location.hash).toBe("#/talk/ag-2");
+    expect(view.getByTestId("talk-panel").getAttribute("aria-pressed")).toBe("false");
+    // Closed, the panel button opens the agent's page again, not the last item.
+    fireEvent.click(view.getByTestId("talk-panel"));
+    await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-2/me"));
+    fireEvent.click(view.getByTestId("side-close"));
+    await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
+    view.unmount();
+  }
 });
 
 test("an agent without the picture flag gets the letter circle and no image request, on the list and in the bar", async () => {
-  const { view, agents } = await open("#/talk/ag-1", false);
-  fireEvent.click(view.getByRole("button", { name: "메뉴" }));
+  const { view, agents } = await open("#/talk", false);
   expect(view.getAllByTestId(/^nav-talk-\d$/)).toHaveLength(agents.length);
   const rows = agents.map((_, index) => view.getByTestId(`nav-talk-${index}`));
   const marks = rows.map((row) => row.querySelector(".mark") as HTMLElement);

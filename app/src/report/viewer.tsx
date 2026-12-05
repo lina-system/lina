@@ -1,28 +1,22 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { reportKey, type CoreReportSummary } from "../api/client";
-import { href, navigate, parse } from "../router";
+import { href } from "../router";
 import { ago, dateClock } from "../time";
 import { ReportIcon } from "../ui/icons";
 import { AgentMark, agentName, Box, useApp } from "../ui/parts";
+import { useLinkClick, useOpen } from "../ui/side-nav";
+import type { SideItem } from "../side";
 import { REPORT_WORD, SEP, W } from "../words";
 import { ReportBody } from "./body";
 import { reportOfPage, type ReportReference } from "./reference";
 
 /**
- * Opens a report in the viewer (lina-app#50): beside the conversation on a wide window, in a sheet on a phone, in the
- * detail pane elsewhere. Opening one pushes one history entry; one opened while a report is open replaces it.
+ * A click on a report's page address in a message (`…/reports/<id>/page`) opens the viewer instead (`open`, lina-app#50):
+ * in the agent's sidebar. A modified or middle click, and any other address (the old dashboard's `/r/…` among them),
+ * stays the browser's.
  */
-export function openReport(id: string): void {
-  const open = parse(window.location.hash).name === "report";
-  navigate({ name: "report", id }, { replace: open });
-}
-
-/**
- * A click on a report's page address in a message (`…/reports/<id>/page`) opens the viewer instead; a modified or
- * middle click, and any other address (the old dashboard's `/r/…` among them), stays the browser's.
- */
-export function reportLinkClick(event: MouseEvent): void {
+export function reportLinkClick(event: MouseEvent, open: (item: SideItem) => void): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   // A click can reach the bubble with the link's text node as its target (an accessibility press, some engines): the
   // link is then that node's parent.
@@ -32,7 +26,7 @@ export function reportLinkClick(event: MouseEvent): void {
   const id = anchor ? reportOfPage(anchor.getAttribute("href") ?? "") : null;
   if (!id) return;
   event.preventDefault();
-  openReport(id);
+  open({ kind: "report", id });
 }
 
 /** Reads a report a chat card draws without making it the open screen's; a card given its summary reads nothing. */
@@ -51,6 +45,7 @@ function useReport(id: string, known?: CoreReportSummary): CoreReportSummary | u
  */
 export function ReportCard({ id, reference, known, action }: { id: string; reference?: ReportReference; known?: CoreReportSummary; action?: string }) {
   const { model } = useApp();
+  const open = useOpen();
   const report = useReport(id, known);
   const title = report?.summary || report?.title || reference?.summary || REPORT_WORD.report;
   const status = action || (report ? agentName(model, report.agent) : "");
@@ -63,7 +58,7 @@ export function ReportCard({ id, reference, known, action }: { id: string; refer
       onClick={(event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        openReport(id);
+        open({ kind: "report", id });
       }}
     >
       <ReportRow title={title} agent={report?.agent} status={status} />
@@ -139,7 +134,7 @@ function savedSize(): TextSize {
  * (details.tsx FrameClose). Esc typed while a syllable is composed, already taken, while the bell's list is open, or
  * while a large image is open (it closes only itself), is not this one's.
  */
-function useEscape(close: (() => void) | undefined): void {
+export function useEscape(close: (() => void) | undefined): void {
   useEffect(() => {
     if (!close) return;
     const onKey = (event: KeyboardEvent) => {
@@ -154,6 +149,8 @@ function useEscape(close: (() => void) | undefined): void {
 
 export function ReportView({ id, version, onClose, onEscape }: { id: string; version?: number; onClose?: () => void; onEscape?: () => void }) {
   const { model, store, now } = useApp();
+  const open = useOpen();
+  const linkClick = useLinkClick();
   const key = reportKey(id, version);
   const report = store.get("report", key);
   const status = store.status("report", key);
@@ -194,7 +191,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
   const shownAt = report.versions.find((each) => each.version === report.shownVersion)?.at ?? report.updatedAt;
   const item = report.item_id ? (store.get("item", report.item_id)?.title ?? model.items.get(report.item_id)?.title ?? null) : null;
   const versions = [...report.versions].sort((a, b) => b.version - a.version);
-  const show = (n: number) => navigate({ name: "report", id, ...(n === report.version ? {} : { version: n }) }, { replace: true });
+  const show = (n: number) => open({ kind: "report", id, ...(n === report.version ? {} : { version: n }) });
   return (
     <article class="report" data-size={size} data-testid="report" data-version={report.shownVersion}>
       <div class="report-tools">
@@ -227,7 +224,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
           ) : null}
         </p>
         {report.item_id ? (
-          <a class="report-goal" href={href({ name: model.items.get(report.item_id)?.kind === "goal" ? "goal" : "item", id: report.item_id })} data-testid="report-goal">
+          <a class="report-goal" onClick={linkClick} href={href({ name: model.items.get(report.item_id)?.kind === "goal" ? "goal" : "item", id: report.item_id })} data-testid="report-goal">
             {[REPORT_WORD.goal, item ?? report.item_id].join(SEP)}
           </a>
         ) : null}
@@ -235,7 +232,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
       {version !== undefined ? (
         <p class="report-older" data-testid="report-older">
           {REPORT_WORD.olderShown(report.shownVersion)}
-          <button type="button" class="text-button" onClick={() => navigate({ name: "report", id }, { replace: true })}>
+          <button type="button" class="text-button" onClick={() => open({ kind: "report", id })}>
             {REPORT_WORD.newest}
           </button>
         </p>
@@ -316,15 +313,15 @@ export function useInspectorWidth(panes: { current: HTMLElement | null }): { wid
   const max = widest();
   const handle = (
     <div
-      class="report-resize"
+      class="side-resize"
       role="separator"
       aria-orientation="vertical"
-      aria-label={REPORT_WORD.resize}
+      aria-label={W.resize}
       aria-valuenow={shown}
       aria-valuemin={MIN_WIDTH}
       aria-valuemax={Number.isFinite(max) ? max : undefined}
       tabIndex={0}
-      data-testid="report-resize"
+      data-testid="side-resize"
       onPointerDown={(event) => {
         dragging.current = true;
         (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -350,23 +347,24 @@ export function useInspectorWidth(panes: { current: HTMLElement | null }): { wid
   return { width: shown, fits: max >= MIN_WIDTH, handle };
 }
 
-/** How far down a sheet must be dragged to close: a quarter of its height (the old panel's rule, lina-app#50). */
+/** How far down a sheet at half height must be dragged to close: a quarter of its height. */
 const CLOSE_SHARE = 0.25;
 
 /**
- * The report's sheet on a phone (lina-app#50): it opens at about half the screen, its bar drags up to the whole screen
- * or down past a quarter to close (the same close as its button, the scrim and back), and snaps back otherwise. Each
- * report the sheet opens (`report`, its id; empty while none is open) starts at half again.
+ * A phone's sheet (lina-app#50, #514): it opens at about half the screen, its bar drags up to the whole screen, down
+ * from there to half, and down again past a quarter of its height to close (the same close as its button and back); a
+ * shorter drag snaps back. `key` names what the sheet holds (a report's id, an agent's id): empty while none is open, and
+ * the sheet starts at half again for each key it opens.
  */
-export function useSheetDrag(onClose: () => void, report: string): { height: "half" | "full"; offset: number; bar: Record<string, unknown> } {
-  // The height belongs to the report it was set for: another report reads half from its first frame.
-  const [kept, setKept] = useState<{ report: string; height: "half" | "full" }>({ report, height: "half" });
-  const height = kept.report === report ? kept.height : "half";
-  const setHeight = (next: "half" | "full") => setKept({ report, height: next });
-  // Closed: the next opening, of this report too, starts at half (nothing is drawn while none is open).
+export function useSheetDrag(onClose: () => void, key: string): { height: "half" | "full"; offset: number; bar: Record<string, unknown> } {
+  // The height belongs to the key it was set for: another one reads half from its first frame.
+  const [kept, setKept] = useState<{ key: string; height: "half" | "full" }>({ key, height: "half" });
+  const height = kept.key === key ? kept.height : "half";
+  const setHeight = (next: "half" | "full") => setKept({ key, height: next });
+  // Closed: the next opening, of this key too, starts at half (nothing is drawn while none is open).
   useEffect(() => {
-    if (!report && kept.report) setKept({ report: "", height: "half" });
-  }, [report]);
+    if (!key && kept.key) setKept({ key: "", height: "half" });
+  }, [key]);
   const [offset, setOffset] = useState(0);
   const start = useRef<{ y: number; size: number } | null>(null);
   const bar = {
@@ -385,9 +383,9 @@ export function useSheetDrag(onClose: () => void, report: string): { height: "ha
       setOffset(0);
       if (!from) return;
       const moved = event.clientY - from.y;
-      if (moved > from.size * CLOSE_SHARE) onClose();
-      else if (moved < -40) setHeight("full");
-      else if (moved > 40 && height === "full") setHeight("half");
+      if (moved < -40) setHeight("full");
+      else if (height === "full" && moved > 40) setHeight("half");
+      else if (height === "half" && moved > from.size * CLOSE_SHARE) onClose();
     },
     onPointerCancel: () => {
       start.current = null;

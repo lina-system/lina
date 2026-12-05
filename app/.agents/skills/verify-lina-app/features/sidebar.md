@@ -1,0 +1,71 @@
+# Sidebar
+
+Whatever a person opens from an agent's chat (a card, a goal, a report, the agent's page, what the agent is doing, a file a run uploaded) opens in that agent's sidebar: beside the conversation on a wide window, in a sheet over its lower part on a phone. The conversation stays where it is. Each agent keeps its own stack of what is open, the agent's page at the bottom. There is no tab bar inside the sidebar and no model switch in the conversation.
+
+## Platforms
+
+- `web`: shipped.
+- `mac`: planned (M1).
+- `iphone`: planned (M1).
+
+## Intended behavior
+
+- The stack: its bottom is the agent's page (the agent's face and name). The chat head's panel button, and the head's mark and name, open it. An item opened from the chat (a card's title, a report card, the status line, a file strip, a search result for a goal) opens on top of the agent's page. Moving inside an open sidebar (a goal in the activity, a link in an item) stacks the next item on top. The browser's address holds only the top: `#/talk/<agent>/me`, `/activity`, `/items/<id>`, `/reports/<id>` or `/runs/<run>/<file>` after the agent.
+- Back: the head's back control removes one step and shows only when the stack is deeper than the agent's page. `닫기` closes the sidebar and clears its stack: the panel button always opens it on the agent's page again, never on the item that was open. Escape closes it too, unless it is meant for a field, the bell's list, the search or a large image.
+- History: opening the sidebar from the plain conversation adds one history entry; moving inside an open sidebar replaces it. So the browser's back, from any depth, returns to the plain conversation in one step.
+- Each agent has its own stack. On a wide window the agent's list row opens its chat with the sidebar as it was left, so returning to an agent shows its sidebar still open; a phone's list opens each chat plain.
+- The head says what the top is by one word: `목표` for a goal, `할 일` for a to-do, `작업` for a work card, `보고서` for a report, `활동` for the activity, the file's name for a file, and nothing for the agent's page. No sentence is added. Screens inside draw no close or back of their own.
+- The activity: the status line above the field (a button in a chat) opens it. It holds the step of the turn that goes, when one does, and the agent's open goals, each opening that goal on top.
+- A report opens in the same place, above the agent's page (reports.md).
+- The chat never moves: opening, switching or closing the sidebar leaves the message at the chat's top edge at the same place under that edge, and the scroll as it was after the sidebar closes. A chat at its end stays at its end, its last message above the status line, with the sidebar open too and, on a phone, with the half sheet over it. Tapping the status line never scrolls the chat.
+- Wide form: the sidebar stands beside the conversation (`data-form` `aside`) while the window holds the chat's 360 px and the sidebar's 320 px; its left edge drags to resize it (reports.md). A narrower window shows the same stack as the sheet (`data-form` `sheet`) over the conversation's lower part.
+- Phone sheet: it opens at half the screen (`data-height` `half`, between 40 % and 70 % of the height), the chat's head and thread above it. Its grab bar drags up to the whole screen (`full`), down to half, and down again to close; a short drag snaps back. The chat's back control returns to the list.
+- On a phone the system's back and the edge swipe close an open sidebar first.
+
+## Sub-features
+
+- `side-stack` the agent's page at the bottom, items on top, back and close
+- `side-history` one browser step back to the plain conversation from any depth
+- `side-agents` each agent's own stack
+- `side-activity` the activity: the turn's step and the agent's open goals
+- `side-still` the chat keeps its place while the sidebar opens, switches and closes
+- `side-forms` beside the chat on a wide window, a sheet on a phone or a narrow window
+- `side-sheet` half height, full height, drag to close
+
+## How to get to it (user POV)
+
+- In a chat, the panel button at the head's right, or the head's mark and name.
+- A card's title in the chat, a report card, a file strip.
+- The status line above the field.
+- A goal in the chat list's search.
+- Address `/app/#/talk/<agent>/me`, `/app/#/talk/<agent>/activity`, `/app/#/talk/<agent>/items/<id>`.
+
+## Driving it with verify.mjs
+
+Preconditions:
+
+- `verify.mjs doctor` reports `"healthy": true` for this run.
+- The page is `/app/?source=synthetic&chats=demo&cards=demo&reports=demo`: two agents have a last message (`&chats=demo`), the first agent's chat holds the goal cards `G6` to `G9` and a report card.
+
+- **Stack.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive sidebar`. On `#/talk/ag-1` the panel button opens the agent's page (`side-agent`, no `side-back`, one `side-close`, the address `#/talk/ag-1/me`); closed, the title of `G7`'s card opens `#/talk/ag-1/items/G7` with the title `목표`, `side-back` and `side-close`; back shows the agent's page; the card again, `side-close`, and the panel button open the agent's page, not the item.
+- **Activity.** The status line opens `활동` with the agent's goals; a goal row stacks `목표` on top and back returns to `활동`.
+- **History.** From the agent's page, from `G7`'s item and from a goal in the activity, one browser back returns to `#/talk/ag-1` with no `side-panel`.
+- **Agents.** On a wide window an item open in the first agent's sidebar, then the second agent's chat (no sidebar), then back to the first agent's row: the item is still open. On a phone each list row opens its chat plain.
+- **Still.** In the first agent's chat scrolled up 700 px from its end, open the panel, switch to the activity and a goal, go back and close: the message at the top edge and its offset are the same at every step, and the scroll is the same after the close. At its end the last message's bottom is above the status line, closed and open.
+- **Forms.** At 1280 the sidebar is `data-form` `aside`; at 900 wide it is `sheet`. At 390 it is a sheet, `data-height` `half`, its height between 40 % and 70 % of the screen; dragging the grab bar up reads `full`, down `half`, down again closes it.
+- **The list's order and dot.** On `#/talk` the rows read `nav-talk-0`, `nav-talk-2`, `nav-talk-1` (the newest message first, the agent with none last); a phone's list dots the first two (`talk-unseen`), a wide window's list dots the third; opening a chat clears its dot, and it stays clear after a reload.
+- **Spec.** `npx playwright test tests/chat-list-sidebar.spec.ts` (after `npm run build`) drives all of it at 1280 light and dark and 390, with the search, the footer, the first screens and the words each surface shows.
+- **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/sidebar/sidebar-1280.{png,aria.yml,json}` and `sidebar-390.{png,aria.yml,json}`.
+
+## Gotchas
+
+- The keys Escape and Control+K are heard once the surface has been drawn and its listener attached; a press in the same frame as the opening is lost. Press until the surface goes.
+- A real browser click on the status line focuses it; a focus is what once scrolled the chat on a phone. Drive it with a pointer click, not a script call.
+- `&chats=demo` seeds the last-message times at the start of the day, so a chat shown here keeps its dot cleared across a reload within the day.
+- The sidebar's width is kept in the browser's storage (`lina.report.width`); a fresh context starts at 460 px.
+
+## Not goals
+
+- No tab bar inside the sidebar.
+- No model switch in the conversation.
+- The agent's settings, monitors, automations, routines and a source passage open in the sidebar in later issues; their words are in the word table already.

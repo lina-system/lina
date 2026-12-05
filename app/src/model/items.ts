@@ -66,6 +66,14 @@ export function shownGoal(goals: readonly GoalLine[], todos: readonly TodoItem[]
 /** Each agent with an open goal and those goals, in the core's agent order. */
 export type AgentGoals = readonly { readonly agent: { readonly id: string; readonly name: string }; readonly goals: readonly GoalLine[] }[];
 
+/**
+ * The agents with a goal running now (lina-app#514): the core's goal state `running`. A goal that waits (on the person,
+ * on a queued task), is held, stopped or stuck is not running.
+ */
+export function runningAgents(goals: AgentGoals): ReadonlySet<string> {
+  return new Set(goals.filter((each) => each.goals.some((goal) => goal.item.state === "running")).map((each) => each.agent.id));
+}
+
 /** A row of the final read: done, or dropped without being done; `at` is when it closed; its card is drawn from `item`. */
 export interface FinishedRow {
   readonly id: string;

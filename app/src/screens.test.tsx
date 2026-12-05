@@ -8,6 +8,7 @@ import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } fr
 import type { ReadResult, Source } from "./data/source";
 import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "./data/live";
 import { Store } from "./data/store";
+import { navigate } from "./router";
 import { APP_VERSION } from "./version";
 import { BANNED_WORDS } from "./words";
 
@@ -195,12 +196,11 @@ describe("freshness", () => {
 });
 
 describe("phone navigation", () => {
-  test("a list's back names the first chat it returns to", async () => {
-    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
-    const view = await open("#/todos", { wide: false, source });
+  test("a list's back names the chat list it returns to (lina-app#514)", async () => {
+    const view = await open("#/todos", { wide: false });
     expect(view.getByTestId("screen-todos")).toBeTruthy();
     expect(view.getByTestId("screen-title").textContent).toBe("할 일");
-    expect(view.getByTestId("back").textContent).toBe(source.scene.agents.agents[0].name);
+    expect(view.getByTestId("back").textContent).toBe("대화");
   });
 });
 
@@ -290,7 +290,7 @@ describe("agent talk", () => {
     expect(view.queryByTestId("no-turns")).toBeNull();
     expect(view.container.textContent).not.toContain("아직 나눈 대화 없음");
     expect(view.queryByTestId("back")).toBeNull();
-    expect(view.getByRole("button", { name: "메뉴" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "뒤로" })).toBeTruthy();
     // The phone's window has a screen title like every other screen: the agent's name, in the bar (lina-app#191).
     expect(view.getAllByTestId("screen-title").map((title) => title.textContent)).toEqual([view.getByTestId("agent-talk-name").textContent]);
     expect(view.queryByTestId("agent-card")).toBeNull();
@@ -298,42 +298,43 @@ describe("agent talk", () => {
     expect(view.getByTestId("agent-talk")).toBeTruthy();
   });
 
-  test("a goal opened in 대화 opens in the one detail frame beside the window, and back closes it (lina-app#142, #143)", async () => {
+  test("a goal opened in 대화 opens in the agent's sidebar beside the window, and its close returns to the plain window (lina-app#514)", async () => {
     const view = await open("#/talk/ag-1", { wide: true });
-    expect(view.queryByTestId("card-pane")).toBeNull();
+    expect(view.queryByTestId("side-panel")).toBeNull();
     const title = view.getByTestId("screen-title").textContent;
-    window.location.hash = "#/talk/ag-1?goal=G1";
-    await waitFor(() => expect(view.getByTestId("card-pane").querySelector("article.detail")).not.toBeNull());
-    expect(window.location.hash).toBe("#/talk/ag-1?goal=G1");
-    // The same frame every detail opens in (lina-app#142); the header and the window stay.
-    expect(view.getByTestId("card-pane").querySelector("[data-testid=detail-frame]")?.getAttribute("data-frame")).toBe("panel");
+    const thread = view.getByTestId("agent-talk");
+    act(() => navigate({ name: "talk", id: "ag-1", side: { kind: "item", id: "G1" } }));
+    await waitFor(() => expect(view.getByTestId("side-panel").querySelector("article.detail")).not.toBeNull());
+    expect(window.location.hash).toBe("#/talk/ag-1/items/G1");
+    expect(view.getByTestId("side-panel").getAttribute("data-form")).toBe("aside");
     expect(view.container.querySelector("[data-testid=screen-goals]")).toBeNull();
     expect(view.getByTestId("screen-title").textContent).toBe(title);
-    expect(view.getByTestId("agent-talk")).toBeTruthy();
-    expect(view.getByTestId("card-pane").querySelector(".detail-title")?.textContent).toBe("릴리스 노트 정리");
-    const back = within(view.getByTestId("card-pane")).getByTestId("back");
-    expect(back.textContent).toBe("닫기");
-    fireEvent.click(back);
+    // The window is the same one: it did not remount.
+    expect(view.getByTestId("agent-talk")).toBe(thread);
+    expect(view.getByTestId("side-panel").querySelector(".detail-title")?.textContent).toBe("릴리스 노트 정리");
+    // The screens inside draw no close of their own: the sidebar's is the only one.
+    expect(within(view.getByTestId("side-panel")).queryByTestId("frame-close")).toBeNull();
+    fireEvent.click(view.getByTestId("side-close"));
     await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
-    await waitFor(() => expect(view.queryByTestId("card-pane")).toBeNull());
-    expect(view.queryByTestId("agent-card")).toBeNull();
+    await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
+    expect(view.getByTestId("agent-talk")).toBe(thread);
   });
 
-  test("on a phone a goal in 대화 opens one step deeper, and back reads the agent (lina-app#143)", async () => {
-    const source = new SyntheticSource();
-    const view = await open("#/talk/ag-1", { wide: false, source });
-    expect(view.queryByTestId("agent-card")).toBeNull();
-    window.location.hash = "#/talk/ag-1?goal=G1";
+  test("on a phone a goal in 대화 opens in a sheet over the chat, and its close returns to the chat (lina-app#514)", async () => {
+    const view = await open("#/talk/ag-1", { wide: false });
+    act(() => navigate({ name: "talk", id: "ag-1", side: { kind: "item", id: "G1" } }));
     await waitFor(() => expect(view.container.querySelector("article.detail")).not.toBeNull());
-    expect(window.location.hash).toBe("#/talk/ag-1?goal=G1");
-    expect(view.getByTestId("back").textContent).toBe(source.scene.agents.agents[0].name);
+    expect(window.location.hash).toBe("#/talk/ag-1/items/G1");
     expect(view.getByTestId("agent-talk")).toBeTruthy();
-    expect(view.container.textContent).not.toContain("에이전트 · 목표");
-    expect(view.getByTestId("detail-frame").getAttribute("data-frame")).toBe("sheet");
-    expect(within(view.getByTestId("detail-frame")).getByTestId("screen-goal")).toBeTruthy();
-    fireEvent.click(view.getByTestId("back"));
+    const sheet = view.getByTestId("side-panel");
+    expect(sheet.getAttribute("data-form")).toBe("sheet");
+    expect(sheet.getAttribute("data-height")).toBe("half");
+    expect(within(sheet).getByTestId("screen-goal")).toBeTruthy();
+    // There is no scrim that hides the chat.
+    expect(view.container.querySelector(".detail-scrim")).toBeNull();
+    fireEvent.click(view.getByTestId("side-close"));
     await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
-    await waitFor(() => expect(view.queryByTestId("detail-frame")).toBeNull());
+    await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
     expect(view.getByTestId("agent-talk")).toBeTruthy();
   });
 
@@ -347,8 +348,7 @@ describe("agent talk", () => {
       }
     }
     for (const wide of [true, false]) {
-      const view = await open("#/talk/ag-1", { wide, source: new Multiline() });
-      if (!wide) fireEvent.click(view.getByRole("button", { name: "메뉴" }));
+      const view = await open(wide ? "#/talk/ag-1" : "#/talk", { wide, source: new Multiline() });
       const row = (index: number) => view.getByTestId(`nav-talk-${index}`);
       await waitFor(() => expect(row(0).querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
       expect(row(1).querySelector("[data-testid=talk-preview]")).toBeNull();
@@ -376,7 +376,7 @@ describe("agent talk", () => {
 
   test("each agent row is the name, a dot when that agent waits, and one line, the same on a phone (lina-app#143)", async () => {
     const shape = (root: Element) => {
-      expect(root.querySelectorAll("[data-testid=talk-running], [data-testid=talk-stopped], .count.is-stopped-count")).toHaveLength(0);
+      expect(root.querySelectorAll("[data-testid=talk-stopped], .count.is-stopped-count")).toHaveLength(0);
       expect(root.textContent).not.toMatch(/진행 중 \d|중단됨 \d/);
       const name = root.querySelector("[data-testid=talk-name-line] .one-line")?.textContent;
       expect(root.querySelector("a")?.getAttribute("aria-label")).toBe(name);
@@ -388,8 +388,7 @@ describe("agent talk", () => {
     const sidebar = [0, 1, 2].map((index) => shape(wide.getByTestId(`nav-talk-${index}`)));
     expect(sidebar.filter(Boolean)).toHaveLength(3);
     wide.unmount();
-    const phone = await open("#/talk/ag-1", { wide: false });
-    fireEvent.click(phone.getByRole("button", { name: "메뉴" }));
+    const phone = await open("#/talk", { wide: false });
     expect([0, 1, 2].map((index) => shape(phone.getByTestId(`nav-talk-${index}`)))).toEqual(sidebar);
   });
 

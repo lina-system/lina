@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@testing-library/preact";
+import { render, waitFor } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
 import { App } from "./app";
 import { routesFor } from "./data/live";
@@ -60,19 +60,13 @@ test("a new message moves its agent to the top; the open chat stays selected and
   view.unmount();
 });
 
-test("on a phone the open drawer keeps its order; closed and opened again it has the new one", async () => {
+test("on a phone the list is the first screen, the agents in that order; a new message moves its agent to the top", async () => {
   const source = fourAgents();
-  const { store, view } = open("#/talk/ag-1", false, source);
-  const menu = () => view.getByRole("button", { name: "메뉴" });
-  const sheet = () => view.getByTestId("menu-sheet");
-  fireEvent.click(menu());
-  await waitFor(() => expect(listed(sheet())).toEqual(["ag-3", "ag-2", "ag-4", "ag-1"]));
+  const { store, view } = open("#/talk", false, source);
+  await waitFor(() => expect(listed(view.container)).toEqual(["ag-3", "ag-2", "ag-4", "ag-1"]));
+  expect(view.queryByTestId("agent-talk")).toBeNull();
+  expect(view.queryByTestId("menu")).toBeNull();
   await source.message(store, "ag-1");
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(listed(sheet())).toEqual(["ag-3", "ag-2", "ag-4", "ag-1"]);
-  fireEvent.click(menu());
-  expect(view.queryByTestId("menu-sheet")).toBeNull();
-  fireEvent.click(menu());
-  expect(listed(sheet())).toEqual(["ag-1", "ag-3", "ag-2", "ag-4"]);
+  await waitFor(() => expect(listed(view.container)).toEqual(["ag-1", "ag-3", "ag-2", "ag-4"]));
   view.unmount();
 });

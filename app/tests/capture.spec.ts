@@ -7,7 +7,6 @@ const APP = "/app/?source=synthetic";
 
 // `line`: the freshness line the screen is ready at (empty once the change stream is open, lina-app#187).
 const SCREENS: readonly { id: string; hash: string; query?: string; line?: string; wideOnly?: boolean; phoneOnly?: boolean; open?: (page: Page) => Promise<void> }[] = [
-  { id: "menu", hash: "#/talk/ag-1", phoneOnly: true, open: async (page) => void (await page.getByRole("button", { name: "메뉴" }).click()) },
   // `#/talk` opens the first agent's chat; one agent's window with its card, and 오늘.
   { id: "talk-agents", hash: "#/talk" },
   { id: "talk-agent", hash: "#/talk/ag-1", open: async (page) => void (await page.getByTestId("talk-mine").first().waitFor()) },
@@ -54,7 +53,8 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   },
   {
     id: "bell",
-    hash: "#/todos",
+    // The bell is in the chat list's head, which is the first screen on a phone.
+    hash: "#/talk",
     open: async (page) => {
       await page.getByTestId("bell").click();
       await expect(page.getByTestId("notices")).toBeVisible();
@@ -137,7 +137,7 @@ test.describe("install label", () => {
   }
 });
 
-// The bell's 알림 받기 row in each state. A full Chromium: the headless shell denies notifications, so its row would
+// The bell's 알림 받기 row in each state, opened from the chat list's head. A full Chromium: the headless shell denies notifications, so its row would
 // always read 브라우저에서 알림 막힘.
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const PUSH_ROWS: readonly { id: string; query?: string; userAgent?: string; granted?: boolean; turnOn?: boolean }[] = [
@@ -154,7 +154,7 @@ test.describe("push row", () => {
       const { viewport, colorScheme, hasTouch, isMobile, locale, baseURL } = testInfo.project.use;
       const context = await browser.newContext({ viewport, colorScheme, hasTouch, isMobile, locale, baseURL, deviceScaleFactor: 1, ...(row.userAgent ? { userAgent: row.userAgent } : {}), ...(row.granted ? { permissions: ["notifications"] } : {}) });
       const page = await context.newPage();
-      await page.goto(`${APP}${row.query ?? ""}#/todos`);
+      await page.goto(`${APP}${row.query ?? ""}#/talk`);
       await expect(page.getByTestId("freshness-line")).toHaveText("");
       await page.getByTestId("bell").click();
       const shown = page.getByTestId("notices").getByTestId("push-row");

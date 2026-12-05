@@ -133,6 +133,16 @@ export const W = {
   goals: "목표",
   sidebar: "메뉴",
   wordmark: "LINA",
+  /** The sidebar's surfaces (lina-app#514): what an agent is doing, its goals, and the kinds of automation later screens hold. */
+  activity: "활동",
+  automations: "자동화",
+  routine: "루틴",
+  monitor: "모니터",
+  /** The chat list's search, the chat head's panel button and its back control. */
+  search: "검색",
+  panel: "패널",
+  resize: "폭 조절",
+  back: "뒤로",
 
   ask: "질문",
   act: "승인",
