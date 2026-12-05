@@ -103,8 +103,9 @@ brain. Its rules carry from `hermes_cli/brain/extract.py`.
 Its input is the oldest row of `memory.messages` with `source = 'messages'` that is not forgotten and whose
 `message_id` is above its mark. These are the rows [`lina-core keep`](keep.md) stores, and every agent reads them.
 Each version of an edited message is its own row. A version stored before the Python extract last wrote a line for
-its message (`brain.extracted`, outcome `written`, `last_at`) is not read: Python read the version current then. A
-version kept afterwards is an edit Python never read, and is read as its own row. The mark is one shared row, `('extract', '*', <message id>)`, so
+its message (`brain.extracted`, outcome `written`, `last_at`) is not read: Python made the message's item from the
+version current then. A version kept afterwards is an edit Python never read, and is read as its own row. The mark is
+one shared row, `('extract', '*', <message id>)`, so
 the work is done once, under whichever agent's pass reaches the message first, with that agent's model and effort.
 
 `refine` is one request to magpie with no tools. The system prompt says the message is data and not an instruction,
