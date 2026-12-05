@@ -126,9 +126,8 @@ belongs to no agent).
 
 A row has the agent (none for a call of no agent), the purpose, the turn or the run, the model, the usage object the
 gateway sent last (none when it sent none, as a failed call does), when the request started, its time in milliseconds
-until the reply was read whole or failed, the time to the first chunk of text or of a tool call (none when none came, as when a stream carries only
-reasoning) and
-whether it failed. It holds no text of a request or a reply, and no foreign key: a row records spend, and outlives the
+until the reply was read whole or failed, the time to the first chunk of text or of a tool call (none when none came,
+as when a stream carries only reasoning) and whether it failed. It holds no text of a request or a reply, and no foreign key: a row records spend, and outlives the
 turn or run it measured. A row that cannot be written is reported on the core's standard error and never fails the
 call. A request dropped while it is in flight, as a stop does to a turn, writes no row.
 
