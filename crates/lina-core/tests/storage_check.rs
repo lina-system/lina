@@ -251,6 +251,15 @@ async fn a_whole_restore_exits_0_and_prints_the_three_points() {
         true,
     )
     .await;
+    // An area named and left before its repository existed stays in the inventory and is not a failure.
+    let (client, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .execute("INSERT INTO work.area_repos (area) VALUES ('unused')", &[])
+        .await
+        .unwrap();
     let store = fake_store(vec![("files", film, 6), ("files-brain", voice, 12)]).await;
 
     let output = scratch.check(&database, &store).await;
