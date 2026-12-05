@@ -753,22 +753,22 @@ pub(crate) async fn tell(services: &turn::Services, owed: work::NoticeOwed) {
         work::Reference::Title(title) => ("goal", title.as_str()),
         work::Reference::Words(words) => ("the person's last words", words.as_str()),
     };
-    let tool = owed.kind == "tool_failing";
-    let content;
-    let instruction;
-    let prompt;
-    if tool {
-        content = crate::tool_notice::request(&owed.data, reference);
-        instruction = crate::tool_notice::ASKING;
-        prompt = None;
+    let (content, instruction, prompt) = if owed.kind == "tool_failing" {
+        (
+            crate::tool_notice::request(&owed.data, reference),
+            crate::tool_notice::ASKING,
+            None,
+        )
     } else {
-        content = format!(
-            "{label}: {reference}\nkind: {}\ndata: {}",
-            owed.kind, owed.data
-        );
-        instruction = NOTICE_SENTENCE;
-        prompt = Some(crate::prompt::system as Prompt);
-    }
+        (
+            format!(
+                "{label}: {reference}\nkind: {}\ndata: {}",
+                owed.kind, owed.data
+            ),
+            NOTICE_SENTENCE,
+            Some(crate::prompt::system as Prompt),
+        )
+    };
     let asked = Sentence {
         agent: &owed.agent,
         what: "notice",
