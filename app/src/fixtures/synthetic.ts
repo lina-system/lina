@@ -63,7 +63,7 @@ export interface SceneOptions {
   readonly todoList?: boolean;
   /** The rows the first agent's cards stand for (`&cards=demo`, lina-app#293): CARD_IDS. */
   readonly cards?: boolean;
-  /** Two agents with a last message, so the chat list has an order to show and a chat this device has not shown (`&chats=demo`, lina-app#514): LAST_MESSAGE_AGO. */
+  /** Two agents with a last message, so the chat list has an order to show and a chat this device has not shown (`&chats=demo`, lina-app#514): LAST_MESSAGE_BEFORE_TODAY. */
   readonly chats?: boolean;
 }
 
@@ -88,11 +88,13 @@ const SEA = picture("바다", '<rect width="40" height="30" fill="#bfe3f5"/><cir
 const HILL = picture("산", '<rect width="40" height="30" fill="#dcefd9"/><polygon points="0,30 14,10 26,30" fill="#4f9a5a"/><polygon points="16,30 28,14 40,30" fill="#2f7a45"/>');
 
 /**
- * How long ago each agent's exchange began in `&chats=demo`, by agent index (lina-app#514): the chat list orders by the
- * newest message and dots a chat this device has not shown. The first and the third agent have one; the second has none.
- * The synthetic source seeds the same exchanges into their conversations.
+ * How many seconds before the start of today each agent's last message was, in `&chats=demo` and by agent index
+ * (lina-app#514): the chat list orders by the newest message and dots a chat this device has not shown. The first and the
+ * third agent have one; the second has none. The time is the same for every load of the day, as a core's is, so a chat
+ * this device has shown stays without its dot after a reload. The synthetic source seeds the same exchanges into the
+ * conversations.
  */
-export const LAST_MESSAGE_AGO: readonly (number | undefined)[] = [86_400, undefined, 172_800];
+export const LAST_MESSAGE_BEFORE_TODAY: readonly (number | undefined)[] = [0, undefined, 86_400];
 
 export const MANY_FINISHED = 60;
 /** Which of them (from the newest) has the hub's holed title (lina-app#228): neither the newest five nor the oldest. */
@@ -204,7 +206,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     { model: "anthropic/model-a", reasoning_effort: "high" },
     { model: "openai/model-c", reasoning_effort: "medium" },
   ];
-  const agents: AgentCard[] = names.map((name, index) => ({ id: `ag-${index + 1}`, name, specialty: "", ...(agentModels[index] ?? { model: null, reasoning_effort: null }), ...(!options.chats || LAST_MESSAGE_AGO[index] === undefined ? {} : { last_message_at: now - LAST_MESSAGE_AGO[index] + 60 }) }));
+  const agents: AgentCard[] = names.map((name, index) => ({ id: `ag-${index + 1}`, name, specialty: "", ...(agentModels[index] ?? { model: null, reasoning_effort: null }), ...(!options.chats || LAST_MESSAGE_BEFORE_TODAY[index] === undefined ? {} : { last_message_at: Math.floor(now / DAY) * DAY - LAST_MESSAGE_BEFORE_TODAY[index] }) }));
   const agentId = (index: number) => agents[index].id;
   const weekOffset = Math.min(2, daysToNextWeek(now) - 1);
   const delegate = options.delegatedTodos ? agentId(3) : undefined;
