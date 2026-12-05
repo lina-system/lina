@@ -32,7 +32,7 @@ use crate::store::{StoreError, Transaction};
 
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
-    artifact_add, artifact_claim_holds, artifact_lookup, artifacts_after,
+    artifact_add, artifact_claim_holds, artifact_kept, artifact_lookup, artifacts_after,
 };
 pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
