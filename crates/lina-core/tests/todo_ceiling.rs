@@ -572,6 +572,20 @@ async fn a_held_judgement_asked_again_to_be_shown_at_once_is_and_leaves_the_days
     // A held judgement of no goal, which the session names as the same one.
     let options = ["oak".to_owned(), "ash".to_owned()];
     let top = insert(&store, held(None, "Which top?", &options)).await;
+    // A goal with no wake reads not_started once this judgement meets the ceiling, and the driver
+    // would not ask its session. One counted wake leaves the day's ceiling assertions to run as before.
+    store
+        .shared(async |transaction| {
+            transaction
+                .execute(
+                    "UPDATE work.goals SET wakes = 1 WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let same = json!({"what": "Which top, then?", "why": "The order waits on it.", "judgement": true,
         "options": options, "same_as": top.0.to_string(), "due": day.to_string()});
     let magpie = Magpie::keyed(

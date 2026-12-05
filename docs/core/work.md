@@ -36,9 +36,12 @@ Two views read the record; `lina_app` can select from each:
 - `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent has
   the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
   `checking`, no to-do of the goal is open, no planned handed task has an open linked goal and no task is ready to
-  start. The reading is `done` or `stopped` when the goal is in that state; `stuck` when the agent has the move and the
+  start. The reading is `done` or `stopped` when the goal is in that state; `not_started` when the goal has no task and
+  no wake and the open judgement to-dos are at the ceiling (every open judgement, shown or held; `todos.ceiling`, else
+  5); `stuck` when the agent has the move and the
   goal was woken 3 times or more with no change; `running` when the agent has the move; `waiting` otherwise. The detail
-  of `running` and `stuck` is what the agent has to do (`plan`, `verify: <task>` or `decide what is next`); of `waiting`,
+  of `not_started` is `judgement to-dos are at the ceiling`; of `running` and `stuck` is what the agent has to do
+  (`plan`, `verify: <task>` or `decide what is next`); of `waiting`,
   one line for each pending thing (a to-do's line is its `what`); of `stopped`, the reason. `waits` is the same pending
   things as data. Each names a kind (`running`, `queued`, `checks`, `to_start`, `handed`, `todo`) and the task or
   to-do, plus the machine or doer that line was built from, when it has one.
@@ -197,6 +200,10 @@ there, and `work.todos.at_set_time`, false for them. A to-do shown at once has `
 held one has null until it is shown. A pass that shows it at a set time sets `at_set_time`, which is what the day's
 ceiling counts. `work.items` reads a to-do `on_person` only when it is open and shown. A held to-do is still open, so
 it holds its task and its goal waits on it as on any open to-do.
+
+Migration `0165_goal_not_started.sql` replaces `work.goal_stand` and `work.items` (lina#1541). A goal with no task and
+no wake reads `not_started` while the open judgement to-dos are at the ceiling. The item keeps that detail. A goal that
+already has a task or a wake is unchanged.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one
