@@ -57,6 +57,26 @@ fn app_config(app_dsn: &str) -> Result<Config, StoreError> {
     Ok(config)
 }
 
+/// The owner's pool, for the writes of the owner's own paths that `lina_app` cannot make (`memory.agents`).
+#[derive(Clone)]
+pub struct OwnerStore {
+    pool: Pool,
+}
+
+impl OwnerStore {
+    pub async fn connect(config: Config, pool_size: usize) -> Result<Self, StoreError> {
+        let pool = Pool::builder(Manager::new(config, NoTls))
+            .max_size(pool_size)
+            .build()?;
+        drop(pool.get().await?);
+        Ok(Self { pool })
+    }
+
+    pub async fn client(&self) -> Result<Object, StoreError> {
+        Ok(self.pool.get().await?)
+    }
+}
+
 /// How long a start tries for the core lock before it refuses. A core killed a moment ago still holds it until the
 /// store's side of its connection notices the client is gone, which takes well under a second; a supervisor that
 /// restarts a crashed core at once meets that moment. Five seconds covers it on a loaded host and still refuses a
@@ -243,8 +263,13 @@ impl Store {
         let result = work(&transaction).await?;
         transaction.commit().await?;
         drop(lease.0.take());
-        self.wake.send_replace(());
+        self.notify();
         Ok(result)
+    }
+
+    /// Wakes every events socket, for a write another connection committed.
+    pub fn notify(&self) {
+        self.wake.send_replace(());
     }
 
     /// A receiver that sees each wake from now on.

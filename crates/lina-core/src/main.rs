@@ -1,4 +1,3 @@
-mod agent;
 mod keep;
 mod machine_invite;
 mod migrate;
@@ -18,6 +17,7 @@ use std::time::Duration;
 use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
+use lina_core::agent;
 use lina_core::forge::Git;
 use lina_core::hooks::Hooks;
 use lina_core::large_files::{Address, LargeFiles};
@@ -25,7 +25,7 @@ use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
-use lina_core::store::{CoreLock, Store, StoreError};
+use lina_core::store::{CoreLock, OwnerStore, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
 use lina_core::work::secrets::{Account, Op, Secret, SecretsError, Vault};
 use tokio::net::TcpListener;
@@ -36,7 +36,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent list
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
-                               [--workdir <absolute path>] [--role <role>]
+                               [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
@@ -66,6 +66,7 @@ const USAGE: &str = "usage: lina-core migrate
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
+const OWNER_POOL_SIZE: usize = 2;
 const DEFAULT_HOLD: Duration = Duration::from_secs(1800);
 const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
 const DEFAULT_LEASE: Duration = Duration::from_secs(90);
@@ -85,16 +86,6 @@ enum Error {
     NoAgent(String),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
-    #[error("pg_timezone_names does not list the time zone {0}")]
-    TimeZone(String),
-    #[error("the model {model} does not take the reasoning effort {effort}; it takes {levels}")]
-    Effort {
-        model: String,
-        effort: String,
-        levels: String,
-    },
-    #[error("the gateway does not list the model {0}")]
-    Unlisted(String),
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -127,6 +118,8 @@ enum Error {
     NoLink { channel: String, account: String },
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
+    #[error(transparent)]
+    Agent(#[from] agent::SetError),
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
@@ -428,6 +421,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
+    let owner_store = OwnerStore::connect(owner_config()?, OWNER_POOL_SIZE).await?;
     if flags.web_seed {
         lina_core::web::seed(&home)?;
     }
@@ -451,6 +445,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         lease: flags.lease,
         model,
         owner: flags.owner,
+        owner_store,
         question_limit: flags.question_limit,
         secrets,
         servers,
@@ -524,15 +519,17 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
         ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
         ["migrate"] => migrate::run(&mut owner_client().await?).await,
-        ["agent", "list"] => agent::list(&owner_client().await?, &levels().await).await,
+        ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),
         ["agent", "set", id, flags @ ..] => {
-            let settings = agent::Settings::parse(flags)?;
+            let settings = agent::Settings::parse(flags).ok_or(Error::Usage)?;
             let levels = if settings.sets_model_or_effort() {
                 levels().await
             } else {
                 agent::Levels::default()
             };
-            agent::set(&mut owner_client().await?, id, &settings, &levels).await
+            let mut client = owner_client().await?;
+            agent::set(&mut client, id, &settings, &levels, agent::Apply::Upsert).await?;
+            Ok(())
         }
         ["keep", "channels", "pass", channel, machine, at, messages] => {
             keep::passes::good(&owner_client().await?, channel, machine, at, messages).await

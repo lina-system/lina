@@ -3,6 +3,7 @@
 //! this file only composes them.
 
 mod agent_usage;
+mod agents;
 mod artifacts;
 mod brain;
 mod cors;
@@ -52,7 +53,7 @@ use crate::model::Magpie;
 use crate::refine;
 use crate::removal;
 use crate::steer::Steers;
-use crate::store::{AgentId, Store, StoreError};
+use crate::store::{AgentId, OwnerStore, Store, StoreError};
 use crate::tools::Shells;
 use crate::work;
 
@@ -87,6 +88,8 @@ pub struct Core {
     pub model: Magpie,
     /// Who may write through the app.
     pub owner: Owner,
+    /// The owner's connection, for the writes `lina_app` cannot make.
+    pub owner_store: OwnerStore,
     /// The longest a question to the person holds a turn; then it becomes their to-do.
     pub question_limit: Duration,
     /// The install's vault; None answers every secrets operation `secrets_off`.
@@ -110,6 +113,7 @@ struct App {
     /// Wakes the refine loop for the nightly batch.
     night: Notify,
     owner: Owner,
+    owner_store: OwnerStore,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
@@ -192,6 +196,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         lease: core.lease,
         night: Notify::new(),
         owner: core.owner,
+        owner_store: core.owner_store,
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
         services: Services {
             app_tools: AppTools::All,
@@ -220,6 +225,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
         .merge(agent_usage::routes())
+        .merge(agents::routes())
         .merge(artifacts::routes())
         .merge(desk::routes(large_files::file_limit(&app)))
         .merge(devices::routes())
