@@ -77,7 +77,6 @@ struct Message {
 }
 
 /// A checked, masked message, ready to store.
-#[derive(Debug)]
 struct Kept {
     /// `messages:<collector uid>`, the base uid of every version.
     uid: String,
