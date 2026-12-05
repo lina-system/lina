@@ -66,6 +66,12 @@ batch run. The runner proves no tool on a GPU yet.
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim,
   only one whose task's joined needs the facts of this same poll meet, a batch run only with a GPU of this poll's
   `free_gpus` that fits. A renewal moves no state and appends no event.
+  Under `notes` it hands out the notes the goal session left for the runs it renewed (`run_note`, [goal.md](goal.md)),
+  each once, from `work.run_notes`. The runner writes each to its run's tool as a user message on standard input, and
+  the tool takes it at its next step, so a note cuts no tool call and the run keeps its claim. Only a tool whose row
+  has `notes` takes one: claude, started with `--input-format stream-json --output-format stream-json --verbose`, gets
+  its brief as the first message, and the runner closes its input at the first `result` event. A note that comes after
+  that is logged in `log.txt` as not handed. A tool that cannot take a message while it runs gets no note.
 - `POST /runs/{run}/end` moves a `running` run to `checking` with the end report, only under its claim. A claim that
   does not hold the run is answered `409 stale_claim`, and no row and no event changes. A report with `limit_until`
   says the tool stopped on its usage limit: the run goes back to `queued` instead, the same row and attempt, not

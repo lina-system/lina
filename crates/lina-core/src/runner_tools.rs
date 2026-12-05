@@ -47,6 +47,9 @@ pub struct Tool {
     /// on a signed-in machine yet (open point 4 of the build 3 design: proven by asking the tool to name a rendered
     /// skill).
     pub skills: Option<&'static str>,
+    /// Added to a run's arguments when the tool takes messages on stdin while it runs, one JSON line each, and writes
+    /// JSON lines; None for a tool that cannot take a message while it runs, which gets no note (lina#1404).
+    pub notes: Option<&'static [&'static str]>,
 }
 
 /// What every vendor's tool takes to say its version.
@@ -88,6 +91,15 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::Stdin,
         continued: &["--continue"],
         skills: Some(".claude/skills"),
+        // From `claude --help` of 2.1.332, checked with a run: a user message sent while a tool call runs is taken at
+        // the next step, after that call ends. The tool reads until stdin closes, and stream-json in needs it out.
+        notes: Some(&[
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ]),
     },
     Tool {
         name: "codex",
@@ -117,6 +129,7 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::Stdin,
         continued: &[],
         skills: Some(".agents/skills"),
+        notes: None,
     },
     Tool {
         name: "cursor",
@@ -154,6 +167,7 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::After("-p"),
         continued: &[],
         skills: Some(".cursor/skills"),
+        notes: None,
     },
     Tool {
         name: "antigravity",
@@ -189,6 +203,7 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::After("-p"),
         continued: &[],
         skills: Some(".agent/skills"),
+        notes: None,
     },
     Tool {
         name: "aside",
@@ -202,6 +217,7 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::After("exec"),
         continued: &[],
         skills: None,
+        notes: None,
     },
 ];
 
@@ -237,6 +253,13 @@ impl Tool {
             self.web
         }
     }
+}
+
+/// Whether the tool `name` takes a note while it runs. A name that is not a row, such as a plain subagent, does not.
+pub fn takes_notes(name: &str) -> bool {
+    TOOLS
+        .iter()
+        .any(|tool| tool.name == name && tool.notes.is_some())
 }
 
 /// Whether the tool `name` reads the public web on a machine that runs it unconfined. A name that is not a row does
