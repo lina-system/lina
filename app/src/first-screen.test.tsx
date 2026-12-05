@@ -73,7 +73,7 @@ test("the footer shows the letter of the name when there is no picture, and 나 
   noName.unmount();
 });
 
-test("on start with no notification the app shows the first agent's chat and no home; a notification opens the chat that holds its card", async () => {
+test("on a phone the app opens on the chat list; a notification opens the chat that holds its card (lina-app#514)", async () => {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
   window.history.replaceState(null, "", "/app/");
   let choose: (request: OpenRequest) => void = () => {};
@@ -87,10 +87,12 @@ test("on start with no notification the app shows the first agent's chat and no 
   const first = agents.data.agents[0].id;
 
   const view = render(<App store={new Store(source)} pushHost={host} />);
-  await waitFor(() => expect(view.getByTestId("agent-talk")).toBeTruthy());
-  expect(window.location.hash).toBe(`#/talk/${first}`);
+  await waitFor(() => expect(view.getAllByTestId("talk-name-line").length).toBeGreaterThan(0));
+  // The list is the screen: no chat is open, and no row of it is the one the settings name.
+  expect(window.location.hash).not.toContain("#/talk/");
+  expect(view.queryByTestId("agent-talk")).toBeNull();
   expect(view.queryByTestId("tabs")).toBeNull();
-  expect(view.container.querySelector(".list-section, [data-testid=talk-agents]")).toBeNull();
+  expect(view.container.querySelector(".phone-main > .app-sidebar")).not.toBeNull();
 
   const card = items.data.items.find((item) => item.kind === "task" && (item.doer ?? item.agent) !== first);
   if (card?.kind !== "task") throw new Error("no card of another agent");

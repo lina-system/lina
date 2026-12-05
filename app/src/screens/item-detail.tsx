@@ -4,11 +4,12 @@ import { asWritten, wholeTitle } from "../model";
 import { story } from "../model/story";
 import { href } from "../router";
 import { clockAt } from "../time";
-import { openDetail } from "../ui/card";
+import { useOpen } from "../ui/side-nav";
 import { AgentMark, agentName, Box, useApp } from "../ui/parts";
 import { SEP, W } from "../words";
 
 function DetailLink({ id, children }: { id: string; children: ComponentChildren }) {
+  const open = useOpen();
   return (
     <a
       class="story-link"
@@ -17,7 +18,7 @@ function DetailLink({ id, children }: { id: string; children: ComponentChildren 
         // A modified click stays the browser's, as on every other link.
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        openDetail(id);
+        open({ kind: "item", id });
       }}
     >
       {children}

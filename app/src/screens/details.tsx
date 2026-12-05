@@ -10,7 +10,7 @@ import { answerOf } from "../model/timeline";
 import { plainText } from "../model/plain";
 import { answerLabel } from "../model/todos";
 import { WORK_ONLY } from "../mode";
-import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse, tabOf } from "../router";
+import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../router";
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { CardMark, useCards } from "../ui/card";
@@ -83,12 +83,12 @@ function closeFrame() {
 
 /**
  * 닫기 in the head of the desktop pane, and Esc, which close it (lina-app#161). The phone sheet has its own 닫기 in its bar,
- * and a detail opened in 대화 its back control to the agent's window, so neither draws one here. Esc typed while a Korean
- * syllable is being composed, or while the bell's list is open, is theirs.
+ * and a detail in an agent's sidebar has the sidebar's, so neither draws one here. Esc typed while a Korean syllable is
+ * being composed, or while the bell's list is open, is theirs.
  */
 function FrameClose() {
   const { wide } = useApp();
-  const shown = wide && isFrame(parse(window.location.hash || "#/")) && !talkWindowOpen(wide);
+  const shown = wide && isFrame(parse(window.location.hash || "#/"));
   useEffect(() => {
     if (!shown) return;
     const onKey = (event: KeyboardEvent) => {
@@ -449,28 +449,18 @@ function GoalBody({ detail }: { detail: ItemDetail }) {
   );
 }
 
-/** Whether the agent's own talk window stands beside the frame: a detail opened in 대화 on a wide window. */
-function talkWindowOpen(wide: boolean): boolean {
-  if (!wide) return false;
-  const hash = window.location.hash || "#/";
-  const stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [hash];
-  return tabOf(baseOf(parse(hash), stack)) === "talk";
-}
-
 /**
  * Who keeps a goal or a to-do and the one way to that agent's chat, opened at its card (lina-app#386, #430): in the 할 일 view
- * its panel's chat, else the agent's window. Beside that agent's window at 1280 the card is already there, so no way.
+ * its panel's chat, else the agent's window. In that agent's own sidebar its window is already there, so no way.
  */
 function TodoKeeper({ detail }: { detail: ItemDetail }) {
-  const { model, wide } = useApp();
+  const { model } = useApp();
   // A row in no loaded list (a dropped goal, a finished one past the first page) falls back to its record's agent.
   const keeper = chatHolding(model, detail.id) ?? (model.agents.some((agent) => agent.id === detail.agent) ? detail.agent : null);
   if (!keeper) return null;
   const name = agentName(model, keeper);
   const route = parse(window.location.hash || "#/");
-  const stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [window.location.hash || "#/"];
-  const base = baseOf(route, stack);
-  const beside = wide && base.name === "talk" && base.id === keeper;
+  const beside = route.name === "talk" && route.id === keeper;
   const go = () => (route.name === "todos" ? openTodoPanel({ kind: "chat", agent: keeper, card: detail.id }) : navigate({ name: "talk", id: keeper, card: detail.id }));
   return (
     <>

@@ -118,9 +118,10 @@ class HeldReply extends SyntheticSource {
   }
 }
 
-async function sendHeld(wide: boolean) {
+// A phone shows the list as a screen of its own: no row stands beside an open chat there (lina-app#514).
+async function sendHeld() {
   const source = new HeldReply();
-  const view = open("#/talk/ag-1", wide, source);
+  const view = open("#/talk/ag-1", true, source);
   const talk = within(await waitFor(() => view.getByTestId("agent-talk")));
   const field = (await waitFor(() => talk.getByRole("textbox", { name: "메시지" }))) as HTMLTextAreaElement;
   field.value = "하나 더 알려 주세요";
@@ -128,30 +129,19 @@ async function sendHeld(wide: boolean) {
   fireEvent.keyDown(field, { key: "Enter" });
   // The reply is streaming: its bubble shows the typing dots until its text is complete (lina-app#464).
   await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.querySelector("[data-testid=talk-live]")).toBeTruthy());
-  // On a phone the rows are in the sidebar the menu opens.
-  if (!wide) {
-    view.getByRole("button", { name: "메뉴" }).click();
-    await waitFor(() => expect(view.getByTestId("sidebar")).toBeTruthy());
-  }
   const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
   return { source, preview, view };
 }
 
-test.each([
-  ["1280", true],
-  ["390", false],
-])("at %s the open chat's row reads the owner's message while its reply streams, then the reply's first line (lina-app#190, #485)", async (_width, wide) => {
-  const { source, preview } = await sendHeld(wide);
+test("the open chat's row reads the owner's message while its reply streams, then the reply's first line (lina-app#190, #485)", async () => {
+  const { source, preview } = await sendHeld();
   await waitFor(() => expect(preview()).toBe("하나 더 알려 주세요"));
   source.finish();
   await waitFor(() => expect(preview()).toBe("네, 보고 있어요. 지금 하는 일을 정리해서 바로 알려 드릴게요."), { timeout: 3_000 });
 });
 
-test.each([
-  ["1280", true],
-  ["390", false],
-])("at %s a reply that breaks off leaves on the open chat's row the words its window shows (lina-app#190, #485)", async (_width, wide) => {
-  const { source, preview, view } = await sendHeld(wide);
+test("a reply that breaks off leaves on the open chat's row the words its window shows (lina-app#190, #485)", async () => {
+  const { source, preview, view } = await sendHeld();
   await waitFor(() => expect(preview()).toBe("하나 더 알려 주세요"));
   source.finish(true);
   const talk = within(view.getByTestId("agent-talk"));
@@ -163,10 +153,7 @@ test.each([
 // lina-app#423: a row that read the history mid-turn found the owner's message running and held the agent going. The
 // page's turn left its outbox once the reply was read, and the row read 답하는 중 until the next change. The reply the
 // window shows moves the row.
-test.each([
-  ["1280", true],
-  ["390", false],
-])("at %s the end of a turn moves a row that read the history mid-turn to the reply (lina-app#423)", async (_width, wide) => {
+test("the end of a turn moves a row that read the history mid-turn to the reply (lina-app#423)", async () => {
   // The core's history: the owner's message running until the reply, under the ids the stream gave.
   class RunningHistory extends HeldReply {
     readonly ids = new Map<string, string>();
@@ -201,7 +188,7 @@ test.each([
     }
   }
   const source = new RunningHistory();
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
   window.history.replaceState(null, "", "/app/#/talk/ag-1");
   const store = new Store(source);
   const view = render(<App store={store} />);
@@ -211,7 +198,6 @@ test.each([
   fireEvent.input(field);
   fireEvent.keyDown(field, { key: "Enter" });
   await waitFor(() => expect(talk.getAllByTestId("talk-reply").at(-1)!.querySelector("[data-testid=talk-live]")).toBeTruthy());
-  if (!wide) view.getByRole("button", { name: "메뉴" }).click();
   const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
   // The core's change event mid-turn: the row reads the history, which holds the owner's message running.
   store.talkChanged(["ag-1"]);
@@ -228,23 +214,19 @@ test.each([
   expect(preview()).toBe("네, 보고 있어요. 지금 하는 일을 정리해서 바로 알려 드릴게요.");
 });
 
-test.each([
-  ["1280", true],
-  ["390", false],
-])("at %s the open chat's row reads the owner's message while a send waits for the core (lina-app#190, #485)", async (_width, wide) => {
+test("the open chat's row reads the owner's message while a send waits for the core (lina-app#190, #485)", async () => {
   class Unanswered extends SyntheticSource {
     override async agentTalk(_agent: string, _body: { message: string }, _signal?: AbortSignal) {
       return new Promise<never>(() => undefined);
     }
   }
-  const view = open("#/talk/ag-1", wide, new Unanswered({ now: Math.floor(Date.now() / 1000) }));
+  const view = open("#/talk/ag-1", true, new Unanswered({ now: Math.floor(Date.now() / 1000) }));
   const talk = within(await waitFor(() => view.getByTestId("agent-talk")));
   const field = (await waitFor(() => talk.getByRole("textbox", { name: "메시지" }))) as HTMLTextAreaElement;
   field.value = "하나 더 알려 주세요";
   fireEvent.input(field);
   fireEvent.keyDown(field, { key: "Enter" });
   await waitFor(() => expect(talk.getAllByTestId("talk-mine").at(-1)!.getAttribute("data-state")).toBe("sending"));
-  if (!wide) view.getByRole("button", { name: "메뉴" }).click();
   const preview = () => view.getByTestId("nav-talk-0")?.querySelector("[data-testid=talk-preview]")?.textContent;
   await waitFor(() => expect(preview()).toBe("하나 더 알려 주세요"));
 });
@@ -263,8 +245,8 @@ test.each([
       return result;
     }
   }
-  const view = open("#/talk/ag-3", wide, new OtherDeviceTurn({ now: Math.floor(Date.now() / 1000) }));
-  if (!wide) view.getByRole("button", { name: "메뉴" }).click();
+  // A phone reads the same rows on its list screen.
+  const view = open(wide ? "#/talk/ag-3" : "#/talk", wide, new OtherDeviceTurn({ now: Math.floor(Date.now() / 1000) }));
   const preview = (index: number) => view.getByTestId(`nav-talk-${index}`).querySelector("[data-testid=talk-preview]")?.textContent;
   await waitFor(() => expect(preview(0)).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
   expect(preview(1)).toBeUndefined();

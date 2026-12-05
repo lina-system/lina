@@ -5,7 +5,7 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 // lina-app#167: UI QA round 8. The hub's titles, done conditions and decision questions run long (a done condition up
 // to 90 characters), so the synthetic scene is served through the core's client API with every title, question and done
 // condition made as long, in made-up words. At 1280 nothing in 대화 is cut. At 390 the 대화 field bar is opaque and a chat's
-// 메뉴 opens the sidebar.
+// back control returns to the list.
 test.use({ serviceWorkers: "block" });
 const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["settingsModels"]];
 const DETAIL_ROUTES: readonly RouteName[] = ["item"];
@@ -140,16 +140,15 @@ test.describe("at 390", () => {
     }
   });
 
-  test("a chat's 메뉴 opens the sidebar over it, and a row there goes and closes it", async ({ page }, info) => {
+  test("a chat's back control returns to the list, whose rows reach the to-do list", async ({ page }, info) => {
     await serveCore(page);
     await page.goto("/app/#/talk/ag-1");
-    await page.getByRole("button", { name: "메뉴" }).click();
-    const menu = page.getByRole("dialog", { name: "메뉴" });
-    await expect(menu.getByTestId("nav-todos")).toBeVisible();
-    await expect(menu.getByTestId("nav-settings")).toBeInViewport();
-    await page.screenshot({ path: info.outputPath("talk-menu-open-390.png") });
-    await menu.getByTestId("nav-todos").getByRole("link").click();
+    await page.getByTestId("chat-back").click();
+    const list = page.getByTestId("sidebar");
+    await expect(list.getByTestId("nav-todos")).toBeVisible();
+    await expect(list.getByTestId("nav-settings")).toBeInViewport();
+    await page.screenshot({ path: info.outputPath("talk-list-390.png") });
+    await list.getByTestId("nav-todos").getByRole("link").click();
     await expect(page).toHaveURL(/#\/todos$/);
-    await expect(menu).toHaveCount(0);
   });
 });
