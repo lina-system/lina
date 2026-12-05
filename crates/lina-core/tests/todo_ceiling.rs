@@ -1,7 +1,7 @@
 //! A ceiling on new judgement to-dos, shown at set times (lina#1540). A judgement a goal session opens waits: the
 //! person's list, the chat and the push show it only from a set time in the person's zone, at most the ceiling a day,
 //! oldest first. One due today, one asked for in the person's own turn and a plain to-do are shown at once. A held
-//! to-do parks its task and the goal's other tasks start.
+//! to-do parks its task and the goal's other tasks start. A judgement is held only while its goal has other work.
 
 use lina_mock_magpie as magpie;
 mod server;
@@ -14,7 +14,8 @@ use chrono_tz::Tz;
 use lina_core::show_held;
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Filter, GoalId, NewTask, NewTodo, OpenedBy, SettingsEdit, SettingsWrite, TaskId, TaskKind,
+    self, Check, EndedBy, Filter, GoalId, NewTask, NewTodo, OpenedBy, SettingsEdit, SettingsWrite,
+    TaskId, TaskKind,
 };
 use magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
@@ -53,6 +54,26 @@ fn asks(id: usize, what: &str, judgement: bool, due: Option<NaiveDate>) -> (&'st
 
 fn says(words: &str) -> (&'static str, Reply) {
     ("goal", Reply::Stream(vec![words.to_owned()], None))
+}
+
+/// The session's plan of one task. No machine is joined, so it stays to start or queued: the goal has other work.
+fn plans() -> (&'static str, Reply) {
+    let task = json!({"title": "Sand the legs", "purpose": "Sand the legs", "kind": "other",
+        "done_when": "RESULT.md names notes.md", "brief": "Sand the legs, and upload notes.md."});
+    let call = (
+        "call-plan".to_owned(),
+        "plan".to_owned(),
+        json!({"add": [task]}),
+    );
+    ("goal", Reply::Calls(vec![call]))
+}
+
+/// A judgement on the goal's task `task`.
+fn asks_on(task: i32, what: &str) -> (&'static str, Reply) {
+    let arguments =
+        json!({"what": what, "why": "The build waits on it.", "judgement": true, "task": task});
+    let call = ("call-on".to_owned(), "todo_open".to_owned(), arguments);
+    ("goal", Reply::Calls(vec![call]))
 }
 
 fn today(zone: Tz) -> NaiveDate {
@@ -159,6 +180,74 @@ async fn set_ceiling(store: &Store, ceiling: i64) {
         .await
         .unwrap();
     assert!(matches!(written, SettingsWrite::Written { .. }));
+}
+
+/// A to-do of the goal that the person has answered, so the driver wakes its session once, before it starts any task.
+async fn answered(store: &Store, goal: GoalId) {
+    let new = NewTodo {
+        goal: Some(goal),
+        task: None,
+        what: "Shall we start?",
+        why: "The build waits on it.",
+        recommend: "",
+        material: "",
+        once_key: None,
+        options: &[],
+        due: None,
+        judgement: false,
+        held: false,
+        opened_by: OpenedBy::Agent,
+    };
+    store
+        .shared(async |transaction| {
+            let todo = work::todo_open(transaction, &AgentId::new("alpha"), new)
+                .await?
+                .unwrap();
+            work::todo_close(transaction, todo, Some("Yes."), EndedBy::Person, None).await
+        })
+        .await
+        .unwrap();
+}
+
+async fn runs(store: &Store, task: TaskId) -> i64 {
+    store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM work.runs WHERE task_id = $1",
+                    &[&task.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap()
+}
+
+/// A held judgement of `goal`, as a goal session's call writes it.
+fn held<'a>(goal: Option<GoalId>, what: &'a str, options: &'a [String]) -> NewTodo<'a> {
+    NewTodo {
+        goal,
+        task: None,
+        what,
+        why: "The order waits on it.",
+        recommend: "",
+        material: "",
+        once_key: None,
+        options,
+        due: None,
+        judgement: true,
+        held: true,
+        opened_by: OpenedBy::Agent,
+    }
+}
+
+async fn insert(store: &Store, new: NewTodo<'_>) -> work::TodoId {
+    store
+        .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 /// Waits until `count` to-dos exist and no turn of alpha's is on its way.
@@ -287,11 +376,12 @@ async fn judgements_of_a_goal_session_reach_the_person_at_set_times_two_a_day_in
         .await
         .unwrap();
     goal(&store, &[]).await;
-    let mut replies: Vec<_> = FIVE
-        .iter()
-        .enumerate()
-        .map(|(id, what)| asks(id, what, true, None))
-        .collect();
+    let mut replies = vec![plans()];
+    replies.extend(
+        FIVE.iter()
+            .enumerate()
+            .map(|(id, what)| asks(id, what, true, None)),
+    );
     replies.push(says("Asked."));
     let magpie = Magpie::keyed(session, replies);
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
@@ -301,7 +391,7 @@ async fn judgements_of_a_goal_session_reach_the_person_at_set_times_two_a_day_in
     reached(&store, 0, "as opened").await;
     let told = magpie.requests().last().unwrap().body.to_string();
     assert!(
-        told.contains("at the next set time"),
+        told.contains("at the next set time, or sooner when the goal has no other work"),
         "the session is not told"
     );
 
@@ -330,6 +420,7 @@ async fn a_judgement_due_today_or_asked_in_the_persons_turn_and_a_plain_todo_are
     let magpie = Magpie::keyed(
         session,
         vec![
+            plans(),
             asks(0, "Pay the deposit today?", true, Some(day)),
             asks(1, "Measure the wall.", false, None),
             asks(2, "Order next week?", true, Some(day + Days::new(1))),
@@ -375,46 +466,18 @@ async fn a_held_todo_parks_its_task_and_the_goals_other_task_starts() {
     let tasks = [one_task("Cut the top"), one_task("Sand the legs")];
     let (goal, tasks) = goal(&store, &tasks).await;
     let new = NewTodo {
-        goal: Some(goal),
         task: Some(tasks[0]),
-        what: "Which wood?",
-        why: "The cut waits on it.",
-        recommend: "",
-        material: "",
-        once_key: None,
-        options: &[],
-        due: None,
-        judgement: true,
-        held: true,
-        opened_by: OpenedBy::Agent,
+        ..held(Some(goal), "Which wood?", &[])
     };
-    store
-        .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
-        .await
-        .unwrap()
-        .unwrap();
-    let runs = async |task: TaskId| -> i64 {
-        store
-            .shared(async |transaction| {
-                Ok(transaction
-                    .query_one(
-                        "SELECT count(*) FROM work.runs WHERE task_id = $1",
-                        &[&task.0],
-                    )
-                    .await?
-                    .get(0))
-            })
-            .await
-            .unwrap()
-    };
+    insert(&store, new).await;
     let magpie = Magpie::start(Vec::new());
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     until("the other task did not start", async || {
-        runs(tasks[1]).await == 1
+        runs(&store, tasks[1]).await == 1
     })
     .await;
     // One pass queues every ready task, so the parked one would have its run by now.
-    assert_eq!(runs(tasks[0]).await, 0);
+    assert_eq!(runs(&store, tasks[0]).await, 0);
     drop(core);
 }
 
@@ -446,30 +509,13 @@ async fn a_held_judgement_asked_again_to_be_shown_at_once_is_and_leaves_the_days
     let day = today(zone);
     // A held judgement of no goal, which the session names as the same one.
     let options = ["oak".to_owned(), "ash".to_owned()];
-    let new = NewTodo {
-        goal: None,
-        task: None,
-        what: "Which top?",
-        why: "The order waits on it.",
-        recommend: "",
-        material: "",
-        once_key: None,
-        options: &options,
-        due: None,
-        judgement: true,
-        held: true,
-        opened_by: OpenedBy::Agent,
-    };
-    let top = store
-        .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
-        .await
-        .unwrap()
-        .unwrap();
+    let top = insert(&store, held(None, "Which top?", &options)).await;
     let same = json!({"what": "Which top, then?", "why": "The order waits on it.", "judgement": true,
         "options": options, "same_as": top.0.to_string(), "due": day.to_string()});
     let magpie = Magpie::keyed(
         session,
         vec![
+            plans(),
             asks(0, "Pay the deposit?", true, None),
             asks(1, "Pay the deposit?", true, Some(day)),
             (
@@ -486,7 +532,7 @@ async fn a_held_judgement_asked_again_to_be_shown_at_once_is_and_leaves_the_days
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     asked(&store, 5).await;
-    let first = magpie.requests()[1].body.to_string();
+    let first = magpie.requests()[2].body.to_string();
     assert!(first.contains("at the next set time"), "not held at first");
     let mut at_once = vec!["Which top?", "Pay the deposit?"];
     assert_eq!(carded(&store).await, at_once, "chat after the due date");
@@ -529,5 +575,106 @@ async fn a_held_judgement_asked_again_to_be_shown_at_once_is_and_leaves_the_days
         show_held(&store, nine).await;
         assert_eq!(carded(&store).await, at_once, "chat {when}");
         assert_eq!(listed(&store).await.len(), 4, "list {when}");
+    }
+}
+
+#[tokio::test]
+async fn a_judgement_that_parks_the_goals_only_task_is_shown_at_once_outside_the_days_ceiling() {
+    let (database, store) = store("todo_ceiling_only").await;
+    let zone = early_zone();
+    database.lina_core(&[
+        "agent",
+        "set",
+        "beta",
+        "--model",
+        "test-model",
+        "--timezone",
+        zone.name(),
+    ]);
+    set_ceiling(&store, 1).await;
+    database.lina_core(&["person", "set", "--lina-agent", "beta"]);
+    let (only, _) = goal(&store, &[one_task("Cut the top")]).await;
+    // A stopped goal starts no task, so its one task is still ready when the session asks.
+    store
+        .shared(async |transaction| work::goal_stop(transaction, only, "runs").await)
+        .await
+        .unwrap();
+    answered(&store, only).await;
+    let magpie = Magpie::keyed(session, vec![asks_on(1, "Which wood?"), says("Asked.")]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    asked(&store, 2).await;
+    drop(core);
+    let told = magpie.requests()[1].body.to_string();
+    assert!(!told.contains("at the next set time"), "held: {told}");
+    assert_eq!(listed(&store).await, ["Which wood?"]);
+    assert_eq!(carded(&store).await, ["Which wood?"]);
+
+    let (busy, _) = goal(&store, &[one_task("Sand the legs")]).await;
+    insert(&store, held(Some(busy), "Which finish?", &[])).await;
+    let nine = today(zone)
+        .and_hms_opt(9, 0, 0)
+        .unwrap()
+        .and_local_timezone(zone)
+        .unwrap()
+        .to_utc();
+    show_held(&store, nine).await;
+    assert_eq!(carded(&store).await, ["Which wood?", "Which finish?"]);
+}
+
+#[tokio::test]
+async fn a_held_judgement_is_shown_by_the_pass_once_its_goals_other_task_has_ended() {
+    let (database, store) = store("todo_ceiling_idle").await;
+    let mut cut = one_task("Cut the top");
+    cut.after = vec![1];
+    let (goal, tasks) = goal(&store, &[one_task("Sand the legs"), cut]).await;
+    answered(&store, goal).await;
+    let magpie = Magpie::keyed(session, vec![asks_on(2, "Which wood?"), says("Asked.")]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    asked(&store, 2).await;
+    until("the other task did not start", async || {
+        runs(&store, tasks[0]).await == 1
+    })
+    .await;
+    drop(core);
+    // No LINA agent is named, so the day is UTC's, and no set time has come at its first instant.
+    let early = today(chrono_tz::UTC)
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc();
+    show_held(&store, early).await;
+    assert!(
+        listed(&store).await.is_empty(),
+        "shown while the run is queued"
+    );
+
+    let agent = AgentId::new("alpha");
+    let lease = Duration::from_secs(60);
+    let claimed = store
+        .shared(async |transaction| {
+            let machine =
+                work::machine_invite(transaction, "bench", &agent, "bench", lease).await?;
+            work::run_claim(transaction, machine, &["claude".to_owned()], lease).await
+        })
+        .await
+        .unwrap()
+        .expect("a queued run to claim");
+    let end = work::End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some("Sanded."),
+        head: None,
+    };
+    store
+        .shared(async |transaction| {
+            assert!(work::run_end(transaction, claimed.run, claimed.claim, end).await?);
+            assert!(work::run_check(transaction, claimed.run, Check::Proven).await?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for when in ["after the other task ended", "a second time"] {
+        show_held(&store, early).await;
+        assert_eq!(listed(&store).await, ["Which wood?"], "list {when}");
+        assert_eq!(carded(&store).await, ["Which wood?"], "chat {when}");
     }
 }

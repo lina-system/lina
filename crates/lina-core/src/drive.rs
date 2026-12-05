@@ -242,10 +242,21 @@ pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
         .await
 }
 
-/// Shows the person the held to-dos that are due at `at` (work::todos_due), each with its card in its keeper's chat in
-/// the same commit. A to-do of an agent the core does not serve is shown with no card. An error in one is reported and
-/// the next one goes on.
+/// Shows the person the held to-dos whose goal has no other work (work::todos_idle), outside the day's count, then
+/// those due at `at` (work::todos_due). An error in one is reported and the next one goes on.
 pub async fn show_held(store: &Store, at: DateTime<Utc>) {
+    // The idle ones go first, so none of them takes a place under the ceiling.
+    let idle = store
+        .shared(async |transaction| work::todos_idle(transaction).await)
+        .await;
+    match idle {
+        Ok(idle) => {
+            for (todo, keeper) in idle {
+                show(store, &keeper, todo, None).await;
+            }
+        }
+        Err(error) => turn::report(&error),
+    }
     let due = async {
         let zone = person_zone(store).await?;
         let due = store
@@ -258,29 +269,38 @@ pub async fn show_held(store: &Store, at: DateTime<Utc>) {
         Err(error) => return turn::report(&error),
     };
     for (todo, keeper) in due {
-        let shown = store
-            .scoped(&keeper, async |transaction| {
-                let row = turn::agent(transaction, &keeper).await?;
-                if work::todo_show(transaction, todo, at, &zone).await?
-                    && let Some(row) = row
-                {
-                    let chat = turn::app_conversation(transaction, &keeper, &row).await?;
-                    point::card(transaction, chat, todo.0).await?;
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(error) = shown {
-            turn::report(&error);
-        }
+        show(store, &keeper, todo, Some((at, &zone))).await;
     }
 }
 
-/// One pass: the checking runs are checked (rule 1), the held to-dos that are due are shown ([`show_held`]), then each
-/// goal that is open or stopped gets the rules in one transaction of its agent; then each goal that ended gets its
-/// keeper's turn (crate::goal_end). Returns the turns it admitted, for the caller to run in their conversations'
-/// queues, and the sentences to ask for after those transactions commit. An error in one goal is reported and the pass
-/// moves on.
+/// Shows one held to-do, with its card in its keeper's chat in the same commit; a to-do of an agent the core does not
+/// serve is shown with no card. With `set` it is shown as one due at that instant and zone, else at once. An error is
+/// reported.
+async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTime<Utc>, &str)>) {
+    let shown = store
+        .scoped(keeper, async |transaction| {
+            let row = turn::agent(transaction, keeper).await?;
+            let shown = match set {
+                Some((at, zone)) => work::todo_show(transaction, todo, at, zone).await?,
+                None => work::todo_release(transaction, todo).await?,
+            };
+            if shown && let Some(row) = row {
+                let chat = turn::app_conversation(transaction, keeper, &row).await?;
+                point::card(transaction, chat, todo.0).await?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = shown {
+        turn::report(&error);
+    }
+}
+
+/// One pass: the checking runs are checked (rule 1), the held to-dos that are idle or due are shown ([`show_held`]),
+/// then each goal that is open or stopped gets the rules in one transaction of its agent; then each goal that ended
+/// gets its keeper's turn (crate::goal_end). Returns the turns it admitted, for the caller to run in their
+/// conversations' queues, and the sentences to ask for after those transactions commit. An error in one goal is
+/// reported and the pass moves on.
 pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     verify::drive(store).await;
     show_held(store, SystemTime::now().into()).await;
