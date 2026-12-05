@@ -133,6 +133,7 @@ async fn todo(
         options,
         due,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     let id = store
@@ -438,4 +439,46 @@ fn agent_named(database: &Database, agent: &str, name: &str) {
         "--display-name",
         name,
     ]);
+}
+
+#[tokio::test]
+async fn a_held_todo_is_listed_as_open_to_the_agent_that_keeps_it() {
+    let database = support::database("talk_work_list_held");
+    alpha(&database);
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let new = NewTodo {
+        goal: None,
+        task: None,
+        what: "Pick the wood",
+        why: "the cut waits",
+        recommend: "",
+        material: "",
+        once_key: None,
+        options: &[],
+        due: None,
+        judgement: true,
+        held: true,
+        opened_by: OpenedBy::Agent,
+    };
+    let held = store
+        .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    let magpie = Magpie::start(vec![
+        calls(vec![
+            ("now", json!({})),
+            ("span", json!({"closed_days": 1})),
+        ]),
+        finish(),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "What is open?").await;
+
+    let requests = magpie.requests();
+    let open = [todo_line(held, "Pick the wood", None, None, false)];
+    assert_eq!(lines(&result_of(&requests, "now"), "todos"), open);
+    assert_eq!(lines(&result_of(&requests, "span"), "todos"), open);
 }
