@@ -471,6 +471,53 @@ async fn a_message_python_already_extracted_is_not_asked_again() {
     assert_eq!(lines[0].4, [format!("messages:{second}")]);
 }
 
+/// Python's written mark covers the versions stored before it: an edit kept afterwards is one Python never read, so
+/// it is asked as its own row.
+#[tokio::test]
+async fn an_edit_kept_after_the_python_mark_is_asked() {
+    const BOAT: &str = "Rowan Pike sells the rowing boat.";
+    let database = support::database("external_python_edit");
+    alpha(&database);
+    let spool = spool("external_python_edit");
+    append(&spool, 1, message(json!({})));
+    keep(&database, &spool);
+    owner(&database)
+        .await
+        .execute(
+            "INSERT INTO brain.extracted (source_ref, outcome, page_slug) VALUES ($1, 'written', 'inbox')",
+            &[&format!("msg:messages:{}", uid("1"))],
+        )
+        .await
+        .unwrap();
+    append(
+        &spool,
+        2,
+        message(json!({"text": "Rowan is selling a boat."})),
+    );
+    keep(&database, &spool);
+    let version = rows(&database).await[1].0.clone();
+
+    let answer = json!({"who": "Rowan Pike", "when": "2026-01-02", "what": BOAT,
+                        "source_id": format!("msg:{version}")});
+    let magpie = Magpie::start(vec![Reply::Stream(vec![answer.to_string()], None)]);
+    let _core = Core::start(&database, &magpie);
+    extracted(&database).await;
+
+    let requests = magpie.requests();
+    assert_eq!(requests.len(), 1);
+    let sent = requests[0].body.to_string();
+    assert!(
+        sent.contains("Rowan is selling a boat.") && !sent.contains("synthetic hello"),
+        "{sent}"
+    );
+    let lines = lines(&database).await;
+    assert_eq!(lines.len(), 1);
+    let digest = lines[0].4[0]
+        .strip_prefix(&format!("messages:{}#", uid("1")))
+        .unwrap();
+    assert!(digest.len() == 16 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+}
+
 /// An answer that copies 40 characters of the message, one with an extra key and one that names another message
 /// write no line; after the third the mark is past the message.
 #[tokio::test]
