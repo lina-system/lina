@@ -390,10 +390,12 @@ async fn file(
             artifact.bytes
         )});
     }
-    let bytes = match artifacts::read(&disk.home, disk.forge.as_deref(), run, name, &artifact).await
+    let forge = disk.forge.as_deref();
+    let bytes = match artifacts::read_settled(store, &disk.home, forge, run, name, &artifact).await
     {
-        Ok(bytes) => bytes,
-        Err(unread) => return json!({"error": format!("{reference} cannot be read: {unread}")}),
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(unread)) => return json!({"error": format!("{reference} cannot be read: {unread}")}),
+        Err(error) => return json!({"error": stored(error)}),
     };
     let Ok(whole) = String::from_utf8(bytes) else {
         return json!({"error": format!("{reference} is not text.")});

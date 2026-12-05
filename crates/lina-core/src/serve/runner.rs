@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::large_files::{FileBody, pointer_as_file, stored};
 use super::{App, Refusal};
-use crate::artifacts::{self, KeepError, Unread};
+use crate::artifacts::{self, KeepError};
 use crate::large_files::Pointer;
 use crate::run_after::{self, AfterFile};
 use crate::run_result::RunResult;
@@ -29,8 +29,8 @@ use crate::store::{StoreError, Transaction};
 use crate::turn;
 use crate::work::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::work::{
-    self, AfterRow, Artifact, Claim, Claimed, End, NewRun, RunId, SecretAction, SecretBy,
-    SecretUse, StartedBy,
+    self, AfterRow, Claim, Claimed, End, NewRun, RunId, SecretAction, SecretBy, SecretUse,
+    StartedBy,
 };
 use crate::{guidance, subagent, verify};
 
@@ -453,46 +453,20 @@ async fn read_after(app: &App, rows: Vec<AfterRow>) -> Result<Vec<AfterFile>, Fa
     Ok(files)
 }
 
-async fn read_file(
-    app: &App,
-    run: RunId,
-    name: &str,
-    artifact: &Artifact,
-) -> Result<Vec<u8>, Unread> {
-    artifacts::read(
-        &app.services.home,
-        app.services.forge.as_deref(),
-        run,
-        name,
-        artifact,
+/// The bytes of one file, as the claim read its row ([`artifacts::read_settled`]).
+async fn read_one(app: &App, row: &AfterRow) -> Result<Vec<u8>, Failed> {
+    let services = &app.services;
+    artifacts::read_settled(
+        &services.store,
+        &services.home,
+        services.forge.as_deref(),
+        row.run,
+        &row.name,
+        &row.artifact,
     )
     .await
-}
-
-/// The bytes of one file. The forge pass may commit it and drop its staged copy after the claim read its row, so a
-/// staged copy that is gone sends the read to the commit the row names now.
-async fn read_one(app: &App, row: &AfterRow) -> Result<Vec<u8>, Failed> {
-    let unread = match read_file(app, row.run, &row.name, &row.artifact).await {
-        Ok(bytes) => return Ok(bytes),
-        Err(unread) => unread,
-    };
-    if !matches!(unread, Unread::Missing) || row.artifact.commit.is_some() {
-        return Err(Failed::Unread(unread.to_string()));
-    }
-    let now = app
-        .services
-        .store
-        .shared(async |transaction| work::artifact(transaction, row.run, &row.name).await)
-        .await
-        .map_err(Failed::Store)?;
-    match now {
-        Some(artifact) if artifact.commit.is_some() => {
-            read_file(app, row.run, &row.name, &artifact)
-                .await
-                .map_err(|unread| Failed::Unread(unread.to_string()))
-        }
-        _ => Err(Failed::Unread(unread.to_string())),
-    }
+    .map_err(Failed::Store)?
+    .map_err(|unread| Failed::Unread(unread.to_string()))
 }
 
 #[derive(Clone, Copy, Deserialize)]
