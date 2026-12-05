@@ -45,9 +45,9 @@ confirmed a line clears its `confirmed_by`.
 `brain.line_events` (0181) holds one row for each thing that happens to a line, or to the compiled truth of a page:
 `kind`, the `sources` (ids of `memory.messages`) and `channel_source` (an id of `channel.messages`) that caused it,
 `at`, and a summary, `before` and `after`, of at most 300 characters each (the first 300 of the text, never a body of
-an earlier version). A row names its `line_id`, or, for compiled truth, its `page_slug`. Both go with their line or
-page, and the message ids carry no foreign key: a line goes when any source goes, and its events with it, so forgetting
-a message leaves no summary of what was drawn from it. The kinds are `added`, `repeated`, `confirmed`, `replaced`,
+an earlier version). A row names its `line_id`, or, for compiled truth, its `page_slug`, and goes with that line or
+page. The message ids carry no foreign key: an id holds no text, and a line goes when any source goes, so deleting a
+message leaves no summary of what was drawn from it. The kinds are `added`, `repeated`, `confirmed`, `replaced`,
 `ended`, `contested`, `refused` and `forgotten`; `reason`, a code, is set for `refused` and `ended` and for no other.
 
 Each writer writes its row in the same transaction as its change:
@@ -58,7 +58,8 @@ Each writer writes its row in the same transaction as its change:
 | `brain.confirm_repeated`, `brain.confirm_line` | `confirmed`, with the confirming message as source, when `confirmed_by` is set |
 | `brain.set_compiled` | `replaced` on the page, with `before` the text it replaced and `after` the new one; the same text writes nothing |
 
-The other kinds are allowed by the table and written by later changes. Only the store owner writes the table: `lina_app`
+The other kinds are allowed by the table and written by later changes. The index writes no event: a file's lines
+and compiled truth have their history in the brain repository. Only the store owner writes the table: `lina_app`
 has no grant on it and cannot read it.
 
 ## The index

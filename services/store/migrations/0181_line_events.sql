@@ -1,9 +1,9 @@
 -- The history of the brain's lines (lina#1897). Each change to a line, and each rewrite of a page's compiled truth,
 -- leaves one row in brain.line_events: the kind, the messages that caused it, the time, and a summary of at most 300
 -- characters of the text before and after. Bodies of earlier versions are not stored. A row names its line, or, for
--- compiled truth, its page, and goes with it (cascade): no summary of a line's text outlives the line, so forgetting
--- a message still deletes everything drawn from it. The message ids stay plain ids with no foreign key: each is a
--- source of the line, a line goes when any source goes, and its events go with it. Only the owner's rights write the
+-- compiled truth, its page, and goes with it (cascade): no summary of a line's text outlives the line, so deleting
+-- a message still deletes everything drawn from it. The message ids stay plain ids with no foreign key: an id holds
+-- no text, and every summary goes with its line or page. Only the owner's rights write the
 -- table; lina_app has no grant on it and reaches it through the functions below. The kinds refused, ended,
 -- contested, forgotten, and replaced for a line are written by later changes; this one only allows them. confirmed
 -- is not a kind of the issue's list, but a confirmation changes a line, so brain.confirm_line and

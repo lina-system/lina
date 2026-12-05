@@ -259,7 +259,7 @@ async fn an_agent_cannot_touch_the_history_or_call_write_line() {
 }
 
 #[tokio::test]
-async fn forgetting_a_source_message_deletes_its_lines_events() {
+async fn deleting_a_source_message_deletes_its_lines_events() {
     let database = support::database("line_events_cascade");
     let owner = connect(&database.owner_dsn()).await;
     let first = message(&owner, "messages:first", ROOM_A).await;
