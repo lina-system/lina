@@ -14,6 +14,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.decisions` | one decision of a goal: one sentence, or the `data` of a write the core made, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.secret_uses` | one use or change of a secret by an agent: the action, the item's title and id, the field's label, the vault, and the run or the tool call it was for. Titles, labels and ids only; a row never changes ([below](#the-record-of-secret-uses)) |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
+| `work.area_repos` | one area repository the core still reads after the last goal leaves it (migration `0163_area_repos.sql`). A row is never removed |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
 | `work.routines` | one routine of an agent, a timed prompt: cron, time zone, state `on` or `off` and the next time it is due |
@@ -200,7 +201,9 @@ An open goal's `area` names the repository its files live in. Null means the inb
 changes the one the goal already has, and the core then moves the goal's files from the repository they are in to the
 new area's repository ([verify.md](verify.md#files)). The person sets it with `POST /work/items/{id}/area`
 ([`work-client.yaml`](../api/work-client.yaml)) and may name an area no goal has yet. The name `inbox` is refused:
-that repository is where a goal with no area keeps its files. An agent may only name an area a goal already has.
+that repository is where a goal with no area keeps its files. The name stays in `work.area_repos` after the
+last goal leaves it, and removal, backup and the forge move still read that repository. An agent may only name an area a
+goal already has.
 
 Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
 `work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one

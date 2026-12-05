@@ -1114,3 +1114,40 @@ async fn naming_the_inbox_as_an_area_leaves_the_goals_files_there() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_file_saved_in_the_area_with_no_row_moves_when_the_area_changes() {
+    let database = support::database("forge_desk_area");
+    let root = folder("desk-area");
+    let home = root.join("home");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["inbox", "album", "shelf"]);
+    let (store, goal, run) = proven(&database, &home, Some("album")).await;
+    forge::drive(&store, &home, &forge).await;
+    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
+
+    let plan = forge::path(goal.0, "plan.txt");
+    let owner = Author {
+        name: "owner".to_owned(),
+        email: "owner@example.com".to_owned(),
+    };
+    let saved = [(plan.clone(), b"a plan".to_vec())];
+    forge
+        .commit("album", Change::Write(&saved), &owner, "Save")
+        .await
+        .unwrap();
+
+    let given = shared(&store, async |transaction| {
+        work::goal_area(transaction, goal, "shelf").await
+    });
+    assert!(given.await);
+    forge::drive(&store, &home, &forge).await;
+
+    assert_eq!(
+        at_head(&forge_folder, "shelf", goal, "plan.txt"),
+        Some(b"a plan".to_vec())
+    );
+    assert_eq!(at_head(&forge_folder, "album", goal, "plan.txt"), None);
+    assert_eq!(at_head(&forge_folder, "album", goal, "notes.md"), None);
+}
