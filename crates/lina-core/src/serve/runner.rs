@@ -604,8 +604,8 @@ pub(super) fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
         .ok_or_else(unauthorized)
 }
 
-/// A new machine token: 32 random bytes, hex-encoded.
-fn mint() -> String {
+/// A new machine or device token: 32 random bytes, hex-encoded.
+pub(super) fn mint() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system random source");
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()

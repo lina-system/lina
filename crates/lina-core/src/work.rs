@@ -11,6 +11,7 @@ mod line;
 mod machine;
 mod note;
 mod notice;
+mod pairing;
 mod plan;
 mod push;
 mod read;
@@ -49,6 +50,9 @@ pub use note::{Noted, run_note, run_notes_hand};
 pub use notice::{
     Notice, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say, notices_owed,
     notices_read_through,
+};
+pub use pairing::{
+    Pairing, pairing_by_token, pairing_redeem, pairing_remove, pairing_start, pairings,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use push::{
@@ -92,6 +96,9 @@ pub struct TodoId(pub Uuid);
 pub struct MachineId(pub Uuid);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingId(pub Uuid);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoutineId(pub Uuid);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +118,7 @@ enum Kind {
     Machine,
     Routine,
     Notice,
+    Pairing,
 }
 
 impl Kind {
@@ -123,6 +131,7 @@ impl Kind {
             Kind::Machine => "machine",
             Kind::Routine => "routine",
             Kind::Notice => "notice",
+            Kind::Pairing => "pairing",
         }
     }
 }
