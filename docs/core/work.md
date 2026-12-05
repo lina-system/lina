@@ -199,8 +199,8 @@ writer. The person renames through `POST /work/items/{id}/title`
 An open goal's `area` names the repository its files live in. Null means the inbox. `goal_area` sets that area or
 changes the one the goal already has, and the core then moves the goal's files from the repository they are in to the
 new area's repository ([verify.md](verify.md#files)). The person sets it with `POST /work/items/{id}/area`
-([`work-client.yaml`](../api/work-client.yaml)) and may name an area no goal has yet. An agent may only name an area a
-goal already has.
+([`work-client.yaml`](../api/work-client.yaml)) and may name an area no goal has yet. The name `inbox` is refused:
+that repository is where a goal with no area keeps its files. An agent may only name an area a goal already has.
 
 Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
 `work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one

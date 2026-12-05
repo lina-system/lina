@@ -347,9 +347,9 @@ paths:
       summary: The person gives a goal an area.
       description: >
         Gives the open goal this area, a new name or one a goal already has. The area is trimmed.
-        The same area again writes nothing. An empty area is refused, and a goal that is not open
-        keeps the area it has. Nothing is written on a refusal. It passes the owner-device gate,
-        answers the goal's item, and a change is one `work` event.
+        The same area again writes nothing. An empty area is refused, and so is the name `inbox`,
+        and a goal that is not open keeps the area it has. Nothing is written on a refusal. It
+        passes the owner-device gate, answers the goal's item, and a change is one `work` event.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
@@ -366,7 +366,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Item"
         "400":
-          description: "`empty_area`: the area is empty."
+          description: "`empty_area`: the area is empty. `reserved_area`: the area is `inbox`."
           content:
             application/json:
               schema:
