@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
@@ -12,6 +12,11 @@ use tokio::sync::mpsc::Sender;
 
 use super::{Completion, Embed, MAX_TEXT, Message, Model, ModelError, Out, Request, WIDTH, stream};
 use crate::failure::Cause;
+use crate::store::{Store, StoreError, Transaction};
+
+const RECORD: &str = "INSERT INTO memory.model_calls
+        (agent_id, purpose, turn_id, run_id, model, usage, started_at, duration_ms, first_token_ms, failed)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
@@ -35,6 +40,28 @@ pub struct Magpie {
     /// The models that refused a request with image parts, for the life of the process: magpie alone knows which take
     /// images, so a model's later requests carry the summary of each message with images straight away.
     refused: Mutex<HashSet<String>>,
+    /// Where each chat request is recorded. A client that reads the gateway's lists has none.
+    store: Option<Store>,
+}
+
+/// One chat request that reached the gateway: when it started and the reply to read.
+struct Sent {
+    response: Response,
+    started: SystemTime,
+    began: Instant,
+}
+
+/// What `memory.model_calls` keeps of one request's course.
+struct Course {
+    started: SystemTime,
+    duration: Duration,
+    first_token: Option<Duration>,
+    usage: Option<Value>,
+    failed: bool,
+}
+
+fn millis(duration: Duration) -> i32 {
+    i32::try_from(duration.as_millis()).unwrap_or(i32::MAX)
 }
 
 impl Magpie {
@@ -73,12 +100,19 @@ impl Magpie {
             embedding_model: EMBEDDING_MODEL.to_owned(),
             embed_stopped: Arc::new(AtomicBool::new(false)),
             refused: Mutex::default(),
+            store: None,
         })
     }
 
     /// The same client with `model` embedding in place of the default.
     pub fn with_embedding_model(mut self, model: String) -> Self {
         self.embedding_model = model;
+        self
+    }
+
+    /// The same client, writing a row of `memory.model_calls` for each chat request it sends.
+    pub fn recording(mut self, store: Store) -> Self {
+        self.store = Some(store);
         self
     }
 
@@ -121,7 +155,7 @@ impl Magpie {
     /// Sends the request with the image parts of its owner's messages and tool results, unless its model refused them
     /// before. A model that refuses them gets the same request once more with their summaries, and is remembered when
     /// it takes that.
-    async fn send(&self, request: &Request<'_>) -> Result<Response, ModelError> {
+    async fn send(&self, request: &Request<'_>) -> Result<Sent, ModelError> {
         let images = request.messages.iter().any(|message| {
             matches!(message, Message::User { parts, .. } | Message::Tool { parts, .. } if !parts.is_empty())
         }) && !self.refused().contains(request.model);
@@ -139,7 +173,56 @@ impl Magpie {
         self.refused.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn post(&self, request: &Request<'_>, images: bool) -> Result<Response, ModelError> {
+    /// One POST, which has its row: a failed one writes it here, and a reply that came is read by [`Model::complete`],
+    /// which writes the row when the reply ends.
+    async fn post(&self, request: &Request<'_>, images: bool) -> Result<Sent, ModelError> {
+        let started = SystemTime::now();
+        let began = Instant::now();
+        match self.open(request, images).await {
+            Ok(response) => Ok(Sent {
+                response,
+                started,
+                began,
+            }),
+            Err(error) => {
+                let course = Course {
+                    started,
+                    duration: began.elapsed(),
+                    first_token: None,
+                    usage: None,
+                    failed: true,
+                };
+                self.record(request, course).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Writes the row of one request. A row that cannot be written is reported and never fails the call.
+    async fn record(&self, request: &Request<'_>, course: Course) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let written = match request.purpose.agent() {
+            Some(agent) => {
+                store
+                    .scoped(agent, async |transaction| {
+                        insert(transaction, request, &course).await
+                    })
+                    .await
+            }
+            None => {
+                store
+                    .shared(async |transaction| insert(transaction, request, &course).await)
+                    .await
+            }
+        };
+        if let Err(error) = written {
+            eprintln!("lina-core: a model call's row is not written: {error}");
+        }
+    }
+
+    async fn open(&self, request: &Request<'_>, images: bool) -> Result<Response, ModelError> {
         let session =
             HeaderValue::from_str(request.conversation).map_err(|_| ModelError::Final {
                 cause: Cause::Refused,
@@ -261,13 +344,49 @@ impl Model for Magpie {
         request: Request<'_>,
         text: Sender<Out>,
     ) -> Result<Completion, ModelError> {
-        let response = self.send(&request).await?;
+        let sent = self.send(&request).await?;
         let label = format!(
             "{} {} {}",
             request.conversation, request.model, request.effort
         );
-        stream::read(response, &text, &self.key, &label).await
+        let mut first = None;
+        let result = stream::read(sent.response, &text, &self.key, &label, &mut first).await;
+        let course = Course {
+            started: sent.started,
+            duration: sent.began.elapsed(),
+            first_token: first.map(|at| at.duration_since(sent.began)),
+            usage: result.as_ref().ok().and_then(|done| done.usage.clone()),
+            failed: result.is_err(),
+        };
+        self.record(&request, course).await;
+        result
     }
+}
+
+async fn insert(
+    transaction: &Transaction<'_>,
+    request: &Request<'_>,
+    course: &Course,
+) -> Result<(), StoreError> {
+    let purpose = request.purpose;
+    transaction
+        .execute(
+            RECORD,
+            &[
+                &purpose.agent().map(|agent| agent.as_str()),
+                &purpose.name(),
+                &purpose.turn(),
+                &purpose.run(),
+                &request.model,
+                &course.usage,
+                &course.started,
+                &millis(course.duration),
+                &course.first_token.map(millis),
+                &course.failed,
+            ],
+        )
+        .await?;
+    Ok(())
 }
 
 /// Magpie's embeddings. A failed call is not repeated here: the refine loop asks again at its next wake, and a search

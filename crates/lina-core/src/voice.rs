@@ -129,7 +129,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // A voice check has no forge.
         forge: None,
         home: run.home,
-        model: run.model,
+        model: run.model.recording(store.clone()),
         questions: Arc::new(Questions::new(run.question_limit)),
         // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A
         // compression runs the summary refiner itself.

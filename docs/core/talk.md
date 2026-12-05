@@ -111,6 +111,29 @@ which may veto the turn or add context; `pre_verify` before a reply ends a turn 
 going; and `post_llm_call` after a completed turn's stream ends. A hook's words to the model are stored as a
 `[LINA hook]` user row of the turn, which every later request carries and the history does not show.
 
+## The model calls
+
+Every chat request the core sends to the gateway is one row of `memory.model_calls`, written where the request is
+sent (`model/magpie.rs`). A turn of three rounds has three rows, and a stream the turn loop sends again after it failed
+before its first text has a row for the failed request and one for the request sent again. So does the request sent
+again without images after a model refused them. A turn's own `memory.turns.usage` keeps its meaning: the usage of its
+last call, which the compression reads.
+
+The caller gives the call's purpose, a required field of the request, so a new caller cannot leave it out: `turn` and
+`goal_turn` (with the turn's id), `summary`, `extraction`, `promotion`, `consolidation`, `person`, `sentence` (the
+to-do's and the notice's), `subagent` (with the run's id) and `comparison` (the voice check's comparing model, which
+belongs to no agent).
+
+A row has the agent (none for a call of no agent), the purpose, the turn or the run, the model, the usage object the
+gateway sent last (none when it sent none, as a failed call does), when the request started, its time in milliseconds
+until the reply was read whole or failed, the time to the first chunk of text or of a tool call (none when none came, as when a stream carries only
+reasoning) and
+whether it failed. It holds no text of a request or a reply, and no foreign key: a row records spend, and outlives the
+turn or run it measured. A row that cannot be written is reported on the core's standard error and never fails the
+call. A request dropped while it is in flight, as a stop does to a turn, writes no row.
+
+`GET /api/lina/usage/agents` sums these rows (`docs/api/board-client.yaml`).
+
 ## The base texts
 
 `how-lina-works.md` holds whose word counts, the rules nothing overrides and how work runs. `talking-to-the-person.md`
