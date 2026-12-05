@@ -138,7 +138,7 @@ export function SidePanel({ agent, form, drag, handle }: { agent: string; form: 
   useEscapeToClose(() => side.close(agent));
   if (!top) return null;
   const head = (
-    <header class="side-head">
+    <header class="side-head" data-testid="side-head">
       {stack.length > 1 ? (
         <button type="button" class="tool side-back" aria-label={W.back} onClick={() => side.back(agent)} data-testid="side-back">
           <BackIcon />
