@@ -108,8 +108,8 @@ Russian, kana is Japanese, and Latin is English unless the words are Spanish. A 
 in Latin, such as `API 개선 완료`, passes. A Spanish sentence does not pass for an English title. The reply is kept
 only when it is one line and one sentence. A failed request, an empty reply, a reply of another shape, or a reply
 in another language leaves the line empty, and the next pass does not ask again. An error
-in one goal's transaction is reported and the pass goes on with the next goal. After each pass the same loop asks, the
-same way, for the sentence of each notice a core event wrote ([notices.md](notices.md#the-agents-sentence)).
+in one goal's transaction is reported and the pass goes on with the next goal. After each pass the same loop asks
+for the sentence of each notice a core event wrote ([notices.md](notices.md#the-agents-sentence)).
 `serve --goal-driver off` is for tests: a core started with it drives no goal and asks for no notice's sentence.
 
 | Rule | When | Action |
