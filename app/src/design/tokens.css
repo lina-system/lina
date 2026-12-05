@@ -43,9 +43,15 @@
 
   --row: 44px;
   --row-dense: 32px;
+  --face-list: 40px;
   --inset: 16px;
   --gap: 12px;
-  --radius: 7px;
+  --r-row: 3px; /* list rows, Desk rows, tree rows, small labels and tags */
+  --r-ctl: 5px; /* buttons, inputs, chips, switches, segmented controls */
+  --r-box: 7px; /* cards, panels, sheets, popovers, menus, the search palette, toasts */
+  --r-bubble: 9px; /* chat bubbles, the same on every corner */
+  --r-round: 50%; /* faces, count badges, dots, spinners, ring marks */
+  --shadow-float: 0 4px 16px rgb(0 0 0 / 0.12); /* every floating layer */
   --sidebar-width: 240px;
   --list-width: 380px;
   --toolbar: 52px;
