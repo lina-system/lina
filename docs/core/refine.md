@@ -44,7 +44,9 @@ until the refiner has none. One input takes three steps:
 1. `next` reads the input from the rows, in one `Store::scoped` transaction for the agent.
 2. `refine` does the model work while no transaction is open. The refiner decides what a failed call gives; when it
    leaves the input for a later pass, that refiner is asked for no more inputs of the agent until the next wake, so a
-   call that keeps failing is not asked again in a loop.
+   call that keeps failing is not asked again in a loop. A row the model refuses for that row's own reason is
+   recorded and the refiner goes on to the next row. When a pass does that, the core writes
+   `lina-core: the <refiner> refiner passed over <n>` to its standard error.
 3. `store` writes the output, and the refiner's mark when it keeps one, in a second `Store::scoped` transaction.
 
 A refiner therefore runs with the agent's rights: it reads and writes that agent's rows only. The loop keeps no
@@ -124,8 +126,13 @@ The answer must be one JSON object, alone or in one code fence, with exactly the
   case and collapsed white space.
 
 An invalid answer writes nothing, and the message is asked again in the same call, three times at most. After three
-invalid answers only the mark moves. A request that fails writes one line to the core's standard error and leaves the
-message, and the mark, for a later pass.
+invalid answers the row is recorded in `memory.refine_passed` with the reason `the answer could not be read` and the
+mark moves. A request the model refuses as longer than its context is tried once more on the message's first 24,000
+characters. A line from that part is stored, and the row is recorded as read from those characters. A message that is
+still too long, including one already within 24,000 characters, is recorded with the reason `too long for the model`
+and the mark moves, so the messages after it are read. A request that fails for another reason (the model cannot be
+reached, a limit, any other refusal) writes one line to the core's standard error and leaves the message, and the
+mark, for a later pass.
 
 `store`, in one transaction, adds a valid item with `brain.add_line`, dated `when`, with the message as its one
 source, so the store grades it `external`. It lands on the shared person page whose title equals `who` after
@@ -149,8 +156,9 @@ a vector.
 `refine` is one request, `POST <base>/embeddings`, to magpie with the model `LINA_EMBEDDING_MODEL`
 ([README.md](README.md)), asking for 1,024 dimensions. Each vector of the answer is cut to its first 1,024 values and
 L2-normalised again; an answer with fewer vectors than texts or with a narrower vector is a failure. The call is made
-once and ends after 30 seconds. A failed one writes a line to the core's standard error and leaves the rows for the
-next wake.
+once and ends after 30 seconds. A batch the model refuses as too long is embedded one row at a time. A row that is
+still too long is recorded in `memory.refine_passed` with the embedding model, and left out of later passes until its text or that model changes. Any other
+failure writes a line to the core's standard error and leaves the rows for the next wake.
 
 `store` writes each vector through `vec.put`, which gives it its row's owner, `'*'` for a shared row. `vec.put` also
 takes the md5 of the text that was read, and writes nothing when the row's text changed during the call, so that row
@@ -167,6 +175,7 @@ summaries; `memory.refine_marks` has none.
 | --- | --- |
 | `memory.summaries` | one summary: `summary_id`, its agent and conversation, `depth` (0 or more), `from_turn` and `to_turn` (the `memory.turns.seq` of the first and last turn it stands for), `grade`, `text` and `made_at` |
 | `memory.refine_marks` | how far a refiner got for one subject: `refiner` (its name), `subject` (a conversation, a page, or `*`) and `mark` (a turn, a message id, or a digest), one row for each refiner and subject. The person refiner, the extract refiner and the brain's index write it ([brain.md](brain.md)) |
+| `memory.refine_passed` | one row a refiner passed over or read only in part (migration `0166_refine_passed.sql`): `refiner`, `subject` (the extract message's ref, the person's conversation and turn, or the embed row's kind, id, embedding model and digest) and `reason`. A row stays once written |
 
 The messages under a summary are the rows of `memory.messages` whose turn is of the summary's conversation and has a
 `seq` from `from_turn` to `to_turn`. The store grades a summary by them, deletes it with them, and `open` renders
