@@ -122,7 +122,7 @@ sender account and no room name.
 ## Passes
 
 A pass is one read of a channel through one machine. The core records passes, not messages, so a quiet channel has
-passes with nothing new and tells the person nothing. Migration `services/store/migrations/0175_channel_passes.sql`
+passes with nothing new and tells the person nothing. Migration `services/store/migrations/0179_channel_passes.sql`
 adds `channel.passes` and `channel.silences`.
 
 `lina-core keep channels pass <channel> <machine> <at> <messages>` keeps a good pass. `<messages>` is a whole number of

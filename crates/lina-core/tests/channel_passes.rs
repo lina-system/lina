@@ -115,10 +115,28 @@ async fn notices(client: &Client) -> Vec<(String, Value, Option<String>)> {
 /// Waits until the sentence of the first `count` notices is kept, which is after their pass, so one more pass has
 /// looked for notices since each was written.
 async fn until_told(client: &Client, count: usize) -> Vec<(String, Value, Option<String>)> {
+    until(client, count, |sentence| !sentence.is_empty()).await
+}
+
+/// Waits until the first `count` notices are claimed: the claim stores an empty sentence before the model is asked,
+/// and the kept sentence replaces it when the reply lands.
+async fn until_claimed(client: &Client, count: usize) -> Vec<(String, Value, Option<String>)> {
+    until(client, count, |_| true).await
+}
+
+async fn until(
+    client: &Client,
+    count: usize,
+    done: fn(&str) -> bool,
+) -> Vec<(String, Value, Option<String>)> {
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {
         let read = notices(client).await;
-        if read.len() >= count && read.iter().all(|(_, _, sentence)| sentence.is_some()) {
+        if read.len() >= count
+            && read
+                .iter()
+                .all(|(_, _, sentence)| sentence.as_deref().is_some_and(done))
+        {
             return read;
         }
         assert!(
@@ -206,7 +224,7 @@ async fn a_notice_without_a_kept_sentence_reads_as_the_cores_sentence() {
     // A good pass first, so the channel is not silent as well.
     pass(&database, &ago(&client, "1 minute").await, "1");
     failed(&database, &ago(&client, "0 seconds").await, "no_access");
-    until_told(&client, 1).await;
+    until_claimed(&client, 1).await;
 
     let url = format!("{}/notices", core.agents.strip_suffix("/agents").unwrap());
     let read: Value = reqwest::Client::builder()
@@ -481,6 +499,8 @@ async fn a_fault_on_our_side_is_not_a_hold_and_the_next_pass_is_taken() {
     let sentence = "talk on mac-a could not be read: store unreadable.";
     let magpie = Magpie::start(vec![Reply::Stream(vec![sentence.into()], None)]);
     let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    // A good pass first, so the channel is not silent as well and the one reply is the fault's.
+    pass(&database, &ago(&client, "1 minute").await, "0");
 
     failed(
         &database,
