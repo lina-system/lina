@@ -415,6 +415,42 @@ async fn a_refused_pass_holds_the_channel_with_one_notice_until_the_person_lifts
 }
 
 #[tokio::test]
+async fn a_refusal_replayed_after_the_lift_neither_holds_again_nor_is_told_again() {
+    let (database, client) = start("channel_pass_lift_replay", Some(true)).await;
+    let held_sentence =
+        "talk on mac-a refused the reader, so reading stops until you lift the hold.";
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec![held_sentence.into()], None),
+        Reply::Stream(vec![SENTENCE.into()], None),
+    ]);
+    let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+
+    pass(&database, &ago(&client, "2 hours").await, "1");
+    let refusal = ago(&client, "1 hour").await;
+    failed(&database, &refusal, "signed_out");
+    until_told(&client, 1).await;
+    database.lina_core(&["keep", "channels", "lift", "talk", "mac-a"]);
+
+    // The same report, sent again late: older than the kept mark, so nothing changes.
+    failed(&database, &refusal, "signed_out");
+    assert_eq!(held(&database), "not held");
+    assert_eq!(settled(&client).await.len(), 1);
+
+    // A new fault after the lift is told once.
+    failed(
+        &database,
+        &ago(&client, "0 seconds").await,
+        "store_unreadable",
+    );
+    let read = until_told(&client, 2).await;
+    assert_eq!(
+        read[1].1,
+        json!({"channel": "talk", "machine": "mac-a", "code": "store_unreadable", "held": false})
+    );
+    assert_eq!(settled(&client).await.len(), 2);
+}
+
+#[tokio::test]
 async fn a_refusal_after_a_told_fault_of_our_side_is_told_again_as_a_hold() {
     let (database, client) = start("channel_pass_fault_then_hold", Some(true)).await;
     let held_sentence =

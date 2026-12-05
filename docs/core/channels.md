@@ -149,9 +149,10 @@ While a row is on hold, `pass` and `failed` for it write nothing and fail with `
 the person lifts it`. A channel with a held row gets no silence notice, since the hold already told the person.
 
 `lina-core keep channels held <channel> <machine>` prints `held` or `not held` and exits 0 both ways, so a reader asks
-before it reads. `lina-core keep channels lift <channel> <machine>` clears `held_at` and the failed pass, sets `told`
-false, and prints `lina-core: lifted the hold of <channel> on <machine>`; the failed pass goes with the hold so that
-the lift does not tell the same refusal again, and a refusal after it is a new fault. A channel that is not on hold
+before it reads. `lina-core keep channels lift <channel> <machine>` clears `held_at`, keeps the failed pass as told,
+sets `lifted`, and prints `lina-core: lifted the hold of <channel> on <machine>`. The kept failed pass is the mark a
+replay of that refusal is older than, so a replay neither holds the channel again nor is told again. The next failed
+pass after the lift is a new fault and is told once. A good pass clears `lifted`. A channel that is not on hold
 fails with `<channel> on <machine> is not on hold` and nothing is written. Both run on the owner's connection.
 
 A channel is switched on by the setting `channels.<name>` set to `true` ([settings.md](settings.md#channels)). A channel
