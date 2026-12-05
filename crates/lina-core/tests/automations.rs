@@ -202,7 +202,9 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
     assert_eq!(again, paused);
     let (events, cursor) = changes(&store, cursor).await;
     assert_eq!(events, [yearly.0]);
-    assert_eq!(tick(&store, instant("2100-01-01T00:00:00Z")).await.len(), 0);
+    // Only beta's routine, which is still on, fires.
+    let turns = tick(&store, instant("2100-01-01T00:00:00Z")).await;
+    assert_eq!(turns.len(), 1);
     assert_eq!(fire_count(&store, yearly).await, 1);
 
     // A resume is one event and due after now, so the slots of the pause do not fire; resuming again writes nothing.
