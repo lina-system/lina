@@ -14,7 +14,7 @@ An agent does not know which other agents there are. No prompt names one, and an
 
 - [ ] End to end on the talk path with the mock model: agents `a` and `b` have a model, a name and a domain, and `c` has no model. The first request of a new conversation of `a` holds one line with `b`'s name, id and domain, after who `a` is and before the persona. It holds no line for `a` and none for `c`. A scripted `plan` then hands a part to `b` by that id.
 - [ ] A goal session's stored text holds the same list.
-- [ ] An agent added while a conversation runs is in that conversation's stored text after its next compression, and the stored text is the same bytes until then.
+- [ ] An agent added while a conversation runs is in that conversation's stored text after its next render, and the stored text is the same bytes until then.
 - [ ] With no other agent served, the stored text is byte for byte what it is today.
 - [ ] With a real model: in a new conversation, an agent asked which agent takes a named kind of work answers from the list, with no tool call. The pull request gives the result.
 - [ ] Every agent's prompt changes, so the voice check runs on the head before the merge queue.
@@ -145,5 +145,5 @@ The store can tell one agent from another and cannot tell one person from anothe
 ### Context
 
 - Part of #1873. The design: `docs/design/memory-briefing.md`, "Who reads each cell" and "Built now, and only kept possible".
-- Depends on: #1844
+- Depends on: none
 - Size: M
