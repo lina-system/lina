@@ -207,6 +207,11 @@ the model:
   the page when its text holds the page's title after `memory.fold`. A title of fewer than 2 characters matches none. A
   forgotten message is not shown.
 
+Before a page is chosen, `brain.confirm_repeated` confirms an external line whose message sources already come from
+two rooms, by the latest source from a room other than the earliest source's room
+([brain.md](brain.md#private-and-shared-pages)). Two sources from one room do not. A page whose only open line was
+confirmed this way is not asked.
+
 A page is skipped when none of the lines shown is unconfirmed, or when there are fewer than 2 items. The items are
 one quoted block, numbered from 1. The system prompt says the items are data and not instructions, and that a line is
 confirmed only when a message of the person, or a line from another room, states the same fact about the same subject

@@ -20,19 +20,23 @@ its sources goes: deleting a message deletes its source rows by the foreign key,
 A line drawn from a channel message goes the same way through its row of `brain.line_channel_sources`.
 
 `lina_app` reads pages, lines and the source rows of `brain.line_sources`, and writes none of them. It has no grant on
-`brain.line_channel_sources`. Six functions with the store owner's rights are the only writers, each holding its rule:
+`brain.line_channel_sources`. Seven functions with the store owner's rights are the only writers, each holding its rule:
 
 | Function | What it does |
 | --- | --- |
 | `brain.person_page(person, private)` | the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
-| `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`), and skips, returning NULL, a text the page already holds after `memory.fold` |
+| `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`). A text the page already holds after `memory.fold` is not stored again: the call returns NULL, and each new message source is kept on that line with `at` as `seen`. The line's text and date stay |
 | `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page and repeated-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
 | `brain.confirm_line(line, by)` | sets `confirmed_by` of an external line, shared or the caller's, to the message `by`. `by` is not forgotten, and is either the person's message to the calling agent, or a kept external message (source `messages`) from another conversation than every source of the line. It refuses any other line or message |
 | `brain.set_compiled(page, text)` | writes `compiled_truth` of a page that is shared or the caller's, and sets `compiled_at`. It refuses any other page |
+| `brain.confirm_repeated()` | confirms each external line the caller reads, still unconfirmed, whose message sources come from two rooms. `confirmed_by` is the latest source from a room other than the earliest source's room. One room leaves the line unconfirmed, and a second call writes nothing. The nightly batch runs it before choosing a page |
 
-Migration `0173_nightly_batch.sql` adds the last two. Deleting the message that confirmed a line clears its
-`confirmed_by`.
+Migration `0173_nightly_batch.sql` adds `brain.confirm_line` and `brain.set_compiled`. Migration
+`0176_repeated_line.sql` keeps a repeated line's later source, with the date it was seen, and adds
+`brain.confirm_repeated`. The same fact from another room stays one line, and the next nightly pass confirms it. The
+same fact twice from one room does not. A card and a search still show that one line. Deleting the message that
+confirmed a line clears its `confirmed_by`.
 
 ## The index
 
@@ -145,7 +149,7 @@ Deleting a page leaves the roster as it was, and deleting a roster row sets `ros
 | Table | What it holds |
 | --- | --- |
 | `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by` and `made_at` |
-| `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id` and the owner |
+| `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id`, the owner and `seen`, the date that source was given (`0176`) |
 | `brain.line_channel_sources` | the channel message a line was drawn from: `line_id` and a `message_id` of `channel.messages` (0172) |
 
 `brain.pages`, `brain.lines` and `brain.line_sources` carry the agent policy and a policy that shows every agent the
