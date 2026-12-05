@@ -1,6 +1,9 @@
 //! A tool whose row needs a GPU has its own proof, on a GPU (lina#1605), through the real `lina-core serve` and the
 //! real `lina-runner`, with a stand-in `nvidia-smi` and a stand-in of the row `gpu-stand-in`, which only test builds
 //! have. The proof holds the GPU it runs on, and a machine with no GPU that fits neither proves nor reports the tool.
+//! Linux only: the runner reads `nvidia-smi` there alone, and Apple silicon's one GPU is the machine's whole memory, so
+//! the stand-in's GPUs exist on no other host.
+#![cfg(target_os = "linux")]
 
 #[expect(
     dead_code,
