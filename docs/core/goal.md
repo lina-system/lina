@@ -16,9 +16,9 @@ section (`crates/lina-core/src/goal.md`, the same for every agent), the goal row
 conversation ([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the
 driver wakes its session. `purpose` is why the person wants it, stored on the goal, and the item read returns it.
 
-Opening with an area a goal already has puts the goal there. An area no goal has is refused, and nothing is written.
-Naming no area leaves the goal in the inbox. `goal_set` sets or changes an open goal's area the same way, and does not
-create one.
+Opening with one of the person's areas, by its exact name, puts the goal there. Any other name is refused, and
+nothing is written; the refusal names the areas. An area stays after its last goal leaves. Naming no area leaves the
+goal in the inbox. `goal_set` sets or changes an open goal's area the same way, and does not create one.
 
 ## A turn stands alone
 
