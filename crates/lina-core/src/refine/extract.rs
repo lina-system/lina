@@ -7,7 +7,8 @@
 //! still too long. A valid item is one line, graded external by the store from its source, on the one shared person
 //! page `brain.page_for` finds for `who` by folded title or alias, or a line about `who` when it finds none or two.
 //! The mark is one shared row, so whichever agent's pass reaches a message first does the work once with its own
-//! model. The loop runs at core start and after each turn; `lina-core keep` is another process and does not wake it, so a kept message waits for the next of those.
+//! model. The loop runs at core start and after each turn; `lina-core keep` is another process and does not wake it,
+//! so a kept message waits for the next of those.
 //! A channel message (`lina-core keep channels`, lina#1468) takes the same path with its own mark: only a live one, in
 //! a room the person writes in, so a channel's backlog costs no model call. Its line is graded external with the
 //! message as its channel source.
