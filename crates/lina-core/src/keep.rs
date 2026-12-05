@@ -248,9 +248,10 @@ impl Message {
     }
 }
 
-/// A secret is masked as the person refiner finds one; a NUL is dropped, since no text column holds it.
+/// A private key block is masked as read_file masks one, each line it touches; a secret as the person refiner finds
+/// one; a NUL is dropped, since no text column holds it.
 fn mask(text: &str) -> String {
-    redact::file_content(text, true).replace('\0', "")
+    redact::file_content(&redact::key_blocks(text), true).replace('\0', "")
 }
 
 /// Every string, keys included: an attachment's caption or link can hold a credential. `raw` is dropped at every

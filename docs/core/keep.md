@@ -36,8 +36,8 @@ or a Slack message, `platform`, `event_id` and `payload_sha256`. The platform's 
 ## Masking
 
 Secrets are masked before the row is stored, with the redactor the core already has (`redact::file_content`). The
-content, the author, the conversation and every string of `native`, keys included, are masked. NUL characters are
-removed.
+content, the author, the conversation and every string of `native`, keys included, are masked. A private key block is
+masked too: each line it touches becomes the mask, as `read_file` shows it. NUL characters are removed.
 
 ## Versions
 

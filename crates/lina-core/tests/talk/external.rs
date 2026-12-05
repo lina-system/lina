@@ -136,6 +136,55 @@ async fn a_secret_is_masked_before_the_row_is_stored() {
 }
 
 #[tokio::test]
+async fn a_private_key_block_is_masked_before_the_row_is_stored() {
+    let database = support::database("external_key_block");
+    let spool = spool("external_key_block");
+    let marker = |edge: &str| format!("-----{edge} OPENSSH PRIVATE ") + "KEY-----";
+    let body = [
+        "UXVpbmNlS2V5Qm9keQ".to_owned() + "TGluZU9uZVN5bnRoZXRpYw",
+        "UXVpbmNlS2V5Qm9keQ".to_owned() + "TGluZVR3b1N5bnRoZXRpYw",
+        "UXVpbmNlS2V5Qm9keQ".to_owned() + "TGluZVRocmVlU3ludGg=",
+    ];
+    let block = [vec![marker("BEGIN")], body.to_vec(), vec![marker("END")]]
+        .concat()
+        .join("\n");
+    append(
+        &spool,
+        1,
+        message(json!({
+            "text": format!("before the block\n{block}\nafter the block"),
+            "author_name": block,
+            "attachments": [{"caption": block}],
+        })),
+    );
+    keep(&database, &spool);
+    let row = owner(&database)
+        .await
+        .query_one(
+            "SELECT content, native::text FROM memory.messages WHERE source = 'messages'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (content, native): (String, String) = (row.get(0), row.get(1));
+    let mask = lina_core::redact::KEY_MASK;
+    assert_eq!(
+        content,
+        format!(
+            "before the block\n{}after the block",
+            format!("{mask}\n").repeat(5)
+        )
+    );
+    for line in body.iter().map(String::as_str).chain(["PRIVATE KEY-----"]) {
+        assert!(
+            !content.contains(line) && !native.contains(line),
+            "{native}"
+        );
+    }
+    assert_eq!(native.matches(mask).count(), 10, "{native}");
+}
+
+#[tokio::test]
 async fn a_kept_row_is_outside_external_shared_and_of_no_agent() {
     let database = support::database("external_grade");
     let spool = spool("external_grade");
