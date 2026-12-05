@@ -499,13 +499,13 @@ fn form_bound(text: &str, i: usize) -> bool {
     match bytes[i - 1] {
         b'&' if i < 2 || bytes[i - 2] != b'\\' => true,
         b'\n' | b'\r' => true,
+        // Only the digits touching this bar. A search back to the line start would rescan the prefix at every bar.
         b'|' => {
-            let line = text[..i - 1]
-                .rfind(['\n', '\r'])
-                .map(|n| n + 1)
-                .unwrap_or(0);
-            let digits = &text[line..i - 1];
-            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+            let mut at = i - 1;
+            while at > 0 && bytes[at - 1].is_ascii_digit() {
+                at -= 1;
+            }
+            at < i - 1 && (at == 0 || bytes[at - 1] == b'\n' || bytes[at - 1] == b'\r')
         }
         _ => false,
     }
@@ -937,5 +937,22 @@ mod tests {
             file_content("PASSWORD=alpha\\\"beta\nX=1&Y=2\n", true),
             format!("PASSWORD={SECRET}\nX=1&Y=2\n")
         );
+    }
+
+    #[test]
+    fn a_mib_line_of_bars_is_read_within_two_seconds() {
+        let mut line = String::with_capacity(1024 * 1024 + 1);
+        while line.len() < 1024 * 1024 {
+            line.push_str("ab|");
+        }
+        line.push('&');
+        let started = std::time::Instant::now();
+        let read = file_content(&line, false);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(read, line);
     }
 }
