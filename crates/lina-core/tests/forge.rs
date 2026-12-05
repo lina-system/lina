@@ -190,6 +190,7 @@ async fn prove(
             transaction,
             machine,
             &["claude".to_owned()],
+            &[],
             Duration::from_secs(600),
         )
         .await

@@ -1,7 +1,8 @@
 //! search: the one search over what the agent may read, through `memory.search` in the store. The store folds the
 //! words and matches them as substrings. Messages, summaries and brain rows are the agent's own and the shared.
 //! A line hit names the page it is on, and whether that page is shared or the agent's own. Goals, to-dos and
-//! decisions are the work record, which every agent reads.
+//! decisions are the work record, which every agent reads. The embedded query adds the rows nearest
+//! to it in meaning; when it cannot be embedded, the answer holds what the words find and says so.
 
 use std::collections::HashMap;
 
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
+use crate::model::{self, Embed as _, Embedding};
 use crate::store::{AgentId, Store};
 use crate::turn::stored;
 
@@ -16,7 +18,7 @@ const DEFAULT_LIMIT: i32 = 10;
 const MAX_LIMIT: i32 = 50;
 
 const HITS: &str = "SELECT ref, kind, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), grade, text
-    FROM memory.search($1, $2)";
+    FROM memory.search($1, $2::text::vector, $3, $4)";
 
 /// The page of each line hit. `memory.search` returns the line and not the page it is on.
 const LINE_PAGES: &str = "SELECT l.line_id, 'page:' || l.page_slug,
@@ -27,11 +29,15 @@ const LINE_PAGES: &str = "SELECT l.line_id, 'page:' || l.page_slug,
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "search",
-        entry(needs.turn.agent.clone(), needs.services.store.clone()),
+        entry(
+            needs.turn.agent.clone(),
+            needs.services.store.clone(),
+            needs.services.embed.clone(),
+        ),
     );
 }
 
-fn entry(agent: AgentId, store: Store) -> Entry {
+fn entry(agent: AgentId, store: Store, embed: Embedding) -> Entry {
     Entry {
         description: format!(
             "Search what was said earlier in your conversations, the messages shared with every agent, and the work \
@@ -64,27 +70,31 @@ fn entry(agent: AgentId, store: Store) -> Entry {
         budget: Some(100_000),
         ask: Box::new(|_| None),
         body: Box::new(move |args, _, _, _| {
-            let (agent, store) = (agent.clone(), store.clone());
-            Box::pin(async move { search(&store, &agent, &args).await })
+            let (agent, store, embed) = (agent.clone(), store.clone(), embed.clone());
+            Box::pin(async move { search(&store, &embed, &agent, &args).await })
         }),
     }
 }
 
-async fn search(store: &Store, agent: &AgentId, args: &Value) -> Value {
-    let terms: Vec<&str> = args["query"]
-        .as_str()
-        .unwrap_or_default()
-        .split_whitespace()
-        .collect();
+async fn search(store: &Store, embed: &Embedding, agent: &AgentId, args: &Value) -> Value {
+    let query = args["query"].as_str().unwrap_or_default();
+    let terms: Vec<&str> = query.split_whitespace().collect();
     if terms.is_empty() {
         return json!({"error": "search requires a query with at least one word."});
     }
     let limit = args["limit"]
         .as_i64()
         .map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
+    let (vector, missing) = match embed.embed(&[query.to_owned()]).await {
+        Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),
+        Err(error) => (None, Some(error.into_message())),
+    };
+    let model = vector.is_some().then(|| embed.model());
     let found = store
         .scoped(agent, async |transaction| {
-            let hits = transaction.query(HITS, &[&terms, &limit]).await?;
+            let hits = transaction
+                .query(HITS, &[&terms, &vector, &model, &limit])
+                .await?;
             let ids = line_ids(&hits);
             let pages = if ids.is_empty() {
                 Vec::new()
@@ -94,12 +104,15 @@ async fn search(store: &Store, agent: &AgentId, args: &Value) -> Value {
             Ok((hits, pages_of(&pages)))
         })
         .await;
-    match found {
-        Ok((hits, pages)) => {
-            json!({"hits": hits.iter().map(|row| hit(row, &pages)).collect::<Vec<_>>()})
-        }
-        Err(error) => json!({"error": stored(error)}),
+    let (hits, pages) = match found {
+        Ok(found) => found,
+        Err(error) => return json!({"error": stored(error)}),
+    };
+    let mut answer = json!({"hits": hits.iter().map(|row| hit(row, &pages)).collect::<Vec<_>>()});
+    if let Some(why) = missing {
+        answer["vector_leg"] = json!(format!("missing: {why}"));
     }
+    answer
 }
 
 fn line_ids(rows: &[Row]) -> Vec<i64> {

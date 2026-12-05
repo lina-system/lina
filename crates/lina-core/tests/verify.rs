@@ -131,6 +131,7 @@ async fn claim(store: &Store, machine: MachineId) -> Claimed {
             transaction,
             machine,
             &["claude".to_owned()],
+            &[],
             Duration::from_secs(600),
         )
         .await
@@ -419,6 +420,7 @@ async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_verif
             transaction,
             machine,
             &["subagent".to_owned()],
+            &[],
             Duration::from_secs(600),
         )
         .await

@@ -92,6 +92,8 @@ mod todo_close;
 mod todo_own;
 #[path = "talk/turn.rs"]
 mod turn;
+#[path = "talk/vectors.rs"]
+mod vectors;
 #[path = "talk/web.rs"]
 mod web;
 #[path = "talk/work_list.rs"]
@@ -135,6 +137,9 @@ fn validator() -> &'static jsonschema::Validator {
 fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
+
+/// What a search's answer says beside its hits under a mock that was given no embedder.
+const NO_EMBEDDINGS: &str = "missing: magpie returned HTTP 404: no embeddings";
 
 /// The longest a test waits for one thing a stream should bring, so a turn that waits on nobody fails the test in
 /// minutes, not at the CI job's limit.
