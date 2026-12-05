@@ -45,6 +45,10 @@ When a planned task names a tool that fails its proof on a machine the goal's ag
 `- <tool> on <machine>: <kind>, exit <code or none>, since <YYYY-MM-DDTHH:MMZ>`. A tool the plan does not name is left
 out, and so is a tool of a done or dropped task.
 
+Under each proven or accepted run the digest names the files it handed in, one line each, `open file:<run>/<name>`.
+The session reads one with [`open`](tools/open.md), and so does the agent that keeps the goal from its app
+conversation.
+
 A message the person writes in the goal's conversation (`POST /api/lina/work/items/{item_id}/talk` on the goal or one
 of its items) opens a turn there: the digest first, woken because the person wrote, then the person's message, which
 points at the item. The history of that conversation (`GET` on the same path) never shows a digest or a note row.
@@ -334,7 +338,7 @@ is for the model alone, and the history hides it as it hides a digest. Its mater
 
 - `<title> (goal <id>) ended: done`, or `<title> (goal <id>) ended: stopped - <state_why>`.
 - `Line:` and the goal's line, when it has one.
-- `Files:`, the files of the goal's runs, each as `<name> (run <run_id>)`.
+- `Files:`, the files of the goal's proven and accepted runs, each as `<name>: open file:<run_id>/<name>`.
 - `Reports:`, the goal's reports in their newest version, each as `<title> (report <id>): <summary>` with its body
   under it.
 - `Finish report:`, what the agent said in the last complete turn of the goal's conversation.

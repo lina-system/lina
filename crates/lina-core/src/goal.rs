@@ -59,7 +59,10 @@ const TASKS: &str = concat!(
         CASE WHEN l.state = 'stopped' THEN l.state_why END,
         coalesce((",
     crate::work::no_machine!(),
-    "), false)
+    "), false),
+        r.run_id,
+        CASE WHEN r.state IN ('proven', 'accepted')
+            THEN ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
         LEFT JOIN work.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1
@@ -786,6 +789,7 @@ fn proven_lines(rows: &[Row]) -> Vec<String> {
 /// The digest's task lines: each task with its state and done condition, then one line for each run. A verified run's
 /// result is cut to one line; a live or unverified one's is given whole, since the session may verify it now. A queued
 /// run no joined machine can take says so on its line, so the session does not treat that wait as work in progress.
+/// A proven or accepted run's files follow its lines, each with the ref `open` reads it by.
 fn plan(rows: &[Row]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut last = None;
@@ -837,6 +841,16 @@ fn plan(rows: &[Row]) -> Vec<String> {
         } else {
             lines.push(line);
             lines.extend(result.lines().map(|text| format!("     {text}")));
+        }
+        if let (Some(run), Some(files)) = (
+            row.get::<_, Option<Uuid>>(14),
+            row.get::<_, Option<Vec<String>>>(15),
+        ) {
+            lines.extend(
+                files
+                    .iter()
+                    .map(|name| format!("     open file:{run}/{name}")),
+            );
         }
     }
     lines
