@@ -3,16 +3,24 @@
 //! stores what it made in a second. What is due is recomputed from the rows each time, so the loop keeps no queue and
 //! no state, and a killed core repeats at most the one model call that was in flight. It runs once at start and again
 //! each time a turn ends (`Services::refine`); no turn waits for it. A short conversation that is not quiet yet also
-//! wakes it when that conversation has been quiet for an hour.
+//! wakes it when that conversation has been quiet for an hour. The nightly batch runs in the same task when its
+//! routine fires: every refiner with no minimum batch, then `promote`, then `consolidate`, each of those two within
+//! its own budget for the night.
 
+pub mod consolidate;
 pub mod embed;
 pub mod extract;
 pub mod person;
+pub mod promote;
 pub mod summary;
 
-use std::time::SystemTime;
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
-use tokio::sync::mpsc;
+use sha2::{Digest as _, Sha256};
+use tokio::sync::{Notify, mpsc};
 
 use crate::model::{Message, Model, ModelError, Request};
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -57,22 +65,25 @@ pub trait Refiner: Send + Sync {
 
 /// A pass at once, then one after each wake. A wake that comes during a pass is kept, so the pass after it sees the
 /// turn that woke it. A short conversation that is not quiet yet wakes the loop when its hour ends, unless a turn
-/// ends first. The sleep holds no transaction.
-pub async fn run(services: &Services) {
+/// ends first. `night` wakes it for the nightly batch instead of a pass. The sleep holds no transaction.
+pub async fn run(services: &Services, night: &Notify) {
+    let mut nightly = false;
     loop {
         // The clock at the start of the pass. A short conversation that becomes quiet during the pass was not due
         // when `next` looked, so the wait below still owes it a pass. One that was already quiet is left out, and a
         // failed model call waits for the next turn.
         let opened = opened(&services.store).await;
-        pass(services).await;
-        if let Some(wait) = person::quiet_wait(&services.store, opened).await {
-            tokio::select! {
-                () = services.refine.notified() => {}
-                () = tokio::time::sleep(wait) => {}
-            }
+        if nightly {
+            batch(services).await;
         } else {
-            services.refine.notified().await;
+            pass(services).await;
         }
+        let wait = person::quiet_wait(&services.store, opened).await;
+        nightly = tokio::select! {
+            () = services.refine.notified() => false,
+            () = night.notified() => true,
+            () = tokio::time::sleep(wait.unwrap_or(Duration::ZERO)), if wait.is_some() => false,
+        };
     }
 }
 
@@ -84,8 +95,8 @@ async fn opened(store: &Store) -> Option<SystemTime> {
         .ok()
 }
 
-/// Every refiner of every agent the core serves, until none has an input.
-async fn pass(services: &Services) {
+/// The agents the core serves; none when the store cannot say, which is reported.
+async fn served(services: &Services) -> Vec<AgentId> {
     let agents = services
         .store
         .shared(async |transaction| {
@@ -97,13 +108,17 @@ async fn pass(services: &Services) {
                 .collect::<Vec<_>>())
         })
         .await;
-    let agents = match agents {
-        Ok(agents) => agents,
-        Err(error) => return turn::report(&error),
-    };
-    for agent in &agents {
+    agents.unwrap_or_else(|error| {
+        turn::report(&error);
+        Vec::new()
+    })
+}
+
+/// Every refiner of every agent the core serves, until none has an input.
+async fn pass(services: &Services) {
+    for agent in &served(services).await {
         drain(services, agent, &summary::Summary::LOOP).await;
-        drain(services, agent, &person::Person).await;
+        drain(services, agent, &person::Person::LOOP).await;
         drain(services, agent, &extract::Extract).await;
         // After the three above, so what they made in this pass gets its vector in it too. A model the gateway does
         // not list, or has refused as unknown, is not asked.
@@ -111,6 +126,33 @@ async fn pass(services: &Services) {
             drain(services, agent, &embed::Vectors(&services.embed)).await;
         }
     }
+}
+
+/// The nightly batch: the refiners of a pass with no minimum batch, then `promote` for every agent, then
+/// `consolidate`, so a line confirmed tonight enters compiled truth tonight, and the vectors last. It ends with one
+/// line on the core's standard error that says what the two spent.
+async fn batch(services: &Services) {
+    let agents = served(services).await;
+    for agent in &agents {
+        drain(services, agent, &summary::Summary::NIGHT).await;
+        drain(services, agent, &person::Person::NIGHT).await;
+        drain(services, agent, &extract::Extract).await;
+    }
+    let promote = promote::Promote::default();
+    for agent in &agents {
+        drain(services, agent, &promote).await;
+    }
+    let consolidate = consolidate::Consolidate::default();
+    for agent in &agents {
+        drain(services, agent, &consolidate).await;
+    }
+    for agent in &agents {
+        drain(services, agent, &embed::Vectors(&services.embed)).await;
+    }
+    eprintln!(
+        "lina-core: the nightly batch ended: promote {}; consolidate {}",
+        promote.night, consolidate.night
+    );
 }
 
 /// Refines the agent's inputs of one refiner until it has none. A store error ends the agent's pass, so a store that
@@ -218,4 +260,112 @@ pub async fn ask(
         while deltas.recv().await.is_some() {}
     });
     completion.map(|completion| completion.text)
+}
+
+/// The most model calls one refiner of the nightly batch makes in a night.
+const NIGHT_CALLS: usize = 20;
+/// The most input characters, system prompt included, one refiner of the nightly batch sends in a night.
+const NIGHT_CHARS: usize = 100_000;
+
+const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = $1 AND subject = $2";
+const SET_MARK: &str =
+    "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ($1, $2, $3)
+    ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark";
+
+/// What one refiner of the nightly batch spent tonight, and the subjects it asked. Its mark for a subject is the
+/// digest of the last request it read a valid answer to, so an input that did not change is not asked again; an
+/// answer off its shape leaves the mark, so the subject is asked again the next night.
+#[derive(Default)]
+pub struct Night(Mutex<Spent>);
+
+#[derive(Default)]
+struct Spent {
+    calls: usize,
+    chars: usize,
+    asked: HashSet<String>,
+    /// The budget that stopped the refiner, once one did.
+    stopped: Option<&'static str>,
+}
+
+/// Whether a refiner of the nightly batch asks about a subject.
+pub enum Admit {
+    /// Its mark holds this request, or it was asked tonight.
+    Skip,
+    /// Ask: the call is counted.
+    Ask,
+    /// The budget is spent: ask nothing more tonight.
+    Spent,
+}
+
+impl Night {
+    /// Admits the request about `subject`, and counts it when it is to be asked.
+    pub async fn admit(
+        &self,
+        transaction: &Transaction<'_>,
+        refiner: &str,
+        subject: &str,
+        system: &str,
+        input: &str,
+    ) -> Result<Admit, StoreError> {
+        let mark: Option<String> = transaction
+            .query_opt(MARK, &[&refiner, &subject])
+            .await?
+            .map(|row| row.get(0));
+        if mark.as_deref() == Some(digest(system, input).as_str()) {
+            return Ok(Admit::Skip);
+        }
+        let chars = system.chars().count() + input.chars().count();
+        let mut spent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if spent.stopped.is_some() {
+            return Ok(Admit::Spent);
+        }
+        if spent.asked.contains(subject) {
+            return Ok(Admit::Skip);
+        }
+        if spent.calls >= NIGHT_CALLS {
+            spent.stopped = Some("calls");
+            return Ok(Admit::Spent);
+        }
+        if spent.chars + chars > NIGHT_CHARS {
+            spent.stopped = Some("characters");
+            return Ok(Admit::Spent);
+        }
+        spent.calls += 1;
+        spent.chars += chars;
+        spent.asked.insert(subject.to_owned());
+        Ok(Admit::Ask)
+    }
+}
+
+impl fmt::Display for Night {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let spent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        write!(f, "{} calls, {} characters", spent.calls, spent.chars)?;
+        match spent.stopped {
+            Some(budget) => write!(f, ", stopped by its budget of {budget}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The sha256 of a request in hex: a mark of the nightly batch.
+pub fn digest(system: &str, input: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(system.as_bytes());
+    hash.update([0]);
+    hash.update(input.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+/// Moves a mark of the nightly batch for `subject` to `digest`.
+pub async fn set_mark(
+    transaction: &Transaction<'_>,
+    refiner: &str,
+    subject: &str,
+    digest: &str,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(SET_MARK, &[&refiner, &subject, &digest])
+        .await?;
+    Ok(())
 }

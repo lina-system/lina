@@ -167,7 +167,10 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
     let next_due: BTreeMap<Uuid, DateTime<Utc>> = store
         .shared(async |transaction| {
             Ok(transaction
-                .query("SELECT routine_id, next_due FROM work.routines", &[])
+                .query(
+                    "SELECT routine_id, next_due FROM work.routines WHERE job IS NULL",
+                    &[],
+                )
                 .await?
                 .iter()
                 .map(|row| (row.get(0), row.get::<_, SystemTime>(1).into()))
@@ -253,7 +256,7 @@ async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
             .shared(async |transaction| {
                 Ok(transaction
                     .query_one(
-                        "SELECT state FROM work.routines WHERE name = 'nightly'",
+                        "SELECT state FROM work.routines WHERE name = 'nightly' AND job IS NULL",
                         &[],
                     )
                     .await?
@@ -491,7 +494,7 @@ async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
     let state: String = store
         .shared(async |transaction| {
             Ok(transaction
-                .query_one("SELECT state FROM work.routines", &[])
+                .query_one("SELECT state FROM work.routines WHERE job IS NULL", &[])
                 .await?
                 .get(0))
         })

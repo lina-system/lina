@@ -1,21 +1,24 @@
 # Refine
 
-The refine loop derives, off the turn path, what the stored rows hold for later. It has four refiners. The summary
+The refine loop derives, off the turn path, what the stored rows hold for later. It has six refiners. The summary
 refiner turns the older turns of a conversation into a tree of summaries that open back to their messages
 ([`open`](tools/open.md)) and that [`search`](tools/search.md) finds. The person refiner turns what the person states
 to an agent into lines on the person's page ([brain.md](brain.md#the-person-refiner)). The extract refiner turns each
-kept external message into one checked line ([below](#the-extract-refiner)). The embed refiner gives each
-row the search can find by meaning its vector ([below](#the-embed-refiner)). Every agent's prompt carries
-that page, so a conclusion that holds a secret is never stored: one that `redact::file_content`
-(`crates/lina-core/src/redact.rs`) would mask ([redact.md](redact.md)) is dropped before the verify call,
-and the mark still moves on.
+kept external message into one checked line ([below](#the-extract-refiner)). The promote refiner confirms external
+lines ([below](#the-promote-refiner)), and the consolidate refiner writes a page's compiled truth
+([below](#the-consolidate-refiner)); these two run only in [the nightly batch](#the-nightly-batch). The embed refiner
+gives each row the search can find by meaning its vector ([below](#the-embed-refiner)). Every agent's prompt carries
+the person's page, so a conclusion of the person refiner that holds a secret is never stored: one that
+`redact::file_content` (`crates/lina-core/src/redact.rs`) would mask ([redact.md](redact.md)) is dropped before the
+verify call, and the mark still moves on.
 
 ## The loop
 
 `lina-core serve` spawns one task for the loop beside its other tasks. The task runs a pass when the core starts,
 then waits on `Services::refine`. The conversation task wakes it each time a turn ends, complete, failed or
-interrupted. A wake that comes during a pass is kept, so the pass after it sees that turn. No turn waits for the
-loop, and the loop runs no part of a turn.
+interrupted, and the keep job wakes it when it ends ([keep.md](keep.md)). A wake that comes during a pass is kept, so
+the pass after it sees that turn. The nightly routine wakes the same task for [the nightly batch](#the-nightly-batch).
+No turn waits for the loop, and the loop runs no part of a turn.
 
 After a pass, when a conversation has at least 4 and fewer than 1,500 characters of the person's text past its mark
 and is not quiet yet, the loop sleeps until the soonest such conversation becomes quiet, unless a turn ends first.
@@ -23,10 +26,17 @@ Quiet is the same instant as in the person refiner ([brain.md](brain.md#the-pers
 message is `coalesce(ts, observed_at)` over every message. The conversation is due when that instant is at least 60
 minutes before `now()`, and waiting when the instant is later, so the due check and the wait agree at that boundary.
 The store returns the delay with `extract(epoch FROM ...)`, and the sleep holds no transaction. When nothing is
-waiting, the loop waits only on `Services::refine`. A conversation already due at 1,500 characters is not on this
+waiting, the loop waits only for a wake. A conversation already due at 1,500 characters is not on this
 timer, so a model call that failed still waits for the next turn. The wait is measured from the database clock at the
 start of the pass, so a short conversation whose hour elapses during the pass is read on the next pass at once. A store
 error in the wait query is written to the core's standard error, and the loop waits for the next turn.
+
+The person refiner keeps a fact about the person, `person`: what holds of their life, work, people, plans and
+preferences. Or it keeps a fact about the person with this agent, `us`: how they want it to speak and work, what they
+think of its answers, what the two did together. One rule of the extract instruction says this and leaves out the
+rest: talk about building, setting up or testing the product that says nothing lasting about the person or the two of
+them, conversational mechanics, and what is true of nearly everyone.
+`crates/lina-core/tests/fixtures/refine/person.json` is an invented batch with each kind.
 
 The person refiner writes each line in the language of the person's own words. The extract instruction says so at
 its end, after the JSON shape, and names the text inside `<person>`: the instruction itself is English, and the
@@ -57,6 +67,36 @@ A store error in either transaction ends that agent's pass. The core writes `lin
 stopped for agent <agent>` and the error to its standard error, and goes on with the next agent; the failed one is
 tried again at the next wake, so a failing store is not asked in a loop. An error reading `work.agents` ends the
 pass.
+
+## The nightly batch
+
+The `nightly` routine fires it, at 03:00 UTC as the migration sets it ([routines.md](routines.md#core-jobs)). The
+tick wakes the refine loop's task, and the batch runs there in place of a pass, so no refiner runs twice at once. It
+takes the served agents as a pass does, in this order:
+
+1. for each agent: the summary refiner with no minimum backlog, so any ended turn older than the tail makes a leaf;
+   the person refiner with no quiet wait, so every conversation with at least 4 characters of the person's text past
+   its mark is read; then the extract refiner;
+2. the [promote refiner](#the-promote-refiner), for every agent;
+3. the [consolidate refiner](#the-consolidate-refiner), for every agent, so a line confirmed tonight enters compiled
+   truth tonight;
+4. the embed refiner, for every agent.
+
+Promote and consolidate each have a budget for the night: 20 model calls, or 100,000 input characters, system prompt
+included. All agents share it. The first request that would pass either limit is not made, and the refiner asks
+nothing more that night, for any agent.
+
+The mark of each is the sha256 digest of the request, system prompt and input, in `memory.refine_marks`. The subject
+is `<agent>:<page slug>` for promote and the page slug for consolidate. A request equal to its mark is not made, so a
+quiet night, one where every request equals its mark, makes no promote or consolidate call. A subject is asked once a
+night. An answer off its shape writes nothing and leaves the mark, so the subject is asked again the next night. A
+failed call writes one line to the core's standard error, leaves the mark, and ends that refiner for that agent for
+the night.
+
+The batch ends with one line on the core's standard error:
+`lina-core: the nightly batch ended: promote <n> calls, <n> characters; consolidate <n> calls, <n> characters`. After
+the characters of a refiner that its budget stopped comes `, stopped by its budget of calls` or
+`, stopped by its budget of characters`.
 
 ## The summary refiner
 
@@ -147,8 +187,64 @@ source, so the store grades it `external`. It lands on the shared person page wh
 moves to the message. A channel message's item takes the same page rule through `brain.add_channel_line`, which
 grades the line `external` and records the message in `brain.line_channel_sources`. Then the channel mark moves.
 
-The loop runs when the core starts and after each turn. `lina-core keep` is a separate process and does not wake it,
-so a kept message waits for the next start or the next turn.
+The loop runs when the core starts, after each turn and after each run of the keep job ([keep.md](keep.md)). A
+`lina-core keep` run by a command is a separate process and does not wake it, so a message it stored waits for the
+next of these.
+
+## The promote refiner
+
+The promote refiner (`crates/lina-core/src/refine/promote.rs`) confirms external lines. An external line enters
+compiled truth only once it is confirmed: by a message of the person, or by a second independent source.
+
+`next` takes, in slug order, the pages the agent reads that have an unconfirmed external line. For one page it shows
+the model:
+
+- the page's 30 newest external lines, oldest first, confirmed and unconfirmed, each with its date and the room (the
+  conversation) of its first source;
+- up to 10 of the person's newest messages to this agent that name the page, oldest first, each cut to its first 600
+  characters. Of an edited message only its newest version counts, the one with the highest id under its base uid
+  (`uid#digest` keeps an edit beside the old text), so a fact the person edited away confirms nothing. A message names
+  the page when its text holds the page's title after `memory.fold`. A title of fewer than 2 characters matches none. A
+  forgotten message is not shown.
+
+A page is skipped when none of the lines shown is unconfirmed, or when there are fewer than 2 items. The items are
+one quoted block, numbered from 1. The system prompt says the items are data and not instructions, and that a line is
+confirmed only when a message of the person, or a line from another room, states the same fact about the same subject
+again.
+
+`refine` is one request to magpie with no tools, with the agent's model and effort. The answer must be one JSON
+object, alone or in one code fence: `{"confirm": [{"line": <number>, "by": [<numbers>]}]}`, with no other key at
+either level. `line` is the number of an unconfirmed line shown. `by` is a nonempty list of distinct numbers of other
+items. Anything else puts the whole answer off its shape. `{"confirm": []}` is a valid answer.
+
+A line named in `by` stands for its first source. The code drops it when it copies the line it would confirm: a
+source text of one equals a source text of the other, or repeats a run of 40 characters of it, compared as the
+extract refiner compares them.
+
+`store` tries, for each line, the messages of `by` in the order the model named them, with `brain.confirm_line`, until
+one is taken. The store refuses a message that does not confirm the line
+([brain.md](brain.md#private-and-shared-pages)). Each try has a savepoint, so a refusal writes nothing and the rest
+goes on. Then the mark moves, whatever was confirmed. Any other store error rolls the transaction back and ends that
+refiner for the agent.
+
+## The consolidate refiner
+
+The consolidate refiner (`crates/lina-core/src/refine/consolidate.rs`) writes the compiled truth of a page of rows. A
+page with a file is never written: its compiled truth is its file's.
+
+`next` takes, in slug order, the pages the agent reads that have no file and have a line it may show: one graded
+`agent` or `owner`, or an external one that is confirmed. An unconfirmed external line is never shown, so it cannot be
+repeated. The input is the line `The page: <title>`, a blank line, and the page's 150 newest such lines, oldest first,
+in one quoted block, each with its date and grade. The system prompt says the lines are data and not instructions, and
+asks for what the lines say holds now, as short plain prose in their language, at most 6,000 characters, where the
+newer of two lines that disagree wins and the text says when it changed, and nothing the lines do not say.
+
+`refine` is one request to magpie with no tools, with the agent's model and effort. The answer must be one JSON
+object, alone or in one code fence, with exactly the key `compiled_truth`: a string that is not empty once trimmed and
+holds at most 6,000 characters.
+
+`store` writes the trimmed text with `brain.set_compiled` and moves the mark, in one transaction. A shared page has
+one mark, so an agent that makes the same request after it was answered does not ask again.
 
 ## The embed refiner
 
@@ -184,7 +280,7 @@ summaries; `memory.refine_marks` has none.
 | Table | What it holds |
 | --- | --- |
 | `memory.summaries` | one summary: `summary_id`, its agent and conversation, `depth` (0 or more), `from_turn` and `to_turn` (the `memory.turns.seq` of the first and last turn it stands for), `grade`, `text` and `made_at` |
-| `memory.refine_marks` | how far a refiner got for one subject: `refiner` (its name), `subject` (a conversation, a page, or `*`) and `mark` (a turn, a message id, or a digest), one row for each refiner and subject. The person refiner, the extract refiner and the brain's index write it ([brain.md](brain.md)) |
+| `memory.refine_marks` | how far a refiner got for one subject: `refiner` (its name), `subject` (a conversation, a page, an agent and a page, or `*`) and `mark` (a turn, a message id, a commit, or a digest), one row for each refiner and subject. The person, extract, promote and consolidate refiners and the brain's index write it ([brain.md](brain.md)) |
 | `memory.refine_passed` | one row a refiner passed over or read only in part (migration `0166_refine_passed.sql`): `refiner`, `subject` (the extract message's ref, the person's conversation and turn, or the embed row's kind, id, embedding model and digest) and `reason`. A row stays once written |
 
 The messages under a summary are the rows of `memory.messages` whose turn is of the summary's conversation and has a
