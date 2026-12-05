@@ -5,6 +5,7 @@
 //! or None, never an error. Each row it inserts or moves appends one event with source `work` in the same transaction.
 
 mod artifact;
+mod connection;
 mod decision;
 mod goal;
 mod line;
@@ -74,6 +75,7 @@ pub use run::{
     run_start, run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_lapsed,
     runs_with_skills, task_needs_set,
 };
+pub use connection::connection_read;
 pub use secret_use::{SecretAction, SecretBy, SecretUse, secret_use};
 pub use settings::{
     SettingsEdit, SettingsRevision, SettingsWrite, settings_history, settings_revision,

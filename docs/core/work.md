@@ -13,6 +13,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation (empty when the agent gave none), who opened it (`opened_by`, `person` or `agent`), whether it is a judgement, `shown_at` (when it reached the person; null while it is held), state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
 | `work.decisions` | one decision of a goal: one sentence, or the `data` of a write the core made, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.secret_uses` | one use or change of a secret by an agent: the action, the item's title and id, the field's label, the vault, and the run or the tool call it was for. Titles, labels and ids only; a row never changes ([below](#the-record-of-secret-uses)) |
+| `work.connections` | what the last real read of each vault item found: the vault, the item's title, when, and the error line, null when it worked. One row for each item, replaced by its next read. Titles, times and errors only ([below](#the-record-of-connections)) |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
 | `work.area_repos` | one area repository the core still reads after the last goal leaves it (migration `0163_area_repos.sql`). A row is never removed |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
@@ -319,6 +320,18 @@ The `plan` tool takes `secrets` on a task it adds ([goal.md](goal.md#the-tools))
 
 A plan that names no secrets asks the vault nothing. The claim reads each title again, since the vault may change
 before then.
+
+## The record of connections
+
+Migration `0186_work_connections.sql` adds `work.connections` (lina#1903,
+[secrets.md](../design/secrets.md#what-is-recorded)). A row is one vault item: `vault`, `title`, `read_at` and `error`,
+which is null when the read worked. `lina_app` may select, insert and update. `connection_read` is the one writer. It
+takes the vault, the titles of one real read and its outcome. A success marks every title as worked. A failure that
+names one item marks that item only, and any other failure marks every title. A read that arrives out of order does not
+replace a newer row. `terminal` writes it in the transaction of its `use` rows, or alone when the read failed, and the
+claim writes it under its transaction before it checks the claim, since the vault was read even if the claim was lost.
+Secrets off asked no backend and writes nothing. `GET /connections` serves the rows, ordered by vault and title, with
+no value and nothing taken from one.
 
 ## The record of secret uses
 

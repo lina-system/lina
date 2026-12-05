@@ -264,7 +264,12 @@ async fn handed(
         .store
         .shared(async |transaction| {
             // The run may have been cancelled or lost while the vault was read. A renewed claim also has a whole lease
-            // again after the time the read took.
+            // again after the time the read took. The read happened either way, so its record comes first.
+            if let Some(vault) = vault {
+                let titles: Vec<&str> = entries.iter().map(|entry| entry.item.as_str()).collect();
+                let outcome = read.as_ref().map(|_| ());
+                work::connection_read(transaction, vault.name(), &titles, outcome).await?;
+            }
             if !work::run_renew(transaction, run, claim, app.lease).await? {
                 return Ok(None);
             }

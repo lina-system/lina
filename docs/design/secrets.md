@@ -514,12 +514,21 @@ searched, and a length narrows a guess.
 
 A `use` writes its row before the value is handed over, so no value is handed without one. A write writes its row
 after the backend answered, so the row says what happened. A refused call writes none. Its error is in the tool's
-result or the run's cause. No screen reads the table in the first cut. On its business plan the backend keeps its own
+result or the run's cause. On its business plan the backend keeps its own
 report of each fetch by each service account, outside LINA.
 
 Built (lina#1667): the table and its one writer, `secret_use` ([work.md](../core/work.md#the-record-of-secret-uses)).
 `terminal` calls the writer for a `use` (lina#1668), the claim after its read, under the claim (lina#1671), and the
 `secrets` tool for `add`, `change` and `archive` (lina#1669), and for `delete` and `share` after a yes (lina#1670).
+
+A second table, `work.connections`, holds what the last real read of each item found, for the screen that lists the
+connections (lina#1903). A row is one item of one vault: `vault`, `title`, `read_at`, and `error`, the error line of
+the read, null when it worked. The next real read of the item replaces the row. A real read is one the backend was
+asked for, so secrets off writes none. A read that worked marks each of its titles as worked. A failure that names one
+item (`Missing`, `NoField`, `TooShort`, `Doubled`) marks that item only, since the backend read no other. Any other
+failure marks every title of the read. `GET /connections` serves the rows
+([`settings-client.yaml`](../api/settings-client.yaml)): the title, the vault, whether the last read worked, when, and
+the error. It holds no value and nothing taken from one: no hash, length or prefix.
 
 ## Failure
 

@@ -4,6 +4,7 @@
 
 mod artifacts;
 mod brain;
+mod connections;
 mod cors;
 mod desk;
 mod devices;
@@ -229,6 +230,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .merge(pairings::routes())
         .merge(push::routes())
         .merge(questions::routes())
+        .merge(connections::routes())
         .merge(reports::routes())
         .merge(settings::routes())
         .merge(talk::routes())

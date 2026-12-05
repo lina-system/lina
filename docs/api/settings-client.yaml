@@ -200,6 +200,25 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/StoreError"
+  /connections:
+    get:
+      operationId: getConnections
+      summary: The vault items the core reads, and what the last real read of each found.
+      description: >
+        One entry for each item of the install's secrets vault that the core has read, ordered by vault and title. No
+        value, and nothing taken from one (hash, length, prefix), is in the answer. A core with secrets off has read
+        nothing and answers an empty list.
+      responses:
+        "200":
+          description: The connections.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectionsView"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
   /pairings:
     get:
       operationId: getPairings
@@ -968,6 +987,36 @@ components:
           type: string
         paired_at:
           type: integer
+    ConnectionsView:
+      type: object
+      additionalProperties: false
+      required: [connections]
+      properties:
+        connections:
+          type: array
+          items:
+            $ref: "#/components/schemas/Connection"
+    Connection:
+      type: object
+      additionalProperties: false
+      description: One vault item and its last real read. It holds no value and nothing taken from one.
+      required: [name, vault, ok, at, error]
+      properties:
+        name:
+          type: string
+          description: The item's title.
+        vault:
+          type: string
+        ok:
+          type: boolean
+          description: Whether the last real read worked.
+        at:
+          type: integer
+          description: When that read was made, in Unix epoch seconds.
+        error:
+          type: string
+          nullable: true
+          description: The error line of the read; null when it worked.
     PairingsView:
       type: object
       additionalProperties: false

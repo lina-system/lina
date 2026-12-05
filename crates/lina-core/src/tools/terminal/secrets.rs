@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Call;
+use crate::store::StoreError;
 use crate::work::secrets::{Secret, Secrets, SecretsError};
 use crate::work::{self, SecretAction, SecretBy, SecretUse};
 
@@ -59,10 +60,22 @@ pub(super) async fn read(
         .iter()
         .map(|entry| (entry.item.as_str(), entry.field.as_str()))
         .collect();
-    let used = vault
-        .r#use(&pairs)
-        .await
-        .map_err(|error| error.to_string())?;
+    let titles: Vec<&str> = declared.iter().map(|entry| entry.item.as_str()).collect();
+    let recording = |error: StoreError| {
+        format!("terminal could not record its use of the secrets: {error}")
+    };
+    let used = match vault.r#use(&pairs).await {
+        Ok(used) => used,
+        Err(error) => {
+            call.store
+                .scoped(&call.agent, async |transaction| {
+                    work::connection_read(transaction, vault.name(), &titles, Err(&error)).await
+                })
+                .await
+                .map_err(recording)?;
+            return Err(error.to_string());
+        }
+    };
     call.store
         .scoped(&call.agent, async |transaction| {
             for (entry, used) in declared.iter().zip(&used) {
@@ -78,10 +91,10 @@ pub(super) async fn read(
                 };
                 work::secret_use(transaction, row).await?;
             }
-            Ok(())
+            work::connection_read(transaction, vault.name(), &titles, Ok(())).await
         })
         .await
-        .map_err(|error| format!("terminal could not record its use of the secrets: {error}"))?;
+        .map_err(recording)?;
     let named = declared.iter().zip(used);
     Ok(named
         .map(|(entry, used)| (entry.env.clone(), used.value))
