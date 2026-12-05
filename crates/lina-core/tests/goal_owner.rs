@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId};
+use lina_core::work::{self, GoalId, NewTodo, OpenedBy};
 use magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
 use server::{Core, GOAL_DRIVER_ON, TOKEN};
@@ -27,6 +27,8 @@ const LACQUER: &str = "Lacquer the top.";
 const BECAUSE: &str = "The buyer asked for a hard finish.";
 const SHELF: &str = "The shelf holds the books.";
 const REFUSAL: &str = "a decided entry by the person needs the message they said it in";
+const JUDGEMENT: &str = "a judgement is the person's to answer";
+const WHICH_WOOD: &str = "Which wood for the desk?";
 
 fn session(request: &Request) -> &'static str {
     let tools = request.body["tools"].as_array();
@@ -358,6 +360,77 @@ async fn a_citation_that_is_not_the_person_s_is_refused_and_nothing_is_written()
         joined(&requests[2])
     );
     assert_eq!(decisions(&opened.store, opened.goal).await, []);
+    drop(core);
+}
+
+/// A judgement is on the person's ground: the keeper's close on earlier talk or on evidence is refused in words and the
+/// to-do stays open with no answer (lina#1858).
+#[tokio::test]
+async fn a_judgement_is_not_closed_on_earlier_talk_or_evidence() {
+    let opened = open_goal("goal_owner_judgement").await;
+    let todo = opened
+        .store
+        .shared(async |transaction| {
+            let new = NewTodo {
+                goal: Some(opened.goal),
+                task: None,
+                what: WHICH_WOOD,
+                why: "the cut waits on it",
+                recommend: "Oak",
+                material: "",
+                once_key: None,
+                options: &[],
+                due: None,
+                judgement: true,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            };
+            Ok(work::todo_open(transaction, &AgentId::new("alpha"), new)
+                .await?
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    let close = |source: &str| {
+        call(
+            "todo_close",
+            json!({"todo": todo.0, "answer": "Oak, as the person said", "source": source}),
+        )
+    };
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("goal", close("earlier")),
+            ("goal", close("evidence")),
+            ("goal", call("goal_set", done())),
+            ("goal", text(FINISH)),
+            ("app", text(TOLD)),
+        ],
+    );
+    let core = Core::start_with_args(&opened.database, &magpie, GOAL_DRIVER_ON);
+    until("the end was not told", async || {
+        app_turns(&opened.store).await == ["complete"]
+    })
+    .await;
+
+    let requests = asked(&magpie, "goal");
+    for request in &requests[1..3] {
+        assert!(joined(request).contains(JUDGEMENT), "{}", joined(request));
+    }
+    let (state, answer): (String, Option<String>) = opened
+        .store
+        .shared(async |transaction| {
+            let row = transaction
+                .query_one(
+                    "SELECT state, answer FROM work.todos WHERE todo_id = $1",
+                    &[&todo.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await
+        .unwrap();
+    assert_eq!((state.as_str(), answer), ("open", None));
     drop(core);
 }
 
