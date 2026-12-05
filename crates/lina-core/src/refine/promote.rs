@@ -42,12 +42,17 @@ const EXTERNAL: &str = "SELECT l.line_id, l.confirmed_by IS NOT NULL, to_char(l.
           ORDER BY at DESC, line_id DESC LIMIT $2) AS l
     ORDER BY l.at, l.line_id";
 
-/// The person's newest messages to this agent that name the page by its title, of two characters or more.
+/// The person's newest messages to this agent that name the page by its title, of two characters or more. An edited
+/// message keeps its earlier versions under the same base uid (`uid#digest`), so the newest version of each is chosen
+/// first, and only then do the forgotten flag, the name and the limit apply: a fact the person edited away confirms
+/// nothing.
 const SAID_SQL: &str = "SELECT m.message_id, 'msg:' || m.uid,
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'), left(coalesce(m.content, ''), $3)
-    FROM memory.messages AS m
-    WHERE m.agent_id = public.lina_current_agent() AND m.speaker = 'owner' AND m.grade = 'owner'
-        AND m.forgotten_at IS NULL AND char_length(btrim($2::text)) >= 2
+    FROM (SELECT DISTINCT ON (split_part(v.uid, '#', 1)) v.*
+          FROM memory.messages AS v
+          WHERE v.agent_id = public.lina_current_agent() AND v.speaker = 'owner' AND v.grade = 'owner'
+          ORDER BY split_part(v.uid, '#', 1), v.message_id DESC) AS m
+    WHERE m.forgotten_at IS NULL AND char_length(btrim($2::text)) >= 2
         AND strpos(memory.fold(coalesce(m.content, '')), memory.fold(btrim($2::text))) > 0
     ORDER BY coalesce(m.ts, m.observed_at) DESC, m.message_id DESC
     LIMIT $4";

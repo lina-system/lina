@@ -180,8 +180,10 @@ the model:
 - the page's 30 newest external lines, oldest first, confirmed and unconfirmed, each with its date and the room (the
   conversation) of its first source;
 - up to 10 of the person's newest messages to this agent that name the page, oldest first, each cut to its first 600
-  characters. A message names the page when its text holds the page's title after `memory.fold`. A title of fewer than
-  2 characters matches none. A forgotten message is not shown.
+  characters. Of an edited message only its newest version counts, the one with the highest id under its base uid
+  (`uid#digest` keeps an edit beside the old text), so a fact the person edited away confirms nothing. A message names
+  the page when its text holds the page's title after `memory.fold`. A title of fewer than 2 characters matches none. A
+  forgotten message is not shown.
 
 A page is skipped when none of the lines shown is unconfirmed, or when there are fewer than 2 items. The items are
 one quoted block, numbered from 1. The system prompt says the items are data and not instructions, and that a line is
