@@ -86,6 +86,7 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
         ])
         .env("LINA_HOME", home())
         .env("LINA_STORE_DSN", database.app_dsn())
+        .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
         .env("LINA_APP_TOKEN", TOKEN)
         .env("MAGPIE_API_KEY", KEY)
         .env("MAGPIE_BASE_URL", magpie.base_url());

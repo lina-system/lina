@@ -777,6 +777,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         },
         Row {
             file: "board",
+            operation: "PATCH /agents/{agent}",
+            succeeds: Call::with("/agents/alpha", json!({"color": "#112233"})),
+            fails: Some(Call::with("/agents/nobody", json!({"color": "#112233"}))),
+        },
+        Row {
+            file: "board",
             operation: "GET /devices",
             succeeds: Call::to("/devices"),
             // It takes no input, so with the token it cannot fail.
@@ -1547,8 +1553,8 @@ async fn the_agents_read_lists_each_agent_with_its_name_and_specialty() {
     assert_eq!(
         answer.json(),
         json!({"agents": [
-            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar.", "model": "test-model", "reasoning_effort": "medium"},
-            {"id": "beta", "name": "Beta", "specialty": "Reviews the code.", "model": "test-model", "reasoning_effort": "medium"},
+            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar.", "model": "test-model", "reasoning_effort": "medium", "color": null},
+            {"id": "beta", "name": "Beta", "specialty": "Reviews the code.", "model": "test-model", "reasoning_effort": "medium", "color": null},
         ]})
     );
 }
@@ -1587,8 +1593,8 @@ async fn the_agents_read_gives_the_model_and_the_effort_and_null_when_no_model_i
     assert_eq!(
         answer.json(),
         json!({"agents": [
-            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar.", "model": "picky", "reasoning_effort": "high"},
-            {"id": "beta", "name": "Beta", "specialty": "Reviews the code.", "model": null, "reasoning_effort": null},
+            {"id": "alpha", "name": "Alpha", "specialty": "Keeps the calendar.", "model": "picky", "reasoning_effort": "high", "color": null},
+            {"id": "beta", "name": "Beta", "specialty": "Reviews the code.", "model": null, "reasoning_effort": null, "color": null},
         ]})
     );
 }
