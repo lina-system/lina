@@ -459,16 +459,35 @@ async fn a_who_two_pages_match_keeps_its_who_and_makes_no_page() {
             .await
             .unwrap();
     }
+    owner(&database)
+        .await
+        .execute(
+            "INSERT INTO brain.aliases (alias_key, slug, alias, origin)
+             VALUES ('tidewarden', 'tide-a', 'Tidewarden', 'frontmatter')",
+            &[],
+        )
+        .await
+        .unwrap();
     let spool = spool("external_tie");
     append(
         &spool,
         1,
         message(json!({"text": "The tide keeper rings at noon."})),
     );
+    append(
+        &spool,
+        2,
+        message(
+            json!({"native_id": "2", "uid": uid("2"), "text": "The tidewarden sets the flags."}),
+        ),
+    );
     keep(&database, &spool);
-    let first = uid("1");
+    let (first, second) = (uid("1"), uid("2"));
 
-    let magpie = Magpie::start(vec![item(&first, "Tide keeper", "2026-01-09", TIDE)]);
+    let magpie = Magpie::start(vec![
+        item(&first, "Tide keeper", "2026-01-09", TIDE),
+        item(&second, "TIDEWARDEN", "2026-01-09", FLAGS),
+    ]);
     let _core = Core::start(&database, &magpie);
     extracted(&database).await;
 
