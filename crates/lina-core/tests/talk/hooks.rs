@@ -12,7 +12,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
 
-use super::mcp::{core, logged};
+use super::mcp::core;
 use super::{
     alpha, client, data, events, frames, gone, pid, post, read, results, send, stored, turns,
 };
@@ -105,7 +105,7 @@ async fn an_allowlisted_hook_blocks_a_call_and_a_hook_not_on_the_allowlist_never
     );
     assert_eq!(turns(&database).await, ["complete"]);
     assert!(!marker.exists());
-    logged(&core, &stranger).await;
+    core.logged(&stranger).await;
 }
 
 #[tokio::test]
@@ -319,10 +319,9 @@ sleep 300"#,
         json!({"error": format!("hook {guard} failed closed: timed out after 1 s")})
     );
     gone(&pid(&log).await).await;
-    logged(
-        &core,
-        &format!("hook {slow} (pre_tool_call) failed: timed out after 1 s"),
-    )
+    core.logged(&format!(
+        "hook {slow} (pre_tool_call) failed: timed out after 1 s"
+    ))
     .await;
 }
 
@@ -395,15 +394,13 @@ async fn a_missing_command_and_stdout_that_is_not_json_are_logged_and_the_call_r
         result(&magpie, "call_echo"),
         json!({"output": "hello", "exit_code": 0})
     );
-    logged(
-        &core,
-        &format!("hook {missing} (pre_tool_call) failed: command not found"),
-    )
+    core.logged(&format!(
+        "hook {missing} (pre_tool_call) failed: command not found"
+    ))
     .await;
-    logged(
-        &core,
-        &format!("hook {chatty} (pre_tool_call) printed something that is not a JSON object"),
-    )
+    core.logged(&format!(
+        "hook {chatty} (pre_tool_call) printed something that is not a JSON object"
+    ))
     .await;
 }
 
@@ -482,7 +479,7 @@ async fn safe_mode_runs_no_hook() {
     let (ran, core) = opted_in("hooks_safe_mode", &["--safe-mode", "on"]).await;
 
     assert!(!ran);
-    logged(&core, "safe mode is on").await;
+    core.logged("safe mode is on").await;
 }
 
 #[tokio::test]
