@@ -204,6 +204,13 @@ impl Runner {
         )
     }
 
+    /// The offered GPUs that no held run, proof or batch drive is on.
+    fn free_gpus(&mut self) -> Vec<u32> {
+        let held = self.held.values().filter_map(|holding| holding.gpu);
+        let proofs = self.tools.iter().filter_map(Kept::gpu);
+        slots::free_gpus(&self.facts.gpus, held.chain(proofs), &mut self.batches)
+    }
+
     /// Measures the folder and drops what it may, before a poll that could bring a run. False while what is left is
     /// over the disk limit, which is said each time the folder becomes so.
     async fn fits(&mut self) -> bool {
@@ -258,17 +265,12 @@ impl Runner {
             .filter(|kept| kept.reads_user())
             .map(|kept| kept.tool.name.to_owned())
             .collect();
-        self.facts.gpus = gpus::read(self.offered.as_deref(), self.facts.memory).await;
         let mut room = slots::room(&self.facts, self.held.values().map(|holding| holding.gpu));
         // With no room the poll still renews the leases of what is held.
         if room > 0 && !self.fits().await {
             room = 0;
         }
-        let free_gpus = slots::free_gpus(
-            &self.facts.gpus,
-            self.held.values().filter_map(|holding| holding.gpu),
-            &mut self.batches,
-        );
+        let free_gpus = self.free_gpus();
         let (names, failing) = self.standing();
         let claims: Vec<Held> = self
             .held
@@ -370,6 +372,9 @@ impl Runner {
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
         loop {
+            // Read before the round, so a proof that waits for a GPU is given one before the poll can give it to a run.
+            self.facts.gpus = gpus::read(self.offered.as_deref(), self.facts.memory).await;
+            let free = self.free_gpus();
             let busy: Vec<&str> = self
                 .held
                 .values()
@@ -378,6 +383,10 @@ impl Runner {
             upkeep::round(
                 &mut self.tools,
                 &busy,
+                upkeep::Gpus {
+                    offered: &self.facts.gpus,
+                    free,
+                },
                 &self.folder,
                 self.every,
                 self.unconfined,
