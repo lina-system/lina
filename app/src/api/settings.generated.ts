@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The vault items the core reads, and what the last real read of each found.
+         * @description One entry for each item of the vault the core started with that the core has read, ordered by title. No value, and nothing taken from one (hash, length, prefix), is in the answer. A core with secrets off answers an empty list, and a core started with another vault does not list what an earlier start read.
+         */
+        get: operations["getConnections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pair": {
         parameters: {
             query?: never;
@@ -185,6 +205,21 @@ export interface components {
             /** @example worker.runners.codex.model */
             path: string;
             to: unknown;
+        };
+        /** @description One vault item and its last real read. It holds no value and nothing taken from one. */
+        Connection: {
+            /** @description When that read was made, in Unix epoch seconds. */
+            at: number;
+            /** @description The error line of the read; null when it worked. */
+            error: string | null;
+            /** @description The item's title. */
+            name: string;
+            /** @description Whether the last real read worked. */
+            ok: boolean;
+            vault: string;
+        };
+        ConnectionsView: {
+            connections: components["schemas"]["Connection"][];
         };
         /** @description Served by the Python relay until it goes; the core answers Error. No path of this file declares it. */
         Detail: {
@@ -550,6 +585,28 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The connections. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionsView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     pair: {
         parameters: {
             query?: never;
