@@ -40,6 +40,10 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
+       lina-core keep channels pass <channel> <machine> <at> <messages>
+       lina-core keep channels failed <channel> <machine> <at> <code>
+       lina-core keep channels held <channel> <machine>
+       lina-core keep channels lift <channel> <machine>
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
@@ -111,6 +115,8 @@ enum Error {
         account: String,
         room: String,
     },
+    #[error("{0}")]
+    Pass(String),
     #[error("no open linking to-do holds the pair {0}")]
     NoPair(i32),
     #[error(
@@ -527,6 +533,18 @@ async fn run(args: &[&str]) -> Result<(), Error> {
                 agent::Levels::default()
             };
             agent::set(&mut owner_client().await?, id, &settings, &levels).await
+        }
+        ["keep", "channels", "pass", channel, machine, at, messages] => {
+            keep::passes::good(&owner_client().await?, channel, machine, at, messages).await
+        }
+        ["keep", "channels", "failed", channel, machine, at, code] => {
+            keep::passes::failed(&owner_client().await?, channel, machine, at, code).await
+        }
+        ["keep", "channels", "held", channel, machine] => {
+            keep::passes::held(&owner_client().await?, channel, machine).await
+        }
+        ["keep", "channels", "lift", channel, machine] => {
+            keep::passes::lift(&owner_client().await?, channel, machine).await
         }
         ["keep", "channels", "leave-out", channel, account, room] => {
             keep::channels::leave_out(&mut owner_client().await?, channel, account, room).await

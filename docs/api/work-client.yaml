@@ -1503,15 +1503,17 @@ components:
           description: The agent that tells it.
         kind:
           type: string
-          enum: [word, secret_write, tool_failing]
+          enum: [word, secret_write, tool_failing, channel_failing, channel_silent]
           description: >
             `word`: the agent's own line, from its goal's session. `secret_write`: the agent wrote a secret in a goal's
-            session. `tool_failing`: tools that were working on a machine the agent keeps have stopped.
+            session. `tool_failing`: tools that were working on a machine the agent keeps have stopped. `channel_failing`: a
+            pass of a switched-on channel source could not read. `channel_silent`: a switched-on channel has had no good
+            pass for a day.
         sentence:
           type: string
           description: >
             The sentence, in the person's language. "" for a `word` or `secret_write` while its sentence has not come,
-            and when it never came. A `tool_failing` notice with no kept sentence is the sentence the core builds from
+            and when it never came. A `tool_failing`, `channel_failing` or `channel_silent` notice with no kept sentence is the sentence the core builds from
             its data, in that language, as notices.md says.
         data:
           type: object
@@ -1521,7 +1523,9 @@ components:
             with `fields` (the labels written) for `add` and `change`, or `restorable` for `archive`. For
             `tool_failing`, `{machine, tools}`: the machine's name and each tool that stopped, `{tool, kind,
             exit_code, since}`, by tool name, where `kind` is how its proof failed (as a runner's failure on GET
-            /devices), `exit_code` an integer or null, and `since` the epoch second it began to fail.
+            /devices), `exit_code` an integer or null, and `since` the epoch second it began to fail. For
+            `channel_failing`, `{channel, machine, code}`; for `channel_silent`, `{channel, since}`, `since` the epoch
+            second the silence began.
         item_id:
           type: string
           format: uuid

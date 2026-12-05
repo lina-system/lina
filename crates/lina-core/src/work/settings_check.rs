@@ -154,6 +154,7 @@ const SETTINGS: Object = Object {
     closed: true,
     required: &[],
     fields: &[
+        ("channels", Shape::Names(&Shape::Bool, None)),
         ("devices", Shape::Fields(&DEVICES)),
         ("todos", Shape::Fields(&TODOS)),
         ("worker", Shape::Fields(&WORKER)),
