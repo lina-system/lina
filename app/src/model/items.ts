@@ -163,9 +163,15 @@ export function ownTodo(item: TodoItem): boolean {
   return item.todo.opened_by === "person";
 }
 
-/** A to-do an agent opened with no choices and no goal (lina-app#492): nothing is decided, so the person ends it as their own. */
+/** A to-do the person ends with nothing said, by the core's word (lina#1859): it has the checkbox. */
 export function endable(item: TodoItem): boolean {
-  return !ownTodo(item) && item.goal_id === null && item.todo.options.length === 0;
+  return item.todo.endable;
+}
+
+/** A row of 완료: a to-do the person ended, or one an agent ended on the person's word (lina-app#509). */
+function finishedTodo(item: Item): item is TodoItem {
+  if (item.kind !== "todo" || item.state !== "done") return false;
+  return item.todo.answered_by === "person" || (item.todo.answered_by === "agent" && item.todo.answer_source !== "evidence");
 }
 
 /** One row as a card's list line; `goalTitle` is its goal's title, `at` when the read landed (epoch seconds). */
@@ -297,9 +303,9 @@ export function recordView(rows: readonly Item[], agents: readonly (Person & Pic
         goals: goals.filter((goal) => open(goal) && goal.agent === agent.id).map((goal): GoalLine => ({ id: goal.id, title: goal.title, agent: goal.agent, item: goal })),
       }))
       .filter((each) => each.goals.length > 0),
-    // The person's 완료 (lina-app#372): only a to-do the person ended. A task or goal the core dropped or finished is not a row here.
+    // The person's 완료 (lina-app#372, #509): a to-do ended by the person or on their word. A task or goal is not a row here.
     finished: every
-      .filter(reopenable)
+      .filter(finishedTodo)
       .sort((a, b) => b.since - a.since)
       .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? titles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since })),
     items: {

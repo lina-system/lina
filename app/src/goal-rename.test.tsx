@@ -72,6 +72,14 @@ test.each([
   expect(goal().title).toBe(old);
 });
 
+test("a rename this device may not make says so and offers no 다시 시도 (lina-app#509)", async () => {
+  const { source, screen, enter } = await editing();
+  source.rename = async () => ({ ok: false, status: 403, detail: "core message text", code: "not_owner_device" });
+  enter("배포 안내문 정리");
+  await waitFor(() => expect(within(screen).getByRole("alert").textContent).toBe("이 기기에서는 바꿀 수 없음"));
+  expect(screen.textContent).not.toContain(W.retry);
+});
+
 test("a refusal's code is read off the core's error body", async () => {
   const fetchImpl = (async () => new Response(JSON.stringify({ error: { code: "empty_title", message: "the title is empty" } }), { status: 400 })) as unknown as typeof fetch;
   const result = await new HttpSource({ fetch: fetchImpl, token: () => "token-a" }).rename("G1", { title: "" });

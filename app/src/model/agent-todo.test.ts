@@ -23,26 +23,26 @@ const todo = (id: string, title: string, fields: Partial<TodoItem["todo"]> = {})
   task_id: null,
   conversation_id: null,
   due: null,
-  todo: { answer: null, answered_by: null, answer_source: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", ...fields },
+  todo: { answer: null, answered_by: null, answer_source: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", endable: false, ...fields },
 });
 
 /** As `POST /work/items` writes it. */
-const own = todo("own", "우유 사기", { opened_by: "person" });
+const own = todo("own", "우유 사기", { opened_by: "person", endable: true });
 /** As the agent's todo_open writes it: a reason and a recommendation, no choices. */
-const agents = todo("agent", "서명한 신청서 보내기", { reason: "은행이 기다립니다", recommend: "오늘 보내기" });
+const agents = todo("agent", "서명한 신청서 보내기", { reason: "은행이 기다립니다", recommend: "오늘 보내기", endable: true });
 /** As a clarify left unanswered past its limit becomes: the question's words and choices, no reason. */
 const lapsed = todo("lapsed", "어느 색으로 할까요?", { options: ["빨강", "초록"] });
-/** As a question with no choices becomes when it lapsed with no recommendation (lina-app#444): the shape of the person's own. */
+/** As a question with no choices becomes when it lapsed with no recommendation (lina-app#444): the core says it needs an answer. */
 const bare = todo("bare", "서류 확인");
 
 const context = (rows: readonly Item[]) => ({ rows, names: new Map([["ag", "리나"]]), today: "2026-12-04", ticked: false });
 
-test("a to-do the person did not write has the question's dashed mark; with nothing to decide it has the person's checkbox", () => {
+test("the checkbox follows the core's endable alone; a to-do it does not say is endable has the question's mark", () => {
   const rows = [own, agents, lapsed, bare];
   expect(cardOf(own, context(rows)).mark).toEqual({ kind: "checkbox", ticked: false });
   expect(cardOf(agents, context(rows)).mark).toEqual({ kind: "checkbox", ticked: false });
   expect(cardOf(lapsed, context(rows)).mark).toEqual({ kind: "question" });
-  expect(cardOf(bare, context(rows)).mark).toEqual({ kind: "checkbox", ticked: false });
+  expect(cardOf(bare, context(rows)).mark).toEqual({ kind: "question" });
 });
 
 test("with no due day, an agent's to-do sits under 오늘 and only the person's own under 나중", () => {

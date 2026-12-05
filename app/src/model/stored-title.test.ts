@@ -84,7 +84,7 @@ test.each(["ISRC/UPC 발급 방법 조사", "API 문서 정리", "Release notes 
     on_person: true,
     goal_id: "g1",
     goal: undefined,
-    todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: false, material: "", options: ["change", "stop"], reason: "no_progress", recommend: "change" },
+    todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: false, endable: false, material: "", options: ["change", "stop"], reason: "no_progress", recommend: "change" },
   } as TodoItem;
   const rows = [named, own, todo];
   const context = { rows, names: new Map([["ag", "리나"]]), today: "2026-12-03", ticked: false };

@@ -28,7 +28,7 @@ const ended = (by: TodoItem["todo"]["answered_by"]): TodoItem => ({
   task_id: null,
   conversation_id: null,
   due: null,
-  todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, material: "", options: [], reason: "", recommend: "" },
+  todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, endable: true, material: "", options: [], reason: "", recommend: "" },
 });
 
 test("only a to-do the person ended opens again; one an answer or the core ended keeps a plain mark", () => {

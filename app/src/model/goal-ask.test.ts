@@ -48,7 +48,7 @@ const ask = (sent: (typeof SENT)[number], fields: Partial<TodoItem> = {}, answer
   conversation_id: null,
   due: null,
   ...fields,
-  todo: { answer, answered_by: answer === null ? null : "person", answer_source: null, note: null, opened_by: "agent", judgement: false, material: "", options: [...sent.options], reason: sent.reason, recommend: sent.recommend },
+  todo: { answer, answered_by: answer === null ? null : "person", answer_source: null, note: null, opened_by: "agent", judgement: false, endable: false, material: "", options: [...sent.options], reason: sent.reason, recommend: sent.recommend },
 });
 
 const context = (rows: readonly Item[]) => ({ rows, names: new Map([["ag", "리나"]]), today: "2026-12-04", ticked: false });

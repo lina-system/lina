@@ -190,7 +190,7 @@ export interface paths {
         put?: never;
         /**
          * The person answers an open to-do.
-         * @description The body holds exactly one of `option`, `text` and `rest`. An option ends the to-do with that option, which the to-do must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest` ends this to-do and every other open to-do of the same goal that has a recommendation, each with its own recommendation; a to-do without one stays open. A judgement takes the person's own answer: `rest` on one is refused, and `rest` on another to-do of its goal leaves it open. The core writes `answered_by` as `person`. It answers the items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a question became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn in the conversation that asked, which carries the answer; the response is the same. A to-do a goal's end opened for an agent's tier-3 decision (it reads with `todo.decision`) starts that turn in the agent's conversation when the answer is `change` or the person's own words. `keep` ends it and starts none. A to-do an agent opened outside a goal (no goal, no `once_key`, `opened_by` agent) starts that turn in the keeper's conversation when the answer is an option or non-empty text. Empty text ends it and starts no turn.
+         * @description The body holds exactly one of `option`, `text` and `rest`. An option ends the to-do with that option, which the to-do must offer. `text` ends it with the person's words; empty text ends a to-do with nothing to add. `rest` ends this to-do and every other open to-do of the same goal that has a recommendation, each with its own recommendation; a to-do without one stays open. A judgement takes the person's own answer: `rest` on one is refused, and `rest` on another to-do of its goal leaves it open. The core writes `answered_by` as `person`. It answers the items it changed, the to-do in the path first, and each change is one `work` event. A to-do that a question became when nobody answered it in time (`once_key` starting with `question:`) also starts a new turn in the conversation that asked, which carries the answer; the response is the same. A to-do a goal's end opened for an agent's tier-3 decision (it reads with `todo.decision`) starts that turn in the agent's conversation when the answer is `change` or the person's own words. `keep` ends it and starts none. A to-do an agent opened outside a goal (no goal, no `once_key`, `opened_by` agent) starts that turn in the keeper's conversation when the answer is an option or non-empty text. Empty text is a tick. It is taken when `todo.endable` is true: the to-do ends with an empty answer and that turn does not start. Where `endable` is false the answer is `400 not_endable` and nothing is written. A tick of an endable to-do whose goal is done wakes no session.
          */
         post: operations["answerItem"];
         delete?: never;
@@ -857,6 +857,8 @@ export interface components {
                  * @description The id of the agent's decision this to-do quotes, for a to-do a goal's end opened for an agent's tier-3 decision; absent on any other to-do. Its `reason` is what the decision rests on, empty for a decision recorded before the agent gave one.
                  */
                 decision?: number;
+                /** @description True when the person can end it with nothing said. True for the person's own to-do. True for one an agent opened with no choices, that is no judgement and no question that became a to-do, and that has no goal or whose goal is done or stopped. False otherwise. Empty `text` is taken only when this is true. */
+                endable: boolean;
                 /** @description True for a judgement, a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing is. `rest` never ends one. */
                 judgement: boolean;
                 /** @description What the agent prepared for the decision. */
@@ -1593,7 +1595,7 @@ export interface operations {
                     "application/json": components["schemas"]["Items"];
                 };
             };
-            /** @description `invalid_answer`: the body is not one of the three. `not_an_option`: the to-do offers no such option. `no_recommendation`: `rest` on a to-do with no recommendation. `judgement`: `rest` on a judgement. */
+            /** @description `invalid_answer`: the body is not one of the three. `not_an_option`: the to-do offers no such option. `no_recommendation`: `rest` on a to-do with no recommendation. `judgement`: `rest` on a judgement. `not_endable`: `text` is empty where `todo.endable` is false. The message is `this to-do needs an answer`. */
             400: {
                 headers: {
                     [name: string]: unknown;
