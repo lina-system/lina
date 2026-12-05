@@ -66,6 +66,12 @@ from the newest revision.
 
 The person's zone is not a setting. It is `memory.agents.timezone` of `lina_agent`, or UTC when `lina_agent` is unset.
 
+## Channels
+
+The key `channels` maps a channel's name to a boolean. A channel with `true` is switched on, and a missing key or
+`false` is off. Only a channel that is on gets a notice when its passes fail or stop for a day
+([channels.md](channels.md#passes)). A value that is not a boolean is refused.
+
 ## Who writes
 
 The writes are taken only from the owner's devices and agent machines, through the gate of
