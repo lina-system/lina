@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::goal_open::unknown_area;
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::ask::todo::{CHANGE, KEEP};
 use crate::goal::{self, Goal};
@@ -70,7 +71,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             description: "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and \
                 cancels its runs on the way, open resumes a stopped goal, done ends it when every task is done or \
                 dropped and every run has a verdict. title is the goal's new title, and the earlier title stays. \
-                area is an area a goal already has, and it sets or changes this open goal's area. \
+                One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. \
                 Before done, write your finish report to the person yourself; done takes your one line on what now \
                 stands, and what worked and what failed in how the goal went."
                 .to_owned(),
@@ -79,7 +80,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "properties": {
                     "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
                     "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
-                    "area": {"type": "string", "description": "An area a goal already has. It sets or changes this open goal's area."},
+                    "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area."},
                     "why": {"type": "string", "description": "For stopped: why the goal stops"},
                     "line": {"type": "string", "description": "For done: one sentence for the person on what now stands"},
                     "worked": {"type": "array", "items": {"type": "string"}, "description": "For done: what worked in how the goal went, one line each"},
@@ -165,11 +166,9 @@ async fn refused(
     arguments: &Arguments,
 ) -> Result<Option<Value>, StoreError> {
     if let Some(area) = arguments.area.as_deref() {
-        let known = work::areas(transaction).await?;
+        let known = work::area_repos(transaction).await?;
         if !known.iter().any(|one| one == area) {
-            return Ok(Some(
-                json!({"error": format!("no goal has the area '{area}'")}),
-            ));
+            return Ok(Some(json!({"error": unknown_area(area, &known)})));
         }
         let current = area_now(transaction, goal.id).await?;
         if current.as_deref() != Some(area) && goal.state != "open" {

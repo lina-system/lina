@@ -1,4 +1,4 @@
-//! A goal's area (lina#1548). An agent may only name an area a goal already has. The person may name a new one.
+//! A goal's area (lina#1548). An agent may only name an area the person already has. The person may name a new one.
 //! Null is the inbox.
 
 use lina_mock_magpie as magpie;
@@ -22,8 +22,8 @@ const TITLE: &str = "Buy chairs";
 const PURPOSE: &str = "A chair to sit on";
 const DIRECTION: &str = "Buy one chair.";
 const PURPOSE_SENTENCE: &str = "Purpose is why the person wants it, in their terms, kept apart from the direction you write for its session.";
-const OPEN_AREA: &str = "An area a goal already has. Omit it and the goal stays in the inbox.";
-const SET_AREA: &str = "An area a goal already has. It sets or changes this open goal's area.";
+const OPEN_AREA: &str = "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox.";
+const SET_AREA: &str = "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area.";
 
 fn session(request: &Request) -> &'static str {
     let tools = request.body["tools"].as_array();
@@ -362,10 +362,7 @@ async fn goal_open_with_an_area_a_goal_already_has_puts_the_goal_there() {
     );
     let description = offered["description"].as_str().unwrap();
     assert!(description.contains(PURPOSE_SENTENCE), "{description}");
-    assert!(
-        description.contains("area is an area a goal already has"),
-        "{description}"
-    );
+    assert!(description.contains(OPEN_AREA), "{description}");
 
     let opened = tool_result(&app[1], "open");
     assert!(opened.get("error").is_none(), "{opened}");
@@ -408,7 +405,7 @@ async fn goal_open_refuses_an_unknown_area_and_none_leaves_the_goal_in_the_inbox
 
     let app = asked(&magpie, "app");
     let refused = tool_result(&app[1], "unknown");
-    assert_eq!(refused["error"], "no goal has the area 'studio'");
+    assert_eq!(refused["error"], "there is no area yet; leave area out");
     let none = tool_result(&app[2], "none");
     let blank_result = tool_result(&app[3], "blank");
     assert_eq!(none["title"], TITLE);
@@ -426,6 +423,51 @@ async fn goal_open_refuses_an_unknown_area_and_none_leaves_the_goal_in_the_inbox
         assert_eq!(state, "open");
         assert!(item(&core, id).await["goal"]["area"].is_null());
     }
+}
+
+#[tokio::test]
+async fn the_refusal_names_the_areas() {
+    let (database, store) = prepare("goal_area_list").await;
+    let mut names: Vec<String> = (0..21).map(|n| format!("area-{n:02}")).collect();
+    store
+        .shared(async |transaction| {
+            for name in names.iter().rev() {
+                transaction
+                    .execute("INSERT INTO work.area_repos (area) VALUES ($1)", &[name])
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                call("unknown", "goal_open", open_with(Some("studio"))),
+            ),
+            ("app", text("Done.")),
+        ],
+    );
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    post_talk(&core).await;
+    until("the refusal did not finish", async || {
+        asked(&magpie, "app").len() >= 2
+    })
+    .await;
+
+    names.sort();
+    let expected = format!(
+        "no area is named 'studio'; the areas are: {}, and 1 more",
+        names[..20].join(", ")
+    );
+    assert_eq!(
+        tool_result(&asked(&magpie, "app")[1], "unknown")["error"],
+        expected
+    );
+    assert_eq!(goal_rows(&store).await, 0);
+    assert!(areas(&store).await.is_empty());
 }
 
 #[tokio::test]
@@ -464,12 +506,7 @@ async fn goal_set_sets_an_open_goals_area_and_changes_it() {
         SET_AREA
     );
     let description = offered["description"].as_str().unwrap();
-    assert!(
-        description.contains(
-            "area is an area a goal already has, and it sets or changes this open goal's area"
-        ),
-        "{description}"
-    );
+    assert!(description.contains(SET_AREA), "{description}");
 
     assert_eq!(
         tool_result(&goal_turns[1], "to-album"),
@@ -533,7 +570,7 @@ async fn goal_set_refuses_an_unknown_area_and_writes_nothing_else() {
     );
     assert_eq!(
         tool_result(&goal_turns[3], "unknown")["error"],
-        "no goal has the area 'studio'"
+        "no area is named 'studio'; the areas are: album"
     );
     let (id, area, _) = standing(&store, TITLE).await;
     assert_eq!(area, None);
