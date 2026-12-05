@@ -10,7 +10,7 @@ It settles these things for the core:
 - what writes each cell: the background path first, and the agent's own judgement in the turn;
 - what is built now for the one person and the agents, and what is only kept possible for a second person.
 
-Code is cited as `path:line` at `dev` 175c95795a. "When it is rendered" keeps its cites at `dev` 94d87f9cdb except where it names another commit, because lina#1865 changes that section. A migration that is still in an open pull request is named with the pull request. "Read" means the claim comes from reading code or documentation. "Measured" means something ran. "Estimate" means arithmetic on a stated assumption.
+Code is cited as `path:line` at `dev` 818f7c775d. "When it is rendered" keeps the cites lina#1855 left in it, at `dev` 94d87f9cdb unless it names another commit. A migration that is still in an open pull request is named with the pull request. "Read" means the claim comes from reading code or documentation. "Measured" means something ran. "Estimate" means arithmetic on a stated assumption.
 
 ## The model
 
@@ -49,16 +49,16 @@ Each participant has one row and one written name, the mark.
 
 | | A person | An agent |
 | --- | --- | --- |
-| The row | `roster.people` (#1844, pull request #1860). The person who owns the install is the row with `owner` true. Every other row is a person the owner confirmed by name. | `memory.agents` |
-| The mark | `owner`, or `roster:<n>` for row n, as `roster.person_of` reads them (#1860) | `agent:<id>` |
+| The row | `roster.people` (#1844, `services/store/migrations/0172_channel_roster.sql`). The person who owns the install is the row with `owner` true. Every other row is a person the owner confirmed by name. | `memory.agents` |
+| The mark | `owner`, or `roster:<n>` for row n, as `roster.person_of` reads them (#1844) | `agent:<id>` |
 | A page's subject, in `brain.pages.person` | the mark | the mark |
 | The slug of the page in the person's own view | `person:` and the mark: `person:owner`, `person:roster:7` | the mark: `agent:b` |
 | The slug of an agent's own page | the slug above, `@` and the agent: `person:owner@a` | `agent:b@a`, and `agent:a@a` for itself |
 | A page file's mark | front matter `person: owner` or `person: roster:7` | None. A page about an agent has no file. |
-| A message's speaker | The kind `owner` on the owner's own message (`crates/lina-core/src/turn.rs:585-590`). Anyone else is `outside`, with the channel's handle in `speaker_ref`. The own message of another person who talks to an agent would be a new kind, `person`, with the mark in `speaker_ref`. That kind is not added now (see "Built now, and only kept possible"). | The kind `agent`, with `agent:<id>` in `speaker_ref` (`services/store/migrations/0013_speaker.sql:15-26`). |
+| A message's speaker | The kind `owner` on the owner's own message (`crates/lina-core/src/turn.rs:627-632`). Anyone else is `outside`, with the channel's handle in `speaker_ref`. The own message of another person who talks to an agent would be a new kind, `person`, with the mark in `speaker_ref`. That kind is not added now (see "Built now, and only kept possible"). | The kind `agent`, with `agent:<id>` in `speaker_ref` (`services/store/migrations/0013_speaker.sql:15-26`). |
 | A card and the prompt | The name: `work.person.name` for the owner, `roster.people.name` for anyone else. | `display_name`, or the id when it is empty (`crates/lina-core/src/prompt.rs:25-29`). |
 
-The mark of an agent is the form `speaker_ref` and the fixed rules already use (`services/store/migrations/0026_standing_rules.sql:7`). The mark of a person is the form #1860 gives a page file. So both marks are forms the store already has.
+The mark of an agent is the form `speaker_ref` and the fixed rules already use (`services/store/migrations/0026_standing_rules.sql:7`). The mark of a person is the form #1844 gave a page file. So both marks are forms the store already has.
 
 The slugs above are those of the owner's memory, the only memory there is today. A page in another holder's memory takes that holder's mark and `/` in front of the same slug: `roster:7/person:roster:7` for that person's own page about themselves, and `group:1/person:owner` for a page in a group. So a reference names one page, whoever reads it.
 
@@ -70,7 +70,7 @@ The slugs above are those of the owner's memory, the only memory there is today.
 
 **The owner is one of the people in memory, and alone elsewhere.** In memory, the owner is the roster row whose mark is `owner`, and no rule of the model treats that mark apart from `roster:<n>`. These belong to the owner alone:
 
-- the agents with their personas and models, and the owner's own row of settings. Only the owner's connection writes them (`crates/lina-core/src/main.rs:483-488`);
+- the agents with their personas and models, and the owner's own row of settings. Only the owner's connection writes them (`crates/lina-core/src/main.rs:493-504`);
 - the settings of the app, the pairings and every write to the Desk. They come only from the owner's devices and agent machines (`crates/lina-core/src/serve/gate.rs:26-47`);
 - the fixed rules. A rule is recorded only from an owner turn (`services/store/migrations/0029_standing_rule_conversation.sql:15`);
 - the work record, the Desk's repositories and the page files of the `brain` repository.
@@ -91,7 +91,7 @@ Two row rules decide who reads a row. Both must hold.
 
 The person rule is this, in the store:
 
-- `public.lina_current_holders()` returns the mark in `lina.person` and `group:<n>` for each group that person is a member of. It reads the roster with its owner's rights, because `lina_app` reads nothing in `roster` (#1860).
+- `public.lina_current_holders()` returns the mark in `lina.person` and `group:<n>` for each group that person is a member of. It reads the roster with its owner's rights, because `lina_app` reads nothing in `roster` (`services/store/migrations/0172_channel_roster.sql`).
 - One restrictive policy for `lina_app` on each table with a `holder` column, for reads and for writes: a row passes only when its holder is one of those. A restrictive policy is joined to the agent rule with AND, so no policy of today changes.
 - A function that runs with its owner's rights reads past row security, so it holds the rule itself. Four serve an agent's read or write: `memory.search` (`services/store/migrations/0157_vector_leg.sql:134-279`), `brain.add_line` and `brain.person_page` (`services/store/migrations/0077_brain_lines.sql:82-135`), and `vec.put` (`services/store/migrations/0157_vector_leg.sql:46-82`). Each repeats the agent rule by hand today on the rows of memory, and each repeats the person rule beside it. Two write for every agent from a connection that names none. `brain.index` writes the file pages, with the holder `owner` (`services/store/migrations/0136_page_marked_person.sql:13`). `memory.recover_turns` gives a row the holder of its conversation (`services/store/migrations/0064_core_recover_outcome.sql:11-27`).
 - The column goes on every table of memory that holds or points at what a person said: `memory.conversations`, `memory.turns`, `memory.messages`, `memory.message_parts`, `memory.summaries`, `brain.pages`, `brain.lines`, `brain.line_sources` and `vec.embeddings`. Its default is `owner`, so every row of today is the owner's.
@@ -227,9 +227,9 @@ The model's shape is harness 4's too. There every participant is a peer, a perso
 
 The system message of every conversation and goal session has two parts.
 
-**The head** comes first. The core computes it when it sends a request (`crates/lina-core/src/turn.rs:1201-1235`). It is the day's calendar in the agent's time zone, then the agent's model and reasoning effort and the person's name (`crates/lina-core/src/prompt.rs:60-79`). It changes when the day or a setting does.
+**The head** comes first. The core computes it when it sends a request (`crates/lina-core/src/turn.rs:1246-1278`). It is the day's calendar in the agent's time zone, then the agent's model and reasoning effort and the person's name (`crates/lina-core/src/prompt.rs:60-79`). It changes when the day or a setting does.
 
-**The stored text** follows it. The core renders it at creation and at compression, in this order by default:
+**The stored text** follows it. The core renders it at the times "When it is rendered" gives, in this order by default:
 
 1. The base text: the three base files (`crates/lina-core/src/prompt.rs:8-12`).
 2. The briefing's opening line, which says that what follows is as it was when the prompt was last written (`crates/lina-core/src/briefing.rs:23-24`).
@@ -243,7 +243,7 @@ The system message of every conversation and goal session has two parts.
 
 A goal session that works a part another agent handed it has one more part in its briefing, after the self card: **the card about that agent** (see "What a card is").
 
-After a compression, the summary block follows the persona in the same message, as it does today. The briefing is parts 2 to 6. Parts 1 to 5, 7 and 9 are built (#1410, `crates/lina-core/tests/talk/briefing.rs:205-218`). Parts 6 and 8 are new.
+After a compression, the summary block follows the persona in the same message, as it does today. The briefing is parts 2 to 6. Parts 1 to 5, 7 and 9 are built (#1410, `crates/lina-core/tests/talk/briefing.rs:206-219`). Parts 6 and 8 are new.
 
 The persona goes last because the voice rests on it. Measured on the voice check's nine agents: three lines appended after the text an agent's voice rests on cost about 0.05 of the mean score, and the same three lines at the head cost nothing. This design puts up to 14,000 characters in the briefing, and 16,000 in the goal session of a handed part, so it goes before the persona. The self card goes there for the same reason: it is the part that speaks of the agent, and the persona after it has the last word. The order does not change how often the cache is written, since each part is frozen until the next render. The measurement runs both orders, and the voice check decides.
 
@@ -252,7 +252,7 @@ The persona goes last because the voice rests on it. Measured on the voice check
 The briefing holds nothing else. Not taken:
 
 - **To-dos, goals and decisions.** They change several times a day and are read with one call (#1735). In a frozen prompt they would be stale within the hour and would tell the agent something false.
-- **The date and time.** The head carries the calendar, and the first line of each message that opens a turn carries the time (`crates/lina-core/src/turn.rs:72-74`).
+- **The date and time.** The head carries the calendar, and the first line of each message that opens a turn carries the time (`crates/lina-core/src/turn.rs:81-83`).
 - **Search hits injected every turn**, as harness 4 does standalone and the Python tree's `prefetch` does. They grow the history every turn and pick for the agent what is relevant.
 - **An index of pages.** Search finds pages, so a list of names in the prompt repeats it.
 - **A card about every other agent.** A card for each of nine agents would be the largest part of the prompt, and most turns involve none of them. The list names them, and a card comes when one takes part (below).
@@ -331,7 +331,7 @@ The core renders the stored text when it creates a conversation or a goal sessio
 - The stored text changes only at a compression or after such a pause. The whole system message also changes when the day does.
 - A new line on the person's page reaches a running conversation at its next compression or its first turn after a pause, whichever comes first, never between two turns inside the cache's life.
 - A failed turn and a restart reuse the stored text.
-- A goal session is never compressed (`docs/core/compress.md`). Its stored text is the one of the moment it was created, and it is rendered again whole when the fixed rules changed since (`crates/lina-core/src/goal.rs:309-327` at `dev` 175c95795a).
+- A goal session is never compressed (`docs/core/compress.md`). Its stored text is the one of the moment it was created, and it is rendered again whole when the fixed rules changed since (`crates/lina-core/src/goal.rs:309-327` at `dev` 818f7c775d).
 
 Not taken: a render at every turn, or after each `remember`. Either would write the whole cached start again inside the cache's life. What changed in the conversation is already in its history: the person said it, and the tool's result said it was kept. The render after a pause is taken because the provider writes the whole cached start again after it anyway, so it costs nothing more.
 
@@ -436,7 +436,7 @@ It writes one side of the pair, the handing agent's. The taker's own view of the
 **What a line from an agent's word can never do.**
 
 - It never becomes a fact about that agent for everyone. `brain.add_line` refuses a line on `agent:<agent>`, the page every agent reads, unless every source is the own message of the conversation's person. A second source could lift such a line, by the rule that confirms an external line (#1412). That is not built for pages about agents.
-- It never changes a persona. The persona is a column that only the owner's connection writes (`crates/lina-core/src/main.rs:483`), and `lina_app` reads its own agent's row and writes none (`docs/core/agents.md`). No refiner and no tool has a path to it.
+- It never changes a persona. The persona is a column that only the owner's connection writes (`crates/lina-core/src/main.rs:493`), and `lina_app` reads its own agent's row and writes none (`docs/core/agents.md`). No refiner and no tool has a path to it.
 - It never lands on another agent's own page. A line goes on a page that is every agent's or the caller's (`services/store/migrations/0077_brain_lines.sql:106-112`).
 - It never makes a fixed rule. A rule needs an owner turn of grade `owner` (`services/store/migrations/0029_standing_rule_conversation.sql:15`).
 - It never leaves the memory of the person it was drawn in (see "Who reads each cell").
@@ -634,22 +634,22 @@ Every place that holds the one person as a constant today, and what happens to i
 | `brain.person_page('owner', …)` in the person refiner (`crates/lina-core/src/refine/person.rs:104-106`) | The subject is the literal `owner`. | Changed to `brain.page_of`, with the subject from `about`. The person's mark stays the literal `owner`: it is code, one line, and changes when a conversation can have another person. |
 | The briefing: `marked_person = 'owner'`, `person = 'owner'`, `person:owner` (`crates/lina-core/src/briefing.rs:38,43,56`) | The cards are the owner's. | Left, for the same reason. The row rule already keeps another person's rows out of them. |
 | The person refiner reads `speaker = 'owner'` (`crates/lina-core/src/refine/person.rs:54`) | The person's own message is the owner's. | Left. |
-| The speaker kinds, and `Opener::Owner` (`services/store/migrations/0013_speaker.sql:45-51`, `crates/lina-core/src/turn.rs:565-591`) | `owner` is the only kind for a person's own message. | Left. The own message of another person takes a new kind, `person`, and not the kind `owner`. Then a reader that means the owner, such as the fixed rules, needs no change, and a reader that was not widened fails closed. A kind that nothing writes is not added now. |
+| The speaker kinds, and `Opener::Owner` (`services/store/migrations/0013_speaker.sql:45-51`, `crates/lina-core/src/turn.rs:607-633`) | `owner` is the only kind for a person's own message. | Left. The own message of another person takes a new kind, `person`, and not the kind `owner`. Then a reader that means the owner, such as the fixed rules, needs no change, and a reader that was not widened fails closed. A kind that nothing writes is not added now. |
 | The grades `owner`, `agent`, `external` (`services/store/migrations/0018_grade.sql:6-18`) | `owner` is the word of the one person. | Left. In a person's own memory, the grade `owner` reads as that person's own word. |
 | The fixed rules: grade `owner` only, recorded only from an owner turn (`services/store/migrations/0026_standing_rules.sql:19`, `0029_standing_rule_conversation.sql:15`) | A rule is the owner's. | Left, and it stays so: the owner is alone in fixed rules. The table needs no holder. When a conversation can have another person, the briefing reads the rules only in a conversation with the owner (`crates/lina-core/src/briefing.rs:28-32`). |
-| `work.person`, one row: the name in the prompt's head, the LINA agent, the watching agent. The person's time zone is the LINA agent's, and the person's picture is one folder (`services/store/migrations/0075_person.sql:1-7`, `0082_lina_agent.sql:1`, `0123_watch_agent.sql:3`, `crates/lina-core/src/turn.rs:88`, `crates/lina-core/src/drive.rs:228-243`, `crates/lina-core/src/serve/local/avatar.rs:47-54`) | The owner's name, zone, picture and two settings. | Left. It is the owner's settings row. Another person's name is in `roster.people`. |
+| `work.person`, one row: the name in the prompt's head, the LINA agent, the watching agent. The person's time zone is the LINA agent's, and the person's picture is one folder (`services/store/migrations/0075_person.sql:1-7`, `0082_lina_agent.sql:1`, `0123_watch_agent.sql:3`, `crates/lina-core/src/turn.rs:97`, `crates/lina-core/src/drive.rs:228-243`, `crates/lina-core/src/serve/local/avatar.rs:47-54`) | The owner's name, zone, picture and two settings. | Left. It is the owner's settings row. Another person's name is in `roster.people`. |
 | The work record: no row rule, every agent reads it; `opened_by` and `origin` say `person`. An agent's reports are its own rows (`services/store/migrations/0039_work_record.sql:4-5`, `0122_todo_opened_by.sql:4`, `0091_work_decisions.sql:10`, `0025_report.sql:39-60`) | All work is the owner's. | The tables are left: work is the owner's alone until a design gives another person work. Changed in the readers: the work arms of `memory.search` and the three work queries of `open` return rows only in a conversation with the owner, since the test reads through them. |
 | The readers of `speaker = 'owner'` in the work tools (`crates/lina-core/src/tools/todo_open.rs:33-35`, `tools/todo_close.rs:24`, `tools/goal_tell.rs:27`, `goal.rs:94`, `work/notice.rs:25`) and in the `work.agents` view (`services/store/migrations/0137_agents_model_effort.sql:14`) | The person who opens and answers work is the owner. | Left: they mean the owner. |
 | Who a sender is: the app token and every paired device speak as the owner, and `work.pairings` names no person (`crates/lina-core/src/serve.rs:279-296`, `services/store/migrations/0169_pairings.sql:5-14`). The Telegram bridge takes one `--owner` (`crates/lina-core/src/bin/lina-telegram.rs:263-268`). A write to settings, the Desk, items, pairings or devices passes one gate: the owner's login on the owner's devices (`crates/lina-core/src/serve/gate.rs:26-60`). | Every holder of a token is the one person. | Left: signing in is out of scope. This is where a second person would come in. A sign-in design gives a pairing its person, and the core then names that person's conversation. The write gate stays the owner's. |
 | Push subscriptions and notices have no recipient (`services/store/migrations/0049_app_writes.sql:7-15`, `0153_work_notices.sql:6-17`) | Every device gets every push. | Left: they tell of work, which is the owner's. |
 | The Desk and the `brain` repository: one token layer, no reader's name; a page with a file is read by every agent (`docs/core/desk.md`, `services/store/migrations/0077_brain_lines.sql:27`) | The files are the owner's. | Left. A file page takes the holder `owner` by the column's default. Another person's pages are rows only. |
-| Kept messages: read by every agent, and landed on a page by the name they give (`crates/lina-core/src/keep.rs:28-31`, `crates/lina-core/src/refine/extract.rs:52-58`) | They come from the owner's channels. | Changed only by the column: holder `owner` by default. |
+| Kept messages: read by every agent, and landed on a page by the name they give (`crates/lina-core/src/keep.rs:30-33`, `crates/lina-core/src/refine/extract.rs:63-73`) | They come from the owner's channels. | Changed only by the column: holder `owner` by default. |
 | `memory.identities` and `memory.identity_keys` (`services/store/migrations/0006_identity.sql:6-26`, `plugins/memory/lina/identity.py:26`) | The owner as the handle `local_user`, `owner`, in the Python plugin only. | Left, and not carried (see "Who a participant is"). |
 | What only the Python tree writes: `memory.tastes` with `forgotten_by` `owner`, `vec.chunks`, the `ctx` tables of LCM-X, and the brain tables of the Python import and dream (`services/store/migrations/0028_tastes.sql:25`, `0003_vec_embeddings.sql:28-34`, `0007_ctx_lcm.sql`, `0014_brain.sql:85-96`) | Text of the owner's messages and pages, with an agent or with none. | Left. No Rust code reads them. They hold the owner's alone and go with the Python tree. |
 | A reader that names only the agent: the Python tree, and `crates/lina-store-reader` (`hermes_state_store.py:14`, `crates/lina-store-reader/src/main.rs:58-62`) | One person, by naming none. | Left. A transaction that names no person reads as the owner's until these are gone (see "Who reads each cell"). |
-| The channel tables of #1860: `channel.messages`, `brain.line_channel_sources`, `brain.add_channel_line` | Messages of the owner's own channels. | Left as #1860 makes them. A line from them takes the holder `owner` through `brain.add_line`. |
+| The channel tables of #1844: `channel.messages`, `brain.line_channel_sources`, `brain.add_channel_line` | Messages of the owner's own channels. | Left as #1844 made them. A line from them takes the holder `owner` through `brain.add_line`. |
 | `memory.messages.scope` allows `person`, which nothing reads or writes (`services/store/migrations/0001_memory_messages.sql:21`) | An unused value. | Left. `holder` does that work. |
-| `roster.people` has one owner row (#1860) | The owner is a person of the roster. | Left as #1860 makes it. |
+| `roster.people` has one owner row (`services/store/migrations/0172_channel_roster.sql`) | The owner is a person of the roster. | Left as #1844 made it. |
 | The base text: "a team of agents that works for one person" (`library/base/how-lina-works.md:3`) | One person. | Left: it is true of every conversation, which is with one person. |
 
 ## Build issues and their end-to-end tests
@@ -676,7 +676,7 @@ Each build issue proves that the memory side and the conversation work together 
 | 3 | `remember` takes another agent as what a line is about | S | The third value of `about`, and the two clauses of the row "when to write" that name an agent. Needs #1738 and issue 2. | The person says in passing that agent `b` is away until Friday, and the scripted model calls `remember` with `about: b`. A scripted `search` in `c`'s conversation finds the line on `agent:b`. A call whose `about` names the calling agent, or an agent the core does not serve, is refused with the ids the core serves. | Real check: the person's word about an agent. |
 | 4 | The self card, and the card about another agent when that agent takes part | M | One renderer for a card about an agent. The self card in the briefing. The card in the result of `plan`. The card in the goal session of the agent that takes a part, whose digest names the agent that handed it. Needs issue 2. | A line is seeded on `agent:b`, one on `agent:b@a` and one on `agent:a`. A new conversation of `b` holds the first line in its self card, before who `b` is, and not the second. A new conversation of `c` holds no self card. A scripted `plan` in `a`'s goal hands a part to `b`: the tool's result holds the first two lines, and the stored part of `a`'s system message is the same bytes before and after. The first request of `b`'s goal session holds the third line and names `a` as the agent that handed the part. | Voice with the new parts. A card about another agent. |
 | 5 | What an agent learns from a part it handed is kept on its own page about the other agent | M | The `peer` refiner. Needs issue 4. | Agent `a` hands a part to `b`, and `b`'s goal stops with a reason. After `a`'s goal session is told the end, the refine loop runs with the mock model and a scripted conclusion. One line is on `agent:b@a`, and its source is the row that told `a` the end. `a`'s next hand to `b` holds the line in the card. A scripted `search` in `b`'s conversation and in `c`'s does not find it. A second pass makes no model call. | A card about another agent. |
-| 6 | A memory row names whose memory it is, and no person reads another's | M | The `holder` column on the tables named in "Who reads each cell", `lina.person`, the restrictive policy, the person rule in each function that reads past row security, `roster.groups` and `roster.members`, and the owner-only work arms of `search` and `open`. A transaction that names no person reads as the owner's, so the Python tree reads what it reads today. Needs the roster of #1844. | The test `a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are_not_in` of "The test": 0 rows through `search`, `open`, a card and a direct read. | Real check: next day, and real check: another agent, give the same answers before and after the migration. No real model can show a second person, since none can talk. |
+| 6 | A memory row names whose memory it is, and no person reads another's | M | The `holder` column on the tables named in "Who reads each cell", `lina.person`, the restrictive policy, the person rule in each function that reads past row security, `roster.groups` and `roster.members`, and the owner-only work arms of `search` and `open`. A transaction that names no person reads as the owner's, so the Python tree reads what it reads today. | The test `a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are_not_in` of "The test": 0 rows through `search`, `open`, a card and a direct read. | Real check: next day, and real check: another agent, give the same answers before and after the migration. No real model can show a second person, since none can talk. |
 
 Three open issues change their text when this design has been read: #1465 (the four places of "The self view, the persona and #1465"), #1752 (the four rows of "How it is measured") and #1862 (the subject of its one principle, in "The base text").
 
@@ -709,7 +709,7 @@ Each decision of #1737's "Decisions in short", then two more of its parts, and w
 | --- | --- | --- |
 | What the prompt carries | Changed | The briefing gains the self card. The stored text gains the list of the other agents. |
 | What it does not carry | Stands | "The agent's own notes" there means a notes store, and there is none. A card about another agent is not carried either. It arrives with the event. |
-| When it is rendered | Changed since the merge | A goal session is also rendered again when the fixed rules changed, as built with #1410. The row's text is left as it is: #1865 rewrites it for one more render, after a long pause. |
+| When it is rendered | Changed since the merge | A goal session is also rendered again when the fixed rules changed, as built with #1410. An app conversation is also rendered again at its first turn after a pause longer than the cache's life, as built with #1855. |
 | Caps | Stands | The built caps are the note's starting values. None is measured yet. The new parts start from them. |
 | Where the card reads from | Stands | `person: owner` is the owner's mark, one of the marks a file can carry. |
 | Person card vs peer card | Changed | Still one thing, and now one case of a card: any subject, rendered for one reader. |
