@@ -105,8 +105,11 @@ async fn pass(services: &Services) {
         drain(services, agent, &summary::Summary::LOOP).await;
         drain(services, agent, &person::Person).await;
         drain(services, agent, &extract::Extract).await;
-        // After the three above, so what they made in this pass gets its vector in it too.
-        drain(services, agent, &embed::Vectors(&services.embed)).await;
+        // After the three above, so what they made in this pass gets its vector in it too. A model the gateway does
+        // not list, or has refused as unknown, is not asked.
+        if services.embed.asking() {
+            drain(services, agent, &embed::Vectors(&services.embed)).await;
+        }
     }
 }
 

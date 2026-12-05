@@ -26,10 +26,11 @@ use crate::work::{self, GoalId, Held, NewTodo, OpenedBy, Same, TodoId};
 /// Every result is a to-do id, the to-dos held, or one short refusal.
 const BUDGET: usize = 1_000;
 
-/// Whether a judgement of turn $1, due on $2, may wait: the turn holds no message of the person, none was told to it
-/// with goal_tell (such a message stays on its own turn and names this one in `told`, as crate::goal marks it), and the
-/// due date is not today or past in the person's zone $3. A told message is of the agent $4.
-const MAY_WAIT: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now() AT TIME ZONE $3)::date)
+/// Whether a judgement of turn $1, due on $2, may be held until a set time: the turn holds no message of the person,
+/// none was told to it with goal_tell (such a message stays on its own turn and names this one in `told`, as
+/// crate::goal marks it), and the due date is not today or past in the person's zone $3. A told message is of the
+/// agent $4.
+const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now() AT TIME ZONE $3)::date)
     AND NOT EXISTS (SELECT FROM memory.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')
     AND NOT EXISTS (SELECT FROM memory.messages
         WHERE agent_id = $4 AND native ->> 'told' = $1::text AND role = 'user' AND speaker = 'owner')";
@@ -122,7 +123,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         Err(refusal) => return json!({"error": refusal}),
                     };
                     let held = match goal_turn {
-                        Some(id) if arguments.judgement => may_wait(&store, &agent, id, due).await,
+                        Some(id) if arguments.judgement => may_hold(&store, &agent, id, due).await,
                         _ => Ok(false),
                     };
                     let held = match held {
@@ -183,7 +184,7 @@ fn checked(arguments: &Arguments, with_person: bool) -> Result<Option<NaiveDate>
         .transpose()
 }
 
-async fn may_wait(
+async fn may_hold(
     store: &Store,
     agent: &AgentId,
     turn: Uuid,
@@ -194,7 +195,7 @@ async fn may_wait(
         .scoped(agent, async |transaction| {
             let due = due.map(|due| due.to_string());
             Ok(transaction
-                .query_one(MAY_WAIT, &[&turn, &due, &zone, &agent.as_str()])
+                .query_one(MAY_HOLD, &[&turn, &due, &zone, &agent.as_str()])
                 .await?
                 .get(0))
         })

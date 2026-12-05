@@ -25,9 +25,10 @@ const ENDS: &str = r#"SELECT goal_id, agent, conversation_id, title, state, stat
 
 const TOLD: &str = "SELECT EXISTS (SELECT FROM memory.turns WHERE turn_id = $1)";
 
-const FILES: &str = "SELECT a.name || ' (run ' || a.run_id || ')'
+/// The files of the runs the goal's session may rely on, each with the ref `open` reads it by.
+const FILES: &str = "SELECT a.name || ': open file:' || a.run_id || '/' || a.name
     FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
-    WHERE t.goal_id = $1
+    WHERE t.goal_id = $1 AND r.state IN ('proven', 'accepted')
     ORDER BY t.n, r.attempt, a.name";
 
 const REPORTS: &str = "SELECT v.title || ' (report ' || r.report_id || '): ' || v.summary, v.body
