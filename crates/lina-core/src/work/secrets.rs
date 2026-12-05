@@ -92,6 +92,23 @@ pub enum SecretsError {
     Unanswered(String),
 }
 
+impl SecretsError {
+    /// The title of the one item a failed read names, none for an error of the whole read.
+    pub(crate) fn names_item(&self) -> Option<&str> {
+        match self {
+            SecretsError::Missing(title)
+            | SecretsError::TooShort(title)
+            | SecretsError::NoField { title, .. }
+            | SecretsError::Doubled { title, .. } => Some(title),
+            SecretsError::Off
+            | SecretsError::Taken(_)
+            | SecretsError::Away(_)
+            | SecretsError::NotWritten { .. }
+            | SecretsError::Unanswered(_) => None,
+        }
+    }
+}
+
 /// The operations on the vault. Each names one item; none takes a list of titles, a pattern or "all", and only `use`
 /// returns values. A write returns the backend's id of the item, which the record needs and only the backend knows.
 pub trait Secrets: Sync {

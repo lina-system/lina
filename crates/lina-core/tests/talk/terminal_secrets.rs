@@ -211,3 +211,58 @@ async fn an_upload_of_the_declared_variable_runs_without_asking() {
         .unwrap();
     assert_eq!(listed["approvals"][0]["code"], "secret_upload");
 }
+
+#[tokio::test]
+async fn the_connections_show_which_items_read_and_which_did_not_and_never_a_value() {
+    let name = "terminal_secrets_connections";
+    let database = support::database(name);
+    alpha(&database);
+    let home = home(name);
+    let vault = vault(name, &json!({"Service": {"credential": VALUE}}));
+    let magpie = Magpie::start(vec![
+        uses("call_works", "true", "Service", "credential"),
+        answers(),
+        uses("call_missing", WRITES, "Absent", "credential"),
+        answers(),
+    ]);
+    let core = with_vault(&database, &magpie, &home, &vault);
+    let api = core.agents.strip_suffix("/agents").unwrap().to_owned();
+
+    post(&core, "alpha", "Use the service.").await;
+    post(&core, "alpha", "Use the absent one.").await;
+    // A read of another vault, by an earlier start of the core: this core does not use it.
+    owner(&database)
+        .await
+        .execute(
+            "INSERT INTO work.connections (vault, title) VALUES ('earlier', 'Service')",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let body = client()
+        .get(format!("{api}/connections"))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    // A fixed message, so a failure does not print the value it found.
+    assert!(!body.contains(VALUE), "the answer holds the value");
+    let mut answer: Value = serde_json::from_str(&body).unwrap();
+    let connections = answer["connections"].as_array_mut().unwrap();
+    for connection in &mut *connections {
+        assert!(connection["at"].as_i64().is_some_and(|at| at > 0));
+        connection["at"] = Value::Null;
+    }
+    assert_eq!(
+        answer["connections"],
+        json!([
+            {"name": "Absent", "vault": "tests", "ok": false, "at": null,
+             "error": "No item is titled \"Absent\" in this install's vault."},
+            {"name": "Service", "vault": "tests", "ok": true, "at": null, "error": null},
+        ])
+    );
+}
