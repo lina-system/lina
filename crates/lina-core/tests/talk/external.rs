@@ -346,6 +346,40 @@ async fn a_kept_message_becomes_one_external_line_on_the_page_of_its_who() {
     );
 }
 
+/// A message the Python extract already wrote a line for is not asked again: the store holds its item.
+#[tokio::test]
+async fn a_message_python_already_extracted_is_not_asked_again() {
+    const BOAT: &str = "Rowan Pike sells the rowing boat.";
+    let database = support::database("external_python");
+    alpha(&database);
+    let spool = spool("external_python");
+    append(&spool, 1, message(json!({})));
+    let (first, second) = (uid("1"), uid("2"));
+    append(
+        &spool,
+        2,
+        message(json!({"native_id": "2", "uid": second, "text": "Rowan is selling a boat."})),
+    );
+    keep(&database, &spool);
+    owner(&database)
+        .await
+        .execute(
+            "INSERT INTO brain.extracted (source_ref, outcome, page_slug) VALUES ($1, 'written', 'inbox')",
+            &[&format!("msg:messages:{first}")],
+        )
+        .await
+        .unwrap();
+
+    let magpie = Magpie::start(vec![item(&second, "Rowan Pike", "2026-01-02", BOAT)]);
+    let _core = Core::start(&database, &magpie);
+    extracted(&database).await;
+
+    assert_eq!(magpie.requests().len(), 1);
+    let lines = lines(&database).await;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].4, [format!("messages:{second}")]);
+}
+
 /// An answer that copies 40 characters of the message, one with an extra key and one that names another message
 /// write no line; after the third the mark is past the message.
 #[tokio::test]
