@@ -99,7 +99,8 @@ impl Magpie {
 
     /// A mock whose reply to each request is what `answer` says to it.
     pub fn answering(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
-        Self::serve(LaterModels::Script, answer)
+        // The closure answers chat. A core that starts again reads the model list, and that read is not a chat step.
+        Self::serve(LaterModels::Unread, answer)
     }
 
     fn serve(
@@ -249,8 +250,6 @@ impl Magpie {
 /// What a `GET /models` after the startup read does.
 #[derive(Clone)]
 enum LaterModels {
-    /// The answer closure decides, and the request is recorded.
-    Script,
     /// Not recorded. A core that started again is reading the list, which is not a chat step.
     Unread,
     /// Recorded when the next scripted reply is a model list. Otherwise the same as [`Unread`](Self::Unread).
@@ -279,7 +278,6 @@ fn models_reply(
     // A model list left in the script is the app's own read, so that one is played.
     if probed.swap(true, Ordering::SeqCst) {
         return match later {
-            LaterModels::Script => None,
             LaterModels::Unread => Some(models_unread()),
             LaterModels::Queue(script) => {
                 if script.lock().unwrap().front().is_some_and(model_list) {
