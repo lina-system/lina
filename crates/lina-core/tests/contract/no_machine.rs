@@ -1,3 +1,4 @@
+use lina_core::store::Store;
 use serde_json::json;
 
 use super::server::Core;
@@ -5,6 +6,8 @@ use super::{
     AgentId, Duration, Magpie, NewRun, NewTask, StartedBy, agents, goal, item, plan, store,
     support, task, work,
 };
+
+const GPU_TOOL: &str = "gpu-stand-in";
 
 #[tokio::test]
 async fn a_queued_run_reads_no_machine_until_a_machine_that_can_take_it_joins() {
@@ -248,4 +251,125 @@ async fn a_batch_run_waits_in_its_place_for_a_free_gpu_that_fits_and_takes_the_s
     let read = item(&core, huge.0).await;
     assert_eq!(read["task"]["runs"][0]["no_machine"], json!(true));
     assert_eq!(claim(&[0, 1, 2]).await, None);
+}
+
+#[tokio::test]
+async fn a_run_that_names_no_tool_reads_no_machine_while_only_a_gpu_tool_is_joined() {
+    let database = support::database("contract_plain_vs_gpu");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Ship it").await;
+    let [first] = plan(&store, goal, &[task("Write it", None)])
+        .await
+        .try_into()
+        .unwrap();
+    queue(&store, first, None).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    let renderer = join(&store, "render", &[GPU_TOOL], &[(0, 16_000)]).await;
+    let read = item(&core, first.0).await;
+    assert_eq!(read["task"]["runs"][0]["state"], json!("queued"));
+    assert_eq!(read["task"]["runs"][0]["no_machine"], json!(true));
+    assert_eq!(claimed(&store, renderer, &[GPU_TOOL]).await, None);
+
+    join(&store, "coder", &["codex"], &[]).await;
+    let read = item(&core, first.0).await;
+    assert_eq!(read["task"]["runs"][0]["state"], json!("queued"));
+    assert_eq!(read["task"]["runs"][0]["no_machine"], json!(false));
+}
+
+#[tokio::test]
+async fn a_run_that_names_a_gpu_tool_reads_no_machine_while_no_joined_gpu_fits_its_row() {
+    let database = support::database("contract_named_gpu_small");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Transcribe it").await;
+    let [first] = plan(&store, goal, &[task("Transcribe", None)])
+        .await
+        .try_into()
+        .unwrap();
+    queue(&store, first, Some(GPU_TOOL)).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let tools = [GPU_TOOL];
+
+    let small = join(&store, "small", &tools, &[(0, 4_000)]).await;
+    let read = item(&core, first.0).await;
+    assert_eq!(read["task"]["runs"][0]["state"], json!("queued"));
+    assert_eq!(read["task"]["runs"][0]["no_machine"], json!(true));
+    assert_eq!(claimed(&store, small, &tools).await, None);
+
+    join(&store, "fit", &tools, &[(0, 16_000)]).await;
+    let read = item(&core, first.0).await;
+    assert_eq!(read["task"]["runs"][0]["state"], json!("queued"));
+    assert_eq!(read["task"]["runs"][0]["no_machine"], json!(false));
+}
+
+async fn queue(store: &Store, task_id: work::TaskId, tool: Option<&str>) {
+    store
+        .shared(async |transaction| {
+            let new = NewRun {
+                brief: "go",
+                started_by: StartedBy::Plan,
+                tool,
+            };
+            work::run_queue(transaction, task_id, new).await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// A joined machine that has polled with `tools` and these GPUs. Steady, so a row that asks for it can match.
+async fn join(store: &Store, name: &str, tools: &[&str], gpus: &[(u32, u64)]) -> work::MachineId {
+    let tools: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
+    let gpus = gpus
+        .iter()
+        .map(|&(index, memory)| work::Gpu { index, memory })
+        .collect();
+    store
+        .shared(async |transaction| {
+            let code = format!("code-{name}");
+            let machine = work::machine_invite(
+                transaction,
+                name,
+                &AgentId::new("alpha"),
+                &code,
+                Duration::from_secs(600),
+            )
+            .await?;
+            work::machine_join(transaction, &code, &format!("token-{name}"))
+                .await?
+                .unwrap();
+            let facts = work::Facts {
+                os: work::Os::Linux,
+                arch: "x86_64".to_owned(),
+                cpus: 32,
+                memory: 128_000,
+                gpus,
+                permissions: work::Permissions::default(),
+                unconfined: Vec::new(),
+                user_setup: Vec::new(),
+                slots: 1,
+                gpu_slots: 1,
+                steady: true,
+                fast_link: true,
+            };
+            work::machine_seen(transaction, machine, &tools, &facts).await?;
+            Ok(machine)
+        })
+        .await
+        .unwrap()
+}
+
+async fn claimed(store: &Store, machine: work::MachineId, tools: &[&str]) -> Option<work::TaskId> {
+    let tools: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
+    store
+        .shared(async |transaction| {
+            work::run_claim(transaction, machine, &tools, &[0], Duration::from_secs(600)).await
+        })
+        .await
+        .unwrap()
+        .map(|claimed| claimed.task)
 }

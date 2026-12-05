@@ -44,9 +44,9 @@ shell's codes for a command it cannot run, as a shim left on the `PATH` gives on
 126 from the bash of macOS), is not on the
 machine: the poll names it in neither list.
 
-A task may say what it needs from a machine ([goal.md](goal.md)). The claim and the `no_machine` rule match the task's
-joined needs against these facts with `work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays
-queued.
+A task may say what it needs from a machine ([goal.md](goal.md)). The claim and the `no_machine` rule both read
+`machine_can_take` (`crates/lina-core/src/work/run.rs`), which matches the task's joined needs against these facts with
+`work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays queued.
 
 A run whose task's joined needs have `gpu_memory` is a batch GPU run. For the `no_machine` rule a machine has that need
 when it offers a GPU that large, busy or not. `run_claim` and `run_take` also ask for a free one. Of the GPUs the poll
@@ -67,8 +67,10 @@ A row of the tool table (`crates/lina-core/src/runner_tools.rs`) may carry `need
 and a proof of its own. `plan` joins the row of the tool a task names into the task's needs, and the poll's join again
 does the same, so a GPU program's least `gpu_memory` and `steady` are on every task that names it. A tool whose row has
 needs takes only the runs that name it: a run that names no tool is given the first tool of the poll whose row has no
-needs, and a machine with no such tool is not handed it. The `no_machine` rule does not read rows yet, so such a run
-still reads as queued while only a machine with GPU tools is joined. `transcribe` is the shipped row with needs.
+needs, and a machine with no such tool is not handed it. `machine_can_take` reads the same rows. A run that names no
+tool counts only a machine that offers a proven tool whose row has no needs, so it reads `no_machine` while only a
+machine with GPU tools is joined. A run that names a tool counts only a machine that offers it and whose facts meet
+the task's needs with that row's needs joined in. `transcribe` is the shipped row with needs.
 Its binary `transcribe` is on `PATH`, started with no arguments and the brief on standard input. It needs `gpu_memory`
 8000 and `steady`. Its proof brief is `Transcribe the sample this install ships, and write the text to transcript.txt.`
 and the file is `transcript.txt`. The sample and the model files are part of installing the program. It answers
