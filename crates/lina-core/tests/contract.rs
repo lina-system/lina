@@ -17,8 +17,11 @@ mod notices;
 mod secrets;
 mod server;
 // The crate root looks for a module beside it, so this one names its file.
+#[path = "contract/seed.rs"]
+mod seed;
 #[path = "contract/store.rs"]
 mod store;
+pub(crate) use seed::goal;
 mod support;
 
 use std::collections::BTreeSet;
@@ -356,42 +359,6 @@ fn agents(database: &Database) {
 
 async fn store(database: &Database) -> Store {
     Store::connect(&database.app_dsn(), 1).await.unwrap()
-}
-
-/// An open goal of `agent` in a new conversation of kind goal, which no core function makes yet, and that
-/// conversation.
-async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uuid) {
-    let agent = AgentId::new(agent);
-    let conversation: Uuid = store
-        .scoped(&agent, async |transaction| {
-            Ok(transaction
-                .query_one(
-                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-                     VALUES (gen_random_uuid(), $1, 'goal', 'You are a LINA agent.')
-                     RETURNING conversation_id",
-                    &[&agent.as_str()],
-                )
-                .await?
-                .get(0))
-        })
-        .await
-        .unwrap();
-    let goal = store
-        .shared(async |transaction| {
-            work::goal_open(
-                transaction,
-                &agent,
-                conversation,
-                title,
-                "do it",
-                None,
-                None,
-            )
-            .await
-        })
-        .await
-        .unwrap();
-    (goal, conversation)
 }
 
 fn task(title: &str, doer: Option<&str>) -> NewTask {
@@ -1168,6 +1135,19 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 json!({"repo": "inbox", "path": desk::PLAN, "commit": forge.first}),
             ),
             fails: Some(Call::with("/desk/restore", json!({}))),
+        },
+        // After the desk lookup, which needs this goal to name no area. The goal is still open.
+        Row {
+            file: "work",
+            operation: "POST /work/items/{id}/area",
+            succeeds: Call::with(
+                format!("/work/items/{}/area", goal.0),
+                json!({"area": "album"}),
+            ),
+            fails: Some(Call::with(
+                format!("/work/items/{NO_ITEM}/area"),
+                json!({"area": "album"}),
+            )),
         },
     ];
 
