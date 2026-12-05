@@ -172,7 +172,7 @@ async fn rejoin(transaction: &Transaction<'_>, home: &FsPath) -> Result<Read, St
         let joined = folder
             .gather(&run.skills, |_, text| skills::role_may_start(text, &role))
             .map_err(|error| error.to_string())
-            .and_then(|given| run_skills::join(&run.needs.own, &given));
+            .and_then(|given| run_skills::join(&run.needs.own, run.tool.as_deref(), &given));
         match joined {
             Ok(needs) => work::task_needs_set(transaction, run.task, &needs).await?,
             Err(refusal) => {

@@ -211,11 +211,11 @@ fn front(name: &str, files: &[SkillFile]) -> Result<Value, String> {
         .map_err(|error| format!("the frontmatter of the skill {name} does not parse: {error}"))
 }
 
-/// The task's `own` needs joined with the `needs` of the frontmatter of each skill it is given, at the version those
-/// were read at (docs/design/work-machines.md#what-a-task-needs). The refusal names the skill: a need or a value the
-/// core does not know, or an `os` other than one the join already holds.
-pub fn join(own: &Needs, skills: &Skills) -> Result<TaskNeeds, String> {
-    let mut joined = own.clone();
+/// The task's `own` needs joined with the row of its tool and the `needs` of the frontmatter of each skill it is given,
+/// at the version those were read at (docs/design/work-machines.md#what-a-task-needs). The refusal names the tool or the
+/// skill: a need or a value the core does not know, or an `os` other than one the join already holds.
+pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeeds, String> {
+    let mut joined = own.with_tool(tool)?;
     for skill in &skills.skills {
         let front = front(&skill.name, &skill.files)?;
         let needs = match &front["needs"] {

@@ -376,7 +376,7 @@ components:
           type: array
           description: >
             The offered GPUs that are free, by index. A GPU is free when the runner holds no run on it (a run is held
-            until its end report is in), the drive of the run given it has ended, and no process of the process group
+            until its end report is in), proves no tool on it, the drive of the run given it has ended, and no process of the process group
             its tool led is still alive. A stopped run's slots are free at once, its GPU only when that group is gone.
             A batch run, whose task needs `gpu_memory`, is handed out only with a GPU of this list that fits. The core
             trusts the list and leaves no GPU out because of its own rows. Left out, it is empty, which gets no batch
@@ -410,7 +410,8 @@ components:
                 description: >
                   `no_start`: the tool or its proof run could not start or be set up. `version`: `--version` did not end
                   with code 0. `timeout`: `--version` or the proof run passed its time limit. `no_token`: the proof run
-                  ended and wrote no token. `sandbox`: the machine cannot start the tool's sandbox and the runner is not
+                  ended and wrote no token, or a tool's own proof ended with another code than 0 or left its file
+                  missing or empty. `sandbox`: the machine cannot start the tool's sandbox and the runner is not
                   set to `unconfined`; `tail` is the tool's own line that says so. `unknown` is what the core reads from a runner that sends no kind, or a
                   word it does not know.
               exit_code:
@@ -545,7 +546,7 @@ components:
           format: uuid
         tool:
           type: string
-          description: The task's tool, else the first of the runner's tools.
+          description: The task's tool, else the first of the runner's tools whose row in the tool table has no needs.
         brief:
           type: string
           description: The run's brief, ending with the rules of its task's kind.

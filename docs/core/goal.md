@@ -160,8 +160,9 @@ It also refuses needs on a subagent task, which the core runs, and on a handed p
 
 A skill may say the same keys as `needs:` in its frontmatter, and `gpu_memory`, the least memory in MiB of the one GPU
 the run holds, which makes its tasks batch GPU runs ([runner.md](runner.md)); `plan` does not offer that key. `plan`
-joins a task's own needs with those of its skills and of the skills they call. It refuses the plan on a need or a value
-it does not know in a skill, and on two different `os` values, as `the needs of '<title>': ...`, which names the skill.
+joins a task's own needs with those of the row of its tool ([runner.md](runner.md)), of its skills and of the skills
+they call. It refuses the plan on a need or a value it does not know in a skill, and on two different `os` values, as
+`the needs of '<title>': ...`, which names the tool or the skill.
 When the core cannot give the skills, the task is planned unjoined, and the poll joins it before the match
 ([runner.md](runner.md)).
 
