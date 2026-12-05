@@ -651,6 +651,7 @@ impl Sentence<'_> {
         }];
         let conversation = self.id.to_string();
         let request = model::Request {
+            purpose: model::Purpose::Sentence { agent: self.agent },
             model: &model,
             effort: &effort,
             conversation: &conversation,

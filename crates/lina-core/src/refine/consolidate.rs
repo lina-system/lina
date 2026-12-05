@@ -5,7 +5,7 @@
 //! compiled truth is its file's. The mark is the digest of the request, for each page, so a page whose lines did not
 //! change is not asked again.
 
-use crate::model::Model;
+use crate::model::{Model, Purpose};
 use crate::quoted::{self, Quoted};
 use crate::refine::{self, Admit, Night, Refiner, extract};
 use crate::store::{AgentId, StoreError, Transaction};
@@ -117,9 +117,15 @@ impl Refiner for Consolidate {
     }
 
     /// A failed call leaves the page for a later night.
-    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Option<String>> {
+    async fn refine(
+        &self,
+        model: &impl Model,
+        agent: &AgentId,
+        batch: &Batch,
+    ) -> Option<Option<String>> {
         let answer = refine::ask(
             model,
+            Purpose::Consolidation { agent },
             &batch.model,
             &batch.effort,
             &batch.slug,

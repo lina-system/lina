@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Notify, mpsc};
 
-use crate::model::{Message, Model, ModelError, Request};
+use crate::model::{Message, Model, ModelError, Purpose, Request};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::turn::{self, Services};
 
@@ -46,6 +46,7 @@ pub trait Refiner: Send + Sync {
     fn refine(
         &self,
         model: &impl Model,
+        agent: &AgentId,
         batch: &Self::Batch,
     ) -> impl Future<Output = Option<Self::Output>> + Send;
 
@@ -201,7 +202,7 @@ pub async fn step<R: Refiner>(
             passed: 0,
         });
     };
-    let Some(output) = refiner.refine(&services.model, &batch).await else {
+    let Some(output) = refiner.refine(&services.model, agent, &batch).await else {
         return Ok(Advance {
             more: false,
             passed: 0,
@@ -237,6 +238,7 @@ pub(super) async fn note(
 /// comes: the answer is taken whole.
 pub async fn ask(
     model: &impl Model,
+    purpose: Purpose<'_>,
     name: &str,
     effort: &str,
     conversation: &str,
@@ -248,6 +250,7 @@ pub async fn ask(
         parts: Vec::new(),
     }];
     let request = Request {
+        purpose,
         model: name,
         effort,
         conversation,

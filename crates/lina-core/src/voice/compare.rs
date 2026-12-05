@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 use super::scores::Choice;
 use super::set::Set;
-use crate::model::{Magpie, Message, Model, ModelError, Request};
+use crate::model::{Magpie, Message, Model, ModelError, Purpose, Request};
 
 const RUBRIC: &str = "You judge two answers to the same situation. The message is one JSON object: `rubric` is a list \
 of yes-or-no questions, `situation` is what both answers reply to, and `answers` holds the two answers under `a` and \
@@ -126,6 +126,7 @@ impl Compare<'_> {
             parts: Vec::new(),
         }];
         let request = Request {
+            purpose: Purpose::Comparison,
             model: &self.set.compare.model,
             effort: &self.set.compare.reasoning_effort,
             conversation: &self.session,
