@@ -1,5 +1,6 @@
 //! plan: the goal session's change of its plan. It adds tasks, drops planned ones with the reason, records its
-//! decisions with their tier and the session's line on the goal, in one commit. A task handed to another agent opens
+//! decisions with their tier and whose they are, and the session's line on the goal, in one commit. An agent's tier-2
+//! decision is also its notice to the person. A task handed to another agent opens
 //! that agent's linked goal in the same commit, with its card in the app conversation of the agent that plans. It writes
 //! no message with words: the plan is the goal's items, and what the session says of it is its own reply.
 
@@ -18,7 +19,7 @@ use crate::skills;
 use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::turn;
 use crate::work::secrets::{self, Secrets, SecretsError, Vault};
-use crate::work::{self, Content, Decision, NewTask, Origin, TaskId, TaskKind};
+use crate::work::{self, Content, Decision, NewTask, Notice, Origin, TaskId, TaskKind};
 
 /// Every result is the added tasks' numbers, titles and linked goals, or one short refusal.
 const BUDGET: usize = 4_000;
@@ -34,6 +35,17 @@ const PROVEN: &str = "SELECT DISTINCT k FROM work.machines m,
         jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
     ORDER BY k";
+
+/// The person's message a decision of theirs cites: the one named, when it is in the goal's conversation, points at
+/// the goal, or opened it; else the person's latest message of the turn.
+const CITED: &str = "SELECT message_id FROM memory.messages
+    WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner'
+      AND CASE WHEN $2::bigint IS NULL THEN turn_id = $3
+          ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
+    ORDER BY message_id DESC LIMIT 1";
+
+const UNCITED: &str = "a decided entry by the person needs the message they said it in: give its id from the digest, \
+    or leave message out when it is their message of this turn; a choice they did not say is yours";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -80,20 +92,33 @@ struct Removal {
     why: String,
 }
 
-/// A choice the session made; one with no tier does not deserialise, so plan refuses it. A tier-3 choice carries what it
-/// rests on in `why`; a lower tier keeps none.
+/// A decision the session records; one with no tier does not deserialise, so plan refuses it. The agent's tier-3
+/// choice carries what it rests on and what changes if it is wrong in `why`; a lower tier keeps none. The person's cites their message, `message` or,
+/// left out, their latest of this turn.
 #[derive(Deserialize)]
 struct Decided {
     said: String,
     tier: i16,
     why: Option<String>,
+    #[serde(default)]
+    by: By,
+    message: Option<i64>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum By {
+    #[default]
+    Agent,
+    Person,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let (store, agent, conversation, home, role, vault) = (
+    let (store, agent, conversation, turn, home, role, vault) = (
         needs.services.store.clone(),
         needs.agent.clone(),
         needs.conversation,
+        needs.turn.id,
         needs.services.home.clone(),
         needs.role.to_owned(),
         needs.services.secrets.clone(),
@@ -173,13 +198,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     },
                     "decided": {
                         "type": "array",
-                        "description": "What you have now decided, one fact each, kept for every later turn as your own choice",
+                        "description": "What is now decided, one fact each, kept for every later turn as yours or the person's",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "said": {"type": "string", "description": "The decision in one sentence"},
-                                "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: worth noting and easy to undo; 3: the person's ground (money, people outside, what cannot be undone, what a thing is)"},
-                                "why": {"type": "string", "description": "What a tier-3 decision rests on, in one sentence; the person reads it when the goal ends. Required for tier 3, none for tiers 1 and 2"}
+                                "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: worth noting and easy to undo, and the core tells the person `said` as a notice; 3: the person's ground (money, people outside, what cannot be undone, what a thing is)"},
+                                "why": {"type": "string", "description": "What your tier-3 decision rests on and what changes if it is wrong, in one or two sentences; the person reads it when the goal ends. Required for your tier 3, none otherwise"},
+                                "by": {"type": "string", "enum": ["agent", "person"], "description": "agent, the default: your choice. person: the person said it"},
+                                "message": {"type": "integer", "description": "With by person, the id of the person's message it was said in, as the digest gives it; left out, their message of this turn"}
                             },
                             "required": ["said", "tier"]
                         }
@@ -232,7 +259,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     }
                     store
                         .scoped(&agent, async |transaction| {
-                            change(transaction, conversation, &arguments, &add).await
+                            change(transaction, conversation, turn, &arguments, &add).await
                         })
                         .await
                         .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
@@ -246,6 +273,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 async fn change(
     transaction: &Transaction<'_>,
     conversation: Uuid,
+    turn: Uuid,
     arguments: &Arguments,
     add: &[NewTask],
 ) -> Result<Value, StoreError> {
@@ -272,16 +300,48 @@ async fn change(
         Ok(takers) => takers,
         Err(refusal) => return Ok(json!({"error": refusal})),
     };
+    let mut cited = Vec::new();
+    for decided in &arguments.decided {
+        if decided.by == By::Agent {
+            cited.push(None);
+            continue;
+        }
+        let row = transaction
+            .query_opt(
+                CITED,
+                &[
+                    &goal.agent.as_str(),
+                    &decided.message,
+                    &turn,
+                    &conversation.to_string(),
+                    &goal.id.0.to_string(),
+                ],
+            )
+            .await?;
+        let Some(row) = row else {
+            return Ok(json!({"error": UNCITED}));
+        };
+        cited.push(Some(row.get::<_, i64>(0)));
+    }
     let added = work::plan_change(transaction, goal.id, add, &dropped).await?;
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some(taker) = taker {
             hand(transaction, &goal.agent, taker, *id, task).await?;
         }
     }
-    for decided in &arguments.decided {
+    for (decided, message) in arguments.decided.iter().zip(cited) {
         let mut decision = chosen(&decided.said, Some(decided.tier));
-        if decided.tier == 3 {
-            decision.why = decided.why.as_deref();
+        match (message, decided.tier) {
+            (Some(message), _) => {
+                decision.origin = Origin::Person;
+                decision.message = Some(message);
+            }
+            (None, 2) => {
+                let notice = Notice::Word(&decided.said);
+                work::notice_add(transaction, &goal.agent, notice, Some(goal.id.0)).await?;
+            }
+            (None, 3) => decision.why = decided.why.as_deref(),
+            (None, _) => {}
         }
         work::decision_add(transaction, goal.id, decision).await?;
     }
@@ -606,14 +666,15 @@ fn refused(arguments: &Arguments) -> Option<&'static str> {
         return Some("every decided entry needs said and a tier of 1, 2 or 3");
     }
     if arguments.decided.iter().any(|decided| {
-        decided.tier == 3
+        decided.by == By::Agent
+            && decided.tier == 3
             && decided
                 .why
                 .as_deref()
                 .is_none_or(|why| why.trim().is_empty())
     }) {
         return Some(
-            "a tier-3 decided entry needs why: one sentence on what the decision rests on",
+            "a tier-3 decided entry needs why: what the decision rests on and what changes if it is wrong, in one or two sentences",
         );
     }
     arguments
