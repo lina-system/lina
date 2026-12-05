@@ -42,7 +42,7 @@ async fn message(owner: &Client, uid: &str, agent: Option<&str>, role: &str, roo
         (Some(_), "user") => ("owner", "owner"),
         (Some(_), _) => ("agent", "agent"),
     };
-    assert_eq!((row.get(1), row.get(2)), kind, "{uid}");
+    assert_eq!((row.get(1), row.get(2)), kind);
     row.get(0)
 }
 

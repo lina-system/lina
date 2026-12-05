@@ -254,6 +254,66 @@ async fn a_message_of_the_person_confirms_an_external_line_for_the_next_night() 
     );
 }
 
+/// R4: a message of the person that an edit took the fact out of confirms nothing: only the newest version of each
+/// message is shown, so the external line stays out of compiled truth.
+#[tokio::test]
+async fn a_message_the_person_edited_the_fact_out_of_does_not_confirm() {
+    let database = support::database("nightly_edited");
+    alpha(&database);
+    person_page(&database, "Juniper Vale").await;
+    let spool = spool("nightly_edited");
+    let text = "Heads up from Juniper Vale: the Elm Street bakery shuts its doors in May.";
+    append(&spool, 1, in_room("room-a", "1", text));
+    keep(&database, &spool);
+    let (magpie, script) = model();
+    script.lock().unwrap().insert(
+        Kind::Extract,
+        VecDeque::from([item(
+            &uid("room-a", "1"),
+            "Juniper Vale",
+            "2026-01-02",
+            BAKERY,
+        )]),
+    );
+    let core = Core::start(&database, &magpie);
+    extracted(&database).await;
+
+    post(
+        &core,
+        "alpha",
+        "Juniper Vale told me the Elm Street bakery closes in May.",
+    )
+    .await;
+    // The edit, as the message store keeps one: a new version under `<uid>#<digest>` beside the old row.
+    let edit = "Never mind what I said a moment ago.";
+    let kept = owner(&database)
+        .await
+        .execute(
+            "INSERT INTO memory.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256,
+                 conversation_id, turn_id, ts)
+             SELECT m.uid || '#' || left(md5($1), 16), m.source, m.agent_id, m.scope, m.role, m.speaker, $1,
+                 encode(sha256(convert_to($1, 'UTF8')), 'hex'), m.conversation_id, m.turn_id, m.ts
+             FROM memory.messages AS m WHERE m.agent_id = 'alpha' AND m.speaker = 'owner'",
+            &[&edit],
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    // Were the old version shown, item 2 would be it, and the store would take it.
+    answer(
+        &script,
+        Kind::Promote,
+        json!({"confirm": [{"line": 1, "by": [2]}]}),
+    );
+    night(&database, &core).await;
+    assert_eq!(confirmed_by(&database, BAKERY).await, None);
+    assert!(
+        asked(&magpie, Kind::Promote)
+            .iter()
+            .all(|request| !request.body.to_string().contains("closes in May"))
+    );
+}
+
 const RED: &str = "Juniper Vale's sailboat is red.";
 
 /// R4: a second line from the same room, or one that copies the line's message from another room, confirms
