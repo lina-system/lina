@@ -62,7 +62,8 @@ paths:
         it ends unverified with cause `secrets: ...`. The read of the vault has 20 seconds, and a read that takes longer
         counts as the backend away. It also
         carries the files of the tasks its task comes after, read before the secrets; when one of them cannot be read,
-        the run ends unverified with cause `after: ...` and this poll hands out no run.
+        the run ends unverified with cause `after: ...` and this poll hands out no run. The answer also carries the
+        notes left for the runs whose claims the poll renewed.
       requestBody:
         required: true
         content:
@@ -369,7 +370,21 @@ components:
         room:
           type: integer
           minimum: 0
-          description: The runner's free slots. With none, or with no tools, it gets no new run.
+          description: >
+            The runner's free slots: `slots`, less 1 for each ordinary run it holds, less `gpu_slots` for each batch GPU
+            run it holds, never below 0. With none, or with no tools, it gets no new run.
+        free_gpus:
+          type: array
+          description: >
+            The offered GPUs that are free, by index. A GPU is free when the runner holds no run on it (a run is held
+            until its end report is in), the drive of the run given it has ended, and no process of the process group
+            its tool led is still alive. A stopped run's slots are free at once, its GPU only when that group is gone.
+            A batch run, whose task needs `gpu_memory`, is handed out only with a GPU of this list that fits. The core
+            trusts the list and leaves no GPU out because of its own rows. Left out, it is empty, which gets no batch
+            run.
+          items:
+            type: integer
+            minimum: 0
         tools:
           type: array
           description: The tools that passed their proof run. Only these take runs.
@@ -500,7 +515,7 @@ components:
           format: uuid
     PollAnswer:
       type: object
-      required: [run, stop, lease]
+      required: [run, stop, notes, lease]
       properties:
         run:
           nullable: true
@@ -512,12 +527,27 @@ components:
           items:
             type: string
             format: uuid
+        notes:
+          type: array
+          description: >
+            The notes the goal session left for the held runs since the last poll, in the order they were left. Each is
+            handed once. The runner gives each to its run's tool, which takes it at its next step. A tool that cannot
+            take a message while it runs gets none.
+          items:
+            type: object
+            required: [run, words]
+            properties:
+              run:
+                type: string
+                format: uuid
+              words:
+                type: string
         lease:
           type: number
           description: The core's lease in seconds, which paces the runner's polls.
     Given:
       type: object
-      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after]
+      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu]
       properties:
         run:
           type: string
@@ -542,6 +572,15 @@ components:
         base:
           type: string
           nullable: true
+        gpu:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: >
+            The GPU a batch run holds, by its index on the machine: the smallest of the poll's `free_gpus` that fits the
+            task's `gpu_memory`. Null for any other run. `lina-runner` starts a batch run's tool with
+            `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<index>`, so it sees that GPU only, numbered as
+            `nvidia-smi` numbers it.
         skills:
           nullable: true
           description: The skills of the run's task; null when the task names none.

@@ -51,6 +51,8 @@ The same read shows `os`, `arch`, `cpus`, `memory` (MiB), `steady` and `fastLink
 (lina#1601). Each is null before that poll. `cap` stays `slots` from the same poll, 0 before it. `unconfined` lists
 the runners the machine runs without their sandbox (lina#1636), empty when none and before the first poll.
 `userSetup` lists the runners that still read the machine user's own setup (lina#1760), empty then too.
+`gpus` lists each GPU the machine offers to batch runs as `{index, memory, busy}` (lina#1604), empty then too.
+`busy` is true while a running batch run of that machine holds the GPU.
 
 ## The runner side
 

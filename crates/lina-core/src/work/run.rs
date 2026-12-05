@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{Claim, GoalId, Kind, MachineId, RunId, TaskId, event, lock, secrets, touch};
+use super::{
+    Claim, GoalId, Kind, MachineId, RunId, TaskId, TaskNeeds, event, lock, secrets, touch,
+};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The `verified_by` of a run the core verified itself.
@@ -21,24 +23,29 @@ const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, sta
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
 
-/// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run. The task's
-/// joined needs are read against the facts the same poll stored.
+/// The oldest queued run this machine may take: the design's claim statement. $4 narrows it to one run, and a false $5
+/// leaves out every run whose task names skills. The task's joined needs are read against the facts the same poll
+/// stored, and a batch run, whose needs have `gpu_memory`, also against the free GPUs $6 the poll named: it takes the
+/// smallest that fits, and waits in its place while none does.
 const CLAIM: &str = "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
-        lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now()
-    FROM work.tasks task
+        lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, ($2::text[])[1]), state_at = now(),
+        gpu = work.gpu_for(m.facts, task.needs->'joined', $6)
+    FROM work.tasks task, work.machines m
     WHERE r.run_id = (
-        SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id)
-        WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+        SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id), work.machines f
+        WHERE f.machine_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND (q.tool IS NULL OR q.tool = ANY ($2))
           AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
           AND ($4::uuid IS NULL OR q.run_id = $4)
-          AND work.machine_has((SELECT facts FROM work.machines WHERE machine_id = $1), t.needs->'joined')
+          AND ($5 OR cardinality(t.skills) = 0)
+          AND work.machine_has(f.facts, t.needs->'joined')
+          AND (t.needs->'joined'->>'gpu_memory' IS NULL OR work.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)
         ORDER BY q.state_at
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
-      AND task.task_id = r.task_id
+      AND task.task_id = r.task_id AND m.machine_id = $1
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills, task.secrets";
+        task.skills, task.secrets, r.gpu";
 
 /// The oldest queued run of the plain subagent, which the core runs itself: it has no machine.
 const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_random_uuid(),
@@ -52,7 +59,20 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
         FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills, task.secrets";
+        task.skills, task.secrets, r.gpu";
+
+/// The queued runs whose task names skills, with the task's needs: the claim joins them again first when the skills
+/// folder changed since.
+const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs FROM work.runs r JOIN work.tasks t USING (task_id)
+    WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
+
+/// A row only when the joined needs changed, which is what the match and the `no_machine` reading read.
+const NEEDS_SET: &str = "UPDATE work.tasks t SET needs = $2
+    FROM (SELECT needs FROM work.tasks WHERE task_id = $1) AS was
+    WHERE t.task_id = $1 AND was.needs->'joined' IS DISTINCT FROM $2::jsonb->'joined'
+    RETURNING t.task_id";
+
+const VERSION_SET: &str = "UPDATE work.tasks SET needs = $2 WHERE task_id = $1";
 
 /// Only under the claim that holds the run; a renewal moves no state, so it appends no event.
 const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
@@ -66,12 +86,15 @@ const LAPSED: &str =
 
 /// The silent run the machine $3 with the tools $1 may take, the oldest lease first. Its hold is over: the larger of $2
 /// seconds and the time it had been running when its lease ran out, so more work at stake is waited for longer, and at
-/// most 12 hours, the runner's default wall time. Its task's needs are matched as the claim matches them, so a machine
-/// that could not take the next attempt leaves the silent run held.
+/// most 12 hours, the runner's default wall time. Its task's needs are matched as the claim matches them, a GPU among
+/// the free ones $4 included, so a machine that could not take the next attempt leaves the silent run held.
 const OPEN: &str =
-    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
-    WHERE r.state = 'running' AND r.machine_id IS NOT NULL AND (t.tool IS NULL OR t.tool = ANY ($1))
-      AND work.machine_has((SELECT facts FROM work.machines WHERE machine_id = $3), t.needs->'joined')
+    "SELECT r.run_id, r.task_id, r.brief, t.tool
+    FROM work.runs r JOIN work.tasks t USING (task_id), work.machines m
+    WHERE m.machine_id = $3 AND r.state = 'running' AND r.machine_id IS NOT NULL
+      AND (t.tool IS NULL OR t.tool = ANY ($1))
+      AND work.machine_has(m.facts, t.needs->'joined')
+      AND (t.needs->'joined'->>'gpu_memory' IS NULL OR work.gpu_for(m.facts, t.needs->'joined', $4) IS NOT NULL)
       AND r.lease_until < now()
           - least(greatest(make_interval(secs => $2), r.lease_until - r.state_at), interval '12 hours')
     ORDER BY r.lease_until
@@ -171,6 +194,17 @@ pub struct Claimed {
     pub skills: Vec<String>,
     /// The vault items the task's run needs.
     pub secrets: Vec<secrets::Entry>,
+    /// The index on its machine of the GPU a batch run holds; None for any other run.
+    pub gpu: Option<u32>,
+}
+
+/// A queued run whose task names skills.
+#[derive(Clone, Debug)]
+pub struct WithSkills {
+    pub run: RunId,
+    pub task: TaskId,
+    pub skills: Vec<String>,
+    pub needs: TaskNeeds,
 }
 
 /// A running run whose lease ran out, with what queues its task's next attempt.
@@ -316,16 +350,30 @@ pub async fn run_queue(
     Ok(Some(run))
 }
 
-/// Gives the machine the oldest queued run it may take with one of `tools`, under a new claim held for `lease`. It
-/// never gives the plain subagent's run: the core starts that one itself ([`run_start`]).
+/// Gives the machine the oldest queued run it may take with one of `tools` and its `free_gpus`, under a new claim held
+/// for `lease`. It never gives the plain subagent's run: the core starts that one itself ([`run_start`]).
 pub async fn run_claim(
     transaction: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
+    free_gpus: &[u32],
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(transaction).await?;
-    claim_queued(transaction, machine, tools, lease, None).await
+    claim_queued(transaction, machine, tools, free_gpus, lease, None, true).await
+}
+
+/// [`run_claim`] of a run whose task names no skills: the core's skills folder could not be read, so no task's needs
+/// could be joined at the version its run would be given. A run that names skills waits for a poll that reads it.
+pub async fn run_claim_without_skills(
+    transaction: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    free_gpus: &[u32],
+    lease: Duration,
+) -> Result<Option<Claimed>, StoreError> {
+    lock(transaction).await?;
+    claim_queued(transaction, machine, tools, free_gpus, lease, None, false).await
 }
 
 /// Takes one silent run whose hold is over for a machine with one of `tools`: the run is rejected as lost, and its
@@ -334,12 +382,14 @@ pub async fn run_take(
     transaction: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
+    free_gpus: &[u32],
     hold: Duration,
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(transaction).await?;
+    let free = indexes(free_gpus);
     let Some(row) = transaction
-        .query_opt(OPEN, &[&tools, &hold.as_secs_f64(), &machine.0])
+        .query_opt(OPEN, &[&tools, &hold.as_secs_f64(), &machine.0, &free])
         .await?
     else {
         return Ok(None);
@@ -349,7 +399,16 @@ pub async fn run_take(
     let Some(next) = queue_again(transaction, &silent).await? else {
         return Ok(None);
     };
-    claim_queued(transaction, machine, tools, lease, Some(next)).await
+    claim_queued(
+        transaction,
+        machine,
+        tools,
+        free_gpus,
+        lease,
+        Some(next),
+        true,
+    )
+    .await
 }
 
 /// The claim of the oldest queued run the machine may take, or of `only` that one.
@@ -357,14 +416,32 @@ async fn claim_queued(
     transaction: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
+    free_gpus: &[u32],
     lease: Duration,
     only: Option<RunId>,
+    skills: bool,
 ) -> Result<Option<Claimed>, StoreError> {
     let only = only.map(|run| run.0);
+    let free = indexes(free_gpus);
     let row = transaction
-        .query_opt(CLAIM, &[&machine.0, &tools, &lease.as_secs_f64(), &only])
+        .query_opt(
+            CLAIM,
+            &[
+                &machine.0,
+                &tools,
+                &lease.as_secs_f64(),
+                &only,
+                &skills,
+                &free,
+            ],
+        )
         .await?;
     granted(transaction, row).await
+}
+
+/// GPU indexes as the store's bigint.
+fn indexes(gpus: &[u32]) -> Vec<i64> {
+    gpus.iter().map(|&gpu| i64::from(gpu)).collect()
 }
 
 /// Gives the core the oldest queued run of the plain subagent, under a new claim held for `lease`, with no machine.
@@ -396,6 +473,9 @@ async fn granted(
         base: row.get(7),
         skills: row.get(8),
         secrets: row.get::<_, Json<Vec<secrets::Entry>>>(9).0,
+        gpu: row
+            .get::<_, Option<i64>>(10)
+            .and_then(|gpu| u32::try_from(gpu).ok()),
     };
     event(transaction, Kind::Run, claimed.run.0).await?;
     touch(transaction, GoalId(row.get(5))).await?;
@@ -496,6 +576,56 @@ pub async fn run_unstarted(
         cause: Some(cause),
         claim: Some(claim),
         ..Move::new(&[State::Running], State::Unverified)
+    };
+    Ok(move_run(transaction, run, change).await?.is_some())
+}
+
+/// Every queued run whose task names skills.
+pub async fn runs_with_skills(
+    transaction: &Transaction<'_>,
+) -> Result<Vec<WithSkills>, StoreError> {
+    lock(transaction).await?;
+    let rows = transaction.query(WITH_SKILLS, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| WithSkills {
+            run: RunId(row.get(0)),
+            task: TaskId(row.get(1)),
+            skills: row.get(2),
+            needs: row.get::<_, Json<TaskNeeds>>(3).0,
+        })
+        .collect())
+}
+
+/// Writes the task's needs joined again for its queued run. A change of the joined needs may change what its run's
+/// `no_machine` reads, so it is a task event; a new version alone is not. It does not touch the goal: no agent is woken
+/// for it.
+pub async fn task_needs_set(
+    transaction: &Transaction<'_>,
+    task: TaskId,
+    needs: &TaskNeeds,
+) -> Result<(), StoreError> {
+    lock(transaction).await?;
+    let needs = Json(needs);
+    if transaction.execute(NEEDS_SET, &[&task.0, &needs]).await? > 0 {
+        event(transaction, Kind::Task, task.0).await?;
+    } else {
+        transaction.execute(VERSION_SET, &[&task.0, &needs]).await?;
+    }
+    Ok(())
+}
+
+/// A queued run whose task's needs could not be joined again with its skills as they are now; it waits for the goal's
+/// agent, as a run whose skill is missing does.
+pub async fn run_unjoined(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    cause: &str,
+) -> Result<bool, StoreError> {
+    lock(transaction).await?;
+    let change = Move {
+        cause: Some(cause),
+        ..Move::new(&[State::Queued], State::Unverified)
     };
     Ok(move_run(transaction, run, change).await?.is_some())
 }

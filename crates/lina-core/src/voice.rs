@@ -121,6 +121,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     };
     let services = Services {
         app_tools,
+        embed: run.model.embedding(),
         servers,
         // The home's hooks fire as in `serve`, so the check hears the agent as its home runs it.
         hooks: Hooks::read(&run.home, false),

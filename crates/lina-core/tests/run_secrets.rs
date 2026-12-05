@@ -462,9 +462,11 @@ async fn a_commit_a_remote_tracking_ref_names_is_still_searched_before_the_push(
 }
 
 /// Writes the value into log.txt itself, past the mask of the tool's output, as the last line there, and leaves no
-/// result. The wait lets what the tool printed before reach log.txt first.
+/// result: it kills its own process group, so the tool says nothing more. The wait lets what the tool printed before
+/// reach log.txt first.
 const PAST_THE_MASK: &str = r#"sleep 1
 printf '%s\n' "$MAIL_PASSWORD" >> ../log.txt
+kill -9 0
 "#;
 
 #[tokio::test]

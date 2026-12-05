@@ -126,7 +126,7 @@ impl Record {
 
     async fn claim(&self, machine: MachineId, tool: &str, lease: Duration) -> work::Claimed {
         self.shared(async |transaction| {
-            work::run_claim(transaction, machine, &[tool.to_owned()], lease).await
+            work::run_claim(transaction, machine, &[tool.to_owned()], &[], lease).await
         })
         .await
         .expect("a queued run to claim")
@@ -1013,7 +1013,7 @@ async fn a_silent_machine_s_run_is_held_until_its_hold_is_over() {
     let take = async || {
         record
             .shared(async |transaction| {
-                work::run_take(transaction, second, &["codex".to_owned()], HOLD, LEASE).await
+                work::run_take(transaction, second, &["codex".to_owned()], &[], HOLD, LEASE).await
             })
             .await
     };
@@ -1095,10 +1095,10 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
     let second = seen("spare-mac", work::Os::Macos).await;
     let goal = record.goal("needs").await;
     let mut on_mac = task("one", &[]);
-    on_mac.needs = work::Needs {
+    on_mac.needs = work::TaskNeeds::own(work::Needs {
         os: Some(work::Os::Macos),
         ..Default::default()
-    };
+    });
     let tasks = record.add(goal, &[on_mac]).await;
     let run = record.queue(tasks[0], None).await.unwrap();
     let claimed = record.claim(first, "codex", LEASE).await;
@@ -1117,7 +1117,7 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
     let take = async |machine: MachineId| {
         record
             .shared(async |transaction| {
-                work::run_take(transaction, machine, &tools, HOLD, LEASE).await
+                work::run_take(transaction, machine, &tools, &[], HOLD, LEASE).await
             })
             .await
     };

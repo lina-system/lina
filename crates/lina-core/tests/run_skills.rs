@@ -15,7 +15,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
-use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind};
+use lina_core::work::{
+    self, GoalId, Needs, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind, TaskNeeds,
+};
 use lina_runner::{Scratch, git};
 use magpie::Magpie;
 use serde_json::{Value, json};
@@ -25,11 +27,11 @@ use uuid::Uuid;
 /// Short, so the runner polls about every 0.7 seconds.
 const LEASE: &str = "2";
 
-/// The stand-in `claude`: a run, in a task's work/, saves its prompt beside it; the runner's proof, in a folder of its
-/// own, runs as shell.
+/// The stand-in `claude`: a run, in a task's work/, saves the first line of its input, which holds its prompt, beside
+/// it; the runner's proof, in a folder of its own, runs as shell.
 const SAVES_PROMPT: &str = "#!/bin/sh
 case $PWD in
-    */work) exec cat > ../prompt.txt ;;
+    */work) exec head -n 1 > ../prompt.txt ;;
     *) exec /bin/sh -e ;;
 esac
 ";
@@ -64,6 +66,16 @@ fn skill_file(home: &Path, path: &str, content: &str) {
 
 /// A task of this kind that names these skills, in a goal of its own, with its queued run.
 async fn queued_task(store: &Store, kind: TaskKind, skills: &[&str]) -> (TaskId, RunId) {
+    queued_needing(store, kind, skills, Needs::default()).await
+}
+
+/// [`queued_task`], whose task has needs of its own.
+async fn queued_needing(
+    store: &Store,
+    kind: TaskKind,
+    skills: &[&str],
+    needs: Needs,
+) -> (TaskId, RunId) {
     let owner = AgentId::new("alpha");
     let conversation: Uuid = store
         .scoped(&owner, async |transaction| {
@@ -99,7 +111,7 @@ async fn queued_task(store: &Store, kind: TaskKind, skills: &[&str]) -> (TaskId,
             skills: skills.iter().map(|&skill| skill.to_owned()).collect(),
             tool: None,
             after: Vec::new(),
-            needs: Default::default(),
+            needs: TaskNeeds::own(needs),
             secrets: Vec::new(),
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
@@ -374,4 +386,136 @@ async fn a_run_is_given_only_the_skills_its_agent_s_role_may_start() {
     let rendered = tasks.join(format!("{}/work/.claude/skills", open_task.0));
     assert!(rendered.join("lina-ship/SKILL.md").is_file());
     assert!(!rendered.join("lina-critique-plan").exists());
+}
+
+#[tokio::test]
+async fn a_skill_that_gains_a_need_while_a_run_waits_is_joined_again_before_the_match() {
+    let (database, store, magpie) = core_and_store("skills_needs").await;
+    let scratch = Scratch::new("skills-needs");
+    let home = scratch.0.join("core");
+    let screen = |needs: &str| {
+        let text = format!("---\nname: screen\n{needs}---\n");
+        skill_file(&home, "screen/SKILL.md", &text);
+    };
+    screen("");
+    let steady = || Needs {
+        steady: true,
+        ..Needs::default()
+    };
+    let other = || TaskKind::Other { doer: None };
+    let (task, run) = queued_needing(&store, other(), &["screen"], steady()).await;
+    let token = machine(&store, "only").await;
+    let core = core(&database, &magpie, &home);
+    let client = reqwest::Client::new();
+    let poll = async |os: &str, steady: bool| -> Value {
+        let url = format!("{}/api/lina/runner/poll", lina_runner::base(&core));
+        let mut facts = facts();
+        facts["os"] = json!(os);
+        facts["steady"] = json!(steady);
+        let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
+        let response = client.post(url).bearer_auth(&token).json(&body);
+        let mut answer: Value = response.send().await.unwrap().json().await.unwrap();
+        answer["run"].take()
+    };
+    let needs = async || -> Value {
+        shared(&store, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT needs FROM work.tasks WHERE task_id = $1",
+                    &[&task.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+    };
+    // The task's work events, which tell connected clients to read its runs' `no_machine` again.
+    let events = async || -> i64 {
+        shared(&store, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM memory.events
+                     WHERE source = 'work' AND kind = 'task' AND id = $1",
+                    &[&task.0.to_string()],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+    };
+    let planned = events().await;
+
+    assert_eq!(poll("linux", false).await, Value::Null);
+    let before = needs().await;
+    assert!(before["skills"].is_string(), "{before}");
+    assert_eq!(before["joined"], json!({"steady": true}));
+    assert_eq!(
+        events().await,
+        planned,
+        "a new version alone changes no reading"
+    );
+
+    screen("needs:\n  os: macos\n");
+    // A machine that met every need the run had before the skill gained one.
+    assert_eq!(poll("linux", true).await, Value::Null);
+    reaches(&store, run, "queued").await;
+    let after = needs().await;
+    assert_eq!(after["joined"], json!({"os": "macos", "steady": true}));
+    assert_eq!(after["own"], json!({"steady": true}));
+    assert_ne!(after["skills"], before["skills"]);
+    assert_eq!(events().await, planned + 1);
+
+    let given = poll("macos", true).await;
+    assert_eq!(given["skills"]["version"], after["skills"], "{given}");
+    reaches(&store, run, "running").await;
+
+    let (_, refused) = queued_task(&store, other(), &["screen"]).await;
+    screen("needs:\n  os: plan9\n");
+    poll("macos", true).await;
+    let cause = reaches(&store, refused, "unverified").await;
+    assert!(cause.starts_with("skills:"), "{cause}");
+    assert!(cause.contains("screen"), "{cause}");
+}
+
+#[tokio::test]
+async fn a_run_that_names_skills_waits_while_the_skills_folder_cannot_be_read() {
+    let (database, store, magpie) = core_and_store("skills_unread").await;
+    let scratch = Scratch::new("skills-unread");
+    let home = scratch.0.join("core");
+    skill_file(&home, "screen/SKILL.md", "---\nname: screen\n---\n");
+    let (_, run) = queued_task(&store, TaskKind::Other { doer: None }, &["screen"]).await;
+    let token = machine(&store, "only").await;
+    let core = core(&database, &magpie, &home);
+    let client = reqwest::Client::new();
+    let poll = async |os: &str| -> Value {
+        let url = format!("{}/api/lina/runner/poll", lina_runner::base(&core));
+        let mut facts = facts();
+        facts["os"] = json!(os);
+        let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
+        let response = client.post(url).bearer_auth(&token).json(&body);
+        let mut answer: Value = response.send().await.unwrap().json().await.unwrap();
+        answer["run"].take()
+    };
+    // The skill gains a need while a file of it cannot be read, as during an update of the folder.
+    skill_file(
+        &home,
+        "screen/SKILL.md",
+        "---\nname: screen\nneeds:\n  os: macos\n---\n",
+    );
+    skill_file(&home, "screen/notes.md", "notes\n");
+    let notes = home.join("skills/screen/notes.md");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o000)).unwrap();
+
+    assert_eq!(poll("linux").await, Value::Null);
+    let state: String = shared(&store, async |transaction| {
+        let sql = "SELECT state FROM work.runs WHERE run_id = $1";
+        Ok(transaction.query_one(sql, &[&run.0]).await?.get(0))
+    })
+    .await;
+    assert_eq!(state, "queued");
+
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(poll("linux").await, Value::Null);
+    assert_ne!(poll("macos").await, Value::Null);
+    reaches(&store, run, "running").await;
 }
