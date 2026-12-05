@@ -503,6 +503,37 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /usage/agents:
+    get:
+      operationId: getAgentUsage
+      summary: The tokens each agent spent today, this week and this month (lina#1902).
+      description: >
+        Tokens of the complete turns recorded in `memory.turns.usage`, counted by the time each turn ended.
+        A turn counts its `total_tokens` when that is a number, and otherwise its input plus its output. Today,
+        this week (from Monday) and this month are those of the person's time zone, up to now. The week and the month
+        are not nested, so a turn of last month that is in this week counts in the week only. Every served agent is
+        listed, with zeros when it spent nothing, and `total` is their sum. A refiner's calls are included only when
+        their usage was stored; `refinersIncluded` says whether it was.
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The tokens.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentUsageView"
+        "304":
+          description: Unchanged since the ETag sent.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   responses:
     Refused:
@@ -2446,6 +2477,49 @@ components:
           description: Newest `at` first.
           items:
             $ref: "#/components/schemas/StatusCheck"
+    AgentUsageView:
+      type: object
+      additionalProperties: false
+      required: [version, at, zone, refinersIncluded, agents, total]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        zone:
+          type: string
+          description: The person's time zone, whose days, weeks and months the sums use.
+        refinersIncluded:
+          type: boolean
+          description: Whether a refiner's calls are in the sums. They are when their usage was stored.
+        agents:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentUsage"
+        total:
+          $ref: "#/components/schemas/UsageSums"
+    AgentUsage:
+      allOf:
+        - $ref: "#/components/schemas/UsageSums"
+        - type: object
+          required: [agent]
+          properties:
+            agent:
+              type: string
+              description: The agent's id.
+    UsageSums:
+      type: object
+      required: [today, week, month]
+      properties:
+        today:
+          type: integer
+          minimum: 0
+        week:
+          type: integer
+          minimum: 0
+        month:
+          type: integer
+          minimum: 0
     AgentList:
       type: object
       additionalProperties: false

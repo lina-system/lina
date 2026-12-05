@@ -82,6 +82,8 @@ mod search_files;
 mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
+#[path = "talk/sources.rs"]
+mod sources;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]
