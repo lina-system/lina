@@ -4,6 +4,106 @@
  */
 
 export interface paths {
+    "/agents/{agent}/automations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An agent's automations, by name.
+         * @description The agent's routines, each with its last ten fires. Core jobs (`keep`, `nightly`) and removed routines are not listed. Monitors join this list with lina#1905.
+         */
+        get: operations["listAutomations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/automations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes an automation and keeps its fires.
+         * @description The routine is no longer listed or fired, and its name is free for a new routine with no history. It passes the owner-device gate. One `work` event of kind `routine`.
+         */
+        delete: operations["removeAutomation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/automations/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pauses an automation.
+         * @description A routine that is `on` becomes `off`: the tick skips it and it has no `next_run`. A routine that is already `off` is answered as it is, with nothing written. It passes the owner-device gate. One `work` event of kind `routine` when it changes.
+         */
+        post: operations["pauseAutomation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/automations/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resumes an automation.
+         * @description A routine that is `off` becomes `on`, due at the first slot after now, so no slot of the pause fires. A routine that is already `on` is answered as it is, with nothing written. It passes the owner-device gate. One `work` event of kind `routine` when it changes.
+         */
+        post: operations["resumeAutomation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/automations/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Runs an automation now.
+         * @description Queues one turn with the routine's prompt in its conversation, as the tick does, and records one fire for the slot of now with no missed slots. It runs on or off and leaves `next_run` alone. It passes the owner-device gate. One `work` event of kind `routine`.
+         */
+        post: operations["runAutomation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/notices": {
         parameters: {
             query?: never;
@@ -328,6 +428,31 @@ export interface components {
         };
         /** @description The owner's one line on a card stopped on them (`waitingOn: owner`, lina#690): the first sentence of the latest block event's reason (an owner-inbox line's summary), without card ids (`t_…`, `hermes:t_…`), run ids (`OT-…`) and URLs, cut to 60 characters with an ellipsis. Null on every other card, and when nothing Korean is left (an English-only reason). */
         Ask: string | null;
+        /** @description One automation of an agent. Only routines exist so far; a monitor will be a second `kind` (lina#1905). */
+        Automation: {
+            /** @description The last ten fires, newest first. */
+            fires: {
+                /** @description Unix epoch seconds when it fired. */
+                at: number;
+                /** @description The earlier due slots this fire stood for. */
+                missed: number;
+                /** @description Unix epoch seconds of the slot that fired. */
+                slot: number;
+                /** Format: uuid */
+                turn: string;
+            }[];
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "routine";
+            name: string;
+            /** @description Unix epoch seconds of the next slot. Null while the routine is off. */
+            next_run: number | null;
+            /** @enum {string} */
+            state: "on" | "off";
+            /** @description The cron expression and the time zone, such as `0 9 * * * Asia/Seoul`. */
+            when: string;
+        };
         CardRun: {
             endedAt: number | null;
             id: number;
@@ -1027,6 +1152,246 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAutomations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The agent's automations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        automations: components["schemas"]["Automation"][];
+                    };
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_agent`: the core serves no agent with this name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    removeAutomation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_agent`, or `unknown_automation`: the id is not a live routine of this agent (another agent's, a core job, one removed, or no uuid); nothing written. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pauseAutomation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The automation's line after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Automation"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_agent`, or `unknown_automation`: the id is not a live routine of this agent (another agent's, a core job, one removed, or no uuid); nothing written. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    resumeAutomation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The automation's line after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Automation"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_agent`, or `unknown_automation`: the id is not a live routine of this agent (another agent's, a core job, one removed, or no uuid); nothing written. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    runAutomation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The automation's line after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Automation"];
+                };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `not_owner_device`: not from one of the owner's devices or agent machines; nothing written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `unknown_agent`, or `unknown_automation`: the id is not a live routine of this agent (another agent's, a core job, one removed, or no uuid); nothing written. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     listNotices: {
         parameters: {
             query?: {

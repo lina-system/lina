@@ -200,6 +200,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/usage/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The tokens each agent spent today, this week and this month (lina#1902).
+         * @description Tokens of the complete turns recorded in `memory.turns.usage`, counted by the time each turn ended. A turn counts its `total_tokens` when that is a number, and otherwise its input plus its output. Today, this week (from Monday) and this month are those of the person's time zone, up to now. The week and the month are not nested, so a turn of last month that is in this week counts in the week only. Every served agent is listed, with zeros when it spent nothing, and `total` is their sum. A refiner's calls are included only when their usage was stored; `refinersIncluded` says whether it was.
+         */
+        get: operations["getAgentUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -242,6 +262,20 @@ export interface components {
         };
         AgentList: {
             agents: components["schemas"]["AgentCard"][];
+        };
+        AgentUsage: components["schemas"]["UsageSums"] & {
+            /** @description The agent's id. */
+            agent: string;
+        };
+        AgentUsageView: {
+            agents: components["schemas"]["AgentUsage"][];
+            at: number;
+            /** @description Whether a refiner's calls are in the sums. They are when their usage was stored. */
+            refinersIncluded: boolean;
+            total: components["schemas"]["UsageSums"];
+            version: number;
+            /** @description The person's time zone, whose days, weeks and months the sums use. */
+            zone: string;
         };
         /** @description The same shape as `Artifact` in work-client.yaml. */
         Artifact: {
@@ -1090,6 +1124,11 @@ export interface components {
             requests: number | null;
             tokens: components["schemas"]["UsageTokens"];
         };
+        UsageSums: {
+            month: number;
+            today: number;
+            week: number;
+        };
         /** @description Token counts; null when magpie does not give that count (unknown, never 0). */
         UsageTokens: {
             cacheRead: number | null;
@@ -1742,6 +1781,45 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Error"];
                 };
+            };
+            /** @description `unauthorized`: no token, or a wrong one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getAgentUsage: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentUsageView"];
+                };
+            };
+            /** @description Unchanged since the ETag sent. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description `unauthorized`: no token, or a wrong one. */
             401: {
