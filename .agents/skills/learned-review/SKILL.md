@@ -24,21 +24,12 @@ Use only for a reply referring to a delivered review card, not unrelated questio
 ## Prerequisites
 
 An immutable copy of the delivered card, stable candidate identifiers, and an append-only
-verdict store must exist in the project's review workflow. This skill adds no CLI command.
-Use `read_file` to inspect the sent snapshot and the workflow's supported writer to record verdicts;
-if none exists, retain the reply as pending review rather than inventing a command or store.
+verdict store must exist in the project's review workflow.
 
 ## How to Run
 
 Resolve the quoted card identifier first; otherwise use the most recent delivered card
 only when the reply clearly refers to it. Keep the reply unchanged for the workflow's parser.
-
-## Quick Reference
-
-- `ok`: accept the referenced candidate.
-- `fix`: record the owner's exact replacement text.
-- `drop`: reject the referenced candidate.
-- No reply: pending or silent, never implicit approval.
 
 ## Procedure
 
