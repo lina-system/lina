@@ -10,13 +10,13 @@ const ROOM_B: &str = "messages:discord:room-b";
 const SAIL: &str = "the sailboat is red";
 const PIER: &str = "the pier closes at dusk";
 
-async fn message(owner: &Client, uid: &str, room: &str) -> i64 {
+async fn message(owner: &Client, uid: &str, room: &str, content: &str) -> i64 {
     let row = owner
         .query_one(
             "INSERT INTO memory.messages (uid, source, scope, role, content, content_sha256, conversation_id)
-             VALUES ($1, 'messages', 'agents', 'user', 'noted in the room', 'x', $2)
+             VALUES ($1, 'messages', 'agents', 'user', $2, 'x', $3)
              RETURNING message_id, grade",
-            &[&uid, &room],
+            &[&uid, &content, &room],
         )
         .await
         .unwrap();
@@ -79,10 +79,42 @@ async fn confirmed(owner: &Client, text: &str) -> Option<i64> {
 async fn a_repeated_line_keeps_its_second_source_and_two_rooms_confirm_it() {
     let database = support::database("repeated_line");
     let owner = connect(&database.owner_dsn()).await;
-    let first = message(&owner, "messages:first", ROOM_A).await;
-    let later = message(&owner, "messages:later", ROOM_B).await;
-    let pier = message(&owner, "messages:pier", ROOM_A).await;
-    let pier_again = message(&owner, "messages:pier-again", ROOM_A).await;
+    let first = message(
+        &owner,
+        "messages:first",
+        ROOM_A,
+        "painted beside the north shed",
+    )
+    .await;
+    let later = message(
+        &owner,
+        "messages:later",
+        ROOM_B,
+        "the neighbour dried the hull overnight",
+    )
+    .await;
+    let pier = message(&owner, "messages:pier", ROOM_A, "the pier gate stuck").await;
+    let pier_again = message(
+        &owner,
+        "messages:pier-again",
+        ROOM_A,
+        "someone oiled the pier gate",
+    )
+    .await;
+    let copied = message(
+        &owner,
+        "messages:copied",
+        ROOM_A,
+        "the marina log says the red hull was hauled out on monday morning",
+    )
+    .await;
+    let copy = message(
+        &owner,
+        "messages:copy",
+        ROOM_B,
+        "yesterday the marina log says the red hull was hauled out on monday",
+    )
+    .await;
     let alpha = agent(&database, "alpha").await;
     let page: String = alpha
         .query_one("SELECT brain.person_page('soren', false)", &[])
@@ -143,6 +175,30 @@ async fn a_repeated_line_keeps_its_second_source_and_two_rooms_confirm_it() {
         uids(&owner, pier_line).await,
         ["messages:pier".to_owned(), "messages:pier-again".to_owned()]
     );
+    let copy_line = add(
+        &alpha,
+        &page,
+        "2026-01-02",
+        "the red hull was hauled out",
+        copied,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        add(
+            &alpha,
+            &page,
+            "2026-01-05",
+            "The Red Hull Was Hauled Out",
+            copy
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        uids(&owner, copy_line).await,
+        ["messages:copied".to_owned(), "messages:copy".to_owned()]
+    );
 
     alpha
         .execute("SELECT brain.confirm_repeated()", &[])
@@ -154,4 +210,5 @@ async fn a_repeated_line_keeps_its_second_source_and_two_rooms_confirm_it() {
         .unwrap();
     assert_eq!(confirmed(&owner, SAIL).await, Some(later));
     assert_eq!(confirmed(&owner, PIER).await, None);
+    assert_eq!(confirmed(&owner, "the red hull was hauled out").await, None);
 }

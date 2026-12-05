@@ -66,17 +66,24 @@ BEGIN
 END $$;
 
 -- Sets confirmed_by on each external line the caller reads whose live external message sources span two rooms. The
--- confirming message is the latest source from a room other than the earliest source's room. One room, or a second
--- call, writes nothing.
+-- confirming message is the latest source from a room other than the earliest source's room, unless its text equals
+-- another source's or repeats 40 characters of it, as the promote refiner judges a copy. One room, a copy, or a
+-- second call writes nothing.
 CREATE FUNCTION brain.confirm_repeated() RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    candidate record;
+    said text;
+    raw text;
+    other text;
+    copied boolean;
+    taken bigint := NULL;
+    i integer;
 BEGIN
-    UPDATE brain.lines AS line
-    SET confirmed_by = picked.message_id
-    FROM (
-        SELECT DISTINCT ON (src.line_id) src.line_id, src.message_id
+    FOR candidate IN
+        SELECT src.line_id, src.message_id, src.content
         FROM (
-            SELECT s.line_id, m.message_id, m.conversation_id, s.seen,
+            SELECT s.line_id, m.message_id, m.content, m.conversation_id, s.seen,
                 first_value(m.conversation_id) OVER (
                     PARTITION BY s.line_id ORDER BY s.seen, m.message_id
                 ) AS first_room
@@ -92,8 +99,43 @@ BEGIN
         ) AS src
         WHERE src.conversation_id IS DISTINCT FROM src.first_room
         ORDER BY src.line_id, src.seen DESC, src.message_id DESC
-    ) AS picked
-    WHERE line.line_id = picked.line_id;
+    LOOP
+        IF taken IS NOT DISTINCT FROM candidate.line_id THEN
+            CONTINUE;
+        END IF;
+        said := btrim(regexp_replace(lower(normalize(coalesce(candidate.content, ''), NFKC)),
+                                      '[[:space:]]+', ' ', 'g'));
+        copied := false;
+        FOR other IN
+            SELECT m.content
+            FROM brain.line_sources AS s
+            JOIN memory.messages AS m ON m.message_id = s.message_id
+            WHERE s.line_id = candidate.line_id
+                AND s.message_id <> candidate.message_id
+                AND m.forgotten_at IS NULL
+                AND m.source = 'messages'
+                AND m.grade = 'external'
+        LOOP
+            raw := btrim(regexp_replace(lower(normalize(coalesce(other, ''), NFKC)),
+                                         '[[:space:]]+', ' ', 'g'));
+            IF said = raw THEN
+                copied := true;
+            ELSIF char_length(said) >= 40 THEN
+                FOR i IN 1 .. char_length(said) - 39 LOOP
+                    IF strpos(raw, substr(said, i, 40)) > 0 THEN
+                        copied := true;
+                        EXIT;
+                    END IF;
+                END LOOP;
+            END IF;
+            EXIT WHEN copied;
+        END LOOP;
+        IF NOT copied THEN
+            UPDATE brain.lines SET confirmed_by = candidate.message_id
+            WHERE line_id = candidate.line_id AND confirmed_by IS NULL;
+            taken := candidate.line_id;
+        END IF;
+    END LOOP;
 END $$;
 
 REVOKE ALL ON FUNCTION brain.confirm_repeated() FROM PUBLIC;
