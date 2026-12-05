@@ -21,7 +21,7 @@ use crate::Error;
 /// brain is gone by then (the design's "Forgetting").
 const FORGET_DAYS: i64 = 30;
 
-const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
+const CURRENT: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL";
 
 /// The forge's URL and how many days a day's folder is kept.
 fn parse<'a>(flags: &[&'a str]) -> Result<(&'a str, i64), Error> {
@@ -58,12 +58,20 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
 
     // The dump first: the bundles taken after it hold every commit its rows name.
     dump(&config, &partial.join("db.dump")).await?;
-    let areas = crate::owner_client().await?.query(AREAS, &[]).await?;
+    let client = crate::owner_client().await?;
+    let current: Vec<String> = client
+        .query(CURRENT, &[])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let areas = client.query(lina_core::work::AREA_REPOS, &[]).await?;
     for area in &areas {
-        bundle(url, area.get(0), &partial).await?;
+        let name: String = area.get(0);
+        bundle(url, &name, &partial, current.iter().any(|one| one == &name)).await?;
     }
-    bundle(url, forge::INBOX, &partial).await?;
-    bundle(url, forge::BRAIN, &partial).await?;
+    bundle(url, forge::INBOX, &partial, true).await?;
+    bundle(url, forge::BRAIN, &partial, false).await?;
 
     // The day's own name only for a complete folder, so an interrupted backup is never taken for one.
     let day = folder.join(today.to_string());
@@ -107,7 +115,7 @@ async fn dump(config: &Config, file: &Path) -> Result<(), Error> {
 
 /// Writes `<repo>.bundle` with every ref of the repository into `into`, by way of a mirror clone that then goes. A
 /// repository with no ref has nothing to bundle.
-async fn bundle(url: &str, repo: &str, into: &Path) -> Result<(), Error> {
+async fn bundle(url: &str, repo: &str, into: &Path, required: bool) -> Result<(), Error> {
     let clone = into.join("clone");
     let url = url.replace("{repo}", repo);
     let cloned = finish(
@@ -117,9 +125,10 @@ async fn bundle(url: &str, repo: &str, into: &Path) -> Result<(), Error> {
     )
     .await;
     if let Err(stderr) = cloned {
-        // A forge need not have a brain; every other Desk repository must be there.
+        // A forge need not have a brain, nor an area repository that was never created. One a goal names now must
+        // be there.
         let error = ForgeError::Git("clone".to_owned(), stderr.clone());
-        if repo == forge::BRAIN && forge::repository_absent(&error) {
+        if forge::repository_absent(&error) && (repo == forge::BRAIN || !required) {
             return Ok(());
         }
         return Err(failed(&format!("git clone of {repo}"), &stderr));

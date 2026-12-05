@@ -34,8 +34,8 @@ pub fn room(facts: &Facts, held: impl Iterator<Item = Option<u32>>) -> u32 {
     })
 }
 
-/// The indexes of the offered GPUs that no held run has and no batch drive or its processes are still on. Forgets the
-/// drives that are over and whose processes are gone.
+/// The indexes of the offered GPUs that are not among `held`, those of the held runs and running proofs, and that no
+/// batch drive or its processes are still on. Forgets the drives that are over and whose processes are gone.
 pub fn free_gpus(
     offered: &[Gpu],
     held: impl Iterator<Item = u32>,

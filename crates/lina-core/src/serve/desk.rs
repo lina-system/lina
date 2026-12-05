@@ -184,13 +184,13 @@ fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
 async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
     app.services
         .store
-        .shared(async |transaction| work::areas(transaction).await)
+        .shared(async |transaction| work::area_repos(transaction).await)
         .await
         .map_err(Refusal::store)
 }
 
-/// The Desk repository a request names: the inbox, an area some goal names, or the brain repository when the forge has
-/// it. No other name reaches the forge.
+/// The Desk repository a request names: the inbox, an area repository the inventory still names, or the brain
+/// repository when the forge has it. No other name reaches the forge.
 async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
     if repo == forge::INBOX || areas(app).await?.contains(&repo) {
@@ -277,7 +277,12 @@ async fn tree(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
     let mut areas_listed = Vec::new();
     for area in areas(&app).await? {
         let repo = forge::repo(Some(&area));
-        let entries = forge.tree(repo).await.map_err(refused)?;
+        let entries = match forge.tree(repo).await {
+            Ok(entries) => entries,
+            // A name kept after the last goal left, whose repository was never created.
+            Err(error) if forge::repository_absent(&error) => continue,
+            Err(error) => return Err(refused(error)),
+        };
         areas_listed.push(json!({"area": area, "repos": [listed(repo, &entries, &titles)]}));
     }
     let inbox = forge.tree(forge::INBOX).await.map_err(refused)?;
@@ -552,7 +557,11 @@ async fn search(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Re
     repos.extend(areas);
     let mut hits = Vec::new();
     for repo in repos {
-        let found = forge.search(&repo, &q).await.map_err(refused)?;
+        let found = match forge.search(&repo, &q).await {
+            Ok(found) => found,
+            Err(error) if forge::repository_absent(&error) && repo != forge::INBOX => continue,
+            Err(error) => return Err(refused(error)),
+        };
         hits.extend(found.into_iter().take(MAX_HITS - hits.len()).map(
             |hit| json!({"repo": repo, "path": hit.path, "line": hit.line, "text": hit.text}),
         ));
