@@ -17,7 +17,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.area_repos` | one area repository the core still reads after the last goal leaves it (migration `0163_area_repos.sql`). A row is never removed |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
-| `work.routines` | one routine of an agent, a timed prompt: cron, time zone, state `on` or `off` and the next time it is due |
+| `work.routines` | one routine of an agent, a timed prompt, or a job of the core ([routines.md](routines.md#core-jobs)): cron, time zone, state `on` or `off` and the next time it is due |
 | `work.fires` | one time a routine fired, and the turn it started |
 | `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
 | `work.run_notes` | one note the goal session left for a running run, handed once to its runner by the next poll that renews the run's claim (migration `0161_run_notes.sql`, [runner.md](runner.md)) |

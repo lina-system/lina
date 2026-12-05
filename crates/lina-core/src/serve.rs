@@ -92,6 +92,8 @@ pub struct Core {
     pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
+    /// The collectors' spool the keep job reads; None stores nothing.
+    pub spool: Option<PathBuf>,
     pub store: Store,
     /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
@@ -104,10 +106,13 @@ struct App {
     hold: Duration,
     large_files: Option<LargeFiles>,
     lease: Duration,
+    /// Wakes the refine loop for the nightly batch.
+    night: Notify,
     owner: Owner,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
+    spool: Option<PathBuf>,
     /// When this core started. No silent run is taken before one lease after it.
     started: Instant,
     /// The agents the owner stopped. A talk turn hears them from when its request is accepted, before a reference
@@ -184,6 +189,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
+        night: Notify::new(),
         owner: core.owner,
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
         services: Services {
@@ -203,6 +209,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             store: core.store,
             tool_limit: core.tool_limit,
         },
+        spool: core.spool,
         started: Instant::now(),
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: events::Tickets::new(core.ticket_life),
@@ -260,7 +267,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         tokio::spawn(brain::indexing(Arc::clone(&app)));
     }
     let refining = Arc::clone(&app);
-    tokio::spawn(async move { refine::run(&refining.services).await });
+    tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
         let services = &removing.services;

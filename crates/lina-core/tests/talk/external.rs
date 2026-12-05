@@ -19,7 +19,7 @@ use crate::support::{self, Database};
 use super::{NO_EMBEDDINGS, alpha, owner, post, results};
 
 /// A message as a collector writes it, with these fields changed.
-fn message(changes: Value) -> Value {
+pub(super) fn message(changes: Value) -> Value {
     let identity = json!(["discord", "room-a", "1"]).to_string();
     let mut message = json!({
         "source": "discord", "room_id": "room-a", "native_id": "1",
@@ -36,7 +36,7 @@ fn message(changes: Value) -> Value {
 }
 
 /// A fresh spool file of this test.
-fn spool(name: &str) -> PathBuf {
+pub(super) fn spool(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-spool"));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
@@ -44,7 +44,7 @@ fn spool(name: &str) -> PathBuf {
 }
 
 /// Appends one event line, as the collector does.
-fn append(spool: &Path, number: u32, message: Value) {
+pub(super) fn append(spool: &Path, number: u32, message: Value) {
     let event = json!({
         "version": 1, "event_id": format!("{number:032x}"), "ingested_at": "2026-01-02T03:04:06Z",
         "messages": [message],
@@ -57,7 +57,7 @@ fn append(spool: &Path, number: u32, message: Value) {
     writeln!(file, "{event}").unwrap();
 }
 
-fn keep(database: &Database, spool: &Path) -> String {
+pub(super) fn keep(database: &Database, spool: &Path) -> String {
     database.lina_core(&["keep", spool.to_str().unwrap()])
 }
 
@@ -318,7 +318,7 @@ fn uid(native_id: &str) -> String {
 }
 
 /// The owner's shared person page, titled `title`.
-async fn person_page(database: &Database, title: &str) {
+pub(super) async fn person_page(database: &Database, title: &str) {
     owner(database)
         .await
         .execute(
@@ -331,14 +331,14 @@ async fn person_page(database: &Database, title: &str) {
 }
 
 /// An extract answer that names `who`, `when` and `what` of the message with this collector uid.
-fn item(uid: &str, who: &str, when: &str, what: &str) -> Reply {
+pub(super) fn item(uid: &str, who: &str, when: &str, what: &str) -> Reply {
     let answer =
         json!({"who": who, "when": when, "what": what, "source_id": format!("msg:messages:{uid}")});
     Reply::Stream(vec![answer.to_string()], None)
 }
 
 /// Returns once the extract mark reached the newest kept message.
-async fn extracted(database: &Database) {
+pub(super) async fn extracted(database: &Database) {
     let owner = owner(database).await;
     let deadline = Instant::now() + Duration::from_secs(30);
     let reached = "SELECT (SELECT mark FROM memory.refine_marks WHERE refiner = 'extract' AND subject = '*')

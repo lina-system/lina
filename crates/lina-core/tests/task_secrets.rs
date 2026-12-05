@@ -60,6 +60,7 @@ async fn core(
         question_limit: Duration::from_secs(600),
         secrets: vault,
         servers,
+        spool: None,
         store,
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),

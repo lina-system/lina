@@ -1,4 +1,5 @@
-//! A routine is on or off and holds its next due slot; a fire records one slot with the turn it queued.
+//! A routine is on or off and holds its next due slot; a fire records one slot with the turn it queued. A routine
+//! that runs a job of the core has no keeper, conversation or prompt, and its fire leaves no fire row and no event.
 
 use std::time::SystemTime;
 
@@ -22,7 +23,10 @@ const SET: &str = "INSERT INTO work.routines AS s
     RETURNING routine_id";
 
 const DUE: &str = "SELECT routine_id, keeper, conversation_id, cron, zone, prompt, next_due
-    FROM work.routines WHERE state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
+    FROM work.routines WHERE job IS NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
+
+const JOBS_DUE: &str = "SELECT routine_id, job, cron, zone, next_due
+    FROM work.routines WHERE job IS NOT NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
 
 /// Only while the routine is still on and still due at the slot the tick read.
 const ADVANCE: &str = "UPDATE work.routines SET next_due = $3
@@ -49,6 +53,25 @@ pub struct Due {
     pub cron: String,
     pub zone: String,
     pub prompt: String,
+    pub next_due: DateTime<Utc>,
+}
+
+/// A job of the core that a routine runs instead of a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    /// `lina-core keep` on the spool `serve --spool` names.
+    Keep,
+    /// The nightly batch of the refine loop.
+    Nightly,
+}
+
+/// A routine of a job that is on and due.
+#[derive(Clone, Debug)]
+pub struct JobDue {
+    pub routine: RoutineId,
+    pub job: Job,
+    pub cron: String,
+    pub zone: String,
     pub next_due: DateTime<Utc>,
 }
 
@@ -138,6 +161,32 @@ pub async fn routines_due(
         .collect())
 }
 
+/// Every routine of a job that is on with `next_due <= now`, oldest first. A read: no lock, no event.
+pub async fn jobs_due(
+    transaction: &Transaction<'_>,
+    now: DateTime<Utc>,
+) -> Result<Vec<JobDue>, StoreError> {
+    Ok(transaction
+        .query(JOBS_DUE, &[&SystemTime::from(now)])
+        .await?
+        .iter()
+        .filter_map(|row| {
+            let job = match row.get::<_, &str>(1) {
+                "keep" => Job::Keep,
+                "nightly" => Job::Nightly,
+                _ => return None,
+            };
+            Some(JobDue {
+                routine: RoutineId(row.get(0)),
+                job,
+                cron: row.get(2),
+                zone: row.get(3),
+                next_due: row.get::<_, SystemTime>(4).into(),
+            })
+        })
+        .collect())
+}
+
 /// Records the fire of `fire.slot` and moves `next_due` on, only while the routine is still on and still due at
 /// `due.next_due`; of two racing ticks one gets true. The primary key of `work.fires` refuses a second fire of a slot.
 pub async fn routine_fire(
@@ -173,4 +222,24 @@ pub async fn routine_fire(
         .await?;
     event(transaction, Kind::Routine, due.routine.0).await?;
     Ok(true)
+}
+
+/// Moves a job's `next_due` on with the same guard; of two racing ticks one gets true. A job starts no turn and is
+/// not the person's work, so it writes no fire row and no event.
+pub async fn job_fire(
+    transaction: &Transaction<'_>,
+    due: &JobDue,
+    next_due: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let moved = transaction
+        .execute(
+            ADVANCE,
+            &[
+                &due.routine.0,
+                &SystemTime::from(due.next_due),
+                &SystemTime::from(next_due),
+            ],
+        )
+        .await?;
+    Ok(moved == 1)
 }

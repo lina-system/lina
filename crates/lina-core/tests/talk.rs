@@ -52,6 +52,8 @@ mod mcp_oauth;
 mod mcp_refresh;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/nightly.rs"]
+mod nightly;
 #[path = "talk/pages.rs"]
 mod pages;
 #[path = "talk/parts.rs"]
