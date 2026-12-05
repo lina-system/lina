@@ -22,7 +22,7 @@ use crate::support;
 use crate::support::Database;
 
 use super::mcp::{
-    REDACTED, call, content, core, home, logged, offered, parsed, post_raw, read_request, respond,
+    REDACTED, call, content, core, home, offered, parsed, post_raw, read_request, respond,
 };
 use super::{alpha, data, frames, owner, turns};
 
@@ -389,11 +389,8 @@ async fn a_server_with_no_stored_token_does_not_start() {
 
     let body = post_raw(&core, "alpha", "Hello.").await;
 
-    logged(
-        &core,
-        "mcp server 'web' did not start: it needs a sign-in: no token is stored for it",
-    )
-    .await;
+    core.logged("mcp server 'web' did not start: it needs a sign-in: no token is stored for it")
+        .await;
     let sent = magpie.requests();
     let tools = offered(&sent[0].body);
     assert!(
