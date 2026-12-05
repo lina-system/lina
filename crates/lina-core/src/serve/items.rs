@@ -3,7 +3,8 @@
 //! opening again a to-do the person ended, cancelling a silent run, adding an item and answering a to-do, which for a
 //! question that became the person's to-do (crate::ask::todo), a decision a goal's end opened, or a to-do an agent
 //! opened outside a goal, and for each to-do of that kind the answer also ends as the same decision, starts the turn
-//! that carries the answer. `keep` on a decision's to-do ends it and starts no turn.
+//! that carries the answer. `keep` on a decision's to-do ends it and starts no turn. Empty text on a to-do an agent
+//! opened outside a goal ends it and starts no turn.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
@@ -429,8 +430,9 @@ async fn cancel(
 /// a decision a goal's end opened, or a to-do the keeper opened outside a goal, gets a new turn of the owner's that
 /// carries its answer, in the conversation its key names or else in the keeper's conversation, in the same commit; the
 /// turn joins its conversation's queue as a talk turn does. `keep` on a decision's to-do ends it and starts no turn.
-/// With the keeper no longer served, the answer starts no turn. An approval given here lets the call it was asked for
-/// run once without asking again.
+/// Empty text on a to-do the keeper opened outside a goal ends it and starts no turn. With the keeper no longer
+/// served, the answer starts no turn. An approval given here lets the call it was asked for run once without asking
+/// again.
 async fn answer_todo(
     app: &Arc<App>,
     todo: TodoId,
@@ -462,6 +464,9 @@ async fn answer_todo(
                     (&key, answer),
                     (Some(Key::Decision { .. }), Answer::Option(KEEP))
                 ) {
+                    continue;
+                }
+                if key.is_none() && matches!(answer, Answer::Text("")) {
                     continue;
                 }
                 if let (
