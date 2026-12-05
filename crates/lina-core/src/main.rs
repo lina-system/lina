@@ -3,6 +3,7 @@ mod keep;
 mod machine_invite;
 mod migrate;
 mod person;
+mod roster;
 mod routine_set;
 mod secrets_check;
 mod storage_backup;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{env, iter};
 
+use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
 use lina_core::hooks::Hooks;
 use lina_core::large_files::{Address, LargeFiles};
@@ -41,6 +43,8 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
+       lina-core roster answer <pair> same|different|later
+       lina-core roster split <channel> <account>
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
        lina-core turn failure <turn-id>
@@ -107,6 +111,10 @@ enum Error {
         account: String,
         room: String,
     },
+    #[error("no open linking to-do holds the pair {0}")]
+    NoPair(i32),
+    #[error("the account {account} of channel {channel} is linked to no person")]
+    NoLink { channel: String, account: String },
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
     #[error(transparent)]
@@ -137,6 +145,18 @@ async fn owner_client() -> Result<Client, Error> {
         .map_err(|_| Error::Connect)?;
     tokio::spawn(connection);
     Ok(client)
+}
+
+/// The owner's connection as the work functions take it, whose transactions are deadpool's.
+async fn owner_store() -> Result<ClientWrapper, Error> {
+    let (client, connection) = owner_config()?
+        .connect(NoTls)
+        .await
+        .map_err(|_| Error::Connect)?;
+    let task = tokio::spawn(async {
+        let _ = connection.await;
+    });
+    Ok(ClientWrapper::new(client, task))
 }
 
 fn required(name: &'static str) -> Result<String, Error> {
@@ -496,12 +516,22 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             keep::channels::leave_out(&mut owner_client().await?, channel, account, room).await
         }
         ["keep", "channels", export] => {
-            keep::channels::keep(&mut owner_client().await?, export).await
+            let mut owner = owner_store().await?;
+            keep::channels::keep(&mut owner, export).await?;
+            roster::propose(&mut owner).await
         }
         ["keep", spool] => keep::keep(&mut owner_client().await?, spool).await,
         ["person", "set", flags @ ..] => {
             let set = person::Set::parse(flags)?;
             person::set(&mut owner_client().await?, &set).await
+        }
+        ["roster", "answer", pair, answer] => {
+            let pair = pair.parse().map_err(|_| Error::Usage)?;
+            let answer = roster::Answer::parse(answer)?;
+            roster::answer(&mut owner_store().await?, pair, answer).await
+        }
+        ["roster", "split", channel, account] => {
+            roster::split(&mut owner_store().await?, channel, account).await
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check::run(flags).await,
