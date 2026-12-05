@@ -14,9 +14,9 @@ use uuid::Uuid;
 use super::large_files::large_artifact;
 use super::runner::TICK;
 use super::{App, Refusal};
-use crate::artifacts;
-use crate::forge::{self, Forge as _};
-use crate::work::{self, Artifact, RunId};
+use crate::artifacts::{self, Unread};
+use crate::forge;
+use crate::work::{self, RunId};
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new().route("/runs/{run}/artifacts/{*name}", get(one))
@@ -45,51 +45,19 @@ async fn one(
     if artifact.large {
         return large_artifact(&app, &artifact.sha256, artifact.bytes);
     }
-    let bytes = read(&app, run, &name, &artifact)
-        .await
-        .map_err(|unread| match unread {
-            Unread::Missing => unknown_artifact(),
-            Unread::Forge(error) => forge_error(&error),
-        })?;
+    let bytes = artifacts::read(
+        &app.services.home,
+        app.services.forge.as_deref(),
+        run,
+        &name,
+        &artifact,
+    )
+    .await
+    .map_err(|unread| match unread {
+        Unread::Missing => unknown_artifact(),
+        Unread::Forge(error) => forge_error(&error),
+    })?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
-}
-
-/// Why the bytes of a file that is not large were not read.
-#[derive(Debug, thiserror::Error)]
-pub(super) enum Unread {
-    #[error("its staged copy is gone")]
-    Missing,
-    #[error("the forge that holds it cannot be read: {0}")]
-    Forge(String),
-}
-
-/// The bytes of the run's file `name`, which is not large: from the forge once its row names a commit, from the staging
-/// folder before.
-pub(super) async fn read(
-    app: &App,
-    run: RunId,
-    name: &str,
-    artifact: &Artifact,
-) -> Result<Vec<u8>, Unread> {
-    match (&artifact.commit, &app.forge) {
-        (Some(commit), Some(forge)) => {
-            let path = forge::path(artifact.goal, name);
-            forge
-                .read(&commit.repo, Some(&commit.id), &path)
-                .await
-                .map_err(|error| Unread::Forge(error.to_string()))
-        }
-        (Some(_), None) => Err(Unread::Forge("the core runs with no --forge".to_owned())),
-        (None, _) => {
-            let path = artifacts::blob(&app.services.home, run, &artifact.sha256);
-            // A file read may be slow, so it leaves the async threads alone.
-            tokio::task::spawn_blocking(move || std::fs::read(path))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or(Unread::Missing)
-        }
-    }
 }
 
 fn forge_error(error: &dyn std::fmt::Display) -> Refusal {
@@ -105,8 +73,9 @@ fn forge_error(error: &dyn std::fmt::Display) -> Refusal {
 /// so a commit that failed is tried again.
 pub(super) async fn committing(app: Arc<App>) {
     let forge = app
+        .services
         .forge
-        .as_ref()
+        .as_deref()
         .expect("the core commits only to a forge");
     if let Err(error) = forge.check_out_inbox().await {
         eprintln!("lina-core: checking out the inbox: {error}");

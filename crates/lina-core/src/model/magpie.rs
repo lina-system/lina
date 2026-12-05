@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::error::Error;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
@@ -17,8 +18,9 @@ const MAX_DETAIL_CHARS: usize = 512;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// A search waits on its query's vector inside a tool call, so a call that hangs must fail well within the tool limit.
 const EMBED_TIMEOUT: Duration = Duration::from_secs(30);
-/// Magpie's catalog name. The name keys every stored vector.
-const EMBEDDING_MODEL: &str = "hub/nous/qwen/qwen3-embedding-8b";
+/// The bare model id. A route prefix belongs to one gateway, so it is not part of the default. The name keys every
+/// stored vector.
+const EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
 
 /// The one model client: magpie's OpenAI-compatible chat completions, streamed.
 pub struct Magpie {
@@ -27,6 +29,9 @@ pub struct Magpie {
     key: String,
     authorization: HeaderValue,
     embedding_model: String,
+    /// Set when the embed refiner must not ask again. The gateway's list omitted the model, or an embeddings call was
+    /// refused as an unknown model.
+    embed_stopped: Arc<AtomicBool>,
     /// The models that refused a request with image parts, for the life of the process: magpie alone knows which take
     /// images, so a model's later requests carry the summary of each message with images straight away.
     refused: Mutex<HashSet<String>>,
@@ -66,6 +71,7 @@ impl Magpie {
             key: api_key.to_owned(),
             authorization,
             embedding_model: EMBEDDING_MODEL.to_owned(),
+            embed_stopped: Arc::new(AtomicBool::new(false)),
             refused: Mutex::default(),
         })
     }
@@ -84,7 +90,24 @@ impl Magpie {
             key: self.key.clone(),
             authorization: self.authorization.clone(),
             model: self.embedding_model.clone(),
+            stopped: Arc::clone(&self.embed_stopped),
         }
+    }
+
+    /// Stops the embed refiner when `GET /models` can be read and does not name the embedding model. An unread list
+    /// leaves the refiner to try, and a later refusal of the name stops it.
+    pub async fn stop_unlisted_embedding(&self) {
+        let Ok(listing) = self.read("/models").await else {
+            return;
+        };
+        if lists(&listing, &self.embedding_model) {
+            return;
+        }
+        eprintln!(
+            "lina-core: the gateway does not list the embedding model {}; set LINA_EMBEDDING_MODEL to a name it lists. The name keys every stored vector",
+            self.embedding_model
+        );
+        self.embed_stopped.store(true, Ordering::Relaxed);
     }
 
     /// The URL of `path` below the base URL.
@@ -248,7 +271,7 @@ impl Model for Magpie {
 }
 
 /// Magpie's embeddings. A failed call is not repeated here: the refine loop asks again at its next wake, and a search
-/// answers from its words.
+/// answers from its words. A model the gateway does not list, or refuses as unknown, is not asked again.
 #[derive(Clone)]
 pub struct Embedding {
     http: Client,
@@ -256,6 +279,28 @@ pub struct Embedding {
     key: String,
     authorization: HeaderValue,
     model: String,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Embedding {
+    /// Whether the embed refiner may ask.
+    pub(crate) fn asking(&self) -> bool {
+        !self.stopped.load(Ordering::Relaxed)
+    }
+
+    /// The gateway refused the model as unknown. The refiner does not ask again until the process starts again.
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether `listing` is a model list that names `model`.
+fn lists(listing: &Value, model: &str) -> bool {
+    listing["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["id"].as_str() == Some(model))
 }
 
 #[derive(Deserialize)]
@@ -310,6 +355,14 @@ impl Embed for Embedding {
             );
             if too_long(status.as_u16(), body.as_ref().unwrap_or(&Value::Null)) {
                 return Err(ModelError::TooLong { message });
+            }
+            // A 404 is the model, and the same name will 404 on the next pass. A limit or an unreachable gateway is
+            // not, so those stay failures the refiner asks again.
+            if status.as_u16() == 404 {
+                return Err(ModelError::Final {
+                    cause: Cause::Refused,
+                    message,
+                });
             }
             return Err(fail(message));
         }

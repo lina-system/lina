@@ -71,10 +71,10 @@ const NOT_RUN: &str = "Not run: the person sent a message while this reply's cal
 /// The sentence read_file and search_files end their descriptions with when the core has a forge. The folder is fixed
 /// for a core, so the definitions stay the same on every request of a conversation.
 fn desk_inbox(services: &Services) -> String {
-    services.inbox.as_ref().map_or_else(String::new, |inbox| {
+    services.forge.as_ref().map_or_else(String::new, |forge| {
         format!(
             " The Desk's inbox, where the person leaves files for the agents, is the folder {}.",
-            inbox.display()
+            forge.inbox.display()
         )
     })
 }
@@ -562,9 +562,9 @@ mod tests {
             embed: crate::model::Magpie::new("http://127.0.0.1:9", "test-key")
                 .unwrap()
                 .embedding(),
+            forge: None,
             home: home.to_owned(),
             hooks: crate::hooks::Hooks::read(home, true),
-            inbox: None,
             model: crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap(),
             questions: Arc::new(crate::ask::Questions::new(Duration::from_secs(1))),
             refine: tokio::sync::Notify::new(),
