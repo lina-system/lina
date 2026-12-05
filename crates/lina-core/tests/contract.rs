@@ -469,6 +469,8 @@ struct Call {
     bytes: Option<&'static [u8]>,
     /// It carries the ETag of the settings as they are when it is sent, as `If-Match`.
     on_newest: bool,
+    /// It is sent without the token, which its path does not take.
+    open: bool,
 }
 
 impl Call {
@@ -478,6 +480,7 @@ impl Call {
             body: None,
             bytes: None,
             on_newest: false,
+            open: false,
         }
     }
 
@@ -497,6 +500,11 @@ impl Call {
 
     fn on_newest(mut self) -> Self {
         self.on_newest = true;
+        self
+    }
+
+    fn open(mut self) -> Self {
+        self.open = true;
         self
     }
 
@@ -577,6 +585,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 )
                 .await?;
             Ok(())
+        })
+        .await
+        .unwrap();
+    // A device to pair at `/pair`, whose code the row types as a person might.
+    let pairing = store
+        .shared(async |transaction| {
+            work::pairing_start(transaction, "phone", "ABCDEFGHJK", Duration::from_secs(60)).await
         })
         .await
         .unwrap();
@@ -985,6 +1000,33 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             // No If-Match.
             fails: Some(Call::to("/work/settings/rollback")),
         },
+        Row {
+            file: "settings",
+            operation: "GET /pairings",
+            succeeds: Call::to("/pairings"),
+            // It takes no input, so with the token it cannot fail.
+            fails: None,
+        },
+        Row {
+            file: "settings",
+            operation: "POST /pairings",
+            succeeds: Call::with("/pairings", json!({"name": "laptop"})),
+            fails: Some(Call::with("/pairings", json!({"name": " "}))),
+        },
+        Row {
+            file: "settings",
+            operation: "POST /pair",
+            succeeds: Call::with("/pair", json!({"code": "abcde-fghjk"})).open(),
+            // The code is used.
+            fails: Some(Call::with("/pair", json!({"code": "abcde-fghjk"})).open()),
+        },
+        Row {
+            file: "settings",
+            operation: "POST /pairings/{id}/remove",
+            succeeds: Call::to(format!("/pairings/{}/remove", pairing.0)),
+            // An id that names no pairing removes nothing, so with the token it cannot fail.
+            fails: None,
+        },
         // The device is removed by the next row, before any to-do changes, so the sender has nothing to send it.
         Row {
             file: "push",
@@ -1172,13 +1214,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         let calls = [Some(&row.succeeds), row.fails.as_ref()];
         for (succeeds, call) in [true, false].into_iter().zip(calls) {
             let Some(call) = call else { continue };
-            let refused = send(call.request(&core, method)).await;
-            assert_eq!(refused.status, 401, "{} {}", row.operation, call.path);
-            answers.push(refused);
-
-            let mut request = call
-                .request(&core, method)
-                .header("x-hermes-session-token", TOKEN);
+            let mut request = call.request(&core, method);
+            if !call.open {
+                let refused = send(call.request(&core, method)).await;
+                assert_eq!(refused.status, 401, "{} {}", row.operation, call.path);
+                answers.push(refused);
+                request = request.header("x-hermes-session-token", TOKEN);
+            }
             if call.on_newest {
                 // Read as the owner's phone reads: only a caller that may write is given the tag to write on.
                 let read = Call::to("/work/settings")
