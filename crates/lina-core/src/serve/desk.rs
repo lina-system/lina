@@ -322,6 +322,15 @@ async fn tree(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
         let repo = forge::repo(Some(&area));
         let entries = match forge.listing(repo).await {
             Ok(entries) => entries,
+            // A repository not created yet holds no file, and still holds the folder of each goal in its area now.
+            Err(error)
+                if forge::repository_absent(&error)
+                    && goals
+                        .values()
+                        .any(|goal| goal.area.as_deref() == Some(&area)) =>
+            {
+                Vec::new()
+            }
             // A name kept after the last goal left, whose repository was never created.
             Err(error) if forge::repository_absent(&error) => continue,
             Err(error) => return Err(refused(error)),

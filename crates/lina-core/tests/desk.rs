@@ -583,6 +583,33 @@ async fn a_started_goal_has_its_folder_at_its_id_named_by_its_current_title_and_
 }
 
 #[tokio::test]
+async fn a_goal_in_an_area_whose_repository_is_not_created_yet_has_its_folder_there() {
+    let database = support::database("desk_tree_absent_area");
+    let root = folder("tree-absent-area");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["inbox"]);
+    let (store, goal) = goal_in(&database, "old").await;
+    let moved = store
+        .shared(async |transaction| work::goal_area(transaction, goal, "album").await)
+        .await
+        .unwrap();
+    assert!(moved);
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    // Neither area has a repository: the one the goal left is not listed, the one it is in holds its folder.
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    let id = goal.0.to_string();
+    let areas = tree["areas"].as_array().unwrap();
+    assert_eq!(areas.len(), 1, "{tree}");
+    assert_eq!(areas[0]["area"], "album");
+    let entries = &areas[0]["repos"][0]["entries"];
+    assert_eq!(entries.as_array().unwrap().len(), 1, "{tree}");
+    assert_eq!(entries[0]["path"], id);
+    assert_eq!(entries[0]["goal"]["id"], id);
+}
+
+#[tokio::test]
 async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_restored() {
     let database = support::database("desk_file");
     let root = folder("file");
