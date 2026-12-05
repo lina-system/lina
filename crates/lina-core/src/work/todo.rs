@@ -200,7 +200,7 @@ pub struct NewTodo<'a> {
     pub due: Option<NaiveDate>,
     /// A decision on the person's ground, which only their own answer to it ends: `Answer::Rest` does not.
     pub judgement: bool,
-    /// The to-do waits for a set time ([`todo_show`]): it is not on the person until then.
+    /// The to-do is held until a set time ([`todo_show`]): it is not on the person until then.
     pub held: bool,
     pub opened_by: OpenedBy,
 }
