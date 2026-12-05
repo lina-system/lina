@@ -16,6 +16,7 @@ use tokio::process::{ChildStderr, Command};
 use super::file_policy;
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::redact;
+use crate::sources;
 
 /// A search that runs longer is stopped and keeps what it read.
 /// A huge tree of unreadable folders would otherwise hold all of its stderr in memory.
@@ -81,9 +82,11 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, time: Duration) -> Entry {
         body: Box::new(move |args, _, _, _| {
             let (workdir, home) = (workdir.clone(), home.clone());
             Box::pin(async move {
-                search(&args, workdir.as_deref(), &home, time)
+                let mut result = search(&args, workdir.as_deref(), &home, time)
                     .await
-                    .unwrap_or_else(|refusal| refusal)
+                    .unwrap_or_else(|refusal| refusal);
+                sources::leave_result(&mut result, "search_files");
+                result
             })
         }),
     }
