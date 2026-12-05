@@ -70,7 +70,7 @@ Python reader. A new process per request takes about three times as long.
 | Role | Used by | Can |
 | --- | --- | --- |
 | `lina` | `lina store` (over the container's local socket) | everything (cluster superuser) |
-| `lina_app` | agents | read and write its agent's rows in `memory`, `ctx` and `vec`; also read shared `memory.messages` rows with `scope = 'agents'` and their `vec` chunks (owner `*`) |
+| `lina_app` | agents | read and write its agent's rows in `memory`, `ctx` and `vec`; also read shared `memory.messages` rows with `scope = 'agents'` and their `vec` chunks (owner `*`); in `channel` only USAGE on the schema and EXECUTE on `channel.extract_next(text)`, with EXECUTE on `brain.add_channel_line(text, text, date, text, bigint)`; nothing in `roster` |
 | `lina_refiner` | the refiner (lina#198), by `SET ROLE` | NOLOGIN; read, add and retire entries of the shared word list `memory.word_list` and add its pairs (`memory.word_pairs`), nothing else |
 | `honcho` | the Honcho server | own schema `ltm` and migrate it; SELECT and INSERT on `memory.messages`, REFERENCES on its `message_id`, and USAGE on schema `memory`; read and write its own vectors (kinds `message` and `document`) in `vec.embeddings`, nothing else in `vec` |
 

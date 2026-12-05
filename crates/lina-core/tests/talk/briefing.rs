@@ -1,6 +1,7 @@
 //! The briefing in a stored system prompt (lina#1410): the person's fixed rules, the person card and the relationship
 //! card, between the base texts and who the agent is. It is rendered when a conversation or a goal session is created
-//! and at a compression, and a goal session renders again once the fixed rules changed.
+//! and at a compression; a conversation renders again after a pause longer than the cache life (lina#1855), and a goal
+//! session once the fixed rules changed.
 
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -279,8 +280,9 @@ async fn nothing_to_brief_leaves_the_prompt_as_it_was_and_one_line_opens_the_bri
     );
 }
 
-/// Over twenty turns, a failed turn, a restart and a compression, with a line added to the person's page on the way,
-/// the stored part of the system message changes only at the compression, and the whole message also when the day does.
+/// Over twenty turns inside the cache life, a failed turn, a restart and a compression, with a line added to the
+/// person's page on the way, the stored part of the system message changes only at the compression, and the whole
+/// message also when the day does.
 #[tokio::test]
 async fn the_briefing_changes_only_at_a_compression() {
     const ADDED: &str = "Rowan keeps Fridays free.";
@@ -391,6 +393,119 @@ async fn the_briefing_changes_only_at_a_compression() {
             .iter()
             .any(|request| system(request).contains(EXTRACTS)),
         "the person refiner did not run"
+    );
+}
+
+/// Moves every ended turn of the agent's conversations a day back, longer than any cache life.
+async fn pause(owner: &Client) {
+    owner
+        .execute(
+            "UPDATE memory.turns SET ended_at = ended_at - interval '1 day' WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
+}
+
+async fn file_says(owner: &Client, text: &str) {
+    owner
+        .execute(
+            "UPDATE brain.pages SET compiled_truth = $2 WHERE slug = $1",
+            &[&FILE, &text],
+        )
+        .await
+        .unwrap();
+}
+
+/// The stored part of the system message of the newest request.
+fn newest(magpie: &Magpie) -> String {
+    let requests = magpie.requests();
+    stored_prompt(system(requests.last().unwrap())).to_owned()
+}
+
+/// A marked file changed inside the cache life is not in the next turn's request; after a pause it is, with no
+/// compression and the summary block as it was. A file changed during a pause is in the next turn's request.
+#[tokio::test]
+async fn after_a_pause_longer_than_the_cache_life_a_turn_carries_the_briefing_as_it_reads_now() {
+    const HENS: &str = "Rowan Vale keeps hens now.";
+    const GOATS: &str = "Rowan Vale keeps goats.";
+    const BLOCK: &str = "## Earlier in this conversation\n\nThey met.";
+    let database = support::database("talk_briefing_pause");
+    alpha(&database);
+    let owner = owner(&database).await;
+    page(
+        &owner,
+        FILE,
+        "*",
+        Some("people/rowan-vale.md"),
+        "Rowan Vale keeps bees on the roof.",
+    )
+    .await;
+    let magpie = Magpie::start((0..4).map(|_| said("Noted.")).collect());
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "hi").await;
+    assert!(newest(&magpie).contains("keeps bees"));
+    owner
+        .execute(
+            "UPDATE memory.conversations SET summary = $1 WHERE agent_id = 'alpha'",
+            &[&BLOCK],
+        )
+        .await
+        .unwrap();
+
+    file_says(&owner, HENS).await;
+    post(&core, "alpha", "still there?").await;
+    assert!(!newest(&magpie).contains(HENS), "{}", newest(&magpie));
+
+    pause(&owner).await;
+    post(&core, "alpha", "back again").await;
+    let after = newest(&magpie);
+    assert!(after.contains(HENS), "{after}");
+    assert!(after.ends_with(&format!("\n\n{BLOCK}")), "{after}");
+
+    pause(&owner).await;
+    file_says(&owner, GOATS).await;
+    post(&core, "alpha", "and now?").await;
+    assert!(newest(&magpie).contains(GOATS));
+    assert!(
+        magpie
+            .requests()
+            .iter()
+            .all(|request| !system(request).contains(SUMMARISES)),
+        "a compression ran"
+    );
+}
+
+/// After a pause, a briefing that reads as the stored prompt does stores nothing.
+#[tokio::test]
+async fn after_a_pause_an_unchanged_briefing_stores_nothing() {
+    let database = support::database("talk_briefing_pause_same");
+    alpha(&database);
+    let owner = owner(&database).await;
+    rule(&owner, "*", "2026-11-02", "Answer in short sentences.").await;
+    let magpie = Magpie::start(vec![said("Noted."), said("Noted.")]);
+    let core = Core::start(&database, &magpie);
+    let version = async || -> String {
+        owner
+            .query_one(
+                "SELECT xmin::text FROM memory.conversations WHERE agent_id = 'alpha'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+
+    post(&core, "alpha", "hi").await;
+    let before = version().await;
+    pause(&owner).await;
+    post(&core, "alpha", "back again").await;
+    assert_eq!(version().await, before);
+    let requests = magpie.requests();
+    assert_eq!(
+        stored_prompt(system(&requests[1])),
+        stored_prompt(system(&requests[0]))
     );
 }
 

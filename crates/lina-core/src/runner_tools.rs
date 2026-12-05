@@ -243,6 +243,34 @@ pub const TOOLS: &[Tool] = &[
         proof: None,
         notes: None,
     },
+    // Bulk transcription, the first shipped GPU program (lina#1606). No install was here to check, so the row is the
+    // contract: the brief on standard input, and the proof is that sample job. 8000 MiB is the least it asks for, the
+    // floor the GPU proof was built against, and steady, because a bulk run is long. The sample and the model files
+    // come with the install.
+    Tool {
+        name: "transcribe",
+        binary: "transcribe",
+        args: &[],
+        web: false,
+        unconfined: None,
+        reads_user: false,
+        brief: Brief::Stdin,
+        continued: &[],
+        skills: None,
+        needs: Needs {
+            os: None,
+            memory: None,
+            gpu_memory: Some(8000),
+            permissions: Vec::new(),
+            steady: true,
+            fast_link: false,
+        },
+        proof: Some(Proof {
+            brief: "Transcribe the sample this install ships, and write the text to transcript.txt.",
+            file: "transcript.txt",
+        }),
+        notes: None,
+    },
     // A GPU program for the tests: a stand-in installed under this name runs its brief as a shell script.
     #[cfg(feature = "test-tools")]
     Tool {
