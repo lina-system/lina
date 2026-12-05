@@ -237,6 +237,8 @@ pub enum Answered {
     NoRecommendation,
     /// `Rest` on a judgement.
     Judgement,
+    /// Empty text where the person cannot end the to-do with nothing said.
+    NotEndable,
 }
 
 /// An open to-do of an agent with the choices of a new one, and where it was opened.
@@ -725,6 +727,16 @@ pub async fn todo_answer(
     if row.get::<_, &str>(0) != "open" {
         return Ok(Answered::NotOpen);
     }
+    // A tick is nothing said. It is taken only where the item read says the person can end it that way.
+    let answer = match answer {
+        Answer::Text(words) if words.trim().is_empty() => {
+            if !super::read::todo_endable(transaction, todo).await? {
+                return Ok(Answered::NotEndable);
+            }
+            Answer::Text("")
+        }
+        other => other,
+    };
     let (options, recommend): (Vec<String>, &str) = (row.get(1), row.get(2));
     let closing = match answer {
         Answer::Option(option) if !options.iter().any(|offered| offered == option) => {
