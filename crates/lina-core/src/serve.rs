@@ -101,7 +101,6 @@ pub struct Core {
 }
 
 struct App {
-    forge: Option<Git>,
     hold: Duration,
     large_files: Option<LargeFiles>,
     lease: Duration,
@@ -181,9 +180,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let cors = core.cors;
     let goal_driver = core.goal_driver;
     let vapid = push::Vapid::from_env();
-    let inbox = core.forge.as_ref().map(|forge| forge.inbox.clone());
     let app = Arc::new(App {
-        forge: core.forge,
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
@@ -192,9 +189,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         services: Services {
             app_tools: AppTools::All,
             embed: core.model.embedding(),
+            forge: core.forge.map(Arc::new),
             home: core.home,
             hooks: core.hooks,
-            inbox,
             model: core.model,
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
@@ -258,7 +255,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     } else {
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
-    if app.forge.is_some() {
+    if app.services.forge.is_some() {
         tokio::spawn(artifacts::committing(Arc::clone(&app)));
         tokio::spawn(brain::indexing(Arc::clone(&app)));
     }
@@ -267,7 +264,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
         let services = &removing.services;
-        let (forge, large_files) = (removing.forge.as_ref(), removing.large_files.as_ref());
+        let (forge, large_files) = (services.forge.as_deref(), removing.large_files.as_ref());
         removal::daily(&services.store, &services.home, forge, large_files).await;
     });
     tokio::spawn(talk::routines(app));

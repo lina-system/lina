@@ -7,14 +7,23 @@
 //! so another agent's private row is not readable, and a line lists only the sources the agent may open.
 //! A message or a line from outside gives its page of text inside the quoted block ([`crate::quoted`]) under
 //! 'external', never as 'text', and a brain page lists such a line without its text.
+//! A `goal:` ref may carry a title instead of an id: one goal of that title opens as its id would, and several answer
+//! with their refs. A `file:<run>/<name>` ref is a file a proven or accepted run of a goal of the agent's own handed in,
+//! by the name its result gives; its text is paged like a message's, and no other agent may open it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
+use crate::artifacts;
+use crate::forge::Git;
 use crate::quoted::{self, Quoted};
-use crate::store::{AgentId, Store};
+use crate::store::{AgentId, Store, StoreError};
 use crate::turn::stored;
+use crate::work::{self, RunId};
 
 /// A quarter of the default result budget: JSON escaping can double a text, and a round may open a few.
 const PAGE_CHARS: i32 = 25_000;
@@ -89,8 +98,12 @@ const DECISION: &str = "SELECT to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"
     FROM work.decisions AS d, LATERAL (SELECT coalesce(d.sentence, d.data::text) AS text) AS body
     WHERE d.decision_id = $1";
 
+/// The goals of this exact title, oldest first.
+const TITLED: &str = "SELECT goal_id FROM work.goals WHERE title = $1 ORDER BY created_at, goal_id";
+
 /// The prefixes a caller can pass. The description, the parameter and the refusal name the same list.
-const REFS: &str = "msg:..., sum:..., line:..., page:..., goal:..., todo:... or decision:...";
+const REFS: &str =
+    "msg:..., sum:..., line:..., page:..., goal:..., todo:..., decision:... or file:<run>/<name>";
 
 /// What a ref names.
 #[derive(Clone, Copy)]
@@ -100,8 +113,12 @@ enum Target<'a> {
     Line(i64),
     Page(&'a str),
     Goal(Uuid),
+    /// A goal named by its title, not yet resolved to an id.
+    Title(&'a str),
     Todo(Uuid),
     Decision(i64),
+    /// A file of a run: its id and the name its result gives.
+    File(Uuid, &'a str),
 }
 
 impl<'a> Target<'a> {
@@ -116,13 +133,18 @@ impl<'a> Target<'a> {
             return id.parse().ok().map(Self::Line);
         }
         if let Some(id) = reference.strip_prefix("goal:") {
-            return Uuid::parse_str(id).ok().map(Self::Goal);
+            let id = id.trim();
+            return Some(Uuid::parse_str(id).map_or(Self::Title(id), Self::Goal));
         }
         if let Some(id) = reference.strip_prefix("todo:") {
             return Uuid::parse_str(id).ok().map(Self::Todo);
         }
         if let Some(id) = reference.strip_prefix("decision:") {
             return id.parse().ok().map(Self::Decision);
+        }
+        if let Some(file) = reference.strip_prefix("file:") {
+            let (run, name) = file.split_once('/')?;
+            return Some(Self::File(Uuid::parse_str(run).ok()?, name));
         }
         reference
             .strip_prefix("sum:")?
@@ -132,14 +154,25 @@ impl<'a> Target<'a> {
     }
 }
 
+/// Where a run's files are read from (crate::artifacts::read).
+#[derive(Clone)]
+struct Disk {
+    home: PathBuf,
+    forge: Option<Arc<Git>>,
+}
+
 pub fn register(tools: &mut Tools, needs: &Needs) {
+    let disk = Disk {
+        home: needs.services.home.clone(),
+        forge: needs.services.forge.clone(),
+    };
     tools.register(
         "open",
-        entry(needs.turn.agent.clone(), needs.services.store.clone()),
+        entry(needs.turn.agent.clone(), needs.services.store.clone(), disk),
     );
 }
 
-fn entry(agent: AgentId, store: Store) -> Entry {
+fn entry(agent: AgentId, store: Store, disk: Disk) -> Entry {
     Entry {
         description: format!(
             "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. \
@@ -148,9 +181,12 @@ fn entry(agent: AgentId, store: Store) -> Entry {
              the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each \
              behind its own ref. A goal, to-do or decision ref is a row of the work record, and every agent may open \
              every one of them. Its text is the text search indexes. A decision's grade says who made it: \
-             owner the person, agent the agent's assumption, default the default. When 'next' is a number, call \
-             again with at=next for the rest. A person's shared page and your own page about the same person are \
-             two pages, and opening one names the other when it exists."
+             owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's \
+             title instead of its id: one goal of that title opens, several answer with their refs. A \
+             file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result \
+             gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' \
+             is a number, call again with at=next for the rest. A person's shared page and your own page about the \
+             same person are two pages, and opening one names the other when it exists."
         ),
         parameters: json!({
             "type": "object",
@@ -169,13 +205,13 @@ fn entry(agent: AgentId, store: Store) -> Entry {
         budget: None,
         ask: Box::new(|_| None),
         body: Box::new(move |args, _, _, _| {
-            let (agent, store) = (agent.clone(), store.clone());
-            Box::pin(async move { open(&store, &agent, &args).await })
+            let (agent, store, disk) = (agent.clone(), store.clone(), disk.clone());
+            Box::pin(async move { open(&store, &agent, &disk, &args).await })
         }),
     }
 }
 
-async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
+async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Value {
     let reference = args["ref"].as_str().unwrap_or_default().trim();
     let Some(target) = Target::parse(reference) else {
         return json!({"error": format!("{reference:?} is not a reference open knows; pass the ref of a search hit ({REFS}).")});
@@ -186,6 +222,14 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
     if at < 0 {
         return json!({"error": "at must be a character position, 0 or more."});
     }
+    if let Target::File(run, name) = target {
+        return file(store, agent, disk, reference, (run, name), at).await;
+    }
+    let (target, resolved) = match titled(store, agent, reference, target).await {
+        Ok(found) => found,
+        Err(answer) => return answer,
+    };
+    let reference = resolved.as_deref().unwrap_or(reference);
     let row = store
         .scoped(agent, async |transaction| {
             Ok(match target {
@@ -224,6 +268,7 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
                         .query_opt(DECISION, &[&id, &at, &PAGE_CHARS])
                         .await?
                 }
+                Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
             })
         })
         .await;
@@ -266,6 +311,7 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
         }),
         Target::Page(_) => page_open(reference, &row, &text, next),
         Target::Goal(_) => work_page(reference, "goal", &row, &text, next),
+        Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
         Target::Todo(_) => work_page(reference, "todo", &row, &text, next),
         Target::Decision(_) => work_page(reference, "decision", &row, &text, next),
     };
@@ -283,6 +329,90 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
         fields.insert("external".to_owned(), json!(block));
     }
     answer
+}
+
+/// The goal a title names, as the ref that opens it; every other target as it is. Several goals of one title answer with
+/// their refs, and none is not readable, as a missing row is.
+async fn titled<'a>(
+    store: &Store,
+    agent: &AgentId,
+    reference: &str,
+    target: Target<'a>,
+) -> Result<(Target<'a>, Option<String>), Value> {
+    let Target::Title(title) = target else {
+        return Ok((target, None));
+    };
+    let goals = store
+        .scoped(agent, async |transaction| {
+            let rows = transaction.query(TITLED, &[&title]).await?;
+            Ok::<_, StoreError>(
+                rows.iter()
+                    .map(|row| row.get::<_, Uuid>(0))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await
+        .map_err(|error| json!({"error": stored(error)}))?;
+    match goals.as_slice() {
+        [] => Err(json!({"error": format!("{reference} is not readable.")})),
+        [id] => Ok((Target::Goal(*id), Some(format!("goal:{id}")))),
+        _ => Err(json!({
+            "ref": reference,
+            "goals": goals.iter().map(|id| format!("goal:{id}")).collect::<Vec<_>>(),
+        })),
+    }
+}
+
+/// One page of a run's file. The row says whether the agent may read it; the bytes are read outside the transaction,
+/// as a forge read may be slow.
+async fn file(
+    store: &Store,
+    agent: &AgentId,
+    disk: &Disk,
+    reference: &str,
+    (run, name): (Uuid, &str),
+    at: i32,
+) -> Value {
+    let run = RunId(run);
+    let kept = store
+        .scoped(agent, async |transaction| {
+            work::artifact_kept(transaction, agent, run, name).await
+        })
+        .await;
+    let artifact = match kept {
+        Ok(Some(artifact)) => artifact,
+        Ok(None) => return json!({"error": format!("{reference} is not readable.")}),
+        Err(error) => return json!({"error": stored(error)}),
+    };
+    if artifact.large {
+        return json!({"error": format!(
+            "{reference} is {} bytes, kept in the large-file store; open reads files up to 8 MiB. It is on the Desk.",
+            artifact.bytes
+        )});
+    }
+    let bytes = match artifacts::read(&disk.home, disk.forge.as_deref(), run, name, &artifact).await
+    {
+        Ok(bytes) => bytes,
+        Err(unread) => return json!({"error": format!("{reference} cannot be read: {unread}")}),
+    };
+    let Ok(whole) = String::from_utf8(bytes) else {
+        return json!({"error": format!("{reference} is not text.")});
+    };
+    let text: String = whole
+        .chars()
+        .skip(at as usize)
+        .take(PAGE_CHARS as usize)
+        .collect();
+    let end = at as usize + text.chars().count();
+    let next = (end < whole.chars().count()).then_some(end);
+    json!({
+        "ref": reference,
+        "kind": "file",
+        "goal": format!("goal:{}", artifact.goal),
+        "bytes": artifact.bytes,
+        "text": text,
+        "next": next,
+    })
 }
 
 fn page_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Option<i32>) -> Value {

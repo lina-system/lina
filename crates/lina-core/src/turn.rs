@@ -24,6 +24,7 @@ use crate::briefing;
 use crate::compress::compress;
 use crate::events;
 use crate::failure::{Cause, Failure};
+use crate::forge::Git;
 use crate::frames::{Frame, ToolCall};
 use crate::goal;
 use crate::hooks::{At, Hooks};
@@ -241,12 +242,13 @@ pub struct Services {
     pub app_tools: AppTools,
     /// Embeds what the search and the embed refiner read.
     pub embed: Embedding,
+    /// Where a proven run's files are committed, and whose inbox is checked out for the agents' file tools; None when
+    /// the core has no forge.
+    pub forge: Option<Arc<Git>>,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
     /// The shell hooks of the home, run at points of each turn.
     pub hooks: Hooks,
-    /// Where the Desk's inbox is checked out for the agents' file tools; None when the core has no forge.
-    pub inbox: Option<PathBuf>,
     pub model: Magpie,
     /// The questions the turns wait on. They are this process's memory, so a restart forgets them.
     pub questions: Arc<Questions>,
