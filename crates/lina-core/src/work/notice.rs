@@ -27,6 +27,16 @@ const OWED: &str = "UPDATE work.notices n SET sentence = ''
 
 const SAY: &str = "UPDATE work.notices SET sentence = $2 WHERE notice_id = $1 AND sentence = ''";
 
+/// The language reference of a notice: the goal's title, else the person's newest words. It has to run in that agent's
+/// transaction. A shared one sees neither the goal nor the words.
+const REFERENCE_OF: &str = "SELECT coalesce(
+    (SELECT g.title FROM work.goals g WHERE g.goal_id = $1),
+    (SELECT left(m.content, 300) FROM memory.messages m
+         JOIN memory.conversations c ON m.conversation_id = c.conversation_id::text
+     WHERE c.agent_id = $2 AND c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
+     ORDER BY m.message_id DESC LIMIT 1),
+    '')";
+
 const READ: &str =
     "UPDATE work.notices SET read_at = now() WHERE notice_id = $1 AND read_at IS NULL";
 
@@ -57,6 +67,19 @@ impl<'a> Notice<'a> {
             Notice::ToolFailing(data) => ("tool_failing", Some(data), None),
         }
     }
+}
+
+/// The reference a notice's sentence is written in. `item` is the goal the notice is about, or none. Empty when the
+/// person has said nothing and the notice names no goal. Call it in the notice's agent's transaction.
+pub(crate) async fn notice_reference(
+    transaction: &Transaction<'_>,
+    item: Option<Uuid>,
+    agent: &AgentId,
+) -> Result<String, StoreError> {
+    Ok(transaction
+        .query_one(REFERENCE_OF, &[&item, &agent.as_str()])
+        .await?
+        .get(0))
 }
 
 /// What a notice's sentence is written in the language of.

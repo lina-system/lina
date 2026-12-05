@@ -336,6 +336,38 @@ async fn a_notice_whose_sentence_was_not_kept_reads_as_the_cores_sentence() {
 }
 
 #[tokio::test]
+async fn a_tool_notice_with_no_kept_sentence_reads_in_the_persons_language() {
+    let database = support::database("contract_notice_tool_language");
+    agents(&database);
+    let store = store(&database).await;
+    join_box(&store).await;
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["네.".into()], None),
+        Reply::Stream(vec!["Stopped.\nSign in.".into()], None),
+    ]);
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    super::talk(&core, "alpha", "기차표").await;
+
+    poll(&core, &["claude"], json!([])).await;
+    poll(&core, &[], json!([failing("claude", "sandbox")])).await;
+
+    let read = until(&core, "the sentence never came", |read| {
+        read["notices"].as_array().is_some_and(|notices| {
+            notices.len() == 1 && notices[0]["sentence"].as_str().unwrap().contains("작동이")
+        })
+    })
+    .await;
+    let since = read["notices"][0]["data"]["tools"][0]["since"]
+        .as_i64()
+        .unwrap();
+    let day = utc_day(&store, since).await;
+    assert_eq!(
+        read["notices"][0]["sentence"],
+        format!("box에서 {day}부터 claude 작동이 멈췄습니다.")
+    );
+}
+
+#[tokio::test]
 async fn the_read_is_newest_first_and_a_read_mark_is_one_event_once() {
     let database = support::database("contract_notice_read");
     agents(&database);
