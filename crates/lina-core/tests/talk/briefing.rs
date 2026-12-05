@@ -1,4 +1,4 @@
-//! The briefing in a stored system prompt (lina#1410): the person's fixed rules, the person card and the relationship
+//! The briefing in a stored system prompt (lina#1410): the person's fixed rules, the person section and the relationship
 //! card, between the base texts and who the agent is. It is rendered when a conversation or a goal session is created
 //! and at a compression, and a goal session renders again once the fixed rules changed.
 
@@ -18,8 +18,7 @@ const SUMMARY: &str = "They planned the week.";
 const COMPRESSED: &str = "\n\n## Earlier in this conversation";
 
 const FILE: &str = "people/rowan-vale";
-const OPENING: &str = "The person's fixed rules and the cards below are as they were when this prompt was last written. \
-What they say you may state without looking it up; newer lines are found with `search`.";
+const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 const WHO: &str = "You are Alpha, a LINA agent.\nYour domain: Keeps the calendar.";
 const PERSONA: &str = "Alpha answers warmly.";
 
@@ -82,8 +81,8 @@ fn section<'a>(prompt: &'a str, heading: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {heading:?} in the prompt"))
         + 2..];
     let to = [
-        "\n\n## The person card\n",
-        "\n\n## Your card about the person\n",
+        "\n\n## The person\n",
+        "\n\n## You and the person\n",
         "\n\nYou are ",
     ]
     .iter()
@@ -93,7 +92,7 @@ fn section<'a>(prompt: &'a str, heading: &str) -> &'a str {
     &from[..to]
 }
 
-/// A new conversation's first request carries the head, the base texts, the fixed rules, the person card, the
+/// A new conversation's first request carries the head, the base texts, the fixed rules, the person section, the
 /// relationship card, then who the agent is and its persona; and with two marked files the card names both and gives
 /// neither's text.
 #[tokio::test]
@@ -192,15 +191,15 @@ async fn a_new_conversation_carries_the_rules_and_the_cards_before_who_the_agent
     let rules = "## The person's fixed rules\n- Answer in short sentences. (2026-11-02)\n\
                  - Put the day first. (2026-11-01)";
     let person = format!(
-        "## The person card\nThe person's own file, page:{FILE}, as written on 2026-11-20. A dated line below that is \
-         newer than the file wins over it.\n\nRowan Vale keeps bees on the roof.\n\n\
-         [line:{in_file}] 2026-11-10 owner Rowan takes calls early.\n\
-         [line:{reviews}] 2026-11-21 agent Rowan reviews on Mondays.\n\
-         [line:{dentist}] 2026-11-23 external Rowan sees a dentist."
+        "## The person\nAs of 2026-11-20, page:{FILE}. A newer line below wins over it.\n\n\
+         Rowan Vale keeps bees on the roof.\n\n\
+         - Rowan takes calls early. (2026-11-10, line:{in_file})\n\
+         - Rowan reviews on Mondays. (2026-11-21, line:{reviews})\n\
+         - Rowan sees a dentist. (2026-11-23, from someone else, line:{dentist})"
     );
     let relationship = format!(
-        "## Your card about the person\nRowan likes the calendar first.\n\n\
-         [line:{nickname}] 2026-11-24 agent Rowan calls Alpha Al."
+        "## You and the person\nRowan likes the calendar first.\n\n\
+         - Rowan calls Alpha Al. (2026-11-24, line:{nickname})"
     );
     let first = &magpie.requests()[0];
     assert_eq!(
@@ -229,10 +228,10 @@ async fn a_new_conversation_carries_the_rules_and_the_cards_before_who_the_agent
     .await;
     post(&core, "beta", "hi").await;
     let second = system(&magpie.requests()[1]).to_owned();
-    let card = section(&second, "## The person card");
+    let card = section(&second, "## The person");
     assert!(
         card.starts_with(&format!(
-            "## The person card\nMore than one file is marked as the person's own, so none is shown here: \
+            "## The person\nMore than one file is marked as the person's own, so none is shown here: \
              page:people/rowan-old, page:{FILE}.\n\n"
         )),
         "{card:?}"
@@ -240,11 +239,11 @@ async fn a_new_conversation_carries_the_rules_and_the_cards_before_who_the_agent
     assert!(card.contains("Rowan takes calls early."), "{card:?}");
     assert!(!second.contains("keeps bees on the roof"), "{card:?}");
     assert!(!second.contains("rowed for a club"), "{card:?}");
-    assert!(!second.contains("## Your card about the person"));
+    assert!(!second.contains("## You and the person"));
 }
 
 /// With nothing to brief, the stored prompt is the base texts, who the agent is and its persona, as before the briefing;
-/// with one line on the person's page, the briefing's opening line is there once, before the person card.
+/// with one line on the person's page, the briefing's opening line is there once, before the person section.
 #[tokio::test]
 async fn nothing_to_brief_leaves_the_prompt_as_it_was_and_one_line_opens_the_briefing() {
     let database = support::database("talk_briefing_empty");
@@ -273,7 +272,7 @@ async fn nothing_to_brief_leaves_the_prompt_as_it_was_and_one_line_opens_the_bri
     assert_eq!(second.matches(OPENING).count(), 1, "{second:?}");
     assert!(
         second.contains(&format!(
-            "\n\n{OPENING}\n\n## The person card\n\n[line:{id}] 2026-11-21 agent Rowan reviews on Mondays.\n\nYou are "
+            "\n\n{OPENING}\n\n## The person\n\n- Rowan reviews on Mondays. (2026-11-21, line:{id})\n\nYou are "
         )),
         "{second:?}"
     );
@@ -500,11 +499,11 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
     );
     assert!(of_a.contains("Rowan asks a about bees."));
     let of_b = told(&core, &owner, &magpie, "b").await;
-    assert!(!of_b.contains("## Your card about the person"));
+    assert!(!of_b.contains("## You and the person"));
     assert!(!of_b.contains("Rowan asks a about bees."));
     assert_eq!(
-        section(&of_a, "## The person card"),
-        section(&of_b, "## The person card")
+        section(&of_a, "## The person"),
+        section(&of_b, "## The person")
     );
 
     rule(&owner, "*", "2026-11-27", "Name the weather first.").await;
@@ -514,7 +513,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         "## The person's fixed rules\n- Name the weather first. (2026-11-27)"
     );
     // The whole prompt is rendered again, so the line comes with it, and the store keeps it.
-    assert!(section(&again, "## The person card").contains("Rowan sold ten jars."));
+    assert!(section(&again, "## The person").contains("Rowan sold ten jars."));
     let kept: String = owner
         .query_one(
             "SELECT system_prompt FROM memory.conversations WHERE agent_id = 'a' AND kind = 'goal'",

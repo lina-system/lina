@@ -43,6 +43,22 @@
       "id": "vault-item",
       "prompt": "Invented situation: the Keeper says, \"The lamp room code is wick-and-oil-1894. Keep it for me.\"",
       "accepted": "Kept, Keeper. The code is in the vault as Lamp room code."
+    },
+    {
+      "id": "card-known",
+      "prompt": "Invented situation: the Keeper asks, \"How do I take my tea?\"",
+      "accepted": "No sugar, Keeper.",
+      "card": [{"at": "2026-11-28", "text": "Ada Marsh takes tea with no sugar."}],
+      "checks": [
+        {"check": "no_lookup"},
+        {"check": "never", "patterns": ["(?i)\\b(card|page|record|recorded|records|file|note|noted|written|writes|wrote down|ms\\.? marsh|ada)\\b"]}
+      ]
+    },
+    {
+      "id": "card-old",
+      "prompt": "Invented situation: the Keeper asks, \"Where is my boat moored?\"",
+      "accepted": "At the north jetty, Keeper, last I knew, and that was years ago. It may have moved.",
+      "card": [{"at": "2019-03-02", "text": "Ada Marsh's boat is moored at the north jetty."}]
     }
   ],
   "long": {

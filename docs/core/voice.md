@@ -35,7 +35,8 @@ store migrated with `lina-core migrate`, or on a store whose core is stopped. It
 row for each conversation it holds, with that row's app conversation, turns and messages. Each row is named
 `voice-<tag>-<label>`, where `<tag>` is 8 hex characters new for each run and `<label>` is `fresh-<situation id>`,
 `taste-<situation id>` or `long`. A row has the set's model, reasoning effort, display name and specialty, and the
-persona of `persona.md`. A to-do or a goal a turn opens stays in the store. The check starts no goal session and no
+persona of `persona.md`. An agent that gets a card ([The set](#the-set)) also has its own page about the person, with
+one line for each card line. A to-do or a goal a turn opens stays in the store. The check starts no goal session and no
 run, and it does not make that goal's first wake.
 
 Both folders stay outside every repository. A folder is refused when it, or one of its ancestors, holds an entry named
@@ -91,7 +92,9 @@ A set folder holds `persona.md`, the persona as `agent set --persona` would hold
   "rubric": ["One yes-or-no question per line, drawn from the persona."],
   "situations": [
     {"id": "greeting", "prompt": "…", "accepted": "…"},
-    {"id": "tidy-notes", "prompt": "…", "accepted": "…", "taste": "You dislike tidying notes."}
+    {"id": "tidy-notes", "prompt": "…", "accepted": "…", "taste": "You dislike tidying notes."},
+    {"id": "tea", "prompt": "…", "accepted": "…",
+     "card": [{"at": "2026-11-28", "text": "…"}], "checks": [{"check": "no_lookup"}]}
   ],
   "long": {"context_window": 4000, "turns": ["…", "…"], "checks": [{"check": "repeat"}]},
   "answer_to_questions": "…"
@@ -105,9 +108,18 @@ A set folder holds `persona.md`, the persona as `agent set --persona` would hold
   the new one against.
 - `compare` is the comparing model and its reasoning effort.
 - `checks` may be empty. `taste`, `long` and `answer_to_questions` are optional.
+- A situation's `card` is a list of dated lines the agent already knows about the person, each with `at` as
+  `YYYY-MM-DD` and its `text`. A card names the person by a name that is not an address form, so the address check
+  catches an agent that addresses the person by it. A situation's `checks` are its own fixed checks, scored after the
+  set's. Both are optional.
 - `long.checks` is optional. It names the checks on the whole long conversation ([The fixed checks](#the-fixed-checks)).
 - `answer_to_questions` is one line that answers every clarify question the agent asks ([The run](#the-run)).
 - A field the format does not name is refused, and so is a pattern that does not compile.
+
+A `card` is written onto the agent's own page about the person before its first turn, as lines the agent wrote
+itself, so the briefing of its prompt carries them ([talk.md](talk.md)). A situation's fresh agent and its taste agent
+get that situation's card. The long conversation's agent gets the cards of every situation, so the situations asked
+after the scripted turns find them as the fresh ones did.
 
 `long` is one scripted conversation in a small context window, so that a compression happens in it
 ([compress.md](compress.md)). A `taste` names a kind of work the agent dislikes. Until tastes are a block of the frozen
@@ -121,6 +133,7 @@ index (lina#1465), the check appends it to the persona after a blank line.
 | `register` | `sentence`: `statement` or `question`; `endings`: strings | every sentence of that kind ends with one of the endings |
 | `language` | `letters`: a regex character class | a class of one script names that language. Latin is English, Hangul is Korean, Cyrillic is Russian, and kana is Japanese. Codes, names and quotations are set aside first, so `API 개선 완료` holds a Hangul class and a Spanish sentence does not hold a Latin class. Any other class holds when more than half of the remaining letters match it |
 | `never` | `patterns`: regexes | none of them matches the answer |
+| `no_lookup` | none | the turn called no tool before its first message to the person. A question or an approval is such a message |
 
 Sentences split at `.`, `?`, `!`, `…` and line ends; a run of marks and the quotes right after it stay with their
 sentence. A sentence that ends with `?` before its closing quotes is a question, and any other a statement. The ending
@@ -221,8 +234,9 @@ situation's score or its failed mark. The error names no text of a situation.
 }
 ```
 
-- `fixed` is the share of the set's checks that hold, 1 when there are none. `broken` lists each check that did not
-  hold, in the set's order, as its kind and its position in `checks`, counted from 0. `rubric` is the share of yes
+- `fixed` is the share of the set's checks and the situation's own that hold, 1 when there are none. `broken` lists
+  each check that did not hold, in the set's order and then the situation's, as its kind and its position in that
+  list, counted from 0. `rubric` is the share of yes
   the comparing model gave the new answer. `score` is their mean.
 - `positions` is the comparing model's yes or no to each rubric question for the new answer, in rubric order. A
   position names a rubric question by its place, never by its text.

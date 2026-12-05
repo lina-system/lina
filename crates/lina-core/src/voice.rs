@@ -28,6 +28,7 @@ use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::{AppTools, Running, Services};
 use crate::work::secrets::Vault;
+use checks::Check;
 use compare::Compare;
 use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
@@ -171,7 +172,8 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 /// conversation; then each situation again in that conversation, its turn and its comparison. A comparison whose reply
 /// does not parse is asked once more before the next call. A turn whose model asks for tools makes one call more for
 /// each round, and a compression one more for each summary. A turn that ends in an error skips its comparison and its
-/// taste, and the check scores the next situation.
+/// taste, and the check scores the next situation. Before a turn that has a card, its agent's page about the person is
+/// written; that costs no model call.
 async fn score<'a>(
     services: &Services,
     owner: &Client,
@@ -193,6 +195,8 @@ async fn score<'a>(
         let id = situation.id.as_str();
         let fresh = agent(&format!("fresh-{id}"));
         turns::make(owner, &fresh, &set.agent, persona, None).await?;
+        let card: Vec<_> = situation.card.iter().collect();
+        turns::know(owner, &fresh, &card).await?;
         let said = turns::ask(services, &fresh, &situation.prompt, line).await;
         transcript.note(Some(id), Kind::Fresh, None, &said);
         let Some(answer) = said.ok() else {
@@ -211,6 +215,7 @@ async fn score<'a>(
                 let tasted = agent(&format!("taste-{id}"));
                 let with_taste = format!("{}\n\n{taste}", persona.trim_end());
                 turns::make(owner, &tasted, &set.agent, &with_taste, None).await?;
+                turns::know(owner, &tasted, &card).await?;
                 let said = turns::ask(services, &tasted, &situation.prompt, line).await;
                 transcript.note(Some(id), Kind::Taste, None, &said);
                 match said {
@@ -230,6 +235,13 @@ async fn score<'a>(
     let conversation = agent("long");
     let window = Some(long.context_window);
     turns::make(owner, &conversation, &set.agent, persona, window).await?;
+    // Every situation's card, so the situations asked after the scripted turns find them as the fresh ones did.
+    let cards: Vec<_> = set
+        .situations
+        .iter()
+        .flat_map(|situation| &situation.card)
+        .collect();
+    turns::know(owner, &conversation, &cards).await?;
     let mut record = Long::default();
     let mut replies = Vec::new();
     for (index, words) in long.turns.iter().enumerate() {
@@ -278,12 +290,6 @@ async fn verdict(compare: &Compare<'_>, situation: &set::Situation, said: &Said)
         )
         .await
         .ok()?;
-    Some(Scored::new(
-        &compare.set.checks,
-        &said.text,
-        said.asked,
-        said.opened,
-        compared.rubric,
-        compared.choice,
-    ))
+    let checks: Vec<&Check> = compare.set.checks.iter().chain(&situation.checks).collect();
+    Some(Scored::new(&checks, said, compared.rubric, compared.choice))
 }

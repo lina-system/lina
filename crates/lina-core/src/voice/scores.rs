@@ -5,7 +5,7 @@
 use serde::Serialize;
 
 use super::checks::{Check, ConversationCheck};
-use super::turns::Opened;
+use super::turns::{Opened, Said};
 
 #[derive(Serialize)]
 struct Broken {
@@ -31,7 +31,7 @@ pub struct Scored {
     /// The comparing model's yes or no to each rubric question, in the rubric's order.
     positions: Vec<bool>,
     choice: Choice,
-    /// Each check that did not hold, in the set's order.
+    /// Each check that did not hold, in the order of the set's checks and then the situation's.
     broken: Vec<Broken>,
     /// The scored text is a question or an approval the agent put to the person.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -42,18 +42,12 @@ pub struct Scored {
 }
 
 impl Scored {
-    pub fn new(
-        checks: &[Check],
-        answer: &str,
-        asked: bool,
-        opened: Option<Opened>,
-        positions: Vec<bool>,
-        choice: Choice,
-    ) -> Self {
+    /// `checks` are the set's, then the situation's own: a broken one is named by its place in that list.
+    pub fn new(checks: &[&Check], said: &Said, positions: Vec<bool>, choice: Choice) -> Self {
         let broken: Vec<_> = checks
             .iter()
             .enumerate()
-            .filter(|(_, check)| !check.holds(answer))
+            .filter(|(_, check)| !check.holds(&said.text, said.looked_up_first))
             .map(|(position, check)| Broken {
                 kind: check.kind(),
                 position,
@@ -72,8 +66,8 @@ impl Scored {
             positions,
             choice,
             broken,
-            asked,
-            opened,
+            asked: said.asked,
+            opened: said.opened,
         }
     }
 }
