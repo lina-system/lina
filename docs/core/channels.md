@@ -3,7 +3,7 @@
 LINA keeps the person's own messages from their channels in schema `channel`, apart from the conversation tables of
 `memory`. Schema `roster` holds the people the person confirmed. A roster row holds a confirmed name, the linked
 accounts and when each link was confirmed. It holds no opinion about a person. Both schemas come from
-`services/store/migrations/0168_channel_roster.sql` and hold private data.
+`services/store/migrations/0172_channel_roster.sql` and hold private data.
 
 `lina_app` has no grant on a table of either schema. It has USAGE on schema `channel` and EXECUTE on two functions
 with the store owner's rights, `channel.extract_next(text)` and `brain.add_channel_line(text, text, date, text,
