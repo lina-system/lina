@@ -5,6 +5,7 @@
 //! view of what the agent asked the person serves both: its to-do lines are the same in the digest and the note.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
@@ -34,8 +35,8 @@ const OF_CONVERSATION: &str =
 
 const TASK: &str = "SELECT task_id FROM work.tasks WHERE goal_id = $1 AND n = $2";
 
-/// The digest's read of the goal: its reading, its decisions in order, each with who made it, the open to-dos, and
-/// the limits used. A decision that holds the data of a write reads as that data, so the session reads its own write.
+/// The digest's read of the goal: its reading, its decisions in order, each with who made it, the open to-dos, the
+/// limits used, and the person's message that opened it. A decision that holds the data of a write reads as that data, so the session reads its own write.
 /// Runs count as the run limit counts them: the ones that moved since the goal last opened.
 const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
         ARRAY(SELECT coalesce(d.sentence, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')'
@@ -47,27 +48,31 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
               WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
         (SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id)
          WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
-        g.wakes
+        g.wakes,
+        (SELECT m.message_id FROM memory.messages m
+         WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native -> 'opened' ? g.goal_id::text
+         ORDER BY m.message_id DESC LIMIT 1)
     FROM work.goals g JOIN work.goal_stand s USING (goal_id)
     WHERE g.goal_id = $1";
 
-/// The digest's read of the tasks in plan order, each with its runs in order. The last column is the item read's
-/// `no_machine`.
-const TASKS: &str = concat!(
-    "SELECT t.n, t.title, i.state, t.done_when, t.after,
+/// The digest's read of the tasks in plan order, each with its runs in order. `no_machine` is the item read's, then
+/// the run and its files when the run is proven or accepted.
+static TASKS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT t.n, t.title, i.state, t.done_when, t.after,
         r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END,
-        coalesce((",
-    crate::work::no_machine!(),
-    "), false),
+        coalesce(({}), false),
         r.run_id,
         CASE WHEN r.state IN ('proven', 'accepted')
             THEN ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
         LEFT JOIN work.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1
-    ORDER BY t.n, r.attempt"
-);
+    ORDER BY t.n, r.attempt",
+        crate::work::no_machine()
+    )
+});
 
 /// Proven tools on joined machines, each with whether that machine runs the tool unconfined. A tool that failed its
 /// proof is not listed: the runner names only the ones that passed.
@@ -114,7 +119,7 @@ const SAID: &str = concat!(
     undelivered!("'failed', 'interrupted'"),
     "
         RETURNING message_id, content)
-    SELECT content FROM told ORDER BY message_id"
+    SELECT message_id, content FROM told ORDER BY message_id"
 );
 
 /// Whether [`SAID`] would read a word the driver wakes the session for; it marks none. An interrupted turn's words
@@ -379,7 +384,7 @@ pub async fn digest(
     turn: Uuid,
 ) -> Result<String, StoreError> {
     let record = transaction.query_one(RECORD, &[&goal.id.0]).await?;
-    let tasks = transaction.query(TASKS, &[&goal.id.0]).await?;
+    let tasks = transaction.query(TASKS.as_str(), &[&goal.id.0]).await?;
     let needed = transaction.query(NEEDED, &[&goal.id.0]).await?;
     let session = goal.conversation.to_string();
     let earlier = turn::entries(transaction, &goal.agent, Some(&session)).await?;
@@ -394,9 +399,13 @@ pub async fn digest(
         )
         .await?;
     let (direction, reading): (&str, &str) = (record.get(0), record.get(1));
+    let direction = match record.get::<_, Option<i64>>(7) {
+        Some(message) => format!("Direction, the person's from message {message}: {direction}"),
+        None => format!("Direction: {direction}"),
+    };
     let mut lines = vec![
         format!("Goal: {}", goal.title),
-        format!("Direction: {direction}"),
+        direction,
         format!("Stand: {reading}"),
     ];
     lines.extend(bullets(&record.get::<_, Vec<String>>(2)));
@@ -728,7 +737,8 @@ fn live_line(row: &Row, id: Uuid, watches: bool) -> String {
     live
 }
 
-/// Reads the person's undelivered words on the goal and marks them told by `turn`, the goal turn that carries them.
+/// Reads the person's undelivered words on the goal, each after its message id, and marks them told by `turn`, the goal
+/// turn that carries them.
 async fn said(
     transaction: &Transaction<'_>,
     goal: &Goal,
@@ -747,7 +757,10 @@ async fn said(
         .await?;
     Ok(rows
         .iter()
-        .map(|row| turn::words(row.get(0)).to_owned())
+        .map(|row| {
+            let message: i64 = row.get(0);
+            format!("message {message}: {}", turn::words(row.get(1)))
+        })
         .collect())
 }
 

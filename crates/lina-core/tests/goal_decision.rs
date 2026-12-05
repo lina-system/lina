@@ -264,6 +264,23 @@ async fn talk(core: &Core, message: &str) -> String {
     body
 }
 
+/// The id of the person's message with the words of [`OAK`].
+async fn said_id(store: &Store) -> i64 {
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT message_id FROM memory.messages
+                     WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0",
+                    &[&OAK],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap()
+}
+
 fn digest_of(magpie: &Magpie) -> String {
     let requests = asked(magpie, "goal");
     content(&messages(&requests[0])[0]).to_owned()
@@ -428,7 +445,10 @@ async fn a_goal_tell_that_carries_a_decision_opens_no_todo() {
     .await;
     let digest = digest_of(&magpie);
     assert!(
-        digest.contains(&format!("The person said about this goal:\n- {OAK}")),
+        digest.contains(&format!(
+            "The person said about this goal:\n- message {}: {OAK}",
+            said_id(&store).await
+        )),
         "{digest}"
     );
     until("the goal turn did not end", async || {

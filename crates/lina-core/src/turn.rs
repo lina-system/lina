@@ -95,7 +95,8 @@ const REQUEST: &str =
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1),
-        conversations.kind, agents.role, (SELECT name FROM work.person)
+        conversations.kind, agents.role, (SELECT name FROM work.person),
+        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner')
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -402,6 +403,8 @@ struct Context {
     role: String,
     /// The person's display name, when the install has one.
     person: Option<String>,
+    /// The person opened the turn in their conversation with the agent, so a blank line between blocks ends a message.
+    talk: bool,
 }
 
 /// One model request as the store holds it: the system message, which is the stored prompt and the summary block, and
@@ -970,7 +973,9 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
         .store
         .scoped(&turn.agent, async |transaction| {
             transaction.execute(START_TURN, &[&turn.id]).await?;
-            let row = transaction.query_one(REQUEST, &[&turn.id]).await?;
+            let row = transaction
+                .query_one(REQUEST, &[&turn.id, &turn.message])
+                .await?;
             let kind = match row.get(6) {
                 "goal" => Kind::Goal,
                 _ => Kind::App,
@@ -995,6 +1000,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
                 kind,
                 role,
                 person: row.get(8),
+                talk: kind == Kind::App && row.get::<_, bool>(9),
             })
         })
         .await
@@ -1301,7 +1307,7 @@ async fn call(
         tools: &tools.definitions(),
     };
     let (text, mut deltas) = mpsc::channel(32);
-    let mut splitter = Splitter::default();
+    let mut splitter = Splitter::new(context.talk);
     let model = &services.model;
     let running = &services.running;
     running.clear(turn.conversation);

@@ -9,12 +9,12 @@ metadata:
   hermes:
     tags: [work, goals, evidence]
     category: productivity
-    related_skills: [lina-worker, verification-gate, writing-review, owner-intake]
+    related_skills: [verification-gate, writing-review, owner-intake]
 ---
 
 # Work Ledger Skill
 
-Keep the work record aligned with the owner's request and the actual execution. This is a record-keeping procedure, not a new CLI.
+Keep the work record aligned with the owner's request and the actual execution.
 
 ## When to Use
 
@@ -22,11 +22,11 @@ When accepting a task, making a promise, reporting progress, resolving a blocker
 
 ## Prerequisites
 
-Identify the repository's existing record surface: an issue, task board, or maintained work document. The planned work-record integration in issue #36 is not an available command; use the existing surface and its documented operations.
+Identify the repository's existing record surface: an issue, task board, or maintained work document.
 
 ## How to Run
 
-Read the current record and linked source artifacts with `read_file` or the available task tools before changing state. Use `lina-worker` for delegated execution and `verification-gate` for evidence.
+Read the current record and linked source artifacts before changing state. Use [verification-gate](../verification-gate/SKILL.md) for evidence.
 
 ## Quick Reference
 
@@ -47,10 +47,9 @@ Record: goal, task, owner, original request and source, measurable end condition
 
 ## Pitfalls
 
-- Do not invent work-record commands or promise integration that has not shipped.
 - Do not copy secrets into requests, notes, checks, or evidence; check output may become visible to others.
 - Do not infer deadlines, fabricate approval, or mark a goal complete from a summary alone.
-- Do not duplicate the writing checker or its word lists. Use `writing-review` for titles, labels, briefs, and owner-facing reports; keep technical identifiers in links and evidence fields.
+- Do not duplicate the writing checker or its word lists. Use [writing-review](../../../skills/productivity/writing-review/SKILL.md) for titles, labels, briefs, and owner-facing reports; keep technical identifiers in links and evidence fields.
 - If a write is refused, read the error, correct the named field, and verify the saved result before continuing.
 
 ## Verification

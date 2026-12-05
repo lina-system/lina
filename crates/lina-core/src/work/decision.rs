@@ -41,7 +41,7 @@ pub struct Decision<'a> {
     pub todo: Option<TodoId>,
     /// The person's message it comes from.
     pub message: Option<i64>,
-    /// What an agent's tier-3 choice rests on, in one sentence.
+    /// What an agent's tier-3 choice rests on and what changes if it is wrong, in one or two sentences.
     pub why: Option<&'a str>,
 }
 

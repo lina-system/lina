@@ -26,7 +26,7 @@ Obtain the claim, expected behavior, exact tree revision, repository check requi
 
 ## How to Run
 
-Use `read_file` and `search_files` for requirements and declared generated outputs; use `terminal` for the project's own verification commands. Do not modify requirements to make coverage appear complete.
+Use the project's own verification commands. Do not modify requirements to make coverage appear complete.
 
 ## Quick Reference
 
@@ -57,6 +57,6 @@ Use `read_file` and `search_files` for requirements and declared generated outpu
 
 ## Verification
 
-Every required check has a fresh result or an explicit "not run" gap. Each failure names its origin and proof; each verdict states what remains and how to resolve it. Use `code-review` for defect judgment and `work-ledger` to attach verified evidence to the work record.
+Every required check has a fresh result or an explicit "not run" gap. Each failure names its origin and proof; each verdict states what remains and how to resolve it. Use [code-review](../../../skills/software-development/code-review/SKILL.md) for defect judgment and [work-ledger](../work-ledger/SKILL.md) to attach verified evidence to the work record.
 
 Adapted from oh-my-hermes (https://github.com/rlaope/oh-my-hermes, commit 59270ab48e82ab24cfe4f445dc5693b97d4141a3). MIT License, Copyright (c) 2026 oh-my-hermes contributors; the license text is the MIT text in LICENSES/Hermes-MIT.txt with that copyright line.

@@ -196,6 +196,16 @@ item read's `todo.reason` carries it. That item read gives `todo.decision`, the 
 for a to-do whose `once_key` is `decision:<decision_id>` and for no other to-do. The `once_key` itself is not given
 out.
 
+A `decided` entry of `plan` is the agent's unless it says `by: person` (lina#1858). The person's is stored with origin
+`person` and `message_id`, the person's message it cites: `message`, when that is a message of the person to the goal's
+agent in the goal's conversation, pointed at the goal, or marked as the one that opened it
+([goal.md](goal.md#a-turn-stands-alone)); with `message` left out, the person's latest message of the turn. With no
+such message `plan` refuses the call in words, and nothing of it is written. The person's entry keeps no `why` and
+opens no to-do at the goal's end. An agent's tier-3 `why` says what the decision rests on and what changes if it is
+wrong, in one or two sentences, in the one field; the goal's end gives it to the to-do as its reason, as before. An agent's tier-2 entry is also its notice: `plan` writes the entry's sentence as a
+notice of kind `word` about the goal in the same transaction ([notices.md](notices.md)), so the session calls nothing
+more for it. No migration: the columns are those of 0091.
+
 Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
 write in a goal's conversation holds its data, as the agent's with tier 2, so the core writes no sentence for the
@@ -261,10 +271,12 @@ the largest `gpu_memory`, every permission, `steady` and `fast_link` when any na
 a task also holds `skills`, the version of the core's skills folder the join read, and a poll joins a queued run's task
 again when that version changed ([runner.md](runner.md)). A task that names no skills keeps no version. A row without
 `skills` whose task names skills is not joined yet, as is one whose skills the core could not give when it was planned.
-The migration also adds `work.machine_has(facts, needs)`, the one match: `os` equal, `memory` at least the need, every
-permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left out asks nothing.
-`run_claim` and `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
-([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
+The migration also adds `work.machine_has(facts, needs)`, the one match of one needs object: `os` equal, `memory` at
+least the need, every permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left
+out asks nothing. `run_claim`, `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
+([`work-client.yaml`](../api/work-client.yaml)) read `machine_can_take` (`crates/lina-core/src/work/run.rs`). It calls
+`work.machine_has` with `needs->'joined'` and, when the run names a tool, with that row's needs as well. A run that
+names no tool counts a machine only when one of its proven tools has a row with no needs.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,
