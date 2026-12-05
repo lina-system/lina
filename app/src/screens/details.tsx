@@ -260,12 +260,15 @@ function useItemLine(detail: ItemDetail): ItemLine {
   return itemLine(model, detail.id, goal ?? todoState(model, detail), detail.decision, detail.due);
 }
 
-/** A goal's or to-do's state line with its time: its state words, 지남 when it is overdue (itemWords, lina-app#221). */
+/**
+ * A goal's or to-do's state line with its time: its state words, 지남 when it is overdue (itemWords, lina-app#221). A goal
+ * held at the judgement ceiling links to the to-dos that hold it (lina-app#511).
+ */
 function ItemState({ line, time }: { line: ItemLine; time: string }) {
   return (
     <span class="sub">
       <span class="state" data-state={line.state} data-testid="state">
-        {itemWords(line)}
+        {line.reason === "ceiling" ? <Link href={href({ name: "todos" })}>{itemWords(line)}</Link> : itemWords(line)}
       </span>
       {time ? <span class="time">{`${SEP}${time}`}</span> : null}
     </span>

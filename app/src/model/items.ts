@@ -114,6 +114,9 @@ function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkSt
     if (latest?.state === "queued") return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
     if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
   }
+  // The core holds a new goal while the person's open judgement to-dos are at the ceiling: a goal reads not_started for
+  // nothing else (lina#1541).
+  if (item.kind === "goal" && item.state === "not_started") return { state: "planned", reason: "ceiling" };
   // A goal that also waits on the person's to-do reads 결정 필요 below, before any queued wait is considered.
   // A kept copy written before the core sent `waits` holds a goal without them.
   const waits = item.kind === "goal" ? (item.goal.waits ?? []) : [];

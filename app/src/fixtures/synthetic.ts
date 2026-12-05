@@ -221,6 +221,8 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     goalRow({ id: "G10", owner: agentId(2), title: "월간 통계 정리", state: "waiting", since: now - 30 * MIN, detail: ["queued: 통계: 월별 합계 만들기"], waits: [{ kind: "queued", task: "통계: 월별 합계 만들기" }], direction: "월별 합계가 한 표에 모임", line: "월별 합계를 한곳에서 보고 싶어요." }),
     // The same wait with no machine joined that can take the run (lina-app#411).
     goalRow({ id: "G11", owner: agentId(2), title: "분기 보고서 정리", state: "waiting", since: now - 20 * MIN, detail: ["queued: 보고서: 분기 표 만들기"], waits: [{ kind: "queued", task: "보고서: 분기 표 만들기" }], direction: "분기 표가 보고서에 들어감", line: "분기 숫자를 한 장에 보고 싶어요." }),
+    // A new goal the core holds while the person's open judgement to-dos are at the ceiling (lina#1541, lina-app#511).
+    goalRow({ id: "G12", owner: agentId(1), title: "환불 문의 답장 정리", state: "not_started", since: now - 10 * MIN, detail: ["judgement to-dos are at the ceiling"], direction: "밀린 환불 문의에 모두 답함", line: "" }),
   ];
 
   // k-101 is in its third follow-up round (three runs); k-102's checked lines are all missing, so its own title stands in.
@@ -302,7 +304,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   }
 
   if (options.todoList) {
-    goals.push(goalRow({ id: "G6", owner: agentId(2), title: "팀 회고 준비", state: "not_started", since: now - 3 * HOUR, direction: "회고 날짜와 안건이 정해짐" }));
+    goals.push(goalRow({ id: "G6", owner: agentId(2), title: "팀 회고 준비", state: "running", since: now - 3 * HOUR, detail: ["plan"], direction: "회고 날짜와 안건이 정해짐" }));
     todos.push(
       todoRow({ id: "T14", owner: agentId(0), title: "회의실 예약하기", since: now - DAY - 2 * HOUR, due: day(now, 0) }),
       todoRow({ id: "T15", owner: agentId(1), title: "명함 새로 주문하기", since: now - 2 * DAY }),
@@ -320,7 +322,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     const ended = todoRow({ id: CARD_IDS.ended, goal: "G7", owner: keeper, title: "사진은 몇 년치까지 넣을까요?", since: now - 50 * MIN, recommend: "최근 5년", reason: "오래된 사진은 화질이 낮아요." });
     const answered = todoRow({ id: CARD_IDS.answered, goal: "G7", owner: keeper, title: "앨범 이름은 뭐로 할까요?", since: now - 45 * MIN, reason: "공유 링크에 이름이 보여요." });
     rows.push(
-      goalRow({ id: "G6", owner: keeper, title: "견적서 양식 정리", state: "not_started", since: now - 2 * HOUR, direction: "견적서를 한 양식으로 씀", line: "지난 견적서부터 모아 볼게요." }),
+      goalRow({ id: "G6", owner: keeper, title: "견적서 양식 정리", state: "running", since: now - 2 * HOUR, detail: ["plan"], direction: "견적서를 한 양식으로 씀", line: "지난 견적서부터 모아 볼게요." }),
       goalRow({ id: "G7", owner: keeper, title: "가족 사진첩 정리", state: "running", since: now - 2 * DAY, direction: "가족 앨범을 날짜별로 나눠 공유함", line: "사진을 날짜별로 나누고 있어요.", counts: { tasks_verified: 1, tasks_planned: 3 } }),
       goalRow({ id: "G8", owner: keeper, title: "가계부 자동 정리", state: "stuck", since: now - 5 * HOUR, direction: "카드 내역이 매달 가계부에 들어감", line: "은행 파일이 안 열려 다른 내보내기를 찾고 있어요.", counts: { tasks_verified: 1, tasks_planned: 3 } }),
       goalRow({ id: "G9", owner: keeper, title: "이사 체크리스트", state: "done", since: now - 3 * HOUR, direction: "이사 전에 할 일이 한 장에 정리됨", line: "새 집 체크리스트가 공유 폴더에 있어요.", counts: { tasks_verified: 3, tasks_planned: 3 } }),
@@ -458,7 +460,7 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
 /** The numbers the scene is built to show. The fixture test holds the scene to them. */
 export const SCENE_COUNTS = {
   agents: 3,
-  goals: 7,
+  goals: 8,
   tasks: 13,
   // Waits on the person: four questions (under a goal) and two to-dos of their own (none).
   todos: 6,
