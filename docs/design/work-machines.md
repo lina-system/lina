@@ -2,7 +2,7 @@
 
 Design for lina#1579. An install of LINA has three roles: the core, storage (lina#1578) and work machines. Nothing in
 the product names a machine. A work machine says what it has, a task says what it needs, and the core hands a run only
-to a machine that has it. Builds 1, 2, 3, 5, 6, 7 and 8 are built, and the devices read shows the facts build 1 stores
+to a machine that has it. Builds 1, 2, 3, 5, 6, 7, 8 and 9 are built, and the devices read shows the facts build 1 stores
 and each offered GPU. Each later section changes in the pull request that builds it.
 
 Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.yaml)):
@@ -17,8 +17,9 @@ Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.
   (build 7) are matched in `run_claim`, `run_take` and `no_machine`. The `plan` tool's schema does not offer
   `gpu_memory`; a skill's `needs:` may name it. `joined` is `own` joined with the `needs:` of the task's skills, and a
   poll joins a queued run's task again when the skills folder changed (build 6). A tool row may carry needs and its own
-  proof, the row's needs are joined into the task's, and such a tool takes only the runs that name it (build 8). No
-  shipped row has needs yet (build 9), and the `no_machine` rule does not read rows.
+  proof, the row's needs are joined into the task's, and such a tool takes only the runs that name it (build 8).
+  `transcribe` is the shipped row with needs (build 9): `gpu_memory` 8000, `steady` and its own proof. The
+  `no_machine` rule does not read rows.
 - The core stores, for a machine, its name, its keeper, its tools and its facts (`work.machines.facts`, with a
   `machine` event when they change). `GET /api/lina/devices` shows `os`, `arch`, `cpus`, `memory`, `steady` and
   `fast_link` from the last poll, null before that poll, the slots as `cap`, and `gpus`, each with `busy` (build 7),

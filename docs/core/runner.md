@@ -67,7 +67,11 @@ and a proof of its own. `plan` joins the row of the tool a task names into the t
 does the same, so a GPU program's least `gpu_memory` and `steady` are on every task that names it. A tool whose row has
 needs takes only the runs that name it: a run that names no tool is given the first tool of the poll whose row has no
 needs, and a machine with no such tool is not handed it. The `no_machine` rule does not read rows yet, so such a run
-still reads as queued while only a machine with GPU tools is joined. No shipped row has needs yet.
+still reads as queued while only a machine with GPU tools is joined. `transcribe` is the shipped row with needs.
+Its binary `transcribe` is on `PATH`, started with no arguments and the brief on standard input. It needs `gpu_memory`
+8000 and `steady`. Its proof brief is `Transcribe the sample this install ships, and write the text to transcript.txt.`
+and the file is `transcript.txt`. The sample and the model files are part of installing the program. It answers
+`--version` and `update` as the coding tools do.
 
 A row's own proof is the brief of the program's smallest real job and the file it must leave. It passes when the
 program ends with code 0 within the proof's 5 minutes and that file is in the proof folder and not empty; otherwise it
