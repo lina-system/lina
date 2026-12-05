@@ -432,7 +432,7 @@ fn shown(said: &[Said]) -> String {
 }
 
 /// Whether the redactor of file content would mask part of `text`: a token, a key, a credential in a URL or header,
-/// or a secret-named assignment. A line on the person's page reaches every agent's prompt.
+/// or a secret-named field. A line on the person's page reaches every agent's prompt.
 fn secret(text: &str) -> bool {
     redact::file_content(text, true) != text
 }
