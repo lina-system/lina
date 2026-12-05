@@ -219,6 +219,14 @@ export interface components {
             area: string;
             repos: components["schemas"]["DeskRepo"][];
         };
+        DeskAuthor: {
+            /**
+             * @description `agent` for a commit the core authored as itself, `person` for any other author.
+             * @enum {string}
+             */
+            kind: "person" | "agent";
+            name: string;
+        };
         DeskCommit: {
             commit: string;
         };
@@ -227,16 +235,29 @@ export interface components {
             diff: string;
         };
         DeskEntry: {
+            /** @description For a file, the time of the last commit that changed it. For a folder, the newest `changed_at` of the entries under it; for a goal's folder that holds no file yet, the goal's `started_at`. */
+            changed_at: number;
+            /** @description The author of the last commit that changed the file. Absent on a folder. */
+            changed_by?: components["schemas"]["DeskAuthor"];
             /** @description Present when this folder's path is a goal's id. Absent on every other entry. */
             goal?: components["schemas"]["DeskGoal"];
             /** @enum {string} */
             kind: "folder" | "file";
             path: string;
+            /** @description A file's size in bytes; for a large file, the size of the file its pointer names. Absent on a folder. */
+            size?: number;
         };
-        /** @description The goal this folder belongs to. `title` is the title the goal has now, so a rename shows on the next read. */
+        /** @description The goal this folder belongs to. The folder's path is the goal's id, so it stays when the goal is renamed or moves to another area; `title` is the title the goal has now, so a rename shows on the next read. */
         DeskGoal: {
             /** Format: uuid */
             id: string;
+            /** @description When the goal was opened. */
+            started_at: number;
+            /**
+             * @description `done` once the goal is done; `open` before, a stopped goal included.
+             * @enum {string}
+             */
+            state: "open" | "done";
             title: string;
         };
         DeskHistory: {
@@ -251,7 +272,7 @@ export interface components {
             text: string | null;
         };
         DeskRepo: {
-            /** @description Every folder and file at the head of the default branch, in path order; none in an empty repository. */
+            /** @description Every folder and file at the head of the default branch, in path order, and the folder of each goal whose files go to this repository and that has no file yet; none in an empty repository with no such goal. */
             entries: components["schemas"]["DeskEntry"][];
             repo: string;
         };
@@ -272,14 +293,7 @@ export interface components {
         };
         DeskVersion: {
             at: number;
-            author: {
-                /**
-                 * @description `agent` for a commit the core authored as itself, `person` for any other author.
-                 * @enum {string}
-                 */
-                kind: "person" | "agent";
-                name: string;
-            };
+            author: components["schemas"]["DeskAuthor"];
             commit: string;
             message: string;
         };

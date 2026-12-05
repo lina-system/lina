@@ -9,3 +9,6 @@ blob-report/
 playwright/.cache/
 *.tsbuildinfo
 dist-glasses/
+# The repository root ignores every data/ folder and .cursor; the app tracks its sources in src/data and its skills link.
+!src/data/
+!.cursor
