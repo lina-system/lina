@@ -62,12 +62,12 @@ are described together in [goal.md](goal.md#the-tools).
 - [`goal_set`](goal.md#the-tools)
 - [`goal_tell`](goal.md#the-tools)
 - [`notice`](tools/notice.md)
-- [`open`](tools/open.md)
+- [`open`](tools/open.md): opening a person's shared page names the caller's own page about the same person when it exists, and the other way round
 - [`patch`](tools/patch.md)
 - [`plan`](goal.md#the-tools)
 - [`read_file`](tools/read_file.md)
 - [`report`](tools/report.md)
-- [`search`](tools/search.md)
+- [`search`](tools/search.md): a line hit names the page it is on, the shared one or the agent's own
 - [`search_files`](tools/search_files.md)
 - [`secrets`](tools/secrets.md)
 - [`skill_view`](tools/skill_view.md)
