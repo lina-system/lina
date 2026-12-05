@@ -61,7 +61,7 @@ from the newest revision.
 
 | Key | Holds | Unset |
 |---|---|---|
-| `todos.ceiling` | the most held to-dos shown in a day, a whole number of at least 1 | `5` |
+| `todos.ceiling` | the most held to-dos shown at set times in a day, a whole number of at least 1 | `5` |
 | `todos.times` | the set times, a list of 1 to 24 texts `HH:MM` from `00:00` to `23:59`, read in the person's zone | `["09:00", "18:00"]` |
 
 The person's zone is not a setting. It is `memory.agents.timezone` of `lina_agent`, or UTC when `lina_agent` is unset.

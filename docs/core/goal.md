@@ -88,8 +88,8 @@ of the turn, so a later request carries it unchanged and the cached prefix stays
 ## The driver
 
 `drive::pass` runs when `lina-core serve` starts, after each commit that appended an event, and at least every 10
-seconds. It first verifies every `checking` run ([verify.md](verify.md)), then shows the held to-dos that are due
-([Held judgements](#held-judgements)). Then it reads each goal that is `open` or
+seconds. It first verifies every `checking` run ([verify.md](verify.md)), then shows the held to-dos that are due or
+whose goal has no other work ([Held judgements](#held-judgements)). Then it reads each goal that is `open` or
 `stopped`, oldest first, and applies the rules in order in one transaction of the goal's agent. Every action is
 guarded by state, so a second pass over the same rows changes nothing. The rules call no model. The sentence of a
 to-do from rule 3 or 7 is one request after that to-do is committed, in the goal's agent's voice. That request runs
@@ -172,22 +172,28 @@ to-do when all of these are true:
 - it is a judgement;
 - the turn is in a goal's conversation;
 - the turn holds no message of the person;
-- it is not due today: it has no `due`, or `due` is after today in the person's zone.
+- it is not due today: it has no `due`, or `due` is after today in the person's zone;
+- the goal has other work with the named task left out.
+
+A judgement is held only while its goal has other work, since holding it otherwise stops the goal without a word. The
+goal has other work when one of its runs is `queued`, `running` or `checking`, another of its tasks is ready to start
+(rule 5), or one of its handed tasks is planned and its linked goal is open.
 
 A held to-do is open with `shown_at` empty ([work.md](work.md)). The call writes no card and streams none, and its
-result is `{"todo": <id>, "shown": "at the next set time"}`. An open to-do parks the task it names, held or not, so
-rules 4 and 5 leave that task and the goal's other tasks go on. Approvals, questions that outlived their turn and
-to-dos that are no judgement are never held. A repeat call that would show at once (due today, the person's message in
-the turn, no judgement, or the person's conversation) shows a held to-do at once, and it does not count toward the
-ceiling.
+result is `{"todo": <id>, "shown": "at the next set time, or sooner when the goal has no other work"}`. An open to-do
+parks the task it names, held or not, so rules 4 and 5 leave that task and the goal's other tasks go on. Approvals,
+questions that outlived their turn and to-dos that are no judgement are never held. A repeat call that would show at
+once (due today, the person's message in the turn, no judgement, the person's conversation, or a goal with no other
+work) shows a held to-do at once, and it does not count toward the ceiling.
 
-A pass shows held to-dos by rows alone. It takes the latest set time of today that has passed; before the first one it
-shows nothing. It shows the open held to-dos opened by that time, oldest first, while fewer than the ceiling were
-shown this way today. A to-do shown at once does not count. The day and the set times are read in the person's zone:
-`memory.agents.timezone` of the person's `lina_agent`, or UTC when `lina_agent` is unset. The ceiling and the set times
-are work settings ([settings.md](settings.md#to-dos)). Each to-do's `shown_at`, its `todo` event and its card in the
-keeper's app conversation are one commit. A to-do whose keeper the core does not serve is shown with no card. The pass
-keeps no state of its own, so a second pass or a restart loses no to-do and shows none twice.
+A pass shows held to-dos by rows alone. First it shows at once, outside the set times and the count, each held to-do
+whose goal has come to have no other work. Then it takes the latest set time of today that has passed; before the
+first one it shows nothing. It shows the open held to-dos opened by that time, oldest first, while fewer than the
+ceiling were shown this way today. A to-do shown at once does not count. The day and the set times are read in the
+person's zone: `memory.agents.timezone` of the person's `lina_agent`, or UTC when `lina_agent` is unset. The ceiling
+and the set times are work settings ([settings.md](settings.md#to-dos)). Each to-do's `shown_at`, its `todo` event and
+its card in the keeper's app conversation are one commit. A to-do whose keeper the core does not serve is shown with
+no card. The pass keeps no state of its own, so a second pass or a restart loses no to-do and shows none twice.
 
 ## A handed part
 

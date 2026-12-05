@@ -7,7 +7,8 @@
 //! to-do of no goal the goal's, on its task, and a judgement call makes it a judgement. Named from another goal or
 //! task, it is a row of its own whose answer ends both. A question the agent keeps open, or ended with no answer of the
 //! person's, is asked again in place, on its own card. A new judgement of a goal turn that holds no message of the
-//! person and is not due today is held: it writes no card, and the driver shows it at a set time (crate::drive).
+//! person and is not due today is held while its goal has other work: it writes no card, and the driver shows it at a
+//! set time, or sooner when the goal has none (crate::drive).
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -227,6 +228,11 @@ async fn open(
         },
         _ => None,
     };
+    // A judgement waits only while the goal has other work once this to-do parks its task.
+    let held = match goal {
+        Some(goal) if held => work::goal_busy(transaction, goal, task).await?,
+        _ => false,
+    };
     let same_as = match arguments
         .same_as
         .as_deref()
@@ -279,7 +285,8 @@ async fn open(
         }
     };
     if held {
-        let result = json!({"todo": todo.0, "shown": "at the next set time"});
+        let shown = "at the next set time, or sooner when the goal has no other work";
+        let result = json!({"todo": todo.0, "shown": shown});
         return Ok((result, None));
     }
     result_with_card(transaction, chat, conversation, todo).await

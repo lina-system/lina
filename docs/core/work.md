@@ -186,9 +186,10 @@ tier 3. The daily ceiling on new judgement to-dos never holds an approval back
 ([goal.md](goal.md#held-judgements)).
 
 Migration `0162_todo_shown_at.sql` adds `work.todos.shown_at` (lina#1540), set to `created_at` for the rows that were
-there, and `work.todos.at_set_time`, false for them. A to-do shown at once has `shown_at` equal to `created_at`. A held
-one has null until it is shown. A pass that shows it sets `at_set_time`, which is what the day's ceiling counts.
-`work.items` reads a to-do `on_person` only when it is open and shown. A held to-do is still open, so it holds its task and its goal waits on it as on any open to-do.
+there, and `work.todos.at_set_time`, false for them. A to-do shown at once has `shown_at` equal to `created_at`. A
+held one has null until it is shown. A pass that shows it at a set time sets `at_set_time`, which is what the day's
+ceiling counts. `work.items` reads a to-do `on_person` only when it is open and shown. A held to-do is still open, so
+it holds its task and its goal waits on it as on any open to-do.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one

@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use std::time::SystemTime;
+use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{
@@ -58,6 +59,44 @@ const SHOW: &str = concat!(
     "UPDATE work.todos SET shown_at = $1, at_set_time = true
     WHERE todo_id = $3 AND todo_id IN (SELECT todo_id FROM due)
     RETURNING todo_id"
+);
+
+/// Whether the goal `$goal` has other work with the task `$task`, which may be null, left out: a run queued, running or
+/// being checked, another task ready to start (as `ready` of the view work.goal_stand), or a handed task whose linked
+/// goal is open.
+macro_rules! busy {
+    ($goal:literal, $task:literal) => {
+        concat!(
+            "(EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
+                     WHERE t.goal_id = ",
+            $goal,
+            " AND r.state IN ('queued', 'running', 'checking'))
+              OR EXISTS (SELECT FROM work.tasks t
+                     WHERE t.goal_id = ",
+            $goal,
+            " AND t.task_id IS DISTINCT FROM ",
+            $task,
+            " AND t.state = 'planned' AND t.doer IS NULL
+                       AND NOT EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id)
+                       AND t.after <@ ARRAY(SELECT d.n FROM work.tasks d
+                                            WHERE d.goal_id = t.goal_id AND d.state = 'done')
+                       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open'))
+              OR EXISTS (SELECT FROM work.tasks t JOIN work.goals l ON l.task_id = t.task_id AND l.state = 'open'
+                     WHERE t.goal_id = ",
+            $goal,
+            " AND t.state = 'planned'))"
+        )
+    };
+}
+
+const BUSY: &str = concat!("SELECT ", busy!("$1", "$2::uuid"));
+
+/// The held to-dos whose goal has no other work, oldest first. Each parks its own task, so none is left out.
+const IDLE: &str = concat!(
+    "SELECT held.todo_id, held.keeper FROM work.todos held
+    WHERE held.state = 'open' AND held.shown_at IS NULL AND held.goal_id IS NOT NULL AND NOT ",
+    busy!("held.goal_id", "NULL::uuid"),
+    " ORDER BY held.created_at, held.todo_id"
 );
 
 const RELEASE: &str = "UPDATE work.todos SET shown_at = now()
@@ -355,10 +394,33 @@ pub async fn todos_due(
     let rows = transaction
         .query(DUE_HELD, &[&SystemTime::from(at), &zone])
         .await?;
-    Ok(rows
-        .iter()
+    Ok(kept(&rows))
+}
+
+/// The held to-dos whose goal has no other work, each with its keeper, oldest first.
+pub async fn todos_idle(
+    transaction: &Transaction<'_>,
+) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
+    Ok(kept(&transaction.query(IDLE, &[]).await?))
+}
+
+/// Whether `goal` has other work with `task` left out: while it has none, holding a judgement would stop it.
+pub async fn goal_busy(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    task: Option<TaskId>,
+) -> Result<bool, StoreError> {
+    let row = transaction
+        .query_one(BUSY, &[&goal.0, &task.map(|task| task.0)])
+        .await?;
+    Ok(row.get(0))
+}
+
+/// Rows of a to-do and its keeper.
+fn kept(rows: &[Row]) -> Vec<(TodoId, AgentId)> {
+    rows.iter()
         .map(|row| (TodoId(row.get(0)), AgentId::new(row.get::<_, String>(1))))
-        .collect())
+        .collect()
 }
 
 /// Shows the person a held to-do that is still one of [`todos_due`]. False when it is not, so running it again changes
