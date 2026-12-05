@@ -26,6 +26,8 @@ export interface ModelInput {
   readonly failed: readonly string[];
   /** What the owner's writes in flight change in the lists (see Actions); counts follow the rows it leaves. */
   readonly pending?: Pending;
+  /** What this device last showed of each conversation, by agent id (data/seen.ts, lina-app#514). */
+  readonly seen?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -182,6 +184,8 @@ export interface Model {
   readonly todoList: TodoList;
   /** The agents with a goal running now (lina-app#514). */
   readonly running: ReadonlySet<string>;
+  /** The agents whose conversation has a message newer than the last this device showed (lina-app#514). */
+  readonly unseen: ReadonlySet<string>;
   /** The agent that keeps each row of the record, by the row's id. */
   readonly keepers: ReadonlyMap<string, string>;
   /** The questions of cards that wait on the owner's answer, oldest first. */
@@ -419,6 +423,14 @@ export function sidebarAgents(model: Pick<Model, "agents" | "todos">): readonly 
   return [...model.agents].sort((a, b) => latest(b) - latest(a) || since(a) - since(b));
 }
 
+/**
+ * The agents with a dot in the chat list (lina-app#514): the last message is newer than the one this device last showed.
+ * An agent never shown here, with a message, has the dot; one with no message has none.
+ */
+export function unseenAgents(agents: readonly Pick<Agent, "id" | "lastMessageAt">[], seen: ReadonlyMap<string, number>): ReadonlySet<string> {
+  return new Set(agents.filter((agent) => agent.lastMessageAt !== null && agent.lastMessageAt > (seen.get(agent.id) ?? Number.NEGATIVE_INFINITY)).map((agent) => agent.id));
+}
+
 export function buildModel(input: ModelInput, now: number): Model {
   const { items, goals: goalList, cards, inbox: workInbox } = input.record ?? {};
   const today = localDay(now);
@@ -602,6 +614,7 @@ export function buildModel(input: ModelInput, now: number): Model {
     todos: { open: input.record?.todos?.length ?? 0, waitingSince },
     todoList: todoList(input.record, today, input.finalMore ?? false),
     running: runningAgents(input.record?.agentGoals ?? []),
+    unseen: unseenAgents(agents, input.seen ?? new Map()),
     keepers: input.record?.keepers ?? new Map(),
     goals,
     cards: cardMap,

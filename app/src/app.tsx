@@ -1,6 +1,7 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { HttpSource, type AppLabel } from "./data/http-source";
+import { readSeen, writeSeen } from "./data/seen";
 import { forgetToken, readToken } from "./data/token";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nowSeconds } from "./data/source";
@@ -671,7 +672,20 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const minute = Math.floor(now / 60);
   const actions = useActionsFor(store, (match) => host.close(match));
   const settingsEdits = useSettingsEditsFor(store, actions);
-  const model = useMemo(() => buildModel({ ...store.input(), pending: actions.pending() }, now), [version, minute, actions.version]);
+  // The chat that is the screen shown has no dot, and what this device keeps for it follows its last message (lina-app#514).
+  const [seen, setSeen] = useState(readSeen);
+  const shown = nav.route.name === "talk" ? nav.route.id : null;
+  const shownAt = (shown && store.record()?.lastMessageAt.get(shown)) || null;
+  useEffect(() => {
+    if (!shown || shownAt === null || seen.get(shown) === shownAt) return;
+    const next = new Map(seen).set(shown, shownAt);
+    writeSeen(next);
+    setSeen(next);
+  }, [shown, shownAt, seen]);
+  const model = useMemo(
+    () => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now),
+    [version, minute, actions.version, seen, shown, shownAt],
+  );
   const latest = useRef(model);
   latest.current = model;
   const push = usePushFor(store.source, host, store.painted, (request) => {

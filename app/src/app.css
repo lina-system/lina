@@ -339,6 +339,32 @@ button:disabled {
   background: var(--on-accent);
 }
 
+/* An agent row's second line: the last message and, at the right end, a dot when the conversation has a message not yet shown here (lina-app#514). */
+.talk-preview-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.talk-preview-line > .talk-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.talk-unseen {
+  flex: none;
+  margin-left: auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.split .nav-row.is-current .talk-unseen {
+  background: var(--on-accent);
+}
+
 .split .nav-row.is-current a {
   background: var(--accent-fill);
   color: var(--on-accent);

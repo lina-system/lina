@@ -167,7 +167,7 @@ export function AppSidebar({ current }: { current?: Route }) {
             <NavRow key={agent.id} to={target(agent)} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
               <span class="lines nav-lines">
                 <TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id) || store.approvals(agent.id).length > 0} running={model.running.has(agent.id)} />
-                <TalkPreview agent={agent.id} />
+                <TalkPreview agent={agent.id} unseen={model.unseen.has(agent.id)} />
               </span>
             </NavRow>
           ))}

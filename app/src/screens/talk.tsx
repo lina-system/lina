@@ -887,9 +887,10 @@ export function TalkNameLine({ name, nameClass, waiting, running = false }: { na
 /**
  * An agent row's second line: the first line of its last message; nothing until read, and nothing when there is no
  * line. While a turn goes in a chat that is not open it reads the word that chat's line would (lina-app#190, #485):
- * neither the owner's own message nor what the core holds mid-turn.
+ * neither the owner's own message nor what the core holds mid-turn. `unseen` adds a dot at the line's right end: the
+ * conversation has a message newer than the last this device showed (lina-app#514).
  */
-export function TalkPreview({ agent }: { agent: string }) {
+export function TalkPreview({ agent, unseen = false }: { agent: string; unseen?: boolean }) {
   const { store } = useApp();
   const [, redraw] = useState(0);
   // A turn added elsewhere (another device, lina-app#205) is read again when the stream says so.
@@ -920,17 +921,16 @@ export function TalkPreview({ agent }: { agent: string }) {
   const pageTurns = box?.turns;
   // The open chat says its turn on the line above its field; its row keeps what the window has shown (lina-app#485).
   const going = !box?.window && (pageTurns?.some((turn) => turn.state === "sending" || turn.state === "streaming" || turn.state === "queued") || (!outboxOwns(pageTurns ?? []) && historyGoingOf(store.source, agent)));
-  if (going) {
-    return (
-      <span class="sub one-line talk-preview" data-testid="talk-preview">
-        {doingWord(pageTurns ?? [])}
-      </span>
-    );
-  }
-  if (!line) return null;
+  const text = going ? doingWord(pageTurns ?? []) : line;
+  if (!text && !unseen) return null;
   return (
-    <span class="sub one-line talk-preview" data-testid="talk-preview">
-      {line}
+    <span class="talk-preview-line">
+      {text ? (
+        <span class="sub one-line talk-preview" data-testid="talk-preview">
+          {text}
+        </span>
+      ) : null}
+      {unseen ? <span class="talk-unseen" data-testid="talk-unseen" aria-hidden="true" /> : null}
     </span>
   );
 }
