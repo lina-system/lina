@@ -2,7 +2,7 @@
 
 A source is an original an agent read outside the conversation: a web page, a file, a tool's result. The store keeps
 it whole, used in the answer or not, so a later answer can cite it, a figure can be checked against it, and a changed
-extraction rule can run again over it. Migration `0183_sources.sql` adds the table below.
+extraction rule can run again over it. Migration `0192_sources.sql` adds the table below.
 
 ## What a turn keeps
 

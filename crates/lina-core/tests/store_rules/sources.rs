@@ -1,4 +1,4 @@
-//! Sources (migration 0183): an original an agent read is kept whole or, above the limit, by reference; the app role
+//! Sources (migration 0192): an original an agent read is kept whole or, above the limit, by reference; the app role
 //! never changes one, an agent reads only its own, and a source goes with the message that carried it.
 
 use sha2::{Digest, Sha256};

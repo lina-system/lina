@@ -58,16 +58,18 @@ pub enum Held {
 impl Held {
     /// A text kept whole, or by reference when it is above [`POINTER_LIMIT`] bytes. A NUL cannot be stored in a text
     /// column and would fail the transaction that stores the call's row, so it is kept as U+FFFD, as a lossy decode of
-    /// invalid bytes would show it.
+    /// invalid bytes would show it. U+FFFD is longer than a NUL, so the limit is that of the text as it is stored.
     pub fn text(text: String) -> Self {
+        let text = if text.contains('\0') {
+            text.replace('\0', "\u{fffd}")
+        } else {
+            text
+        };
         if text.len() as u64 > POINTER_LIMIT {
             return Self::Reference {
                 sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
                 bytes: text.len() as u64,
             };
-        }
-        if text.contains('\0') {
-            return Self::Whole(text.replace('\0', "\u{fffd}"));
         }
         Self::Whole(text)
     }
@@ -185,6 +187,22 @@ mod tests {
             }
         );
         assert!(matches!(Held::text(text[1..].to_owned()), Held::Whole(_)));
+    }
+
+    #[test]
+    fn a_text_a_nul_carries_over_the_limit_is_kept_by_reference() {
+        let text = format!("{}\0", "x".repeat(POINTER_LIMIT as usize - 1));
+        let stored = text.replace('\0', "\u{fffd}");
+
+        let held = Held::text(text);
+
+        assert_eq!(
+            held,
+            Held::Reference {
+                sha256: format!("{:x}", Sha256::digest(stored.as_bytes())),
+                bytes: POINTER_LIMIT + 2,
+            }
+        );
     }
 
     #[test]
