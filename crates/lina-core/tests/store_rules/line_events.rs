@@ -245,7 +245,7 @@ async fn an_agent_cannot_touch_the_history_or_call_write_line() {
         "INSERT INTO brain.line_events (page_slug, kind) VALUES ('x', 'added')",
         "UPDATE brain.line_events SET kind = 'added'",
         "DELETE FROM brain.line_events",
-        "SELECT brain.write_line('x', NULL, current_date, 'x', '{}', NULL)",
+        "SELECT brain.write_line('x', NULL, current_date, 'x', '{}', NULL, NULL, NULL)",
     ] {
         let code = alpha
             .batch_execute(statement)
