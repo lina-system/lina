@@ -30,12 +30,13 @@ A line drawn from a channel message goes the same way through its row of `brain.
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
 | `brain.confirm_line(line, by)` | sets `confirmed_by` of an external line, shared or the caller's, to the message `by`. `by` is not forgotten, and is either the person's message to the calling agent, or a kept external message (source `messages`) from another conversation than every source of the line. It refuses any other line or message |
 | `brain.set_compiled(page, text)` | writes `compiled_truth` of a page that is shared or the caller's, and sets `compiled_at`. It refuses any other page |
-| `brain.confirm_repeated()` | confirms each external line the caller reads, still unconfirmed, whose message sources come from two rooms. `confirmed_by` is the latest source from a room other than the earliest source's room. One room leaves the line unconfirmed, and a second call writes nothing. The nightly batch runs it before choosing a page |
+| `brain.confirm_repeated()` | confirms each external line the caller reads, still unconfirmed, whose message sources come from two rooms. `confirmed_by` is the latest source from a room other than the earliest source's room, unless that source's text equals another source's or repeats 40 characters of it. One room, or a copy, leaves the line unconfirmed, and a second call writes nothing. The nightly batch runs it before choosing a page |
 
 Migration `0173_nightly_batch.sql` adds `brain.confirm_line` and `brain.set_compiled`. Migration
 `0176_repeated_line.sql` keeps a repeated line's later source, with the date it was seen, and adds
-`brain.confirm_repeated`. The same fact from another room stays one line, and the next nightly pass confirms it. The
-same fact twice from one room does not. A card and a search still show that one line. Deleting the message that
+`brain.confirm_repeated`. The same fact from another room stays one line, and the next nightly pass confirms it when
+the later message is not a copy of an earlier source. The same fact twice from one room does not, and neither does a
+message copied into another room. A card and a search still show that one line. Deleting the message that
 confirmed a line clears its `confirmed_by`.
 
 ## The index
