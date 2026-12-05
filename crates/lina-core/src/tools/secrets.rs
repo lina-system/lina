@@ -391,6 +391,7 @@ async fn record(
                     tier: Some(2),
                     todo: None,
                     message: None,
+                    why: None,
                 };
                 work::decision_add(transaction, goal.id, decision).await?;
                 // In an app conversation the agent's reply tells the person; a goal's session has no reply to them.
