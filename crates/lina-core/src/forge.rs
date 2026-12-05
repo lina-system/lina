@@ -67,6 +67,7 @@ pub fn repository_absent(error: &ForgeError) -> bool {
 }
 
 /// Who a commit is by.
+#[derive(Clone)]
 pub struct Author {
     pub name: String,
     pub email: String,
@@ -95,6 +96,24 @@ pub enum EntryKind {
 pub struct Entry {
     pub path: String,
     pub kind: EntryKind,
+}
+
+/// A folder or file at the head of a repository, as the Desk lists it (lina#1918).
+pub struct Listed {
+    pub path: String,
+    /// Unix epoch seconds of the last commit that changed it; for a folder, the newest of the files under it.
+    pub changed_at: i64,
+    pub kind: ListedKind,
+}
+
+pub enum ListedKind {
+    Folder,
+    File {
+        /// In bytes; for a large-file pointer, the size of the file it points to.
+        size: u64,
+        /// The author of the last commit that changed it.
+        changed_by: Author,
+    },
 }
 
 /// A commit that changed a file.
@@ -301,30 +320,224 @@ impl Git {
                     (size <= POINTER_MAX).then(|| format!("{object}\n"))
                 })
                 .collect();
-            let mut pointers = Vec::new();
-            if small.is_empty() {
-                return Ok(pointers);
-            }
-            // `<object> blob <size>\n<bytes>\n` for each blob named.
-            let batch = git(&dir, &["cat-file", "--batch"], Some(small.as_bytes()), &[]).await?;
-            let mut rest = &batch[..];
-            while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
-                let header = String::from_utf8_lossy(&rest[..end]);
-                let size: usize = header
-                    .rsplit(' ')
-                    .next()
-                    .and_then(|size| size.parse().ok())
-                    .ok_or_else(|| ForgeError::Git("cat-file".to_owned(), header.to_string()))?;
-                let bytes = rest
-                    .get(end + 1..end + 1 + size)
-                    .ok_or(ForgeError::Missing)?;
-                pointers.extend(Pointer::parse(bytes));
-                rest = rest.get(end + 2 + size..).unwrap_or_default();
-            }
-            Ok(pointers)
+            let pointers = pointers_among(&dir, &small).await?;
+            Ok(pointers.into_values().collect())
         })
         .await
     }
+
+    /// Every folder and file at the head of the default branch of `repo`, in git's path order, with each file's size
+    /// and last change; none while it is empty. Two clones run at once, each with its one read: one of every commit and
+    /// tree for one `log` pass, and one of the head's contents for one `ls-tree` with sizes, so no file costs a call of
+    /// its own. A commit that lands between the two clones gives them different heads, and the listing is read again.
+    pub async fn listing(&self, repo: &str) -> Result<Vec<Listed>, ForgeError> {
+        let url = self.url(repo);
+        loop {
+            let read = self
+                .scratched(async |scratch| {
+                    let (history, contents) = (scratch.join("history"), scratch.join("contents"));
+                    tokio::fs::create_dir(&history).await?;
+                    tokio::fs::create_dir(&contents).await?;
+                    let ((head, log), (contents_head, files)) =
+                        tokio::try_join!(changes(&history, &url), head_files(&contents, &url))?;
+                    if head != contents_head {
+                        return Ok(None);
+                    }
+                    listed(files, &log).map(Some)
+                })
+                .await?;
+            if let Some(listed) = read {
+                return Ok(listed);
+            }
+        }
+    }
+}
+
+/// The pointers among the blobs named in `objects`, one object id a line, by object id.
+async fn pointers_among(dir: &Path, objects: &str) -> Result<HashMap<String, Pointer>, ForgeError> {
+    let mut pointers = HashMap::new();
+    if objects.is_empty() {
+        return Ok(pointers);
+    }
+    // `<object> blob <size>\n<bytes>\n` for each blob named.
+    let batch = git(dir, &["cat-file", "--batch"], Some(objects.as_bytes()), &[]).await?;
+    let mut rest = &batch[..];
+    while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+        let header = String::from_utf8_lossy(&rest[..end]);
+        let (object, size) = header
+            .split_once(' ')
+            .and_then(|(object, rest)| {
+                Some((object, rest.rsplit(' ').next()?.parse::<usize>().ok()?))
+            })
+            .ok_or_else(|| ForgeError::Git("cat-file".to_owned(), header.to_string()))?;
+        let bytes = rest
+            .get(end + 1..end + 1 + size)
+            .ok_or(ForgeError::Missing)?;
+        if let Some(pointer) = Pointer::parse(bytes) {
+            pointers.insert(object.to_owned(), pointer);
+        }
+        rest = rest.get(end + 2 + size..).unwrap_or_default();
+    }
+    Ok(pointers)
+}
+
+/// A blob of this many bytes can be a pointer: only the digits of the size it names change a pointer's length.
+fn pointer_sized(bytes: u64) -> bool {
+    let length = |size| {
+        Pointer {
+            sha256: Sha256([0; 32]),
+            size,
+        }
+        .bytes()
+        .len() as u64
+    };
+    (length(0)..=length(u64::MAX)).contains(&bytes)
+}
+
+/// The head of a clone of `url` made in `dir` with every commit and tree, and the `log --name-status -z` of the head
+/// whose commits start with `\x01<at>\x1f<name>\x1f<email>`, newest first; None and nothing while the branch is unborn.
+async fn changes(dir: &Path, url: &str) -> Result<(Option<String>, Vec<u8>), ForgeError> {
+    let (dir, head) = clone(dir, url, NO_CONTENTS).await?;
+    let Some(head) = head else {
+        return Ok((None, Vec::new()));
+    };
+    let args = [
+        "log",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--no-renames",
+        "--name-status",
+        "-z",
+        "--format=%x01%at%x1f%an%x1f%ae",
+        &head,
+    ];
+    let log = git(&dir, &args, None, &[]).await?;
+    Ok((Some(head), log))
+}
+
+/// The head of a shallow clone of `url` made in `dir`, and each folder and file at it, in git's path order, with each
+/// file's size: for a pointer, the size of the file it points to. A folder's size is 0.
+async fn head_files(
+    dir: &Path,
+    url: &str,
+) -> Result<(Option<String>, Vec<(String, EntryKind, u64)>), ForgeError> {
+    let (dir, head) = clone(dir, url, "--depth=1").await?;
+    let Some(head) = head else {
+        return Ok((None, Vec::new()));
+    };
+    let listed = git(&dir, &["ls-tree", "-r", "-t", "-l", "-z", &head], None, &[]).await?;
+    // `<mode> <type> <object> <size>\t<path>`, the size padded with spaces and `-` for a folder.
+    let entries: Vec<(String, EntryKind, String, u64)> = listed
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let entry = String::from_utf8_lossy(entry);
+            let (meta, path) = entry.split_once('\t')?;
+            let mut fields = meta.split_ascii_whitespace().skip(1);
+            let kind = match fields.next()? {
+                "tree" => EntryKind::Folder,
+                "blob" => EntryKind::File,
+                // A submodule, which is not the Desk's.
+                _ => return None,
+            };
+            let object = fields.next()?.to_owned();
+            let size = fields.next()?.parse().unwrap_or_default();
+            Some((path.to_owned(), kind, object, size))
+        })
+        .collect();
+    let small: String = entries
+        .iter()
+        .filter(|(_, kind, _, size)| matches!(kind, EntryKind::File) && pointer_sized(*size))
+        .map(|(_, _, object, _)| format!("{object}\n"))
+        .collect();
+    let pointers = pointers_among(&dir, &small).await?;
+    let files = entries
+        .into_iter()
+        .map(|(path, kind, object, size)| {
+            let size = pointers.get(&object).map_or(size, |pointer| pointer.size);
+            (path, kind, size)
+        })
+        .collect();
+    Ok((Some(head), files))
+}
+
+/// [`Git::listing`] from the head's folders and files of [`head_files`] and the head's log of [`changes`].
+fn listed(entries: Vec<(String, EntryKind, u64)>, log: &[u8]) -> Result<Vec<Listed>, ForgeError> {
+    // The newest commit that changed each file of the head. Walking the first parents and diffing each merge with its
+    // first parent, every file of the head is named by some commit.
+    let mut changes: HashMap<&str, Option<(i64, Author)>> = entries
+        .iter()
+        .filter(|(_, kind, _)| matches!(kind, EntryKind::File))
+        .map(|(path, ..)| (path.as_str(), None))
+        .collect();
+    let mut commit: Option<(i64, &str, &str)> = None;
+    // A path is the token right after a change's one-letter status, taken as it is, so no name is read as a header or
+    // a status. A commit's first status has a newline before it.
+    let mut path_next = false;
+    let log = String::from_utf8_lossy(log);
+    for token in log.split('\0') {
+        if std::mem::take(&mut path_next) {
+            if let (Some(slot @ None), Some((at, name, email))) = (changes.get_mut(token), commit) {
+                *slot = Some((
+                    at,
+                    Author {
+                        name: name.to_owned(),
+                        email: email.to_owned(),
+                    },
+                ));
+            }
+        } else if let [b'A'..=b'Z'] | [b'\n', b'A'..=b'Z'] = token.as_bytes() {
+            path_next = true;
+        } else if let Some(header) = token.strip_prefix('\x01') {
+            let mut fields = header.splitn(3, '\x1f');
+            let (Some(at), Some(name), Some(email)) = (fields.next(), fields.next(), fields.next())
+            else {
+                return Err(ForgeError::Git("log".to_owned(), header.to_owned()));
+            };
+            let at = at
+                .parse()
+                .map_err(|_| ForgeError::Git("log".to_owned(), header.to_owned()))?;
+            commit = Some((at, name, email));
+        } else if !token.is_empty() {
+            return Err(ForgeError::Git("log".to_owned(), token.to_owned()));
+        }
+    }
+
+    let changes: HashMap<&str, (i64, Author)> = changes
+        .into_iter()
+        .map(|(path, change)| {
+            let missing = || ForgeError::Git("log".to_owned(), format!("no commit changed {path}"));
+            Ok((path, change.ok_or_else(missing)?))
+        })
+        .collect::<Result<_, ForgeError>>()?;
+    let mut folders: HashMap<&str, i64> = HashMap::new();
+    for (path, (at, _)) in &changes {
+        for (end, _) in path.match_indices('/') {
+            let newest = folders.entry(&path[..end]).or_insert(*at);
+            *newest = (*newest).max(*at);
+        }
+    }
+    Ok(entries
+        .iter()
+        .map(|(path, kind, size)| {
+            if matches!(kind, EntryKind::Folder) {
+                return Listed {
+                    path: path.clone(),
+                    // Only a folder that holds nothing but a submodule has no file under it.
+                    changed_at: folders.get(path.as_str()).copied().unwrap_or_default(),
+                    kind: ListedKind::Folder,
+                };
+            }
+            let (at, author) = &changes[path.as_str()];
+            Listed {
+                path: path.clone(),
+                changed_at: *at,
+                kind: ListedKind::File {
+                    size: *size,
+                    changed_by: author.clone(),
+                },
+            }
+        })
+        .collect())
 }
 
 /// A pointer is at most this many bytes: its three lines with the largest size in decimal.

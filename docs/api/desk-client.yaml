@@ -540,6 +540,17 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DeskRepo"
+    DeskAuthor:
+      type: object
+      additionalProperties: false
+      required: [kind, name]
+      properties:
+        kind:
+          type: string
+          enum: [person, agent]
+          description: "`agent` for a commit the core authored as itself, `person` for any other author."
+        name:
+          type: string
     DeskCommit:
       type: object
       additionalProperties: false
@@ -558,13 +569,25 @@ components:
     DeskEntry:
       type: object
       additionalProperties: false
-      required: [path, kind]
+      required: [path, kind, changed_at]
       properties:
         path:
           type: string
         kind:
           type: string
           enum: [folder, file]
+        changed_at:
+          type: integer
+          description: >
+            For a file, the time of the last commit that changed it. For a folder, the newest `changed_at` of the
+            entries under it; for a goal's folder that holds no file yet, the goal's `started_at`.
+        size:
+          type: integer
+          description: >
+            A file's size in bytes; for a large file, the size of the file its pointer names. Absent on a folder.
+        changed_by:
+          description: The author of the last commit that changed the file. Absent on a folder.
+          $ref: "#/components/schemas/DeskAuthor"
         goal:
           description: >
             Present when this folder's path is a goal's id. Absent on every other entry.
@@ -573,14 +596,22 @@ components:
       type: object
       additionalProperties: false
       description: >
-        The goal this folder belongs to. `title` is the title the goal has now, so a rename shows on the next read.
-      required: [id, title]
+        The goal this folder belongs to. The folder's path is the goal's id, so it stays when the goal is renamed or
+        moves to another area; `title` is the title the goal has now, so a rename shows on the next read.
+      required: [id, title, started_at, state]
       properties:
         id:
           type: string
           format: uuid
         title:
           type: string
+        started_at:
+          type: integer
+          description: When the goal was opened.
+        state:
+          type: string
+          enum: [open, done]
+          description: "`done` once the goal is done; `open` before, a stopped goal included."
     DeskHistory:
       type: object
       additionalProperties: false
@@ -618,7 +649,9 @@ components:
           type: string
         entries:
           type: array
-          description: Every folder and file at the head of the default branch, in path order; none in an empty repository.
+          description: >
+            Every folder and file at the head of the default branch, in path order, and the folder of each goal whose
+            files go to this repository and that has no file yet; none in an empty repository with no such goal.
           items:
             $ref: "#/components/schemas/DeskEntry"
     DeskRestore:
@@ -667,16 +700,7 @@ components:
         at:
           type: integer
         author:
-          type: object
-          additionalProperties: false
-          required: [kind, name]
-          properties:
-            kind:
-              type: string
-              enum: [person, agent]
-              description: "`agent` for a commit the core authored as itself, `person` for any other author."
-            name:
-              type: string
+          $ref: "#/components/schemas/DeskAuthor"
         message:
           type: string
     Error:
