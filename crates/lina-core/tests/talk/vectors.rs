@@ -4,6 +4,8 @@
 //! is being embedded.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -313,5 +315,113 @@ async fn a_text_too_long_to_embed_is_passed_and_the_other_row_gets_its_vector() 
             .any(|line| line.contains("the embed refiner passed over 1")),
         "{:?}",
         core.stderr()
+    );
+}
+
+/// Counts each text the mock was asked to embed.
+fn counting(calls: &Arc<AtomicUsize>) -> impl Fn(&str) -> Embed + Send + 'static {
+    let calls = Arc::clone(calls);
+    move |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Embed::Unknown
+    }
+}
+
+fn lines_about(core: &Core, needle: &str) -> Vec<String> {
+    core.stderr()
+        .into_iter()
+        .filter(|line| line.contains(needle))
+        .collect()
+}
+
+/// Stays at `at` calls. A refiner that asks again trips this before the wait ends.
+async fn stays(calls: &AtomicUsize, at: usize) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            at,
+            "the embed refiner asked the gateway again"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_unlisted_default_does_not_embed_and_search_keeps_the_words() {
+    let database = support::database("talk_vectors_unlisted");
+    alpha(&database);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let magpie = Magpie::start(vec![
+        said("네, 기억해 둘게요."),
+        search("나비"),
+        said("찾았어요."),
+    ]);
+    magpie.models(["other-model"]);
+    let seen = Arc::clone(&calls);
+    magpie.embeddings(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        concept("other")
+    });
+    let core = Core::start(&database, &magpie);
+
+    let listed = lines_about(&core, "LINA_EMBEDDING_MODEL");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].contains("qwen3-embedding-8b"), "{}", listed[0]);
+    assert!(!listed[0].contains("hub/"), "{}", listed[0]);
+
+    post(&core, "alpha", FACT).await;
+    stays(&calls, 0).await;
+
+    post(&core, "alpha", "이름이 뭐였지?").await;
+    let found = found(&magpie, 2);
+    let fact = format!("msg:{}", uid(&database).await);
+    assert!(
+        found["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["ref"] == fact.as_str()),
+        "{found}"
+    );
+    // The search asks for its query's vector. The refiner does not ask for the rows.
+    stays(&calls, 1).await;
+    assert_eq!(lines_about(&core, "LINA_EMBEDDING_MODEL").len(), 1);
+}
+
+#[tokio::test]
+async fn an_unknown_embedding_model_is_reported_once_and_not_asked_again() {
+    let database = support::database("talk_vectors_unknown");
+    alpha(&database);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let magpie = Magpie::start(vec![said("네, 기억해 둘게요."), said("네.")]);
+    magpie.embeddings_each(counting(&calls));
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", FACT).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let reported = lines_about(&core, "does not know the embedding model");
+        if calls.load(Ordering::SeqCst) >= 1 && reported.len() == 1 {
+            assert!(
+                reported[0].contains("LINA_EMBEDDING_MODEL"),
+                "{}",
+                reported[0]
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "calls {} log {reported:?}",
+            calls.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    post(&core, "alpha", "다시 한번.").await;
+    stays(&calls, 1).await;
+    assert_eq!(
+        lines_about(&core, "does not know the embedding model").len(),
+        1
     );
 }
