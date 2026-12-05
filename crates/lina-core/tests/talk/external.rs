@@ -640,3 +640,240 @@ async fn an_external_message_reaches_no_persona_rule_relationship_page_or_system
         "{system}"
     );
 }
+
+/// Magpie refused the request as longer than the model.
+fn too_long() -> Reply {
+    Reply::Status(
+        400,
+        r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#
+            .into(),
+    )
+}
+
+/// `(subject, reason)` of the extract rows passed over, oldest subject first.
+async fn passed(database: &Database) -> Vec<(String, String)> {
+    owner(database)
+        .await
+        .query(
+            "SELECT subject, reason FROM memory.refine_passed WHERE refiner = 'extract' ORDER BY subject",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+/// The core's stderr holds `line`.
+async fn logged(core: &Core, line: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !core.stderr().iter().any(|entry| entry.contains(line)) {
+        assert!(
+            Instant::now() < deadline,
+            "stderr never held {line:?}: {:?}",
+            core.stderr()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A message the model refuses as too long is recorded and left, and the message after it is read.
+#[tokio::test]
+async fn a_message_too_long_for_the_model_is_passed_and_the_next_is_read() {
+    const BOAT: &str = "Rowan Pike sells the rowing boat.";
+    let database = support::database("external_extract_too_long");
+    alpha(&database);
+    let spool = spool("external_extract_too_long");
+    let (first, second) = (uid("1"), uid("2"));
+    append(
+        &spool,
+        1,
+        message(json!({"text": "The coop meets on Friday."})),
+    );
+    append(
+        &spool,
+        2,
+        message(
+            json!({"native_id": "2", "uid": second, "text": "Anyone want a boat? Rowan is selling."}),
+        ),
+    );
+    keep(&database, &spool);
+
+    let magpie = Magpie::start(vec![
+        too_long(),
+        item(&second, "Rowan Pike", "2026-01-02", BOAT),
+    ]);
+    let core = Core::start(&database, &magpie);
+    extracted(&database).await;
+
+    assert_eq!(
+        lines(&database).await,
+        [(
+            None,
+            Some("Rowan Pike".to_owned()),
+            "external".to_owned(),
+            BOAT.to_owned(),
+            vec![format!("messages:{second}")],
+        )]
+    );
+    assert_eq!(
+        passed(&database).await,
+        [(
+            format!("msg:messages:{first}"),
+            "too long for the model".to_owned(),
+        )]
+    );
+    logged(&core, "the extract refiner passed over 1").await;
+}
+
+/// A message longer than the model is read from its first part, and that is recorded.
+#[tokio::test]
+async fn a_message_longer_than_the_model_is_read_from_its_first_part() {
+    const ROOF: &str = "The co-op repairs the greenhouse roof.";
+    const BOAT: &str = "Rowan Pike sells the rowing boat.";
+    let database = support::database("external_extract_cut");
+    alpha(&database);
+    let spool = spool("external_extract_cut");
+    let (first, second) = (uid("1"), uid("2"));
+    let long = format!("The quince harvest starts Monday. {}", "a".repeat(30_000));
+    append(&spool, 1, message(json!({"text": long})));
+    append(
+        &spool,
+        2,
+        message(
+            json!({"native_id": "2", "uid": second, "text": "Anyone want a boat? Rowan is selling."}),
+        ),
+    );
+    keep(&database, &spool);
+
+    let magpie = Magpie::start(vec![
+        too_long(),
+        item(&first, "Juniper Vale", "2026-01-09", ROOF),
+        item(&second, "Rowan Pike", "2026-01-02", BOAT),
+    ]);
+    let core = Core::start(&database, &magpie);
+    extracted(&database).await;
+    drop(core);
+
+    let sent = magpie.requests();
+    let full = sent[0].body.to_string().len();
+    let cut = sent[1].body.to_string().len();
+    assert!(
+        cut < full,
+        "the second read was not shorter: {cut} against {full}"
+    );
+    assert!(
+        sent[1]
+            .body
+            .to_string()
+            .contains("The quince harvest starts Monday."),
+        "{}",
+        sent[1].body
+    );
+    assert_eq!(
+        lines(&database).await,
+        [
+            (
+                None,
+                Some("Juniper Vale".to_owned()),
+                "external".to_owned(),
+                ROOF.to_owned(),
+                vec![format!("messages:{first}")],
+            ),
+            (
+                None,
+                Some("Rowan Pike".to_owned()),
+                "external".to_owned(),
+                BOAT.to_owned(),
+                vec![format!("messages:{second}")],
+            ),
+        ]
+    );
+    let notes = passed(&database).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, format!("msg:messages:{first}"));
+    assert!(
+        notes[0].1.contains("first") && notes[0].1.contains("24000"),
+        "{}",
+        notes[0].1
+    );
+}
+
+/// Three answers that cannot be read are recorded, and the message after them is read.
+#[tokio::test]
+async fn an_unreadable_answer_is_recorded_after_its_retries_and_the_next_message_is_read() {
+    const BOAT: &str = "Rowan Pike sells the rowing boat.";
+    let database = support::database("external_extract_unreadable");
+    alpha(&database);
+    let spool = spool("external_extract_unreadable");
+    let (first, second) = (uid("1"), uid("2"));
+    append(
+        &spool,
+        1,
+        message(json!({"text": "The coop meets on Friday."})),
+    );
+    append(
+        &spool,
+        2,
+        message(
+            json!({"native_id": "2", "uid": second, "text": "Anyone want a boat? Rowan is selling."}),
+        ),
+    );
+    keep(&database, &spool);
+    let nope = || Reply::Stream(vec!["nope".into()], None);
+    let magpie = Magpie::start(vec![
+        nope(),
+        nope(),
+        nope(),
+        item(&second, "Rowan Pike", "2026-01-02", BOAT),
+    ]);
+    let _core = Core::start(&database, &magpie);
+    extracted(&database).await;
+
+    assert_eq!(lines(&database).await.len(), 1);
+    assert_eq!(
+        passed(&database).await,
+        [(
+            format!("msg:messages:{first}"),
+            "the answer could not be read".to_owned(),
+        )]
+    );
+}
+
+/// A limit is not the message's fault: the mark stays and the message is tried on the next pass.
+#[tokio::test]
+async fn a_limit_leaves_the_message_for_a_later_pass() {
+    let database = support::database("external_extract_limit");
+    alpha(&database);
+    let spool = spool("external_extract_limit");
+    append(
+        &spool,
+        1,
+        message(json!({"text": "The coop meets on Friday."})),
+    );
+    keep(&database, &spool);
+    let magpie = Magpie::start(vec![
+        Reply::Limited(30),
+        item(
+            &uid("1"),
+            "Writer",
+            "2026-01-02",
+            "The coop meets on Friday.",
+        ),
+    ]);
+    let core = Core::start(&database, &magpie);
+    logged(&core, "the extract refiner leaves").await;
+
+    let mark: Option<String> = owner(&database)
+        .await
+        .query_opt(
+            "SELECT mark FROM memory.refine_marks WHERE refiner = 'extract'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .map(|row| row.get(0));
+    assert_eq!(mark, None);
+    assert!(lines(&database).await.is_empty());
+}

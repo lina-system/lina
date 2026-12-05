@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime};
 use lina_core::store::{AgentId, CoreLock, Store, StoreError, Transaction};
 use lina_core::work::{
     self, Answer, Answered, Check, End, EndedBy, GoalId, MachineId, NewRun, NewTask, NewTodo,
-    OpenedBy, Reading, RunId, Source, StartedBy, TaskId, TaskKind, Verdict,
+    OpenedBy, Reading, RunId, SettingsEdit, SettingsWrite, Source, StartedBy, TaskId, TaskKind,
+    Verdict,
 };
 use serde_json::{Value, json};
 use support::Database;
@@ -214,6 +215,37 @@ fn todo(goal: Option<GoalId>, task: Option<TaskId>, what: &str) -> NewTodo<'_> {
 fn lines(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
 }
+
+fn judgement(what: &str, held: bool) -> NewTodo<'_> {
+    NewTodo {
+        why: "The work waits on it.",
+        judgement: true,
+        held,
+        opened_by: OpenedBy::Agent,
+        ..todo(None, None, what)
+    }
+}
+
+async fn set_ceiling(record: &Record, ceiling: i64) {
+    let by = json!({"kind": "cli", "principal": "owner", "device": "local"});
+    let patch = json!({"todos": {"ceiling": ceiling}});
+    let written = record
+        .shared(async |transaction| {
+            let newest = work::settings_revision(transaction, None).await?.unwrap();
+            work::settings_write(
+                transaction,
+                &newest.etag(),
+                SettingsEdit::Patch(&patch),
+                &by,
+                false,
+            )
+            .await
+        })
+        .await;
+    assert!(matches!(written, SettingsWrite::Written { .. }));
+}
+
+const HELD: &str = "judgement to-dos are at the ceiling";
 
 fn event(kind: &str, id: Uuid) -> (String, String, String) {
     ("work".to_owned(), kind.to_owned(), id.to_string())
@@ -1216,4 +1248,103 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
         .shared(async |transaction| work::run_end(transaction, run, claimed.claim, END).await)
         .await;
     assert!(!late);
+}
+
+#[tokio::test]
+async fn a_new_goal_stays_not_started_while_judgement_to_dos_are_at_the_ceiling() {
+    let record = Record::new("work_ceiling", 2).await;
+    set_ceiling(&record, 2).await;
+    let early = record.goal("early").await;
+    assert!(
+        record
+            .shared(async |transaction| work::goal_wake(transaction, early).await)
+            .await
+    );
+    let (stand, _) = record.stand(early).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (Reading::Running, lines(&["plan"]))
+    );
+
+    let shown = record
+        .shared(async |transaction| {
+            work::todo_open(transaction, &record.agent, judgement("Which wood?", false)).await
+        })
+        .await
+        .unwrap();
+    let below = record.goal("below").await;
+    let (stand, _) = record.stand(below).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (Reading::Running, lines(&["plan"]))
+    );
+
+    let held = record
+        .shared(async |transaction| {
+            work::todo_open(transaction, &record.agent, judgement("Which finish?", true)).await
+        })
+        .await
+        .unwrap();
+    let (stand, _) = record.stand(early).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (Reading::Running, lines(&["plan"]))
+    );
+    let late = record.goal("late").await;
+    let (stand, _) = record.stand(late).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (Reading::NotStarted, lines(&[HELD]))
+    );
+    let item = serde_json::to_value(
+        record
+            .shared(async |transaction| work::item(transaction, late.0, LEASE).await)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(item["state"], "not_started");
+    assert_eq!(item["detail"], json!([HELD]));
+    let busy = record.goal("busy").await;
+    record.add(busy, &[task("sand", &[])]).await;
+    let (stand, _) = record.stand(busy).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (Reading::Waiting, lines(&["to start: sand"]))
+    );
+
+    record
+        .shared(async |transaction| {
+            work::todo_close(transaction, shown, Some("oak"), EndedBy::Person, None).await
+        })
+        .await;
+    let (stand, _) = record.stand(late).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (Reading::Running, lines(&["plan"]))
+    );
+
+    record
+        .shared(async |transaction| {
+            work::todo_close(transaction, held, Some("oil"), EndedBy::Person, None).await
+        })
+        .await;
+    set_ceiling(&record, 1).await;
+    record
+        .shared(async |transaction| {
+            work::todo_open(
+                transaction,
+                &record.agent,
+                todo(None, None, "Buy the stain"),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let plain = record.goal("plain").await;
+    let (stand, _) = record.stand(plain).await;
+    assert_eq!(
+        (stand.reading, stand.detail),
+        (Reading::Running, lines(&["plan"]))
+    );
 }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::magpie::{Magpie, Reply};
+use crate::magpie::{Embed, Magpie, Reply};
 use crate::server::Core;
 use crate::support::{self, Database};
 
@@ -242,4 +242,76 @@ async fn a_page_edited_while_its_text_is_embedded_gets_the_vector_of_its_new_tex
     go.send(()).unwrap();
 
     page_vector(&database, |first| first == 1.0).await;
+}
+
+/// A text the embedding model refuses as too long is recorded and left, and the other row of the batch gets a vector.
+#[tokio::test]
+async fn a_text_too_long_to_embed_is_passed_and_the_other_row_gets_its_vector() {
+    const POISON: &str = "POISON 우리 고양이 이름은 나비야";
+    let database = support::database("talk_vectors_too_long");
+    alpha(&database);
+    let magpie = Magpie::start(vec![said("네, 기억해 둘게요.")]);
+    magpie.embeddings_each(|text| {
+        if text.contains("POISON") {
+            Embed::TooLong
+        } else {
+            Embed::Vector(concept(text).unwrap())
+        }
+    });
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", POISON).await;
+
+    let owner = owner(&database).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let rows: Vec<(String, bool)> = owner
+            .query(
+                "SELECT m.content, e.item_id IS NOT NULL
+                 FROM memory.messages AS m
+                 LEFT JOIN vec.embeddings AS e
+                    ON e.kind = 'msg' AND e.item_id = m.message_id AND e.model = $1
+                 WHERE m.role IN ('user', 'assistant')
+                 ORDER BY m.message_id",
+                &[&MODEL],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        let poison = rows.iter().find(|(text, _)| text.contains("POISON"));
+        let other = rows.iter().find(|(text, _)| !text.contains("POISON"));
+        if poison.is_some_and(|(_, embedded)| !embedded)
+            && other.is_some_and(|(_, embedded)| *embedded)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the other row did not get a vector: {rows:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let notes: Vec<(String, String)> = owner
+        .query(
+            "SELECT subject, reason FROM memory.refine_passed WHERE refiner = 'embed'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let [(subject, reason)] = &notes[..] else {
+        panic!("{notes:?}");
+    };
+    assert!(subject.contains(&format!(":{MODEL}:")), "{subject}");
+    assert_eq!(reason, "too long for the model");
+    assert!(
+        core.stderr()
+            .iter()
+            .any(|line| line.contains("the embed refiner passed over 1")),
+        "{:?}",
+        core.stderr()
+    );
 }

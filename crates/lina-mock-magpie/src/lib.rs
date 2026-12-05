@@ -60,8 +60,18 @@ pub struct Request {
     pub body: Value,
 }
 
-/// The vector of one text, or None to fail the request that holds it.
-type Embedder = Box<dyn Fn(&str) -> Option<Vec<f32>> + Send>;
+/// What embedding one text gives.
+pub enum Embed {
+    /// This vector.
+    Vector(Vec<f32>),
+    /// The request is longer than the model takes.
+    TooLong,
+    /// The endpoint failed.
+    Fail,
+}
+
+/// What one text embeds as.
+type Embedder = Box<dyn Fn(&str) -> Embed + Send>;
 
 pub struct Magpie {
     address: SocketAddr,
@@ -165,6 +175,15 @@ impl Magpie {
     /// Answers each later request for embeddings with the vector `embedder` gives each of its texts, and with HTTP 500
     /// when it gives one of them none. Until then such a request gets HTTP 404.
     pub fn embeddings(&self, embedder: impl Fn(&str) -> Option<Vec<f32>> + Send + 'static) {
+        self.embeddings_each(move |text| match embedder(text) {
+            Some(vector) => Embed::Vector(vector),
+            None => Embed::Fail,
+        });
+    }
+
+    /// Answers each later request for embeddings with what `embedder` says of each text. An [`Embed::TooLong`] text
+    /// refuses the whole request as longer than the model. Until then such a request gets HTTP 404.
+    pub fn embeddings_each(&self, embedder: impl Fn(&str) -> Embed + Send + 'static) {
         *self.embedder.lock().unwrap() = Some(Box::new(embedder));
     }
 
@@ -191,20 +210,25 @@ fn embedded(embedder: &Mutex<Option<Embedder>>, request: &Request) -> Reply {
     let Some(embedder) = embedder.as_ref() else {
         return failed(404, "no embeddings");
     };
-    let data: Option<Vec<Value>> = request.body["input"]
+    let mut data = Vec::new();
+    for (index, text) in request.body["input"]
         .as_array()
         .into_iter()
         .flatten()
         .enumerate()
-        .map(|(index, text)| {
-            let vector = embedder(text.as_str().unwrap_or_default())?;
-            Some(json!({"index": index, "embedding": vector}))
-        })
-        .collect();
-    data.map_or_else(
-        || failed(500, "the embedder failed"),
-        |data| Reply::Status(200, json!({"data": data}).to_string()),
-    )
+    {
+        match embedder(text.as_str().unwrap_or_default()) {
+            Embed::Vector(vector) => data.push(json!({"index": index, "embedding": vector})),
+            Embed::TooLong => {
+                return Reply::Status(
+                    400,
+                    json!({"error": {"code": "context_length_exceeded", "message": "maximum context length exceeded"}}).to_string(),
+                );
+            }
+            Embed::Fail => return failed(500, "the embedder failed"),
+        }
+    }
+    Reply::Status(200, json!({"data": data}).to_string())
 }
 
 fn none_left() -> Reply {

@@ -7,7 +7,7 @@ mod server;
 mod support;
 
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId};
+use lina_core::work::{self, GoalId, NewTodo, OpenedBy, SettingsEdit, SettingsWrite};
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -182,5 +182,115 @@ async fn with_no_watch_agent_the_lina_agent_is_told_no_goal_of_another_agent() {
     assert!(
         !lina.body.to_string().contains("Renew the lease"),
         "the lina_agent is told another agent's goal"
+    );
+}
+
+/// The ceiling is one. Call before the person row exists: its etag covers that row.
+async fn set_ceiling(store: &Store) {
+    let by = json!({"kind": "cli", "principal": "owner", "device": "local"});
+    let patch = json!({"todos": {"ceiling": 1}});
+    let written = store
+        .shared(async |transaction| {
+            let newest = work::settings_revision(transaction, None).await?.unwrap();
+            work::settings_write(
+                transaction,
+                &newest.etag(),
+                SettingsEdit::Patch(&patch),
+                &by,
+                false,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(written, SettingsWrite::Written { .. }));
+}
+
+/// One open judgement, and beta's goal with no task and no wake.
+async fn held_at_ceiling(store: &Store) -> GoalId {
+    let options = [];
+    store
+        .shared(async |transaction| {
+            work::todo_open(
+                transaction,
+                &AgentId::new("beta"),
+                NewTodo {
+                    goal: None,
+                    task: None,
+                    what: "Which wood?",
+                    why: "The finish waits on it.",
+                    recommend: "",
+                    material: "",
+                    once_key: None,
+                    options: &options,
+                    due: None,
+                    judgement: true,
+                    held: true,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = AgentId::new("beta");
+    let conversation: Uuid = store
+        .scoped(&agent, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES (gen_random_uuid(), 'beta', 'goal', 'You drive one goal of beta.')
+                     RETURNING conversation_id",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    store
+        .shared(async |transaction| {
+            work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                "Oil the hinge",
+                "do it well",
+                None,
+                None,
+            )
+            .await
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_watcher_counts_a_goal_held_at_the_ceiling() {
+    let database = support::database("goal_watch_held");
+    for agent in ["alpha", "beta"] {
+        database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    set_ceiling(&store).await;
+    database.lina_core(&["person", "set", "--watch-agent", "alpha"]);
+    let goal = held_at_ceiling(&store).await;
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["Noted.".to_owned()], None)]);
+    let core = Core::start(&database, &magpie);
+
+    talk(&core, "alpha", "What is open now?").await;
+
+    let [first] = <[Request; 1]>::try_from(magpie.requests()).unwrap();
+    let steps = messages(&first);
+    let note = content(steps.last().unwrap());
+    let line = format!(
+        "Oil the hinge (goal {}, kept by beta): not_started - judgement to-dos are at the ceiling",
+        goal.0
+    );
+    assert!(note.contains(&line), "{note}");
+    assert!(
+        note.contains("Now: 1 not_started. Stuck now: none."),
+        "{note}"
     );
 }

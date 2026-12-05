@@ -14,7 +14,11 @@ The agent opens a goal from its app conversation with `goal_open`. One transacti
 whose system prompt is the one an app conversation gets ([talk.md](talk.md#how-a-turn-is-stored)), then the fixed goal
 section (`crates/lina-core/src/goal.md`, the same for every agent), the goal row, and the goal's one card in the turn's
 conversation ([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the
-driver wakes its session. `purpose` is why the person wants it, stored on the goal, and the item read returns it.
+driver wakes its session. While the person's open judgement to-dos are at the ceiling, a goal with no task and no wake
+reads `not_started` instead, and its detail is `judgement to-dos are at the ceiling`. The driver does not wake that
+goal. When the count falls below the ceiling it reads `running` with `plan`, and the next pass wakes its session. A
+goal that already has a task or a wake is read and driven as before. `purpose` is why the person wants it, stored on
+the goal, and the item read returns it.
 
 Opening with one of the person's areas, by its exact name, puts the goal there. Any other name is refused, and
 nothing is written; the refusal names the areas. An area stays after its last goal leaves. Naming no area leaves the
@@ -83,7 +87,7 @@ one `user` row in the running turn, labelled `[LINA note]` with speaker `gateway
   agent's goals:
   each line names its keeper, `<title> (goal <id>, kept by <agent>): <state> - <detail>`, and the note ends with
   `Now: <count> <reading>, ... Stuck now: <title> (goal <id>, kept by <agent>); ...` (or `none`) over the goals open
-  now. The work tables carry no agent scope, so the watcher's own transaction reads every goal's row and stand; the
+  now. A goal held at the ceiling counts as `not_started`. The work tables carry no agent scope, so the watcher's own transaction reads every goal's row and stand; the
   views read only `work.*`, and the agent policy still hides every other agent's conversations and messages.
 
 No change, no row. A note is a stored row
@@ -115,7 +119,7 @@ same way, for the sentence of each notice a core event wrote ([notices.md](notic
 | 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal (the reason is the cause `runs` or `wakes`) and open one to-do (`limit:<goal>`) carrying state `stopped`, that cause, and the options `continue` and `stop` with `continue` recommended. The card has no text. The goal's agent then writes the sentence in one request; a failed request, an empty reply, a reply that is not one line and one sentence, or a reply in another language leaves it empty |
 | 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
 | 5. Start | a task is ready: planned, not handed, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
-| 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail |
+| 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail. A goal that reads `not_started` is not woken. When the open judgement count falls below the ceiling, that goal reads `running` with `plan` and the next pass wakes it |
 | 7. Stuck | the goal reads `stuck` and no turn of its conversation is queued or running | open one to-do (`stuck:<goal>`) carrying state `stuck`, the cause `no_progress` or the latest failed turn's error as it was recorded, and the options `change` and `stop` with `change` recommended. The card has no text. The sentence is the same one request as rule 3 |
 
 In rule 2 a to-do is answered when it is `done` and the person ended it through the record after the session's last
@@ -268,7 +272,7 @@ goal, never by id.
 | `secrets` | `action` (`list`, `add`, `change` or `archive`), `title`, `fields`, `field` | the same tool a conversation turn has; a write's data is also a decision of the goal, the agent's with tier 2 ([work.md](work.md)), and a notice ([notices.md](notices.md)) |
 | `notice` | `line` | tells the person one sentence they need not act on, as a notice about the goal; writes no to-do, card or message ([tools/notice.md](tools/notice.md)) |
 | `skills_list` | nothing | the library skills a worker of this agent's role is given, each as its folder name and one line ([tools/skills_list.md](tools/skills_list.md)) |
-| `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`, `needs`, `secrets`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), and returns the tasks it added; a skill name that is not in the index, any skill or need on a subagent task, any need on a handed part, an unknown need or value, and `secrets` the vault does not answer for or that a subagent task or a handed part names ([work.md](work.md#a-tasks-secrets)) are refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
+| `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`, `needs`, `secrets`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3, `why` on tier 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), a tier-3 one with `why`, one sentence on what it rests on, and returns the tasks it added; a tier-3 entry without `why` is refused and nothing of that call is written; a skill name that is not in the index, any skill or need on a subagent task, any need on a handed part, an unknown need or value, and `secrets` the vault does not answer for or that a subagent task or a handed part names ([work.md](work.md#a-tasks-secrets)) are refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `run_note` | `task`, `words` | leaves a note for the task's running run, which its tool takes at its next step while the run goes on ([runner.md](runner.md)); a run whose tool cannot take a message while it runs is refused, and the session drops the task and adds it again; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
@@ -301,8 +305,9 @@ runs has ended, and to reject now a run that waits for a verdict.
 `goal_set` with `done` takes `line`, one sentence for the person on what now stands. It is refused while a task is
 planned or a run has no verdict, and the refusal names each. When it is taken, one transaction ends the goal with its
 retro, `worked` and `failed`, and sets the goal's line to that sentence. It then opens one judgement to-do for each
-decision of that goal with origin `agent`, tier 3 and a sentence, quoting that sentence. A decision below tier 3
-opens none. The to-do's `once_key` is `decision:<decision_id>`, so a second `goal_set` or a restart opens no second
+decision of that goal with origin `agent`, tier 3 and a sentence, quoting that sentence, with what the decision rests
+on as its reason. A tier-3 decision recorded before lina#1836 rests on nothing, and its to-do has no reason. A
+decision below tier 3 opens none. The to-do's `once_key` is `decision:<decision_id>`, so a second `goal_set` or a restart opens no second
 to-do for the same decision. It offers `keep` and `change`, with `keep` first and recommended. `keep` ends it.
 `change`, or the person's own words, starts one turn in the agent's conversation that carries the answer. The goal is
 already done, so the driver wakes nobody for that answer. Each new to-do gets one card in the agent's app
@@ -346,6 +351,8 @@ draws from the item read ([work.md](work.md)); the record changes, and the item 
 
 - The goal's one card, written by `goal_open` in the conversation the goal was opened from, or, for a linked goal, by
   `plan` in the app conversation of the agent that handed the part. No task gets a card.
+- While the open judgement to-dos are at the ceiling, a goal with no task and no wake has state `not_started` and one
+  detail line, `judgement to-dos are at the ceiling`.
 - The goal's counts: the item's `goal.tasks_verified` of `goal.tasks_planned`, its tasks `done` of its tasks not
   `dropped`, read from the rows, both null while no task is left that is not dropped. A task is done when the core
   proved its run ([verify.md](verify.md)), the session accepted it with `verify`, or, for a handed task, its linked goal

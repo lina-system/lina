@@ -80,11 +80,13 @@ struct Removal {
     why: String,
 }
 
-/// A choice the session made; one with no tier does not deserialise, so plan refuses it.
+/// A choice the session made; one with no tier does not deserialise, so plan refuses it. A tier-3 choice carries what it
+/// rests on in `why`; a lower tier keeps none.
 #[derive(Deserialize)]
 struct Decided {
     said: String,
     tier: i16,
+    why: Option<String>,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -175,7 +177,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "type": "object",
                             "properties": {
                                 "said": {"type": "string", "description": "The decision in one sentence"},
-                                "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: worth noting and easy to undo; 3: the person's ground (money, people outside, what cannot be undone, what a thing is)"}
+                                "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: worth noting and easy to undo; 3: the person's ground (money, people outside, what cannot be undone, what a thing is)"},
+                                "why": {"type": "string", "description": "What a tier-3 decision rests on, in one sentence; the person reads it when the goal ends. Required for tier 3, none for tiers 1 and 2"}
                             },
                             "required": ["said", "tier"]
                         }
@@ -275,7 +278,10 @@ async fn change(
         }
     }
     for decided in &arguments.decided {
-        let decision = chosen(&decided.said, Some(decided.tier));
+        let mut decision = chosen(&decided.said, Some(decided.tier));
+        if decided.tier == 3 {
+            decision.why = decided.why.as_deref();
+        }
         work::decision_add(transaction, goal.id, decision).await?;
     }
     if let Some(line) = &arguments.line {
@@ -341,6 +347,7 @@ fn chosen(sentence: &str, tier: Option<i16>) -> Decision<'_> {
         tier,
         todo: None,
         message: None,
+        why: None,
     }
 }
 
@@ -596,6 +603,17 @@ fn refused(arguments: &Arguments) -> Option<&'static str> {
         .any(|decided| decided.said.trim().is_empty() || !(1..=3).contains(&decided.tier))
     {
         return Some("every decided entry needs said and a tier of 1, 2 or 3");
+    }
+    if arguments.decided.iter().any(|decided| {
+        decided.tier == 3
+            && decided
+                .why
+                .as_deref()
+                .is_none_or(|why| why.trim().is_empty())
+    }) {
+        return Some(
+            "a tier-3 decided entry needs why: one sentence on what the decision rests on",
+        );
     }
     arguments
         .drop

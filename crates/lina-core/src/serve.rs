@@ -14,6 +14,7 @@ mod large_files;
 mod local;
 mod magpie;
 mod notices;
+mod pairings;
 mod push;
 mod questions;
 mod reports;
@@ -32,6 +33,7 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
@@ -51,6 +53,7 @@ use crate::removal;
 use crate::steer::Steers;
 use crate::store::{AgentId, Store, StoreError};
 use crate::tools::Shells;
+use crate::work;
 
 /// Ends every running terminal command with its group; `main` calls it as the core shuts down.
 pub use crate::tools::end_terminals;
@@ -226,6 +229,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .merge(local::routes())
         .merge(magpie::routes())
         .merge(notices::routes())
+        .merge(pairings::routes())
         .merge(push::routes())
         .merge(questions::routes())
         .merge(reports::routes())
@@ -248,6 +252,8 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             "/api/lina/runner",
             runner::routes(large_files::file_limit(&app)).merge(large_files::routes()),
         )
+        // Beside the layer too: a device trades its pairing code here before it holds a token.
+        .route("/api/lina/pair", post(pairings::pair))
         .with_state(Arc::clone(&app));
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
@@ -281,6 +287,21 @@ fn holds_token(app: &App, token: Option<&[u8]>) -> bool {
     token.unwrap_or_default().ct_eq(app.token.as_bytes()).into()
 }
 
+/// Whether the header holds the app token or a paired device's. A device's is looked up on every call, so one taken
+/// back is refused on the next.
+async fn admits(app: &App, token: Option<&[u8]>) -> Result<bool, StoreError> {
+    if holds_token(app, token) {
+        return Ok(true);
+    }
+    let Some(token) = token.and_then(|token| str::from_utf8(token).ok()) else {
+        return Ok(false);
+    };
+    app.services
+        .store
+        .shared(async |transaction| work::pairing_by_token(transaction, token).await)
+        .await
+}
+
 fn header_token(request: &Request) -> Option<&[u8]> {
     request
         .headers()
@@ -297,12 +318,18 @@ fn query(uri: &Uri, name: &str) -> Option<String> {
 
 /// One layer over the prefix. The nest has stripped `/api/lina` from the path this sees. A browser cannot set a
 /// header on the socket, so `/events` also takes a one-time ticket as `?ticket=`. The token in the address is not a
-/// credential. This runs before the upgrade, so a request with neither the header nor a live ticket is answered 401.
+/// credential. This runs before the upgrade, so a request with neither a token in the header nor a live ticket is
+/// answered 401.
 async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let ticket = (request.uri().path() == "/events")
         .then(|| query(request.uri(), "ticket"))
         .flatten();
-    if holds_token(&app, header_token(&request)) || app.tickets.redeem(ticket.as_deref()).await {
+    let token = header_token(&request);
+    let admitted = match admits(&app, token).await {
+        Ok(admitted) => admitted,
+        Err(error) => return Refusal::store(error).into_response(),
+    };
+    if admitted || app.tickets.redeem(ticket.as_deref()).await {
         next.run(request).await
     } else {
         Refusal::unauthorized().into_response()

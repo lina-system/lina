@@ -22,6 +22,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
 | `work.run_notes` | one note the goal session left for a running run, handed once to its runner by the next poll that renews the run's claim (migration `0161_run_notes.sql`, [runner.md](runner.md)) |
 | `work.notices` | one line an agent tells the person, never a to-do and never a card (migration `0153_work_notices.sql`, [notices.md](notices.md)) |
+| `work.pairings` | one device paired with its own app token, pending, paired or removed; the store holds only the sha256 of its code and token (migration `0169_pairings.sql`); its event has the pairing's id ([pairing.md](pairing.md)) |
 
 Rows change only through the functions of `crates/lina-core/src/work.rs`. Each takes the caller's transaction, so a
 caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
@@ -36,9 +37,12 @@ Two views read the record; `lina_app` can select from each:
 - `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent has
   the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
   `checking`, no to-do of the goal is open, no planned handed task has an open linked goal and no task is ready to
-  start. The reading is `done` or `stopped` when the goal is in that state; `stuck` when the agent has the move and the
+  start. The reading is `done` or `stopped` when the goal is in that state; `not_started` when the goal has no task and
+  no wake and the open judgement to-dos are at the ceiling (every open judgement, shown or held; `todos.ceiling`, else
+  5); `stuck` when the agent has the move and the
   goal was woken 3 times or more with no change; `running` when the agent has the move; `waiting` otherwise. The detail
-  of `running` and `stuck` is what the agent has to do (`plan`, `verify: <task>` or `decide what is next`); of `waiting`,
+  of `not_started` is `judgement to-dos are at the ceiling`; of `running` and `stuck` is what the agent has to do
+  (`plan`, `verify: <task>` or `decide what is next`); of `waiting`,
   one line for each pending thing (a to-do's line is its `what`); of `stopped`, the reason. `waits` is the same pending
   things as data. Each names a kind (`running`, `queued`, `checks`, `to_start`, `handed`, `todo`) and the task or
   to-do, plus the machine or doer that line was built from, when it has one.
@@ -177,6 +181,13 @@ answer is a decision of origin `person` that names the to-do. `keep` ends it. `c
 also starts one turn in the agent's conversation. A decision below tier 3 opens none. Origin `default` is still not
 opened (lina#1543).
 
+Migration `0170_decision_why.sql` adds `work.decisions.why` (lina#1836), what an agent's tier-3 decision rests on.
+`plan` takes it as `why` on a tier-3 `decided` entry and refuses a tier-3 entry without it; it keeps none for tiers 1
+and 2, and the rows before it hold none. A goal's end gives it to the decision's to-do as the to-do's `why`, so the
+item read's `todo.reason` carries it. That item read gives `todo.decision`, the id of the decision the to-do quotes,
+for a to-do whose `once_key` is `decision:<decision_id>` and for no other to-do. The `once_key` itself is not given
+out.
+
 Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
 write in a goal's conversation holds its data, as the agent's with tier 2, so the core writes no sentence for the
@@ -197,6 +208,10 @@ there, and `work.todos.at_set_time`, false for them. A to-do shown at once has `
 held one has null until it is shown. A pass that shows it at a set time sets `at_set_time`, which is what the day's
 ceiling counts. `work.items` reads a to-do `on_person` only when it is open and shown. A held to-do is still open, so
 it holds its task and its goal waits on it as on any open to-do.
+
+Migration `0165_goal_not_started.sql` replaces `work.goal_stand` and `work.items` (lina#1541). A goal with no task and
+no wake reads `not_started` while the open judgement to-dos are at the ceiling. The item keeps that detail. A goal that
+already has a task or a wake is unchanged.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one

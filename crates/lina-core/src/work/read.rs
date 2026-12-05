@@ -94,6 +94,9 @@ macro_rules! item_select {
                           'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by, 'judgement', w.judgement)
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
+                                  ELSE '{}'::jsonb END
+                          || CASE WHEN w.once_key ~ '^decision:[1-9][0-9]*$'
+                                  THEN jsonb_build_object('decision', substr(w.once_key, 10)::bigint)
                                   ELSE '{}'::jsonb END)::json
                       FROM work.todos w WHERE w.todo_id = i.item_id)
             END)
@@ -301,6 +304,8 @@ pub struct Told {
 /// Where a goal stands, read from its rows (W6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
+    /// No task and no wake, while the open judgement to-dos are at the ceiling.
+    NotStarted,
     /// The goal's agent has the move.
     Running,
     /// Something else has the move: a run, a check, a to-do.
@@ -314,7 +319,7 @@ pub enum Reading {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub reading: Reading,
-    /// What the agent has to do, or one line for each thing pending, or the reason a goal stopped.
+    /// What the agent has to do, one line for each thing pending, why a goal has not started, or the reason it stopped.
     pub detail: Vec<String>,
     /// The goal's last change.
     pub since: SystemTime,
@@ -329,6 +334,7 @@ pub async fn stand(
         return Ok(None);
     };
     let reading = match row.get::<_, &str>(0) {
+        "not_started" => Reading::NotStarted,
         "running" => Reading::Running,
         "waiting" => Reading::Waiting,
         "stopped" => Reading::Stopped,

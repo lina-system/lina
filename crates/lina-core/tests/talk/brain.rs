@@ -802,3 +802,134 @@ async fn a_conversation_that_becomes_quiet_during_a_pass_is_read_without_a_later
             .all(is_extract)
     );
 }
+
+/// Magpie refused the request as longer than the model.
+fn too_long() -> Reply {
+    Reply::Status(
+        400,
+        r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#
+            .into(),
+    )
+}
+
+/// One app conversation of agent a.
+async fn app_conversation(database: &Database) -> uuid::Uuid {
+    let conversation = uuid::Uuid::from_u128(1);
+    owner(database)
+        .await
+        .execute(
+            "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'a', 'app', '')",
+            &[&conversation],
+        )
+        .await
+        .unwrap();
+    conversation
+}
+
+/// One ended turn of `conversation` whose person said `text`. Returns the turn's seq.
+async fn said_turn(database: &Database, conversation: uuid::Uuid, uid: &str, text: &str) -> i64 {
+    let owner = owner(database).await;
+    let row = owner
+        .query_one(
+            "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES (gen_random_uuid(), 'a', $1, 'complete', 'test-model', 'medium')
+             RETURNING turn_id, seq",
+            &[&conversation],
+        )
+        .await
+        .unwrap();
+    let turn: uuid::Uuid = row.get(0);
+    let conversation_id = conversation.to_string();
+    owner
+        .execute(
+            "INSERT INTO memory.messages
+                 (uid, source, agent_id, conversation_id, role, scope, content, content_sha256, ts, turn_id, speaker)
+             VALUES ($1, 'agent', 'a', $2, 'user', 'agent', $3, 'x', now(), $4, 'owner')",
+            &[&uid, &conversation_id, &text, &turn],
+        )
+        .await
+        .unwrap();
+    row.get(1)
+}
+
+/// A batch the model refuses as too long is passed, and the next turn is read.
+#[tokio::test]
+async fn a_batch_too_long_for_the_model_is_passed_and_the_next_turn_is_read() {
+    const FACT: &str = "제가 제일 좋아하는 간식은 복숭아통조림이에요.";
+    const CONCLUSION: &str = "주인이 제일 좋아하는 간식은 복숭아통조림이다";
+    let database = support::database("talk_brain_too_long");
+    agents(&database);
+    let conversation = app_conversation(&database).await;
+    // The long turn is its own batch, and shorter than the cut, so one refusal passes it and the next turn is read.
+    let seq = said_turn(
+        &database,
+        conversation,
+        "long-1",
+        &told("긴 이야기입니다.", 13_000),
+    )
+    .await;
+    said_turn(&database, conversation, "fact-1", &told(FACT, 1_600)).await;
+    let extracted =
+        json!({"conclusions": [{"text": CONCLUSION, "messages": [1], "about": "person"}]});
+    let magpie = Magpie::start(vec![
+        too_long(),
+        said(&extracted.to_string()),
+        said(r#"{"supported": [1]}"#),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let stored = loop {
+        let stored = lines(&database).await;
+        if stored.len() == 1 {
+            break stored;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the next turn was not read: {stored:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let [(_, page, grade, text, sources)] = &stored[..] else {
+        panic!("{stored:?}");
+    };
+    assert_eq!(
+        (
+            page.as_str(),
+            grade.as_str(),
+            text.as_str(),
+            sources.as_slice()
+        ),
+        (
+            "person:owner",
+            "agent",
+            CONCLUSION,
+            &["fact-1".to_owned()][..]
+        )
+    );
+    let notes: Vec<(String, String)> = owner(&database)
+        .await
+        .query(
+            "SELECT subject, reason FROM memory.refine_passed WHERE refiner = 'person' ORDER BY subject",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(
+        notes,
+        [(
+            format!("{conversation}:{seq}"),
+            "too long for the model".to_owned(),
+        )]
+    );
+    assert!(
+        core.stderr()
+            .iter()
+            .any(|line| line.contains("the person refiner passed over 1")),
+        "{:?}",
+        core.stderr()
+    );
+}

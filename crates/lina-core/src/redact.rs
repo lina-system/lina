@@ -342,14 +342,59 @@ const SECRET_PARTS: &[&str] = &[
 /// Password names mask a path too; other names keep one (`SSH_AUTH_SOCK=/run/agent.sock`).
 const PASSWORD_PARTS: &[&str] = &["PASSWORD", "PASSWD", "PASS", "PW"];
 
+/// An identifier, including `api-key`, `api.key` and `accessToken`'s letters.
+const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
+
+static JSON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)"(?P<name>{FIELD_NAME})"\s*:\s*"(?P<value>(?:\\.|[^"\\])*)""#
+    ))
+    .unwrap()
+});
+
+static JSON_FIELD_SINGLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)'(?P<name>{FIELD_NAME})'\s*:\s*'(?P<value>(?:\\.|[^'\\])*)'"
+    ))
+    .unwrap()
+});
+
+static QUOTED_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)(?P<name>{FIELD_NAME})\s*=\s*"(?P<value>(?:\\.|[^"\\])*)""#
+    ))
+    .unwrap()
+});
+
+static QUOTED_FIELD_SINGLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)(?P<name>{FIELD_NAME})\s*=\s*'(?P<value>(?:\\.|[^'\\])*)'"
+    ))
+    .unwrap()
+});
+
+/// One token after a colon, at the end of the line or before `,`, `;` or `&`. Spaces, tabs and a
+/// carriage return after the token stay outside it. A `.`, `!` or `?` stays inside the token.
+/// More words after the colon stay, because a space ends the token.
+static COLON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?im)(?P<name>{FIELD_NAME})\s*:\s*(?P<value>[^\s,;&|"']+)[ \t]*\r?(?:$|[,;&])"#
+    ))
+    .unwrap()
+});
+
 /// The redaction of `text` read from a file. `secret_file` marks a source whose assignments
-/// carry secrets, such as a shell rc, so their values are masked too. Private key blocks are not
-/// masked here: a page may hold part of one, so [`KeyBlocks`] masks them while the file is read.
+/// carry secrets, such as a shell rc, so their values are masked too. Every caller also masks a
+/// secret-named field in JSON, a quoted value, a form body or after a colon. Private key blocks
+/// are not masked here: a page may hold part of one, so [`KeyBlocks`] masks them while the file
+/// is read.
 pub fn file_content(text: &str, secret_file: bool) -> String {
     let mut text = prefixed(text);
     for (pattern, mask) in PATTERNS.iter() {
         text = pattern.replace_all(&text, mask.as_str()).into_owned();
     }
+    // Before the line-start pass, so a form that starts with the secret name keeps the later pairs.
+    text = secret_fields(&text);
     if secret_file {
         text = ASSIGNMENT
             .replace_all(&text, |caps: &Captures| {
@@ -358,6 +403,230 @@ pub fn file_content(text: &str, secret_file: bool) -> String {
             .into_owned();
     }
     text
+}
+
+/// Masks a secret-named field. The last part of the name is the secret word, so `token_count` and
+/// `password_policy` stay. A clock after a colon stays, and so does a sentence with more words
+/// after the colon.
+fn secret_fields(text: &str) -> String {
+    let mut text = mask_fields(text, &JSON_FIELD, false);
+    text = mask_fields(&text, &JSON_FIELD_SINGLE, false);
+    text = mask_fields(&text, &QUOTED_FIELD, false);
+    text = mask_fields(&text, &QUOTED_FIELD_SINGLE, false);
+    text = form_fields(&text);
+    mask_fields(&text, &COLON_FIELD, true)
+}
+
+/// `name=value` pairs joined by an unescaped `&`. The whole name is classified, so `monkey` is
+/// not `key` and `accessToken` is. A pair may also start after a newline or the `12|` gutter
+/// `read_file` writes. An empty value still makes a pair. A run is only the pairs joined to each
+/// other, so one shell assignment stays whole.
+fn form_fields(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if form_bound(text, i)
+            && let Some(end) = form_run(text, i)
+        {
+            out.push_str(&mask_run(&text[i..end]));
+            i = end;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// The end of two or more pairs joined by `&`, starting at `at`. `None` when `at` is not a form.
+fn form_run(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut pairs = 0;
+    let mut i = at;
+    loop {
+        let end = form_pair(text, i)?;
+        pairs += 1;
+        if end >= bytes.len() || bytes[end] != b'&' {
+            return (pairs >= 2).then_some(end);
+        }
+        let next = end + 1;
+        if form_pair(text, next).is_none() {
+            return (pairs >= 2).then_some(end);
+        }
+        i = next;
+    }
+}
+
+fn mask_run(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(end) = form_pair(text, i) else {
+            break;
+        };
+        let pair = &text[i..end];
+        let eq = pair.find('=').unwrap();
+        let name = &pair[..eq];
+        let value = &pair[eq + 1..];
+        out.push_str(name);
+        out.push('=');
+        if conceal(name, value, false) {
+            out.push_str(SECRET);
+        } else {
+            out.push_str(value);
+        }
+        i = end;
+        if i < bytes.len() && bytes[i] == b'&' {
+            out.push('&');
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A pair starts at the beginning, after an unescaped `&` or a newline, or after a `12|` gutter.
+fn form_bound(text: &str, i: usize) -> bool {
+    if i == 0 {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    match bytes[i - 1] {
+        b'&' if i < 2 || bytes[i - 2] != b'\\' => true,
+        b'\n' | b'\r' => true,
+        // Only the digits touching this bar. A search back to the line start would rescan the prefix at every bar.
+        b'|' => {
+            let mut at = i - 1;
+            while at > 0 && bytes[at - 1].is_ascii_digit() {
+                at -= 1;
+            }
+            at < i - 1 && (at == 0 || bytes[at - 1] == b'\n' || bytes[at - 1] == b'\r')
+        }
+        _ => false,
+    }
+}
+
+/// The end of a `name=value` at `at`. The name scan stops at the first byte that cannot be a name,
+/// and an escaped `\&` stays inside the value. `None` when `at` is not a pair.
+fn form_pair(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = at;
+    if i >= bytes.len() || !name_byte(bytes[i]) {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() && name_byte(bytes[i]) {
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'=' {
+        return None;
+    }
+    let value_at = i + 1;
+    Some(value_stop(bytes, value_at))
+}
+
+fn name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+}
+
+/// The first unescaped `&`, whitespace or quote at or after `at`, else the end of `bytes`.
+/// `\&`, `\"` and `\'` stay inside the value.
+fn value_stop(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() && matches!(bytes[i + 1], b'&' | b'"' | b'\'') => i += 2,
+            b'&' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' => return i,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn mask_fields(text: &str, pattern: &Regex, reject_clock: bool) -> String {
+    pattern
+        .replace_all(text, |caps: &Captures| mask_field(caps, reject_clock))
+        .into_owned()
+}
+
+fn mask_field(caps: &Captures, reject_clock: bool) -> String {
+    let whole = caps.get(0).unwrap();
+    let value = caps.name("value").unwrap();
+    let mut value_str = value.as_str();
+    let mut end = value.end();
+    // A final `.`, `!` or `?` is sentence punctuation. Dots inside the token stay in the value.
+    if reject_clock && matches!(value_str.as_bytes().last(), Some(b'.' | b'!' | b'?')) {
+        value_str = &value_str[..value_str.len() - 1];
+        end -= 1;
+    }
+    if !conceal(caps.name("name").unwrap().as_str(), value_str, reject_clock) {
+        return whole.as_str().to_owned();
+    }
+    let start = value.start() - whole.start();
+    let end = end - whole.start();
+    let text = whole.as_str();
+    let mut out = String::with_capacity(text.len() - (end - start) + SECRET.len());
+    out.push_str(&text[..start]);
+    out.push_str(SECRET);
+    out.push_str(&text[end..]);
+    out
+}
+
+/// Whether the value of a field named `name` is masked. A `$` reference, an existing mask and a
+/// path stay. A password name masks a path. A clock stays when `reject_clock` is set.
+fn conceal(name: &str, value: &str, reject_clock: bool) -> bool {
+    if value.is_empty() || !named(name, SECRET_PARTS) {
+        return false;
+    }
+    if value.starts_with('$')
+        || value.starts_with("«redacted")
+        || value == "***"
+        || (reject_clock && clock(value))
+        || (value.starts_with(['/', '~']) && !named(name, PASSWORD_PARTS))
+    {
+        return false;
+    }
+    true
+}
+
+/// The name's last `_`, `-`, `.` or camelCase part is one of `parts`.
+fn named(name: &str, parts: &[&str]) -> bool {
+    let last = last_part(name);
+    parts.contains(&last.as_str())
+}
+
+fn last_part(name: &str) -> String {
+    let tail = name.rsplit(['_', '-', '.']).next().unwrap_or(name);
+    let bytes = tail.as_bytes();
+    let mut at = 0;
+    for i in 1..bytes.len() {
+        if bytes[i].is_ascii_uppercase() && bytes[i - 1].is_ascii_lowercase() {
+            at = i;
+        }
+    }
+    tail[at..].to_ascii_uppercase()
+}
+
+/// `H:MM` or `H:MM:SS`. A password that is only a clock stays after a colon.
+fn clock(value: &str) -> bool {
+    let mut parts = value.split(':');
+    let (Some(hour), Some(minute)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let second = parts.next();
+    if parts.next().is_some() {
+        return false;
+    }
+    let digits =
+        |text: &str, len: usize| text.len() == len && text.bytes().all(|b| b.is_ascii_digit());
+    (hour.len() == 1 || hour.len() == 2)
+        && hour.bytes().all(|b| b.is_ascii_digit())
+        && digits(minute, 2)
+        && second.is_none_or(|text| digits(text, 2))
 }
 
 /// Whether `text` holds a credential that one of the known prefixes marks.
@@ -562,5 +831,128 @@ mod tests {
             ),
             format!("id {SECRET} and {SECRET}")
         );
+    }
+
+    #[test]
+    fn a_secret_named_field_is_masked_and_ordinary_text_stays() {
+        let mask = |text: &str| text.replace("hunter2", SECRET).replace("abc123xyz", SECRET);
+        let masked = [
+            r#"{"user":"casey","password":"hunter2"}"#,
+            r#"{"accessToken":"abc123xyz"}"#,
+            "{'api_key': 'abc123xyz'}",
+            r#"login password="hunter2" now"#,
+            "set token='abc123xyz' please",
+            "a=1&password=hunter2&b=2",
+            "password=hunter2&a=1",
+            "a=&password=hunter2",
+            "password=hunter2&a=",
+            "a=1&accessToken=abc123xyz",
+            "1|password=hunter2&a=1",
+            "note\npassword=hunter2&a=1",
+            "user casey password: hunter2",
+            "password: hunter2",
+            "password: hunter2 ",
+            "password: hunter2\r\n",
+        ];
+        let kept = [
+            "I reset the password yesterday",
+            "Remember the password: never write it down",
+            r#""token_count": 12"#,
+            "token_count: 12",
+            "password_policy: strict",
+            "The meeting is at: 09:15",
+            "password: 09:15",
+            "Call 415-555-0199 or +82 10 1234 5678 tomorrow",
+            "a=1&phone=415-555-0199",
+            "a=1&token_count=12",
+            "a=1&password_policy=strict",
+            "keyboard=clicky&a=1",
+            "monkey=banana&a=1",
+            "a|password=hunter2&b=1",
+            "I set password=hunter2 in prose",
+            "a=1&token=/usr/bin",
+            "a=1&token=$HOME",
+            "a=1&password=$HOME",
+            "tokenizer: cl100k",
+        ];
+        for secret_file in [false, true] {
+            for text in masked {
+                assert_eq!(
+                    file_content(text, secret_file),
+                    mask(text),
+                    "secret_file={secret_file} {text}"
+                );
+            }
+            for text in kept {
+                assert_eq!(
+                    file_content(text, secret_file),
+                    text,
+                    "secret_file={secret_file} {text}"
+                );
+            }
+        }
+        let assignments = [
+            ("export API_KEY=abc123xyz\n", false, false),
+            ("export API_KEY=abc123xyz\n", true, true),
+            ("KEYBOARD=clicky\n", true, false),
+            ("SSH_AUTH_SOCK=/run/agent.sock\n", true, false),
+        ];
+        for (text, secret_file, hide) in assignments {
+            let expected = if hide { mask(text) } else { text.to_owned() };
+            assert_eq!(
+                file_content(text, secret_file),
+                expected,
+                "secret_file={secret_file} {text}"
+            );
+        }
+        assert_eq!(
+            file_content("a=1&password=/tmp/hunter2", false),
+            format!("a=1&password={SECRET}")
+        );
+        assert_eq!(
+            file_content("password: alpha.beta.gamma", false),
+            format!("password: {SECRET}")
+        );
+        assert_eq!(
+            file_content(r#"{"password":"alpha\"beta"}"#, false),
+            format!(r#"{{"password":"{SECRET}"}}"#)
+        );
+        assert_eq!(
+            file_content(r#"login password="alpha\"beta" now"#, false),
+            format!(r#"login password="{SECRET}" now"#)
+        );
+        assert_eq!(
+            file_content(r"{'api_key': 'alpha\'beta'}", false),
+            format!("{{'api_key': '{SECRET}'}}")
+        );
+        assert_eq!(
+            file_content("PASSWORD=alpha\\&beta\n", true),
+            format!("PASSWORD={SECRET}\n")
+        );
+        assert_eq!(
+            file_content("PASSWORD=alpha\\&beta\n", false),
+            "PASSWORD=alpha\\&beta\n"
+        );
+        assert_eq!(
+            file_content("PASSWORD=alpha\\\"beta\nX=1&Y=2\n", true),
+            format!("PASSWORD={SECRET}\nX=1&Y=2\n")
+        );
+    }
+
+    #[test]
+    fn a_mib_line_of_bars_is_read_within_two_seconds() {
+        let mut line = String::with_capacity(1024 * 1024 + 1);
+        while line.len() < 1024 * 1024 {
+            line.push_str("ab|");
+        }
+        line.push('&');
+        let started = std::time::Instant::now();
+        let read = file_content(&line, false);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(read, line);
     }
 }

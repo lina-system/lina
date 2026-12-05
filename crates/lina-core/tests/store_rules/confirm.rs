@@ -1,4 +1,4 @@
-//! Who confirms an external line (migration 0167): the person's message to the calling agent, or an external message
+//! Who confirms an external line (migration 0173): the person's message to the calling agent, or an external message
 //! from another room than the line's sources.
 
 use tokio_postgres::Client;
