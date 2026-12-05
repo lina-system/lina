@@ -297,7 +297,7 @@ export const W = {
   renameGoal: (title: string) => `${title} 이름 바꾸기`,
   goalTitle: "목표 이름",
   /** A refused rename by the core's `error.code` (lina-app#505); a code not here reads as renameFailed. */
-  renameRefused: { empty_title: "목표 이름이 비어 있음", unknown_item: "찾을 수 없는 목표" } as Readonly<Record<string, string>>,
+  renameRefused: { empty_title: "목표 이름이 비어 있음", unknown_item: "찾을 수 없는 목표", not_owner_device: "이 기기에서는 바꿀 수 없음" } as Readonly<Record<string, string>>,
   renameFailed: "이름을 바꾸지 못함 · 다시 시도",
   progress: (done: number, total: number) => `${done}/${total}`,
   todoProgress: (done: number, total: number) => `할 일 ${done}/${total}`,

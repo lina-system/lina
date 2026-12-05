@@ -22,7 +22,7 @@ const answered = {
   task_id: null,
   conversation_id: "c1",
   due: null,
-  todo: { answer: "정원으로 해 주세요.", note: "정원 쪽으로 정하셨어요.", answered_by: "agent", answer_source: "this_turn", opened_by: "agent", judgement: false, material: "", options: [], reason: "예약을 오늘 넣어야 해요", recommend: "정원" },
+  todo: { answer: "정원으로 해 주세요.", note: "정원 쪽으로 정하셨어요.", answered_by: "agent", answer_source: "this_turn", opened_by: "agent", judgement: false, endable: false, material: "", options: [], reason: "예약을 오늘 넣어야 해요", recommend: "정원" },
 } as TodoItem;
 
 test("a to-do answered in the chat folds as its title and the person's own words, not the agent's note", () => {

@@ -47,6 +47,7 @@ const todo = (fields: { title: string; options: string[]; decision?: number; rec
     answer_source: null,
     note: null,
     opened_by: "agent",
+    endable: false,
     judgement: true,
     material: "",
     options: fields.options,

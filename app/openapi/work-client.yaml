@@ -194,7 +194,9 @@ paths:
         for an agent's tier-3 decision (it reads with `todo.decision`) starts that turn in the agent's conversation when
         the answer is `change` or the person's own words. `keep` ends it and starts none. A to-do an agent opened
         outside a goal (no goal, no `once_key`, `opened_by` agent) starts that turn in the keeper's conversation when
-        the answer is an option or non-empty text. Empty text ends it and starts no turn.
+        the answer is an option or non-empty text. Empty text is a tick. It is taken when `todo.endable` is true: the
+        to-do ends with an empty answer and that turn does not start. Where `endable` is false the answer is
+        `400 not_endable` and nothing is written. A tick of an endable to-do whose goal is done wakes no session.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
@@ -214,6 +216,7 @@ paths:
           description: >
             `invalid_answer`: the body is not one of the three. `not_an_option`: the to-do offers no such option.
             `no_recommendation`: `rest` on a to-do with no recommendation. `judgement`: `rest` on a judgement.
+            `not_endable`: `text` is empty where `todo.endable` is false. The message is `this to-do needs an answer`.
           content:
             application/json:
               schema:
@@ -2048,7 +2051,7 @@ components:
         todo:
           type: object
           additionalProperties: false
-          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement]
+          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, endable]
           properties:
             options:
               type: array
@@ -2099,6 +2102,12 @@ components:
               description: >
                 True for a judgement, a decision on the person's ground: money, people outside, anything that cannot be
                 undone, and what a thing is. `rest` never ends one.
+            endable:
+              type: boolean
+              description: >
+                True when the person can end it with nothing said. True for the person's own to-do. True for one an
+                agent opened with no choices, that is no judgement and no question that became a to-do, and that has no
+                goal or whose goal is done or stopped. False otherwise. Empty `text` is taken only when this is true.
             decision:
               type: integer
               format: int64

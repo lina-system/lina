@@ -183,7 +183,7 @@ const taskRow = (fields: Fields & { n: number; purpose?: string; doneWhen: strin
 const todoRow = (fields: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({
   ...common({ ...fields, state: "waiting" }, true),
   kind: "todo",
-  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: fields.goal || fields.options ? "agent" : "person", judgement: false },
+  todo: { options: fields.options ?? [], recommend: fields.recommend ?? "", reason: fields.reason ?? "", material: fields.material ?? "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: fields.goal || fields.options ? "agent" : "person", judgement: false, endable: !(fields.goal || fields.options) },
 });
 
 export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptions): Scene {

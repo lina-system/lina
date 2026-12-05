@@ -5,7 +5,7 @@ import type { ItemDetail } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { chatHolding, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, todoState, type ItemLine, type Model } from "../model";
 import { nowMayShow } from "../model/fold";
-import { endable, ownTodo, stopResult } from "../model/items";
+import { endable, stopResult } from "../model/items";
 import { answerOf } from "../model/timeline";
 import { plainText } from "../model/plain";
 import { answerLabel } from "../model/todos";
@@ -294,11 +294,10 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
   const answer = answered && detail.decision?.answered ? answerOf(detail) : null;
   // A goal whose record disagrees with itself says how in one line under its state, as its rows do (lina-app#237, #242).
   const why = detail.kind === "goal" ? (model.goals.find((each) => each.id === detail.id)?.why ?? null) : null;
-  // The person's own to-do is no decision: it reads its due day and its keeper, and ends by its checkbox (lina-app#386).
-  // Nor is an agent's with nothing to decide, which ends here by its checkbox (lina-app#492, #495).
-  const plain = item?.kind === "todo" && (ownTodo(item) || endable(item));
+  // A to-do the core says ends with nothing said is no decision: it ends here by its checkbox (lina-app#386, #509).
+  const plain = item?.kind === "todo" && endable(item);
   const decision = !(plain && line.reason === "decision");
-  const card = item?.kind === "todo" && endable(item) ? cardFor(item) : null;
+  const card = plain ? cardFor(item) : null;
   return (
     <>
       <div class="head-check">
