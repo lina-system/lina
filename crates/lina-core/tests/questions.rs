@@ -451,6 +451,12 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
             login: String::new(),
             tailscale: "tailscale".into(),
         },
+        owner_store: lina_core::store::OwnerStore::connect(
+            database.owner_dsn().parse().unwrap(),
+            2,
+        )
+        .await
+        .unwrap(),
         question_limit: Duration::from_secs(600),
         secrets: None,
         servers,

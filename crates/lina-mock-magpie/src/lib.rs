@@ -64,6 +64,8 @@ pub struct Request {
     pub body: Value,
 }
 
+type Listed = (String, Vec<String>);
+
 /// What embedding one text gives.
 pub enum Embed {
     /// This vector.
@@ -81,8 +83,7 @@ type Embedder = Box<dyn Fn(&str) -> Embed + Send>;
 
 pub struct Magpie {
     address: SocketAddr,
-    /// Ids `GET /models` answers with, once set. None leaves the startup read unanswered.
-    catalog: Arc<Mutex<Option<Vec<String>>>>,
+    catalog: Arc<Mutex<Option<Vec<Listed>>>>,
     embedder: Arc<Mutex<Option<Embedder>>>,
     requests: Arc<Mutex<Vec<Request>>>,
     written: Arc<AtomicUsize>,
@@ -214,8 +215,27 @@ impl Magpie {
 
     /// `GET /models` answers with these ids and takes no scripted reply. The core reads the list once before it listens.
     pub fn models<S: AsRef<str>>(&self, ids: impl IntoIterator<Item = S>) {
-        *self.catalog.lock().unwrap() =
-            Some(ids.into_iter().map(|id| id.as_ref().to_owned()).collect());
+        *self.catalog.lock().unwrap() = Some(
+            ids.into_iter()
+                .map(|id| (id.as_ref().to_owned(), Vec::new()))
+                .collect(),
+        );
+    }
+
+    /// `GET /models` answers with these ids, each with its `reasoning_levels`, as [`Magpie::models`] does. A model
+    /// with no levels names none.
+    pub fn models_with_levels(&self, models: &[(&str, &[&str])]) {
+        *self.catalog.lock().unwrap() = Some(
+            models
+                .iter()
+                .map(|(id, levels)| {
+                    (
+                        (*id).to_owned(),
+                        levels.iter().map(|level| (*level).to_owned()).collect(),
+                    )
+                })
+                .collect(),
+        );
     }
 
     /// Answers each later request for embeddings with the vector `embedder` gives each of its texts, and with HTTP 500
@@ -259,7 +279,7 @@ enum LaterModels {
 /// The startup `GET /models`, or every one of them once [`Magpie::models`] is set. None leaves the request to the script.
 fn models_reply(
     path: &str,
-    catalog: &Mutex<Option<Vec<String>>>,
+    catalog: &Mutex<Option<Vec<Listed>>>,
     probed: &AtomicBool,
     later: &LaterModels,
 ) -> Option<Reply> {
@@ -267,8 +287,17 @@ fn models_reply(
     if !path.ends_with("/models") {
         return None;
     }
-    if let Some(ids) = catalog.lock().unwrap().clone() {
-        let data: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+    if let Some(models) = catalog.lock().unwrap().clone() {
+        let data: Vec<Value> = models
+            .iter()
+            .map(|(id, levels)| {
+                if levels.is_empty() {
+                    json!({"id": id})
+                } else {
+                    json!({"id": id, "reasoning_levels": levels})
+                }
+            })
+            .collect();
         return Some(Reply::Status(
             200,
             json!({"object": "list", "data": data}).to_string(),

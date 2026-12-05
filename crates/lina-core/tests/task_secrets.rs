@@ -57,6 +57,12 @@ async fn core(
             login: String::new(),
             tailscale: "tailscale".into(),
         },
+        owner_store: lina_core::store::OwnerStore::connect(
+            database.owner_dsn().parse().unwrap(),
+            2,
+        )
+        .await
+        .unwrap(),
         question_limit: Duration::from_secs(600),
         secrets: vault,
         servers,
