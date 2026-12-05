@@ -24,6 +24,8 @@ mod compress_order;
 mod desk_inbox;
 #[path = "talk/ended.rs"]
 mod ended;
+#[path = "talk/external.rs"]
+mod external;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/hooks.rs"]

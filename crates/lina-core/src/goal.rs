@@ -213,7 +213,8 @@ const LIVE_TODOS: &str = concat!(
 );
 
 /// What the person answered of agent `$1`'s goals' to-dos since conversation `$2`'s last note, else since its latest
-/// turn other than turn `$3`; none when there is neither. A to-do of no goal has its own answer turn.
+/// turn other than turn `$3`; none when there is neither. A to-do of no goal is absent: empty text starts no turn,
+/// and any other answer is its own turn.
 const ANSWERED_APP: &str = concat!(
     todos!(
         answered_line!(),

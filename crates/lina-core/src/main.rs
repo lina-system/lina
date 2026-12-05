@@ -1,4 +1,5 @@
 mod agent;
+mod keep;
 mod machine_invite;
 mod migrate;
 mod person;
@@ -34,6 +35,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
+       lina-core keep <spool file>
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
@@ -93,6 +95,8 @@ enum Error {
     MigrationBelow(&'static str, String),
     #[error("{0}")]
     Storage(String),
+    #[error("the spool line at byte {offset} breaks a rule: {rule}")]
+    Spool { offset: u64, rule: &'static str },
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
     #[error(transparent)]
@@ -478,6 +482,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             };
             agent::set(&mut owner_client().await?, id, &settings, &levels).await
         }
+        ["keep", spool] => keep::keep(&mut owner_client().await?, spool).await,
         ["person", "set", flags @ ..] => {
             let set = person::Set::parse(flags)?;
             person::set(&mut owner_client().await?, &set).await
