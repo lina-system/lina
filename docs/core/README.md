@@ -38,6 +38,19 @@ The running core takes no backup. `lina-core storage backup` writes a DB dump an
 `lina-core storage check` checks the DB, forge, and large-file store against each other after a restore
 ([storage.md](storage.md)).
 
+## Updating a store
+
+`lina-core migrate` applies each pending file in `services/store/migrations`.
+
+The one store that needs a file applied by hand was made before `0117_todo_note.sql` merged and after
+`0118_work_secret_uses.sql`. `migrate` refuses `0117`, because that number is below `0118`, and applies
+nothing. Run these two statements as the store owner.
+
+```sql
+ALTER TABLE work.todos ADD COLUMN note text;
+INSERT INTO memory.schema_migrations (version, name) VALUES ('0117', '0117_todo_note.sql');
+```
+
 ## `lina-core serve`
 
 `lina-core serve --listen <addr>` serves these, nothing else:
