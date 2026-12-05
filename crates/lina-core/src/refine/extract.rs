@@ -8,7 +8,7 @@
 //! once with its own model. The loop runs at core start and after each turn; `lina-core keep` is another process and
 //! does not wake it, so a kept message waits for the next of those.
 
-use chrono::NaiveDate;
+use chrono::{Datelike as _, NaiveDate};
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization as _;
 
@@ -195,7 +195,10 @@ fn read(batch: &Batch, answer: &str) -> Option<Item> {
     if !shaped {
         return None;
     }
-    let when = NaiveDate::parse_from_str(when, "%Y-%m-%d").ok()?;
+    // Python's date has no year 0, and Postgres refuses one.
+    let when = NaiveDate::parse_from_str(when, "%Y-%m-%d")
+        .ok()
+        .filter(|date| date.year() >= 1)?;
     if copies(&who, &batch.text) || copies(&what, &batch.text) {
         return None;
     }
