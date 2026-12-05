@@ -21,9 +21,9 @@ const BUDGET: usize = 4_000;
 
 const NOW: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
 
-/// Decisions the agent made on the person's ground, in the order they were recorded. A row with no sentence has
-/// nothing to quote.
-const GROUND: &str = "SELECT decision_id, sentence FROM work.decisions
+/// Decisions the agent made on the person's ground, with what each rests on, in the order they were recorded. A row with
+/// no sentence has nothing to quote; one recorded before lina#1836 rests on nothing.
+const GROUND: &str = "SELECT decision_id, sentence, coalesce(why, '') FROM work.decisions
     WHERE goal_id = $1 AND origin = 'agent' AND tier = 3 AND sentence IS NOT NULL
     ORDER BY decision_id";
 
@@ -293,20 +293,22 @@ async fn done(
     Ok(json!({"goal": "done"}))
 }
 
-/// Opens one judgement to-do for each tier-3 decision the agent made, quoting it. An open to-do already holding that
-/// decision's key stays, with the card it has. The card goes in the agent's app conversation.
+/// Opens one judgement to-do for each tier-3 decision the agent made, quoting it, with what it rests on as its reason.
+/// An open to-do already holding that decision's key stays, with the card it has. The card goes in the agent's app
+/// conversation.
 async fn ground(transaction: &Transaction<'_>, goal: &Goal) -> Result<(), StoreError> {
     let chat = goal::chat(transaction, &goal.agent).await?;
     let options = [KEEP.to_owned(), CHANGE.to_owned()];
     for row in transaction.query(GROUND, &[&goal.id.0]).await? {
         let id: i64 = row.get(0);
         let sentence: String = row.get(1);
+        let why: String = row.get(2);
         let once_key = format!("decision:{id}");
         let new = work::NewTodo {
             goal: Some(goal.id),
             task: None,
             what: &sentence,
-            why: "",
+            why: &why,
             recommend: KEEP,
             material: "",
             once_key: Some(&once_key),
