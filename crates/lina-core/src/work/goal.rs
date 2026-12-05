@@ -73,7 +73,8 @@ const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = w
 
 /// The title each goal has now. The Desk names a goal's folder from this, so a rename shows on the next tree read.
 /// `work.goal_titles` keeps the titles a goal leaves.
-const CURRENT_TITLES: &str = "SELECT goal_id, title FROM work.goals";
+const FOLDERS: &str = "SELECT goal_id, title, area, extract(epoch FROM created_at)::bigint, state = 'done'
+    FROM work.goals";
 
 /// A new open goal of `agent` in `conversation`, a conversation of kind `goal` the caller made.
 pub async fn goal_open(
@@ -330,15 +331,31 @@ pub async fn goal_done_by_person(
     })
 }
 
-/// Each goal's id and the title it has now.
-pub async fn goal_titles_now(
-    transaction: &Transaction<'_>,
-) -> Result<Vec<(Uuid, String)>, StoreError> {
+/// A goal as its folder on the Desk shows it (lina#1918). The folder's path is the goal's id, so it stays when the
+/// goal is renamed or moves to another area.
+pub struct GoalFolder {
+    pub goal: Uuid,
+    /// The title it has now.
+    pub title: String,
+    pub area: Option<String>,
+    /// Unix epoch seconds of the goal's opening, which is its start.
+    pub started_at: i64,
+    pub done: bool,
+}
+
+/// Every goal's folder.
+pub async fn goal_folders(transaction: &Transaction<'_>) -> Result<Vec<GoalFolder>, StoreError> {
     Ok(transaction
-        .query(CURRENT_TITLES, &[])
+        .query(FOLDERS, &[])
         .await?
         .iter()
-        .map(|row| (row.get(0), row.get(1)))
+        .map(|row| GoalFolder {
+            goal: row.get(0),
+            title: row.get(1),
+            area: row.get(2),
+            started_at: row.get(3),
+            done: row.get(4),
+        })
         .collect())
 }
 
