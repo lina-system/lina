@@ -5,6 +5,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{GoalId, Grant, Kind, Os, RunId, TaskId, event, goal_stop, lock, run, secrets, touch};
+use crate::runner_tools;
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// Numbers the task after the goal's last one; a goal that is not open gets no task.
@@ -66,6 +67,15 @@ pub struct Needs {
 }
 
 impl Needs {
+    pub const NONE: Needs = Needs {
+        os: None,
+        memory: None,
+        gpu_memory: None,
+        permissions: Vec::new(),
+        steady: false,
+        fast_link: false,
+    };
+
     pub fn is_empty(&self) -> bool {
         *self == Needs::default()
     }
@@ -92,6 +102,21 @@ impl Needs {
             fast_link: self.fast_link || other.fast_link,
         })
     }
+
+    /// These joined with the row of the tool the task names (docs/design/work-machines.md#proof-for-a-gpu-tool). The
+    /// refusal names the tool.
+    pub fn with_tool(&self, tool: Option<&str>) -> Result<Needs, String> {
+        let Some(tool) = tool else {
+            return Ok(self.clone());
+        };
+        self.with(&runner_tools::needs(tool)).map_err(|(held, os)| {
+            format!(
+                "the tool {tool} needs os {}, and the task already needs os {}",
+                os.as_str(),
+                held.as_str()
+            )
+        })
+    }
 }
 
 /// The column `work.tasks.needs`: the agent's own needs, the join the match reads, and the version of the core's skills
@@ -114,6 +139,15 @@ impl TaskNeeds {
             own: needs,
             skills: None,
         }
+    }
+
+    /// Joined with the row of the task's tool and no skill yet.
+    pub fn planned(own: Needs, tool: Option<&str>) -> Result<Self, String> {
+        Ok(TaskNeeds {
+            joined: own.with_tool(tool)?,
+            own,
+            skills: None,
+        })
     }
 }
 

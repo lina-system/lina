@@ -1,8 +1,10 @@
-//! The coding tools a runner drives, and where it finds their binaries.
+//! The tools a runner drives, what each needs of a machine, and where it finds their binaries.
 
 use std::env;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+use crate::work::Needs;
 
 /// How the brief reaches a tool.
 pub enum Brief {
@@ -47,6 +49,18 @@ pub struct Tool {
     /// on a signed-in machine yet (open point 4 of the build 3 design: proven by asking the tool to name a rendered
     /// skill).
     pub skills: Option<&'static str>,
+    /// What the program always needs of a machine, joined into the needs of every task that names it. A tool whose row
+    /// has needs takes only the runs that name it.
+    pub needs: Needs,
+    /// The tool's own proof, for a program that does not run commands from a brief; None for the coding tools' proof.
+    pub proof: Option<Proof>,
+}
+
+/// The smallest real job of a program: the proof passes when it ends with code 0 within the proof's time limit and
+/// leaves `file`, not empty, in its folder (docs/design/work-machines.md#proof-for-a-gpu-tool).
+pub struct Proof {
+    pub brief: &'static str,
+    pub file: &'static str,
 }
 
 /// What every vendor's tool takes to say its version.
@@ -60,7 +74,7 @@ pub const UPDATE: &str = "update";
 /// tool's own web search and page fetch run unasked (lina#1696): reading the public web sends, buys and changes nothing.
 /// What a start reads of the machine user's own files was checked (lina#1760) with claude 2.1.332, codex-cli 0.172.0,
 /// cursor-agent 2026.12.02 and agy 1.5.20. No version of aside was there to check.
-pub const TOOLS: [Tool; 5] = [
+pub const TOOLS: &[Tool] = &[
     Tool {
         name: "claude",
         binary: "claude",
@@ -88,6 +102,8 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::Stdin,
         continued: &["--continue"],
         skills: Some(".claude/skills"),
+        needs: Needs::NONE,
+        proof: None,
     },
     Tool {
         name: "codex",
@@ -117,6 +133,8 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::Stdin,
         continued: &[],
         skills: Some(".agents/skills"),
+        needs: Needs::NONE,
+        proof: None,
     },
     Tool {
         name: "cursor",
@@ -154,6 +172,8 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::After("-p"),
         continued: &[],
         skills: Some(".cursor/skills"),
+        needs: Needs::NONE,
+        proof: None,
     },
     Tool {
         name: "antigravity",
@@ -189,6 +209,8 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::After("-p"),
         continued: &[],
         skills: Some(".agent/skills"),
+        needs: Needs::NONE,
+        proof: None,
     },
     Tool {
         name: "aside",
@@ -202,6 +224,33 @@ pub const TOOLS: [Tool; 5] = [
         brief: Brief::After("exec"),
         continued: &[],
         skills: None,
+        needs: Needs::NONE,
+        proof: None,
+    },
+    // A GPU program for the tests: a stand-in installed under this name runs its brief as a shell script.
+    #[cfg(feature = "test-tools")]
+    Tool {
+        name: "gpu-stand-in",
+        binary: "lina-gpu-stand-in",
+        args: &[],
+        web: false,
+        unconfined: None,
+        reads_user: false,
+        brief: Brief::Stdin,
+        continued: &[],
+        skills: None,
+        needs: Needs {
+            os: None,
+            memory: None,
+            gpu_memory: Some(8000),
+            permissions: Vec::new(),
+            steady: true,
+            fast_link: false,
+        },
+        proof: Some(Proof {
+            brief: "printf 'made\\n' > made.txt",
+            file: "made.txt",
+        }),
     },
 ];
 
@@ -246,6 +295,15 @@ pub fn reads_web(name: &str, unconfined: bool) -> bool {
         .iter()
         .find(|tool| tool.name == name)
         .is_some_and(|tool| tool.reads_web(unconfined))
+}
+
+/// The needs of the row named `name`; none for a name that is not a row, such as `subagent`.
+pub fn needs(name: &str) -> Needs {
+    TOOLS
+        .iter()
+        .find(|tool| tool.name == name)
+        .map(|tool| tool.needs.clone())
+        .unwrap_or_default()
 }
 
 fn executable(path: &Path) -> bool {

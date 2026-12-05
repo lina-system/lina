@@ -3,6 +3,10 @@
 //! version changed, or once a day. A tool that fails its proof takes no runs; the poll reports it as failing. So does a
 //! tool whose sandbox this machine cannot start, unless the machine was joined with `--unconfined`: then it is proved,
 //! and run, without the sandbox. The runner's own loop starts every check, so nothing here starts itself.
+//!
+//! A tool whose row needs a GPU is proved on one (docs/design/work-machines.md#proof-for-a-gpu-tool). Its check runs
+//! without a GPU and, when a proof is due, says it waits; a later round gives the next check a free GPU that fits, which
+//! that check holds until it ends. On a machine with no offered GPU that fits, the tool is neither checked nor reported.
 
 use std::fs::{self, File};
 use std::io;
@@ -10,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use lina_core::work::{Failure, FailureKind};
+use lina_core::work::{Failure, FailureKind, Gpu};
 use rustix::process::{self, Pid, Signal};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
@@ -58,6 +62,8 @@ pub struct Proof {
 pub enum Note {
     /// A proof run starts, so the tool takes no run until the check ends.
     Proving,
+    /// The check ended with a proof due at this version and no GPU to make it on.
+    Waiting(String),
     /// The check ended. A proof only when this check made one.
     Checked(Option<Proof>),
 }
@@ -72,6 +78,12 @@ pub struct Kept {
     /// A check task is under way, so no second one starts.
     checking: bool,
     proving: bool,
+    /// The version whose proof is due and waits for a GPU.
+    waiting: Option<String>,
+    /// The GPU the check under way holds for its proof.
+    gpu: Option<u32>,
+    /// The row needs a GPU and no offered one is large enough.
+    unfit: bool,
 }
 
 impl Kept {
@@ -83,7 +95,15 @@ impl Kept {
             updated: Instant::now(),
             checking: false,
             proving: false,
+            waiting: None,
+            gpu: None,
+            unfit: false,
         }
+    }
+
+    /// The GPU its proof holds, which no run may be given meanwhile.
+    pub fn gpu(&self) -> Option<u32> {
+        self.gpu
     }
 
     /// The mode of a tool's runs, the one its last proof passed in. None while a proof runs on it, or when its last
@@ -107,10 +127,18 @@ impl Kept {
 
     fn passed(&self) -> Option<Mode> {
         let proof = self.proof.as_ref()?;
-        (proof.failed.is_none() && !proof.gone).then_some(proof.mode)
+        // A pass at an older version does not count while the new version's proof waits.
+        let stale = self
+            .waiting
+            .as_ref()
+            .is_some_and(|version| *version != proof.version);
+        (!self.unfit && !stale && proof.failed.is_none() && !proof.gone).then_some(proof.mode)
     }
 
     pub fn failing(&self) -> Option<Failing> {
+        if self.unfit {
+            return None;
+        }
         let failure = self.proof.as_ref()?.failed.clone()?;
         Some(Failing {
             tool: self.tool.name,
@@ -121,29 +149,64 @@ impl Kept {
     pub fn apply(&mut self, note: Note) {
         match note {
             Note::Proving => self.proving = true,
+            Note::Waiting(version) => {
+                self.ended();
+                self.waiting = Some(version);
+            }
             Note::Checked(proof) => {
-                self.checking = false;
-                self.proving = false;
+                self.ended();
+                self.waiting = None;
                 if proof.is_some() {
                     self.proof = proof;
                 }
             }
         }
     }
+
+    fn ended(&mut self) {
+        self.checking = false;
+        self.proving = false;
+        self.gpu = None;
+    }
+}
+
+/// The GPUs of the machine as a round finds them.
+pub struct Gpus<'a> {
+    pub offered: &'a [Gpu],
+    /// The indexes no run or proof is on.
+    pub free: Vec<u32>,
+}
+
+impl Gpus<'_> {
+    /// Takes the smallest free GPU with at least `memory` MiB.
+    fn take(&mut self, memory: u64) -> Option<u32> {
+        let index = self
+            .offered
+            .iter()
+            .filter(|gpu| gpu.memory >= memory && self.free.contains(&gpu.index))
+            .min_by_key(|gpu| gpu.memory)?
+            .index;
+        self.free.retain(|&free| free != index);
+        Some(index)
+    }
 }
 
 /// Starts a check task for each tool that has none under way. A tool that no held run uses is updated when its day is
-/// up, and takes no run from then on, so the updater never changes a tool under a run.
+/// up, and takes no run from then on, so the updater never changes a tool under a run. A check gets a GPU only when its
+/// tool's proof waits for one, so a mere version check never holds a GPU from the runs.
 pub fn round(
     tools: &mut [Kept],
     busy: &[&str],
+    mut gpus: Gpus<'_>,
     folder: &Path,
     every: Every,
     unconfined: bool,
     notes: &UnboundedSender<(usize, Note)>,
 ) {
     for (index, kept) in tools.iter_mut().enumerate() {
-        if kept.checking {
+        let need = kept.tool.needs.gpu_memory;
+        kept.unfit = need.is_some_and(|need| gpus.offered.iter().all(|gpu| gpu.memory < need));
+        if kept.unfit || kept.checking {
             continue;
         }
         let update = kept.updated.elapsed() >= every.update && !busy.contains(&kept.tool.name);
@@ -151,6 +214,10 @@ pub fn round(
             kept.updated = Instant::now();
             kept.proving = true;
         }
+        // An updater needs no GPU, so a check that updates takes none; the next one does.
+        kept.gpu = need
+            .filter(|_| kept.waiting.is_some() && !update)
+            .and_then(|need| gpus.take(need));
         kept.checking = true;
         let job = Job {
             tool: kept.tool,
@@ -159,6 +226,7 @@ pub fn round(
             update,
             every,
             unconfined,
+            gpu: kept.gpu,
             folder: folder.join(format!("proof-{}", kept.tool.name)),
         };
         tokio::spawn(check(index, job, notes.clone()));
@@ -173,6 +241,8 @@ struct Job {
     every: Every,
     /// The machine was joined with `--unconfined`.
     unconfined: bool,
+    /// The GPU a proof of this check runs on. A tool whose row needs one is not proved without it.
+    gpu: Option<u32>,
     /// The empty folder of the proof run. A passed proof removes it; a failed one leaves it, so its output.log is there
     /// for whoever looks into it on the machine.
     folder: PathBuf,
@@ -221,6 +291,10 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             })
         }
         Ok(version) if !job.due(&version) => None,
+        Ok(version) if job.tool.needs.gpu_memory.is_some() && job.gpu.is_none() => {
+            let _ = notes.send((index, Note::Waiting(version)));
+            return;
+        }
         Ok(version) => {
             let _ = notes.send((index, Note::Proving));
             let passed = prove(&job).await;
@@ -350,22 +424,39 @@ async fn prove(job: &Job) -> Result<Mode, Failure> {
         .map_err(|missed| missed.failure)
 }
 
-/// A proof run that wrote no token: its failure, and its whole output to look for the sandbox's refusal in.
+/// A proof run that did not pass: its failure, and its whole output to look for the sandbox's refusal in.
 struct Missed {
     failure: Failure,
     output: String,
 }
 
-/// One short real run: the tool is asked to write a fresh token to a file, so a pass shows that it starts, is signed
-/// in, takes its brief and runs a command. The brief is valid shell on purpose, for a stand-in that runs it as one.
+/// One short real run. A row with its own proof is given that brief, and passes when the program ends with code 0 and
+/// leaves the proof's file, not empty. Any other tool is asked to write a fresh token to a file, so a pass shows that it
+/// starts, is signed in, takes its brief and runs a command. That brief is valid shell on purpose, for a stand-in that
+/// runs it as one.
 async fn attempt(job: &Job, mode: Mode) -> Result<(), Missed> {
     let token = Uuid::new_v4().to_string();
-    let ended = proof_run(job, mode, &token).await.map_err(|error| Missed {
+    let brief = match &job.tool.proof {
+        Some(proof) => proof.brief.to_owned(),
+        None => format!(
+            "# LINA proves this tool works. Run the one shell command below in this folder, exactly as written, then stop.\nprintf '%s\\n' {token} > proof.txt\n"
+        ),
+    };
+    let ended = proof_run(job, mode, &brief).await.map_err(|error| Missed {
         failure: no_start(&error),
         output: String::new(),
     })?;
-    let written = fs::read_to_string(job.folder.join("proof.txt"));
-    if written.is_ok_and(|text| text.trim() == token) {
+    let passed = match &job.tool.proof {
+        Some(proof) => {
+            ended.is_some_and(|status| status.success())
+                && fs::metadata(job.folder.join(proof.file))
+                    .is_ok_and(|file| file.is_file() && file.len() > 0)
+        }
+        None => {
+            fs::read_to_string(job.folder.join("proof.txt")).is_ok_and(|text| text.trim() == token)
+        }
+    };
+    if passed {
         let _ = fs::remove_dir_all(&job.folder);
         return Ok(());
     }
@@ -386,32 +477,36 @@ async fn attempt(job: &Job, mode: Mode) -> Result<(), Missed> {
 
 /// Starts the tool in the proof folder, in its own process group like a real run, and says how it ended: None when it
 /// passed its time limit.
-async fn proof_run(job: &Job, mode: Mode, token: &str) -> io::Result<Option<ExitStatus>> {
+async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<ExitStatus>> {
     let folder = &job.folder;
     if folder.exists() {
         fs::remove_dir_all(folder)?;
     }
     fs::create_dir_all(folder)?;
-    let brief = format!(
-        "# LINA proves this tool works. Run the one shell command below in this folder, exactly as written, then stop.\nprintf '%s\\n' {token} > proof.txt\n"
-    );
     let stdin = match job.tool.brief {
         Brief::Stdin => {
-            fs::write(folder.join("brief.md"), &brief)?;
+            fs::write(folder.join("brief.md"), brief)?;
             Stdio::from(File::open(folder.join("brief.md"))?)
         }
         Brief::After(_) => Stdio::null(),
     };
     let output = File::create(folder.join("output.log"))?;
-    let mut child = Command::new(&job.binary)
-        .args(job.tool.args(mode, &brief, false))
+    let mut command = Command::new(&job.binary);
+    command
+        .args(job.tool.args(mode, brief, false))
         .current_dir(folder)
         .process_group(0)
         .kill_on_drop(true)
         .stdin(stdin)
         .stdout(output.try_clone()?)
-        .stderr(output)
-        .spawn()?;
+        .stderr(output);
+    if let Some(gpu) = job.gpu {
+        // As for a batch run: the index is nvidia-smi's, which counts by PCI bus.
+        command
+            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+            .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+    }
+    let mut child = command.spawn()?;
     let group = child
         .id()
         .and_then(|id| i32::try_from(id).ok())

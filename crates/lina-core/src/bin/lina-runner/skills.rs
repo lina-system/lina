@@ -244,7 +244,7 @@ mod tests {
             skills: vec![skill("a"), skill("b")],
         };
         let root = std::env::temp_dir().join(format!("lina-runner-skills-{}", std::process::id()));
-        for tool in &TOOLS {
+        for tool in TOOLS {
             let work = root.join(tool.name).join("work");
             let note = render(&work, tool, &skills, false).unwrap();
             assert!(note.contains("version v1,"), "{note}");
