@@ -18,8 +18,9 @@ use super::mask;
 use crate::Error;
 
 /// One intake at a time: extract follows message ids with one mark, so a run that commits lower ids after another
-/// run's higher ones would leave its live messages behind the mark.
-const LOCK: &str = "SELECT pg_advisory_xact_lock(4210019)";
+/// run's higher ones would leave its live messages behind the mark. Proposing, answering and splitting take it too
+/// (crate::roster), so none of them interleaves with another.
+pub const LOCK: &str = "SELECT pg_advisory_xact_lock(4210019)";
 /// The person's own account. The first run that writes it as own sets when LINA began to read through it.
 const OWN: &str = "INSERT INTO channel.accounts (channel, key, read_since) VALUES ($1, $2, now())
      ON CONFLICT (channel, key) DO UPDATE SET read_since = COALESCE(accounts.read_since, EXCLUDED.read_since)
