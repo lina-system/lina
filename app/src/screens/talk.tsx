@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentTalkEvent, AgentTalkHistory, Approval, ApprovalDecision, Item, TalkEvent, ToolStep } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
@@ -12,7 +12,7 @@ import { href, linkClick } from "../router";
 import { clock, clockAt } from "../time";
 import { ApprovalCard, ItemCard } from "../ui/card";
 import { PanelIcon } from "../ui/icons";
-import { AgentMark, agentName, ErrorLine, useApp } from "../ui/parts";
+import { AgentMark, agentName, ErrorLine, SeenCtx, useApp } from "../ui/parts";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
 import { useOpen, useSideNav } from "../ui/side-nav";
@@ -1487,6 +1487,10 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   const [historyError, setHistoryError] = useState(false);
   /** A history read has landed in this window: an empty one is a conversation with no message, not one still unread. */
   const [loaded, setLoaded] = useState(false);
+  const drew = useContext(SeenCtx);
+  useEffect(() => {
+    if (loaded) drew(agent);
+  }, [loaded, agent, drew]);
   const [text, setText] = useState("");
   const [afterThis, setAfterThis] = useState(false);
   const [error, setError] = useState<string | null>(null);

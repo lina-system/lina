@@ -1,7 +1,7 @@
 import type { ComponentChildren, RefObject } from "preact";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { HttpSource, type AppLabel } from "./data/http-source";
-import { readSeen, writeSeen } from "./data/seen";
+import { nextSeen, readSeen, writeSeen } from "./data/seen";
 import { forgetToken, readToken } from "./data/token";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nowSeconds } from "./data/source";
@@ -22,7 +22,7 @@ import { SidePanel } from "./screens/side-panel";
 import { conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
 import { BackIcon, MenuIcon } from "./ui/icons";
-import { Ctx, useApp, type AppContext } from "./ui/parts";
+import { Ctx, SeenCtx, useApp, type AppContext } from "./ui/parts";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
@@ -676,12 +676,20 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const [seen, setSeen] = useState(readSeen);
   const shown = nav.route.name === "talk" ? nav.route.id : null;
   const shownAt = (shown && store.record()?.lastMessageAt.get(shown)) || null;
+  // Only a chat that has drawn its messages is kept as shown: the agent whose chat has, during this visit to it.
+  const [drawn, setDrawn] = useState<string | null>(null);
+  const screenChat = useRef(shown);
+  screenChat.current = shown;
+  const drew = useCallback((agent: string) => {
+    if (agent === screenChat.current) setDrawn(agent);
+  }, []);
+  useEffect(() => setDrawn(null), [shown]);
   useEffect(() => {
-    if (!shown || shownAt === null || seen.get(shown) === shownAt) return;
-    const next = new Map(seen).set(shown, shownAt);
+    const next = nextSeen(seen, shown, shownAt, drawn === shown);
+    if (next === seen) return;
     writeSeen(next);
     setSeen(next);
-  }, [shown, shownAt, seen]);
+  }, [shown, shownAt, seen, drawn]);
   const model = useMemo(
     () => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now),
     [version, minute, actions.version, seen, shown, shownAt],
@@ -748,7 +756,9 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
         <PushCtx.Provider value={push}>
           <SettingsCtx.Provider value={settingsEdits}>
             <SideNavCtx.Provider value={sideNav}>
-              {wide && !WORK_ONLY && tabOf(base) === "talk" && !isFrame(nav.route) ? <TalkShell route={nav.route} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
+              <SeenCtx.Provider value={drew}>
+                {wide && !WORK_ONLY && tabOf(base) === "talk" && !isFrame(nav.route) ? <TalkShell route={nav.route} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
+              </SeenCtx.Provider>
             </SideNavCtx.Provider>
             <Toast />
             {WORK_ONLY ? null : (

@@ -28,6 +28,9 @@ export interface AppContext {
 
 export const Ctx = createContext<AppContext | null>(null);
 
+/** A chat says that its history has landed and its messages are drawn (lina-app#514). The app keeps what was shown only then. */
+export const SeenCtx = createContext<(agent: string) => void>(() => {});
+
 export function useApp(): AppContext {
   const value = useContext(Ctx);
   if (!value) throw new Error("useApp outside the app shell");

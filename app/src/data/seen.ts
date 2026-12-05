@@ -1,6 +1,16 @@
 /** The one key this device keeps, per agent, the `lastMessageAt` its conversation had when it was last shown (lina-app#514). */
 export const SEEN_KEY = "lina-app:seen";
 
+/**
+ * What this device keeps after the chat of `shown` has `lastMessageAt` (lina-app#514): the kept value for that agent
+ * moves to it only once that chat has drawn its messages (`drawn`). A chat that has not (its history failed, or the
+ * person left before it landed) keeps what was kept, so its dot returns. The same map is returned when nothing moves.
+ */
+export function nextSeen(kept: ReadonlyMap<string, number>, shown: string | null, lastMessageAt: number | null, drawn: boolean): ReadonlyMap<string, number> {
+  if (!shown || lastMessageAt === null || !drawn || kept.get(shown) === lastMessageAt) return kept;
+  return new Map(kept).set(shown, lastMessageAt);
+}
+
 type SeenStorage = Pick<Storage, "getItem" | "setItem">;
 
 function deviceStorage(): SeenStorage | null {

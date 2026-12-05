@@ -19,6 +19,27 @@ class Core extends SyntheticSource {
   }
 }
 
+/** A core whose history read for an agent fails, or holds until `release`. */
+class Held extends Core {
+  failing = new Set<string>();
+  holding = new Set<string>();
+  release: () => void = () => {};
+  private readonly gate = new Promise<void>((resolve) => (this.release = resolve));
+  override async agentTalkHistory(agent: string) {
+    if (this.failing.has(agent)) return { kind: "failed" as const, offline: false, at: NOW };
+    if (this.holding.has(agent)) await this.gate;
+    return super.agentTalkHistory(agent);
+  }
+}
+
+function held(): Held {
+  const source = new Held({ now: NOW, delegatedTodos: true });
+  const agents = source.scene.agents.agents;
+  agents[1]!.last_message_at = NOW - 300;
+  agents[2]!.last_message_at = NOW - 60;
+  return source;
+}
+
 function core(): Core {
   const source = new Core({ now: NOW, delegatedTodos: true });
   const agents = source.scene.agents.agents;
@@ -82,5 +103,35 @@ test("on a phone the list shows the dot and opening the chat clears it", async (
   await waitFor(() => expect(dotted(view.container)).toEqual(["ag-3", "ag-2"]));
   navigate({ name: "talk", id: "ag-2" });
   await waitFor(() => expect(view.queryByTestId("agent-talk")).not.toBeNull());
+  view.unmount();
+});
+
+test("a chat whose history read fails keeps its dot after going back to the list and after a new App on the same storage", async () => {
+  const source = held();
+  source.failing.add("ag-3");
+  const first = open("#/talk/ag-3", source, false);
+  await waitFor(() => expect(first.view.queryByTestId("no-turns")).not.toBeNull());
+  navigate({ name: "talks" });
+  await waitFor(() => expect(dotted(first.view.container)).toEqual(["ag-3", "ag-2"]));
+  first.view.unmount();
+  expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}")["ag-3"]).toBeUndefined();
+  const second = open("#/talk", held(), false);
+  await waitFor(() => expect(dotted(second.view.container)).toEqual(["ag-3", "ag-2"]));
+  second.view.unmount();
+});
+
+test("a chat left before its history lands keeps its dot", async () => {
+  const source = held();
+  source.holding.add("ag-3");
+  const { view } = open("#/talk/ag-2", source);
+  await waitFor(() => expect(dotted(view.container)).toEqual(["ag-3"]));
+  navigate({ name: "talk", id: "ag-3" });
+  await waitFor(() => expect(view.container.querySelector("[aria-current=page]")?.getAttribute("href")).toMatch(/ag-3$/));
+  navigate({ name: "talk", id: "ag-2" });
+  await waitFor(() => expect(view.container.querySelector("[aria-current=page]")?.getAttribute("href")).toMatch(/ag-2$/));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(dotted(view.container)).toEqual(["ag-3"]);
+  expect(JSON.parse(localStorage.getItem(SEEN_KEY)!)["ag-3"]).toBeUndefined();
+  source.release();
   view.unmount();
 });
