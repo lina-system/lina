@@ -180,6 +180,31 @@ impl KeyBlocks {
     }
 }
 
+/// The whole-text form of [`KeyBlocks`], for a text held in memory: every line a private key block touches becomes
+/// [`KEY_MASK`], and every other line stays as it is. Lines are split at and joined by `\n`.
+pub fn key_blocks(text: &str) -> String {
+    let mut keys = KeyBlocks::default();
+    let mut lines = Vec::new();
+    // The first line of the block still open, masked only when its END comes.
+    let mut start = None;
+    for line in text.split('\n') {
+        keys.read(line.as_bytes());
+        match keys.end_line() {
+            KeyLine::Clear => lines.push(line),
+            KeyLine::Inside => {
+                start.get_or_insert(lines.len());
+                lines.push(line);
+            }
+            KeyLine::Closes => {
+                let from = start.take().unwrap_or(lines.len());
+                lines[from..].fill(KEY_MASK);
+                lines.push(KEY_MASK);
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 /// Known credential prefixes and the body each one takes. The prefix is the label a mask keeps.
 const PREFIXES: &[(&str, &str)] = &[
     // The body ends on a non-dot character and never spans "..", so sentence punctuation stays.
